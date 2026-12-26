@@ -114,6 +114,8 @@ private actor ReplyServer {
     func archive() { archived = true }
     func lose() { lost = true }
     func letModerate() { moderates = true }
+    func releaseFirst() { held.removeFirst().resume() }
+    var holding: Int { held.count }
     func release() {
         (holdsWrites, holdsReads) = (false, false)
         for one in held { one.resume() }
@@ -1327,6 +1329,30 @@ struct ThreadComposerTests {
         #expect(await eventually { await world.server.isHolding })
         world.show(nil)
         await world.handle(changed(own(3).gone()))
+        await world.server.release()
+        #expect(await deleting.value)
+        #expect(composer.changes.notice == nil)
+        #expect(composer.changes.heard.isEmpty)
+    }
+
+    /// The save still reads the newer copy when the reader has given the edit up and deletes the reply.
+    @Test func anOlderSaveTakesNothingFromADeletion() async {
+        let world = await withOwnReply()
+        world.edit(3, to: "edited")
+        await world.server.next(.refused(409, "message.version_conflict"), .lost)
+        await world.server.holdReads()
+        let (composer, message) = (world.composer, world.thread.replies[2].message)
+        let saving = Task { await world.save() }
+        #expect(await eventually { await world.server.holding == 1 })
+        composer.changes.cancelEdit()
+        #expect(composer.changes.edit == nil)
+        await world.server.holdWrites()
+        let deleting = Task { await composer.changes.delete(message) }
+        #expect(await eventually { await world.server.holding == 2 })
+        world.show(nil)
+        await world.handle(changed(own(3).gone()))
+        await world.server.releaseFirst()
+        #expect(await saving.value == .superseded)
         await world.server.release()
         #expect(await deleting.value)
         #expect(composer.changes.notice == nil)

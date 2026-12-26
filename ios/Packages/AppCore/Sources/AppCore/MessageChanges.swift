@@ -265,7 +265,8 @@ public final class MessageChanges {
         let id = current.messageID
         let base = current.baseVersion
         pending[id] = .edit(body: body, markdown: MessageMarkdown(body), baseVersion: base)
-        defer { heard[id] = nil }
+        // Not that of a deletion begun since the edit was given up.
+        defer { if pending[id] == nil { heard[id] = nil } }
         do {
             let answer = try await target.update(id, body: body, version: base)
             guard !retired else { return .superseded }

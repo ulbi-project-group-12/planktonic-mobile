@@ -806,7 +806,11 @@ public final class ChannelDirectory {
         var ids = outbox.notes.channels
         // Until the lists of a workspace are there, nothing is missing from them.
         if let workspaceSlug, loadedSlug == workspaceSlug {
-            ids.formUnion(outbox.channels.subtracting(listedIDs))
+            // Once removed, a thread's draft is no more a reason to ask than the channel's own.
+            ids.formUnion(
+                outbox.channels.subtracting(listedIDs).filter {
+                    !removed.contains($0) || !outbox.messages(in: $0).isEmpty
+                })
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
         } else {
             ids.formUnion(outbox.overdueChannels)

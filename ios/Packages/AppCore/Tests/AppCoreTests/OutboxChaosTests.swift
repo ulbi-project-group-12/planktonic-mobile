@@ -33,6 +33,10 @@ struct OutboxChaosTests {
         func set(_ mode: Int, _ file: String) {
             try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: device.directory.appending(path: file).path())
         }
+        /// What the device's note of a leave names, also while the app could not read it.
+        func noted(_ channel: String) -> Set<String> {
+            (try? device.app.storage.files.loadLeaveNotes())?.channels[channel] ?? []
+        }
         func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
         func check() async {
             let c = Comment(rawValue: "seed \(seed) \(marksWork): \(log.joined(separator: " "))")
@@ -126,13 +130,19 @@ struct OutboxChaosTests {
                 guard me() != nil, !device.app.life.over else { break }
                 await device.settle()
                 // Also those noted there whose records cannot be read now.
-                let there = Set(device.app.unsent(ch).map(\.clientMsgId))
+                var there = Set(device.app.unsent(ch).map(\.clientMsgId))
                     .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
+                let onDisk = noted(ch)
                 log.append("removed")
                 await device.app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(ch)"]}]"#)!)
                 let notes = try? device.app.storage.files.loadLeaveNotes()
                 let marks = try? device.app.storage.files.loadRevoked()
                 let files = names()
+                // Notes that this run could not read before are read again with the removal, and go with it.
+                there.formUnion(onDisk.filter {
+                    notes?.owed?.contains($0) == true || marks?.clientMsgIds.contains($0) == true
+                        || !files.contains($0 + ".json")
+                })
                 for k in there {
                     let isOwed = notes?.owed?.contains(k) == true
                     if marks?.clientMsgIds.contains(k) == true || !files.contains(k + ".json") {
@@ -161,8 +171,9 @@ struct OutboxChaosTests {
                 await device.settle()
                 // One that a start would send, and mostly a disk that fails then.
                 if let id = device.app.feed(ch).enqueue("by \(who) \(written.count)") { written.append(Msg(key: id, author: who)) }
-                let there = Set(device.app.unsent(ch).map(\.clientMsgId))
+                var there = Set(device.app.unsent(ch).map(\.clientMsgId))
                     .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
+                let onDisk = noted(ch)
                 log.append("removed-end")
                 if pct(70) { level = 40 }
                 // The next start can neither delete nor mark it.
@@ -170,6 +181,8 @@ struct OutboxChaosTests {
                 device.app.life.end(after: 1)
                 await device.app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(ch)"]}]"#)!)
                 let owed = (try? device.app.storage.files.loadLeaveNotes())?.owed ?? []
+                // As above: read again with the removal.
+                there.formUnion(onDisk.intersection(owed))
                 // Never sent by itself; in sight only if the notes stay unreadable.
                 for k in there {
                     unsure.insert(k)

@@ -1261,6 +1261,8 @@ struct GroupAboutTests {
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
         #expect(feed.draft.isEmpty)
         feed.draft = "later"
+        feed.showThread("root", in: UUID())
+        feed.threadComposers["root"]?.draft = "later too"
         await gate.release.raise()
         await leave.value
 
@@ -1275,6 +1277,7 @@ struct GroupAboutTests {
         #expect(!world.directory.possiblyLost.contains(oldGroup))
         await quiet()
         #expect(feed.draft == "later")
+        #expect(feed.threadComposers["root"]?.draft == "later too")
     }
 
     /// Also what an earlier run left, before its feed is open.

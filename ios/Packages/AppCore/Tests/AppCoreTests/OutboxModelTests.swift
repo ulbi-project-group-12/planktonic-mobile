@@ -281,6 +281,8 @@ private final class Model {
         for _ in 0..<2 {
             workspace = workspace == "team" ? "side" : "team"
             await app.directory.load(workspace: workspace)
+            // Also one refused just before its session ended, seen as failed only by this sign-in.
+            noteFailed()
             while let row = failedRow() { row.feed.retry(row.id) }
             await device.settle()
         }
