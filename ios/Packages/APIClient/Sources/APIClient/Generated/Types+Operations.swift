@@ -7738,7 +7738,7 @@ public enum Operations {
                     /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json/kind`.
                     public var kind: Operations.AiRequestCreate.Input.Body.JsonPayload.KindPayload
                     /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json/question`.
-                    public var question: Swift.String?
+                    public var question: Nullable<Swift.String>?
                     /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json/scope`.
                     public var scope: Components.Schemas.AiScope
                     /// Creates a new `JsonPayload`.
@@ -7751,7 +7751,7 @@ public enum Operations {
                     public init(
                         clientRequestId: Swift.String,
                         kind: Operations.AiRequestCreate.Input.Body.JsonPayload.KindPayload,
-                        question: Swift.String? = nil,
+                        question: Nullable<Swift.String>? = nil,
                         scope: Components.Schemas.AiScope
                     ) {
                         self.clientRequestId = clientRequestId
@@ -29464,17 +29464,17 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/api/auth/reauth/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/api/auth/reauth/POST/requestBody/json/code`.
-                    public var code: Swift.String?
+                    public var code: Nullable<Swift.String>?
                     /// - Remark: Generated from `#/paths/api/auth/reauth/POST/requestBody/json/password`.
-                    public var password: Swift.String?
+                    public var password: Nullable<Swift.String>?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - code:
                     ///   - password:
                     public init(
-                        code: Swift.String? = nil,
-                        password: Swift.String? = nil
+                        code: Nullable<Swift.String>? = nil,
+                        password: Nullable<Swift.String>? = nil
                     ) {
                         self.code = code
                         self.password = password
@@ -64154,12 +64154,12 @@ public enum Operations {
                     /// Working hours in the user time zone; null switches them off ("always allowed").
                     ///
                     /// - Remark: Generated from `#/paths/api/users/me/work-hours/PUT/requestBody/json/workHours`.
-                    public var workHours: Operations.WorkHoursSet.Input.Body.JsonPayload.WorkHoursPayload?
+                    public var workHours: Nullable<Operations.WorkHoursSet.Input.Body.JsonPayload.WorkHoursPayload>
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - workHours: Working hours in the user time zone; null switches them off ("always allowed").
-                    public init(workHours: Operations.WorkHoursSet.Input.Body.JsonPayload.WorkHoursPayload? = nil) {
+                    public init(workHours: Nullable<Operations.WorkHoursSet.Input.Body.JsonPayload.WorkHoursPayload>) {
                         self.workHours = workHours
                     }
                     public enum CodingKeys: String, CodingKey {
@@ -97525,7 +97525,7 @@ public enum Operations {
                         }
                     }
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer/PUT/requestBody/json/base`.
-                    public var base: Operations.StandupSubmitAnswer.Input.Body.JsonPayload.BasePayload?
+                    public var base: Nullable<Operations.StandupSubmitAnswer.Input.Body.JsonPayload.BasePayload>
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -97533,7 +97533,7 @@ public enum Operations {
                     ///   - base:
                     public init(
                         answers: Operations.StandupSubmitAnswer.Input.Body.JsonPayload.AnswersPayload,
-                        base: Operations.StandupSubmitAnswer.Input.Body.JsonPayload.BasePayload? = nil
+                        base: Nullable<Operations.StandupSubmitAnswer.Input.Body.JsonPayload.BasePayload>
                     ) {
                         self.answers = answers
                         self.base = base
@@ -101924,15 +101924,15 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/assigneeId`.
-                    public var assigneeId: Swift.String?
+                    public var assigneeId: Nullable<Swift.String>?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/blockedReason`.
-                    public var blockedReason: Swift.String?
+                    public var blockedReason: Nullable<Swift.String>?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/columnId`.
                     public var columnId: Swift.String?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/description`.
                     public var description: Swift.String?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/dueAt`.
-                    public var dueAt: Foundation.Date?
+                    public var dueAt: Nullable<Foundation.Date>?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/priority`.
                     @frozen public enum PriorityPayload: String, Codable, Hashable, Sendable, CaseIterable {
                         case low = "LOW"
@@ -101958,11 +101958,11 @@ public enum Operations {
                     ///   - title:
                     ///   - version:
                     public init(
-                        assigneeId: Swift.String? = nil,
-                        blockedReason: Swift.String? = nil,
+                        assigneeId: Nullable<Swift.String>? = nil,
+                        blockedReason: Nullable<Swift.String>? = nil,
                         columnId: Swift.String? = nil,
                         description: Swift.String? = nil,
-                        dueAt: Foundation.Date? = nil,
+                        dueAt: Nullable<Foundation.Date>? = nil,
                         priority: Operations.TaskUpdate.Input.Body.JsonPayload.PriorityPayload? = nil,
                         title: Swift.String? = nil,
                         version: Swift.Int
@@ -109591,9 +109591,9 @@ public enum Operations {
                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/requestBody/json/afterId`.
-                    public var afterId: Swift.String?
+                    public var afterId: Nullable<Swift.String>
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/requestBody/json/beforeId`.
-                    public var beforeId: Swift.String?
+                    public var beforeId: Nullable<Swift.String>
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/requestBody/json/toColumnId`.
                     public var toColumnId: Swift.String
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/requestBody/json/version`.
@@ -109606,8 +109606,8 @@ public enum Operations {
                     ///   - toColumnId:
                     ///   - version:
                     public init(
-                        afterId: Swift.String? = nil,
-                        beforeId: Swift.String? = nil,
+                        afterId: Nullable<Swift.String>,
+                        beforeId: Nullable<Swift.String>,
                         toColumnId: Swift.String,
                         version: Swift.Int
                     ) {

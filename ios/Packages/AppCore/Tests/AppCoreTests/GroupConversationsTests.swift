@@ -1095,7 +1095,7 @@ struct NewConversationTests {
         let world = GroupWorld()
         let screen = world.screen
         let make = {
-            NewConversation(directory: world.directory, currentSlug: { screen.slug }, currentUserID: { me })
+            NewConversation(directory: world.directory, currentSlug: { screen.slug }, currentUserID: { me }, clock: ManualClock())
         }
         #expect(make() == nil)
         await world.load()

@@ -842,7 +842,7 @@ struct MessageChangesDirectoryTests {
             }
         }
         let directory = ChannelDirectory(
-            client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))))
+            client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()

@@ -22,6 +22,9 @@ import {
   flattenListParameters,
   markBooleanTags,
   normalizeSpec,
+  nullableRequestFields,
+  patchKotlinNullable,
+  patchSwiftNullable,
   reportStale,
   schemaNodes,
 } from './gen-mobile.mjs';
@@ -1073,5 +1076,241 @@ describe('checkSwiftBooleanTags (UL-826)', () => {
     });
     assert.ok(expected.length > 0);
     assert.deepEqual(actual.sort(), expected.sort());
+  });
+});
+
+describe('null in a request (UL-879)', () => {
+  const text = { type: 'string' };
+  const nullable = { type: 'string', nullable: true };
+  const json = (/** @type {any} */ schema) => ({ content: { 'application/json': { schema } } });
+  /** @param {any} schema @param {any} [more] a document whose only request has this body */
+  const request = (schema, more = {}) => ({
+    ...more,
+    paths: { '/api/tasks/{key}': { patch: { operationId: 'Task_update', requestBody: json(schema) } } },
+  });
+  const body = {
+    type: 'object',
+    properties: { title: text, afterId: nullable, dueAt: nullable },
+    required: ['title', 'afterId'],
+  };
+  const field = (/** @type {string} */ property, /** @type {boolean} */ required) => ({
+    operationId: 'Task_update',
+    method: 'patch',
+    path: '/api/tasks/{key}',
+    property,
+    required,
+  });
+  const fields = [field('afterId', true), field('dueAt', false)];
+
+  describe('nullableRequestFields', () => {
+    it('finds the fields of a request body that may be null, required or not', () => {
+      assert.deepEqual(nullableRequestFields(request(body)), fields);
+    });
+
+    it('does not look at answers, parameters and data', () => {
+      const spec = /** @type {any} */ (request({ type: 'object', properties: { title: text } }));
+      const operation = spec.paths['/api/tasks/{key}'].patch;
+      operation.parameters = [{ name: 'q', in: 'query', schema: nullable }];
+      operation.responses = { 200: json(body) };
+      operation.requestBody.content['application/json'].example = { nullable: true };
+      assert.deepEqual(nullableRequestFields(spec), []);
+    });
+
+    it('fails, naming the operation, where the clients could not send the null', () => {
+      const object = { type: 'object', properties: { a: nullable } };
+      const direct = (/** @type {any} */ schema) => request({ type: 'object', properties: { x: schema } });
+      const components = { schemas: { Part: object, Text: nullable } };
+      const multipart = request({ type: 'object' });
+      /** @type {any} */ (multipart.paths['/api/tasks/{key}'].patch.requestBody.content)['multipart/form-data'] =
+        { schema: object };
+      const referred = /** @type {any} */ (request({}, { components: { requestBodies: { B: json(object) } } }));
+      referred.paths['/api/tasks/{key}'].patch.requestBody = { $ref: '#/components/requestBodies/B' };
+      for (const [name, spec] of Object.entries({
+        nested: direct(object),
+        'nested in a nullable field': direct({ ...object, nullable: true }),
+        list: direct({ type: 'array', items: nullable }),
+        union: direct({ oneOf: [text, nullable] }),
+        'component field': request({ $ref: '#/components/schemas/Part' }, { components }),
+        'component value': { ...direct({ $ref: '#/components/schemas/Text' }), components },
+        allOf: request({ allOf: [object] }),
+        body: request({ type: 'object', nullable: true }),
+        'other content': multipart,
+        'body component': referred,
+      })) {
+        assert.throws(
+          () => nullableRequestFields(spec),
+          /^Error: Task_update: #\/.+ may be null, but the clients/,
+          name,
+        );
+      }
+    });
+
+    it('ends in a component that refers to itself', () => {
+      const Tree = { type: 'object', properties: { child: { $ref: '#/components/schemas/Tree' } } };
+      const spec = request({ $ref: '#/components/schemas/Tree' }, { components: { schemas: { Tree } } });
+      assert.deepEqual(nullableRequestFields(spec), []);
+    });
+  });
+
+  describe('patchKotlinNullable', () => {
+    const api = `interface TasksApi {
+    /**
+     * PATCH api/tasks/{key}
+     */
+    @PATCH("api/tasks/{key}")
+    suspend fun taskUpdate(@Path("key") key: kotlin.String, @Body taskUpdateRequest: TaskUpdateRequest): Task
+}
+`;
+    const model = `@Serializable
+
+data class TaskUpdateRequest (
+
+    @SerialName(value = "title")
+    val title: kotlin.String,
+
+    @Contextual @SerialName(value = "afterId")
+    val afterId: java.util.UUID?,
+
+    @SerialName(value = "dueAt")
+    val dueAt: kotlin.collections.List<kotlin.String>? = null
+
+) {
+`;
+    const patch = (/** @type {string} */ source, api_ = api, more = {}) =>
+      patchKotlinNullable(fields, { 'TasksApi.kt': api_ }, { 'TaskUpdateRequest.kt': source, ...more });
+
+    it('wraps a required and an optional field and leaves the others alone', () => {
+      assert.equal(
+        patch(model)['TaskUpdateRequest.kt'],
+        model
+          .replace(
+            '@Contextual @SerialName(value = "afterId")\n    val afterId: java.util.UUID?,',
+            '@SerialName(value = "afterId")\n    val afterId: app.mobile.json.Nullable<@Contextual java.util.UUID>,',
+          )
+          .replace(
+            'kotlin.collections.List<kotlin.String>? = null',
+            'app.mobile.json.Nullable<kotlin.collections.List<kotlin.String>>? = null',
+          ),
+      );
+    });
+
+    it('is idempotent and leaves other files alone', () => {
+      const once = patch(model, api, { 'Task.kt': 'class Task' });
+      assert.equal(once['Task.kt'], 'class Task');
+      assert.deepEqual(patch(once['TaskUpdateRequest.kt'], api, { 'Task.kt': 'class Task' }), once);
+    });
+
+    it('fails, naming the field, when the generator changed its output', () => {
+      for (const [from, to] of [
+        ['@SerialName(value = "afterId")', '@SerialName("afterId")'],
+        ['java.util.UUID?,', 'java.util.UUID? = null,'],
+        ['java.util.UUID?,', 'java.util.UUID,'],
+      ]) {
+        assert.throws(() => patch(model.replace(from, to)), /Task_update: the field afterId may be null, but/, to);
+      }
+      const optional = model.replace('>? = null', '>?');
+      assert.throws(() => patch(optional), /the field dueAt may be null, but/);
+      const moved = api.replace('@PATCH("api', '@PATCH("/api');
+      assert.throws(() => patch(model, moved), /no generated Kotlin method sends it/);
+    });
+
+    it('fails when an answer or another class uses the class of the body', () => {
+      const answer = api.replace('): Task\n', '): TaskUpdateRequest\n');
+      assert.throws(() => patch(model, answer), /TaskUpdateRequest is not only a request body/);
+      const more = { 'Task.kt': 'val last: TaskUpdateRequest' };
+      assert.throws(() => patch(model, api, more), /TaskUpdateRequest is not only a request body/);
+      patch(model, api, { 'Base.kt': 'class TaskUpdateRequestBase' });
+    });
+  });
+
+  describe('patchSwiftNullable', () => {
+    const at = '#/paths/api/tasks/{key}/PATCH/requestBody/json';
+    const struct = `                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from \`${at}/afterId\`.
+                    public struct AfterIdPayload: Codable, Hashable, Sendable {
+                        public init() {}
+                    }
+                    /// - Remark: Generated from \`${at}/afterId\`.
+                    public var afterId: Operations.AfterIdPayload?
+                    /// - Remark: Generated from \`${at}/dueAt\`.
+                    public var dueAt: Foundation.Date?
+                    /// - Remark: Generated from \`${at}/title\`.
+                    public var title: Swift.String?
+                    public init(
+                        afterId: Operations.AfterIdPayload? = nil,
+                        dueAt: Foundation.Date? = nil,
+                        title: Swift.String? = nil
+                    ) {
+                        self.afterId = afterId
+                    }
+                }
+`;
+    const patch = (/** @type {string} */ source, of = fields) =>
+      patchSwiftNullable(of, { 'Types.swift': 'enum Types {}\n', 'Operations.swift': source });
+
+    it('wraps the property and the parameter, a required one without a default', () => {
+      const out = patch(struct);
+      assert.equal(out['Types.swift'], 'enum Types {}\n');
+      assert.equal(
+        out['Operations.swift'],
+        struct
+          .replace('afterId: Operations.AfterIdPayload? = nil', 'afterId: Nullable<Operations.AfterIdPayload>')
+          .replace('var afterId: Operations.AfterIdPayload?', 'var afterId: Nullable<Operations.AfterIdPayload>')
+          .replaceAll('dueAt: Foundation.Date?', 'dueAt: Nullable<Foundation.Date>?'),
+      );
+    });
+
+    it('patches an initializer on one line', () => {
+      const one = struct.replace(/public init\(\n[^)]*\)/, 'public init(dueAt: Foundation.Date? = nil)');
+      assert.match(
+        patch(one, [field('dueAt', false)])['Operations.swift'],
+        /public init\(dueAt: Nullable<Foundation\.Date>\? = nil\) \{/,
+      );
+    });
+
+    it('is idempotent', () => {
+      const once = patch(struct);
+      assert.deepEqual(patchSwiftNullable(fields, once), once);
+    });
+
+    it('fails, naming the field, when the generator changed its output', () => {
+      const cut = struct.slice(0, struct.indexOf('                    public init(\n'));
+      for (const changed of [
+        struct.replaceAll('Generated from', 'From'),
+        struct.replaceAll('/PATCH/requestBody', '/patch/requestBody'),
+        struct.replace('var afterId: Operations.AfterIdPayload?', 'var afterId: Operations.AfterIdPayload'),
+        struct.replace('afterId: Operations.AfterIdPayload? = nil', 'afterId: Operations.AfterIdPayload?'),
+        cut,
+        // The next struct has an initializer, this one lost its own.
+        `${cut}                }\n                public struct B {\n${struct}`,
+      ]) {
+        assert.notEqual(changed, struct);
+        assert.throws(() => patch(changed), /Task_update: the field afterId may be null, but/);
+      }
+    });
+  });
+
+  it('every such field of the pinned document is wrapped in both committed clients, and no other', () => {
+    const path = new URL('../openapi/openapi.json', import.meta.url);
+    const found = nullableRequestFields(normalizeSpec(JSON.parse(readFileSync(path, 'utf8'))));
+    assert.ok(found.length > 0);
+    const read = (/** @type {string} */ dir) => {
+      const url = new URL(dir, import.meta.url);
+      return Object.fromEntries(
+        readdirSync(url).map((name) => [name, readFileSync(new URL(name, url), 'utf8')]),
+      );
+    };
+    const count = (/** @type {Record<string, string>} */ files, /** @type {RegExp} */ pattern) =>
+      Object.values(files).reduce((sum, source) => sum + (source.match(pattern)?.length ?? 0), 0);
+
+    const swift = read('../ios/Packages/APIClient/Sources/APIClient/Generated/');
+    assert.equal(count(swift, /^ *public var \S+: Nullable</gm), found.length);
+    assert.equal(count(swift, /\bNullable</g), found.length * 2);
+    assert.deepEqual(patchSwiftNullable(found, swift), swift);
+
+    const kotlin = '../android/api/src/main/kotlin/app/mobile/api/';
+    const models = read(`${kotlin}models/`);
+    assert.equal(count(models, /^ *val \S+: app\.mobile\.json\.Nullable</gm), found.length);
+    assert.deepEqual(patchKotlinNullable(found, read(`${kotlin}apis/`), models), models);
   });
 });

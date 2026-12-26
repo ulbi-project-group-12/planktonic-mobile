@@ -75,7 +75,7 @@ private func server(
 @MainActor
 private func openChannel(_ transport: ScriptedTransport) async -> (RealtimeStore, ChannelDirectory, MessageFeed) {
     let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-    let directory = ChannelDirectory(client: client(transport, tokens))
+    let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
     await directory.load(workspace: "team")
     let feed = directory.feed(for: channel, authorID: ada)!
     await feed.loadLatest()
@@ -122,7 +122,7 @@ struct RealtimeStoreTests {
     @Test func aReconnectResumesFailedAttachments() async {
         let transport = server()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let retries = Counter()
         let store = RealtimeStore(
@@ -341,7 +341,7 @@ struct RealtimeStoreTests {
     @Test func stopThenStartConnectsAndCatchesUpAgain() async {
         let transport = server()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
@@ -374,7 +374,7 @@ struct RealtimeStoreTests {
     @Test func aMessageDuringTheFirstLoadIsCaughtUp() async {
         let transport = server { _ in (200, page(11...11, hasMore: false)) }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         let store = RealtimeStore(
@@ -388,7 +388,7 @@ struct RealtimeStoreTests {
     @Test func aDeletionDuringTheFirstLoadSurvivesTheOlderPage() async {
         let transport = server()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         let store = RealtimeStore(
@@ -409,7 +409,7 @@ struct RealtimeStoreTests {
             (failures.next() == 0) ? (503, #"{"code":"unavailable"}"#) : (200, page(11...12, hasMore: false))
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
@@ -434,7 +434,7 @@ struct RealtimeStoreTests {
             return (503, #"{"code":"unavailable"}"#)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
@@ -466,7 +466,7 @@ struct RealtimeStoreTests {
     @Test func unreadCountersFollowReadAndMessageEvents() async {
         let transport = serverWithUnreadChannel()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
@@ -498,7 +498,7 @@ struct RealtimeStoreTests {
     @Test func messageEventsWaitForTheUserIdAndFlushInOrder() async {
         let transport = serverWithUnreadChannel()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         var userID: String?
         let store = RealtimeStore(
@@ -531,7 +531,7 @@ struct RealtimeStoreTests {
         let tokens = InMemoryTokenStore()
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!,
-            directory: ChannelDirectory(client: client(ScriptedTransport { _, _, _ in (200, "[]") }, tokens)),
+            directory: ChannelDirectory(client: client(ScriptedTransport { _, _, _ in (200, "[]") }, tokens), clock: ManualClock()),
             connector: FakeConnector([]), token: { nil }, refreshToken: {})
         store.apply(.connecting)
         #expect(store.state == .connecting)
@@ -562,7 +562,7 @@ struct RealtimeStoreTests {
         }
         let box = UserBox()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens))
+        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
@@ -597,7 +597,7 @@ struct RealtimeStoreTests {
             return await base.answer(path, authorization, body)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
@@ -628,7 +628,7 @@ struct RealtimeStoreTests {
         let box = UserBox()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         let transport = serverWithUnreadChannel()
-        let directory = ChannelDirectory(client: client(transport, tokens))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let channelsPath = "/api/workspaces/team/projects/BE/channels"
         let reads = await transport.count(channelsPath)
@@ -651,7 +651,7 @@ struct RealtimeStoreTests {
         }
         let box = UserBox()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens))
+        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
@@ -702,7 +702,7 @@ struct RealtimeStoreTests {
     /// Message 99 is not in the feed: the newest page replaced its row after a long disconnect.
     @Test func aLiveDeletionClosesTheViewerOfAMessageThatIsNotLoaded() async {
         let api: SessionClient = client(server(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
-        let directory = ChannelDirectory(client: api)
+        let directory = ChannelDirectory(client: api, clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
@@ -736,7 +736,7 @@ struct RealtimeStoreTests {
     /// Live events wait for `connected()`, so a slow check must not be a part of it.
     @Test func aSlowViewerCheckHoldsUpNothingAndEndsWithTheSignIn() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(server(), tokens))
+        let directory = ChannelDirectory(client: client(server(), tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let checks = Counter()
         let release = Flag()
@@ -772,7 +772,7 @@ struct RealtimeStoreTests {
         let checks = Counter()
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!,
-            directory: ChannelDirectory(client: client(server(), tokens)), connector: FakeConnector([]),
+            directory: ChannelDirectory(client: client(server(), tokens), clock: ManualClock()), connector: FakeConnector([]),
             timing: .init(
                 sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
             checkViewer: { checks.next() < 0 },
@@ -788,7 +788,7 @@ struct RealtimeStoreTests {
     /// Unanswered, the check is asked again.
     @Test func theOpenViewerIsCheckedAfterEveryReconnectUntilAnswered() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let directory = ChannelDirectory(client: client(server(), tokens))
+        let directory = ChannelDirectory(client: client(server(), tokens), clock: ManualClock())
         await directory.load(workspace: "team")
         let checks = Counter()
         let store = RealtimeStore(

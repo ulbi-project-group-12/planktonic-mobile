@@ -45,8 +45,12 @@ APP_DOMAIN ?=
 # The simulator `make run` uses: a name or UDID. Empty: the booted one, else the newest iPhone.
 IOS_SIMULATOR ?=
 
+# CI builds for its own architecture only: the generic simulator destination compiles every file, the huge
+# generated client too, once more for x86_64: twice the CPU time, on a runner with few cores.
+IOS_ARCHS ?= $(if $(CI),arm64)
+
 # Simulator builds are ad-hoc signed (identity "-"): no Apple developer account is needed.
-IOS_XCODEBUILD = xcodebuild -project "$(IOS_PROJECT)" -scheme App -derivedDataPath "$(IOS_DERIVED)" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES $(if $(APP_DOMAIN),APP_DOMAIN="$(APP_DOMAIN)")
+IOS_XCODEBUILD = xcodebuild -project "$(IOS_PROJECT)" -scheme App -derivedDataPath "$(IOS_DERIVED)" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES $(if $(APP_DOMAIN),APP_DOMAIN="$(APP_DOMAIN)") $(if $(IOS_ARCHS),ARCHS="$(IOS_ARCHS)")
 IOS_APP = $(IOS_DERIVED)/Build/Products/$(CONFIGURATION)-iphonesimulator/App.app
 
 .PHONY: build run test project product-config clean

@@ -208,6 +208,9 @@ android {
         // NewApi keeps minSdk honest; MissingTranslation keeps ru and en complete. Others stay warnings.
         error += listOf("NewApi", "MissingTranslation")
         abortOnError = true
+        // Lint itself sometimes crashes on the first test file it reads ("Error while resolving …" in its
+        // Kotlin analysis), and a rerun passes. Test sources ship nowhere, so only the app is checked.
+        ignoreTestSources = true
     }
 
     sourceSets {

@@ -37,10 +37,10 @@ import kotlinx.serialization.Contextual
 data class AuthReauthRequest (
 
     @SerialName(value = "code")
-    val code: kotlin.String? = null,
+    val code: app.mobile.json.Nullable<kotlin.String>? = null,
 
     @SerialName(value = "password")
-    val password: kotlin.String? = null
+    val password: app.mobile.json.Nullable<kotlin.String>? = null
 
 ) {
 

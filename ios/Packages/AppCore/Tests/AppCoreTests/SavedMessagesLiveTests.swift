@@ -143,7 +143,7 @@ private func workspaceServer(
 @MainActor
 private func makeWorld(_ transport: SavedTransport) async -> (RealtimeStore, ChannelDirectory) {
     let directory = ChannelDirectory(
-        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))))
+        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))), clock: ManualClock())
     await directory.load(workspace: savedSlug)
     let store = RealtimeStore(
         apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),

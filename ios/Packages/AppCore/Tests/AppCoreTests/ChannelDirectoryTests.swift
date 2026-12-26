@@ -71,7 +71,7 @@ private func workspaceServer(slug: String = "team") -> ScriptedTransport {
 @MainActor
 struct ChannelDirectoryTests {
     @Test func listsChannelsByProjectThenConversations() async {
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
 
         #expect(directory.workspaceSlug == "team")
@@ -107,7 +107,7 @@ struct ChannelDirectoryTests {
                 return (404, #"{"statusCode":404,"message":"Not found"}"#)
             }
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let archivedID = "0190f5c4-0000-7000-8000-0000000000c3"
 
@@ -119,7 +119,7 @@ struct ChannelDirectoryTests {
 
     @Test func anArchivedChannelIsNamedAndMarked() async {
         let transport = workspaceServer()
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let requests = await transport.sent.count
 
@@ -252,7 +252,7 @@ struct ChannelDirectoryTests {
 
     @Test func liveUnreadCountersMoveForwardAndNeverBack() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
@@ -284,7 +284,7 @@ struct ChannelDirectoryTests {
 
     @Test func anOwnMessageIsBlockedByAKnownForeignOneBetween() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
         directory.applyMessage(channelID: channelID, seq: 11, own: false)
@@ -299,7 +299,7 @@ struct ChannelDirectoryTests {
 
     @Test func anOwnMessageAcrossUnknownPositionsIsUncertainNotAGuess() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
@@ -315,7 +315,7 @@ struct ChannelDirectoryTests {
 
     @Test func aMentionAndItsMessageAreOneUnreadPositionInEitherEventOrder() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
@@ -343,7 +343,7 @@ struct ChannelDirectoryTests {
             }
             return request > 2 ? 1 : 0
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let loading = Task { await directory.load(workspace: "team") }
         #expect(await eventually { await asked.raised > 0 })
@@ -686,7 +686,7 @@ struct ChannelDirectoryTests {
             let second = #"{"id":"\#(lost)","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
             return (200, gone ? "[\(first)]" : "[\(first),\(second)]")
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let archived = directory.feed(for: kept, authorID: "me")
         let dropped = directory.feed(for: lost, authorID: "me")
@@ -715,7 +715,7 @@ struct ChannelDirectoryTests {
             }
             return await base.answer(path, authorization, body)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
@@ -747,7 +747,7 @@ struct ChannelDirectoryTests {
             }
             return await base.answer(path, authorization, body)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyMessage(channelID: channelID, seq: 11, own: false)
 
@@ -786,7 +786,7 @@ struct ChannelDirectoryTests {
             }
             return await base.answer(path, authorization, body)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.applyMessage(channelID: channelID, seq: 5, own: false)
         directory.applyRead(channelID: channelID, lastReadSeq: 5, unreadCount: 0, mentionCount: 0)
@@ -801,7 +801,7 @@ struct ChannelDirectoryTests {
 
 
     @Test func conversationSuggestionsOfferOnlyActiveParticipants() async {
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let group = directory.feed(for: "0190f5c4-0000-7000-8000-0000000000e1", authorID: "me")
         #expect(group?.mentionCandidates.map(\.name) == ["Grace"])
@@ -811,7 +811,7 @@ struct ChannelDirectoryTests {
 
     @Test func anotherWorkspaceNeverShowsTheOldLists() async {
         let transport = workspaceServer()
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         #expect(!directory.isEmpty)
 
@@ -829,7 +829,7 @@ struct ChannelDirectoryTests {
             if await down.raised > 0 { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
             return await server.answer(path, authorization, body)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         await down.raise()
         await directory.load(workspace: "team")
@@ -839,7 +839,7 @@ struct ChannelDirectoryTests {
     }
 
     @Test func resetForgetsEverything() async {
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         directory.reset()
         #expect(directory.isEmpty)
@@ -868,7 +868,7 @@ struct ChannelDirectoryRaceTests {
             }
             return await server.answer(path, authorization, body)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         #expect(directory.loadFailure == nil)
         #expect(directory.loadedSlug == "team")
@@ -877,7 +877,7 @@ struct ChannelDirectoryRaceTests {
 
     @Test func feedLookupUsesTheSameLowercasedKeyEverywhere() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         guard let feed = directory.feed(for: channelID.uppercased(), authorID: "u1") else {
             Issue.record("the feed must open by the case-insensitive channel id")
@@ -897,7 +897,7 @@ struct ChannelDirectoryRaceTests {
         let first = "0190f5c4-0000-7000-8000-0000000000c1"
         let second = "0190f5c4-0000-7000-8000-0000000000c2"
         let third = "0190f5c4-0000-7000-8000-0000000000c3"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let forgotten = directory.feed(for: first, authorID: "u1")
         let kept = directory.feed(for: second, authorID: "u1")
@@ -919,7 +919,7 @@ struct ChannelDirectoryRaceTests {
     @Test(arguments: Ending.allCases) func aDroppedFeedSendsNoMoreMarks(_ ending: Ending) async {
         let id = "0190f5c4-0000-7000-8000-0000000000c1"
         let transport = workspaceServer()
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: id, authorID: "u1")
         feed?.noteVisible(seq: 1)
@@ -947,7 +947,7 @@ struct ChannelDirectoryRaceTests {
             await release.untilRaised()
             return (200, #"{"channelId":"\#(id)","lastReadSeq":"7","unreadCount":0,"mentionCount":0}"#)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = directory.feed(for: id, authorID: "u1")
         let mark = Task { try await feed?.postReadMark(7) }
@@ -972,7 +972,7 @@ struct ChannelDirectoryRaceTests {
             }
             return await base.answer(path, authorization, body)
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         let loading = Task { await directory.load(workspace: "team") }
         #expect(await eventually { await asked.raised > 0 })
         // The answer was computed before the message: it still says nothing is unread.

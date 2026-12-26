@@ -37,7 +37,7 @@ import kotlinx.serialization.Contextual
 data class WorkHoursSetRequest (
 
     @SerialName(value = "workHours")
-    val workHours: WorkHoursSetRequestWorkHours?
+    val workHours: app.mobile.json.Nullable<WorkHoursSetRequestWorkHours>
 
 ) {
 

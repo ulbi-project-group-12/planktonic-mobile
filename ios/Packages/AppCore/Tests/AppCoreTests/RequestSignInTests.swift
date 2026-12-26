@@ -75,11 +75,11 @@ private struct App {
         let authenticated = APIFactory.authenticatedClient(
             configuration: configuration, transport: transport, tokens: tokens,
             onSessionEnded: {}, onUpdateRequired: { _ in })
-        session = SessionStore(client: authenticated, tokens: tokens)
+        session = SessionStore(client: authenticated, tokens: tokens, clock: ManualClock())
         workspaces = WorkspaceStore(
             client: authenticated, defaults: UserDefaults(suiteName: "sign-in-tests-\(UUID().uuidString)")!)
         let session = session
-        directory = ChannelDirectory(client: authenticated, outbox: { session.outbox })
+        directory = ChannelDirectory(client: authenticated, outbox: { session.outbox }, clock: ManualClock())
     }
 }
 

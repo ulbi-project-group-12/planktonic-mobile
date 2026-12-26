@@ -154,7 +154,7 @@ private func directoryServer(searchHandler: SearchTransport.Handler? = nil) -> S
 @MainActor
 private func makeDirectory(_ transport: SearchTransport) -> ChannelDirectory {
     ChannelDirectory(
-        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))))
+        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))), clock: ManualClock())
 }
 
 @MainActor

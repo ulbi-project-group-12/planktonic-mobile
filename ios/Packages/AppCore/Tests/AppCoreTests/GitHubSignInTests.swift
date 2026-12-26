@@ -72,7 +72,7 @@ struct GitHubRedirectTests {
             let body = #"{"authorizeUrl":"\#(address)","state":"\#(state)","redirectUri":"\#(redirect)"}"#
             let transport = ScriptedTransport { _, _, _ in (200, body) }
             let tokens = InMemoryTokenStore()
-            let store = await SessionStore(client: client(transport, tokens), tokens: tokens)
+            let store = await SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
             guard case .failure(let failure) = await store.startGitHubSignIn() else {
                 Issue.record("\(address) should be refused")
                 continue
@@ -99,7 +99,7 @@ struct GitHubSignInTests {
             }
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
 
         guard case .success(let flow) = await store.startGitHubSignIn() else {
             Issue.record("start failed")
@@ -127,7 +127,7 @@ struct GitHubSignInTests {
             path.hasSuffix("/start") ? (200, startBody) : (500, "{}")
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
         guard case .success(let flow) = await store.startGitHubSignIn() else {
             Issue.record("start failed")
             return
@@ -156,7 +156,7 @@ struct GitHubSignInTests {
                 path.hasSuffix("/start") ? (200, startBody) : (status, body)
             }
             let tokens = InMemoryTokenStore()
-            let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+            let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
             guard case .success(let flow) = await store.startGitHubSignIn() else {
                 Issue.record("start failed")
                 continue
@@ -170,7 +170,7 @@ struct GitHubSignInTests {
     @Test func aSwitchedOffProviderIsSaidAtStart() async {
         let transport = ScriptedTransport { _, _, _ in (503, #"{"statusCode":503,"message":"x"}"#) }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
         guard case .failure(let failure) = await store.startGitHubSignIn() else {
             Issue.record("start should fail")
             return

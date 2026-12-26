@@ -423,6 +423,15 @@ generating it gives every `oneOf` the case `unknown`, which keeps a JSON object 
 reads: a variant the API adds later must not fail the whole response in an installed app (UL-798).
 The known variants are tried first, as before. A variant told apart by a boolean (a task's `thread`)
 refuses the other value, so `readable: true` without the ids is `unknown`, never "no access" (UL-826).
+
+**Null in a request** (UL-879). Swift's encoder leaves out an Optional that is nil, and for the API null and
+absent differ: null clears a task's assignee, an absent field leaves it. So the script gives every field
+of a request body that may be null the type `Nullable` (`Sources/APIClient/Nullable.swift`, written by
+hand), by one rule for all operations. An optional one is `Nullable<T>? = nil`: leave it out to change
+nothing, pass `.null` to clear it (never `.none`, which is "absent"), `.value(x)` to set it. A required
+one is `Nullable<T>` without a default and is always sent, so forgetting it does not compile.
+`Nullable(optional)` makes either from an Optional. Answers keep plain Optionals.
+
 The generator
 version is pinned in `tools/Package.swift`; its first build takes a few minutes. The sync-api workflow
 regenerates it whenever the API changes; the `ios` CI job runs the check and fails on a stale client.

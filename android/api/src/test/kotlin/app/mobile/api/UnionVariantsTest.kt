@@ -13,6 +13,7 @@ import app.mobile.api.models.FilesSign200ResponseFilesInner
 import app.mobile.api.models.TaskList200ResponseInnerThread
 import app.mobile.api.models.TaskList200ResponseInnerThreadOneOf
 import app.mobile.api.models.TaskList200ResponseInnerThreadOneOf1
+import app.mobile.json.Nullable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -94,7 +95,7 @@ class UnionVariantsTest {
     fun sendsEachScopeWithItsOwnFields() {
         fun sent(scope: AiScope) = json.encodeToJsonElement(
             AiRequestCreateRequest.serializer(),
-            AiRequestCreateRequest(clientRequestId = id, kind = AiRequestCreateRequest.Kind.QA, scope = scope, question = "?"),
+            AiRequestCreateRequest(clientRequestId = id, kind = AiRequestCreateRequest.Kind.QA, scope = scope, question = Nullable("?")),
         ).jsonObject["scope"]
 
         val expected = mapOf(

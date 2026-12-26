@@ -578,7 +578,7 @@ struct SessionEndTests {
         let outbox = try #require(device.app.session.outbox)
         let feed = MessageFeed(
             client: device.app.client, workspaceSlug: "team", channelID: World.random, authorID: World.ada,
-            outbox: outbox)
+            outbox: outbox, clock: ManualClock())
         #expect(feed.enqueue("not loaded") != nil)
         #expect(device.files.last?.afterSeq == nil)
         await feed.loadLatest()
@@ -879,7 +879,7 @@ struct SessionEndTests {
         await device.app.signOut()
         try unlock(locked, on: device)
         let storage = SecondReading(OutboxFiles(directory: device.directory))
-        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: "next", storage: storage)
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: "next", storage: storage, clock: ManualClock())
         #expect(outbox.messages(in: World.general).isEmpty)
     }
 

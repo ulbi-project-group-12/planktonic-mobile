@@ -38,11 +38,11 @@ import kotlinx.serialization.Contextual
 
 data class TaskMoveRequest (
 
-    @Contextual @SerialName(value = "afterId")
-    val afterId: java.util.UUID?,
+    @SerialName(value = "afterId")
+    val afterId: app.mobile.json.Nullable<@Contextual java.util.UUID>,
 
-    @Contextual @SerialName(value = "beforeId")
-    val beforeId: java.util.UUID?,
+    @SerialName(value = "beforeId")
+    val beforeId: app.mobile.json.Nullable<@Contextual java.util.UUID>,
 
     @Contextual @SerialName(value = "toColumnId")
     val toColumnId: java.util.UUID,

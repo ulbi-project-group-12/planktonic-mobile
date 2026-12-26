@@ -341,7 +341,7 @@ struct FeedCompletenessTests {
             await server.list(true)
             await directory.load(workspace: "team")
             #expect(directory.feed(for: channel, authorID: ada) == nil)
-            signedIn.outbox = Outbox(client: api.current, accountID: grace)
+            signedIn.outbox = Outbox(client: api.current, accountID: grace, clock: ManualClock())
             let next = try #require(directory.feed(for: channel, authorID: grace))
             #expect(next !== feed)
             #expect(next.canSend)

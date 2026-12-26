@@ -42,7 +42,7 @@ data class StandupSubmitAnswerRequest (
     val answers: kotlin.collections.List<StandupSubmitAnswerRequestAnswersInner>,
 
     @SerialName(value = "base")
-    val base: StandupSubmitAnswerRequestBase?
+    val base: app.mobile.json.Nullable<StandupSubmitAnswerRequestBase>
 
 ) {
 
