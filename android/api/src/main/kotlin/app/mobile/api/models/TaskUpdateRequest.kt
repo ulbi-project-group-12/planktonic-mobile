@@ -49,11 +49,11 @@ data class TaskUpdateRequest (
     @SerialName(value = "version")
     val version: kotlin.Int,
 
-    @Contextual @SerialName(value = "assigneeId")
-    val assigneeId: java.util.UUID? = null,
+    @SerialName(value = "assigneeId")
+    val assigneeId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null,
 
     @SerialName(value = "blockedReason")
-    val blockedReason: kotlin.String? = null,
+    val blockedReason: app.mobile.json.Nullable<kotlin.String>? = null,
 
     @Contextual @SerialName(value = "columnId")
     val columnId: java.util.UUID? = null,
@@ -61,8 +61,8 @@ data class TaskUpdateRequest (
     @SerialName(value = "description")
     val description: kotlin.String? = null,
 
-    @Contextual @SerialName(value = "dueAt")
-    val dueAt: java.time.OffsetDateTime? = null,
+    @SerialName(value = "dueAt")
+    val dueAt: app.mobile.json.Nullable<@Contextual java.time.OffsetDateTime>? = null,
 
     @SerialName(value = "priority")
     val priority: TaskUpdateRequest.Priority? = null,

@@ -53,7 +53,7 @@ data class AiRequestCreateRequest (
     val scope: AiScope,
 
     @SerialName(value = "question")
-    val question: kotlin.String? = null
+    val question: app.mobile.json.Nullable<kotlin.String>? = null
 
 ) {
 
