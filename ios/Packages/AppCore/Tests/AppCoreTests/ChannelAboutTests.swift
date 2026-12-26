@@ -1,0 +1,968 @@
+import APIClient
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import Testing
+
+@testable import AppCore
+
+private let me = "00000000-0000-4000-8000-00000000000a"
+private let grace = "00000000-0000-4000-8000-000000000002"
+private let linus = "00000000-0000-4000-8000-000000000003"
+private let secret = "0190f5c4-0000-7000-8000-0000000000c1"
+private let open = "0190f5c4-0000-7000-8000-0000000000c2"
+private let inviteID = "0190f5c4-0000-7000-8000-0000000000f1"
+private let base = "/api/workspaces/team/channels/\(secret)"
+private let membersPath = "\(base)/members"
+private let invitesPath = "\(base)/invites"
+private let invitePath = "\(invitesPath)/\(inviteID)"
+private let acceptPath = "\(invitePath)/accept"
+private let removePath = "\(membersPath)/\(grace)"
+private let leavePath = "\(base)/leave"
+private let projectsPath = "/api/workspaces/team/projects"
+private let workspacesPath = "/api/workspaces"
+private let site = URL(string: "https://app.example.com")!
+
+/// The status that makes the transport throw: the answer never comes.
+private let timeout = 0
+/// The request cannot leave the device.
+private let offline = -1
+
+private func refusal(_ status: Int, _ code: String? = nil) -> (Int, String) {
+    (status, #"{"statusCode":\#(status),\#(code.map { #""code":"\#($0)","# } ?? "")"message":"No"}"#)
+}
+
+private let channelGone = refusal(404, "channel.not_found")
+
+private func member(_ id: String, _ name: String, admin: Bool = false, removable: Bool = false) -> String {
+    #"{"userId":"\#(id)","name":"\#(name)","role":"\#(admin ? "ADMIN" : "MEMBER")","canRemove":\#(removable)}"#
+}
+
+private func roster(_ members: [String], candidates: [(String, String)]? = nil) -> (Int, String) {
+    let people = (candidates ?? []).map { #"{"userId":"\#($0.0)","name":"\#($0.1)"}"# }
+    return (
+        200,
+        #"{"canInvite":\#(candidates != nil),"inviteCandidates":[\#(people.joined(separator: ","))],"members":[\#(members.joined(separator: ","))]}"#
+    )
+}
+
+private let asAdmin = roster(
+    [member(me, "Ada", admin: true), member(grace, "Grace", removable: true)], candidates: [(linus, "Linus")])
+private let asMember = roster([member(me, "Ada"), member(grace, "Grace", admin: true)])
+private let withLinus = roster(
+    [
+        member(me, "Ada", admin: true), member(grace, "Grace", removable: true),
+        member(linus, "Linus", removable: true),
+    ], candidates: [])
+private let withoutGrace = roster([member(me, "Ada", admin: true)], candidates: [(grace, "Grace"), (linus, "Linus")])
+
+private func pending(_ id: String = inviteID, _ person: String = linus) -> String {
+    #"{"id":"\#(id)","recipientId":"\#(person)","recipientName":"Linus","expiresAt":"2027-01-02T10:00:00.000Z"}"#
+}
+private let onePending = (200, "[\(pending())]")
+private let nonePending = (200, "[]")
+private let made = (201, #"{"id":"\#(inviteID)","recipientId":"\#(linus)","expiresAt":"2027-01-02T10:00:00.000Z"}"#)
+private let theChannel = #""id":"\#(secret)","name":"secret","description":"","type":"PRIVATE","archivedAt":null"#
+
+/// Answers by "METHOD path"; a held request waits until the test lets it go.
+private actor ChannelServer {
+    var answers: [String: (Int, String)] = [
+        "GET \(membersPath)": asAdmin,
+        "GET \(invitesPath)": nonePending,
+        "GET \(base)": (200, "{\(theChannel),\"canManageChannel\":true}"),
+        "GET \(workspacesPath)": (
+            200,
+            #"[{"id":"0190f5c4-0000-7000-8000-000000000001","name":"Team","slug":"team"},{"id":"0190f5c4-0000-7000-8000-000000000002","name":"Side","slug":"side"}]"#
+        ),
+    ]
+    var lists = true
+    var listsChannel = true
+    private(set) var sent: [String] = []
+    private(set) var bodies: [String] = []
+    private var held: [String: (arrived: Flag, release: Flag)] = [:]
+
+    subscript(_ key: String) -> (Int, String)? {
+        get { answers[key] }
+    }
+
+    func set(_ key: String, _ answer: (Int, String)) { answers[key] = answer }
+    func update(_ change: @Sendable (isolated ChannelServer) -> Void) { change(self) }
+
+    func hold(_ key: String) -> (arrived: Flag, release: Flag) {
+        let gate = (arrived: Flag(), release: Flag())
+        held[key] = gate
+        return gate
+    }
+
+    func count(_ key: String) -> Int { sent.filter { $0 == key }.count }
+
+    func answer(_ key: String, _ body: String) async -> (Int, String) {
+        sent.append(key)
+        if !body.isEmpty { bodies.append(body) }
+        // Read before the wait: a held answer says what was true when it was asked.
+        let answer = answers[key] ?? listing(key) ?? refusal(404)
+        if let gate = held.removeValue(forKey: key) {
+            await gate.arrived.raise()
+            await gate.release.untilRaised()
+        }
+        return answer
+    }
+
+    private func listing(_ key: String) -> (Int, String)? {
+        guard key.hasPrefix("GET /api/workspaces/") else {
+            // Of the feed and of the question whether a channel is lost.
+            guard key.hasPrefix("GET /api/channels/\(secret)/messages") else { return nil }
+            return listsChannel ? (200, #"{"messages":[],"hasMore":false}"#) : channelGone
+        }
+        if key.hasSuffix("/direct-messages") || key.hasSuffix("/group-conversations") { return (200, "[]") }
+        guard lists else { return refusal(500) }
+        if key.hasSuffix("/projects") {
+            return (
+                200,
+                #"[{"id":"0190f5c4-0000-7000-8000-0000000000b1","key":"PRJ","name":"Project","description":"","archivedAt":null,"canCreateChannel":true,"canEditProject":false,"canManageMembers":false}]"#
+            )
+        }
+        guard key.hasSuffix("/projects/PRJ/channels") else { return nil }
+        func row(_ id: String, _ name: String, _ type: String) -> String {
+            #"{"id":"\#(id)","name":"\#(name)","description":"","type":"\#(type)","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+        }
+        let rows = [row(open, "general", "PUBLIC")] + (listsChannel ? [row(secret, "secret", "PRIVATE")] : [])
+        return (200, "[\(rows.joined(separator: ","))]")
+    }
+}
+
+private struct MethodTransport: ClientTransport {
+    let server: ChannelServer
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        try Task.checkCancellation()
+        var text = ""
+        if let body { text = String(decoding: try await Data(collecting: body, upTo: 1 << 20), as: UTF8.self) }
+        let (status, answer) = await server.answer(
+            "\(request.method.rawValue) \(request.path ?? "")", text.filter { !$0.isWhitespace })
+        if status == timeout { throw URLError(.timedOut) }
+        if status == offline { throw URLError(.notConnectedToInternet) }
+        var response = HTTPResponse(status: .init(code: status))
+        response.headerFields[.contentType] = "application/json"
+        return (response, answer.isEmpty ? nil : HTTPBody(Data(answer.utf8)))
+    }
+}
+
+@MainActor
+private struct ChannelWorld {
+    let server = ChannelServer()
+    let tokens: InMemoryTokenStore
+    let directory: ChannelDirectory
+    let workspaces: WorkspaceStore
+    let outbox: Outbox
+    let navigation = AppNavigation()
+
+    init(signedIn: Bool = true) {
+        tokens = InMemoryTokenStore(signedIn ? SessionTokens(accessToken: "a1", refreshToken: "r1") : nil)
+        let session: SessionClient = client(MethodTransport(server: server), tokens)
+        let outbox = Outbox(client: session.current, accountID: me, clock: ManualClock())
+        self.outbox = outbox
+        directory = ChannelDirectory(client: session, outbox: { outbox }, clock: ManualClock())
+        workspaces = WorkspaceStore(
+            client: session, defaults: UserDefaults(suiteName: "channel-about-\(UUID().uuidString)")!)
+    }
+
+    func load() async {
+        await directory.load(workspace: "team")
+        navigation.shows(workspace: "team")
+        navigation.open(channel: secret)
+    }
+
+    /// The screen over the open private channel, read once.
+    func about(_ id: String = secret) async throws -> ChannelAbout {
+        await load()
+        let about = try #require(ChannelAbout(directory: directory, channelID: id, site: site))
+        await about.load()
+        return about
+    }
+
+    func feed() throws -> MessageFeed { try #require(directory.feed(for: secret, authorID: me)) }
+
+    /// "team" is chosen, its lists are there and the link is open.
+    func invited(_ slug: String = "team") async throws -> ChannelInvitation {
+        await workspaces.load()
+        await directory.load(workspace: "team")
+        navigation.shows(workspace: "team")
+        workspaces.open(channelInvite: .channelInvite(workspaceSlug: slug, channelId: secret, inviteId: inviteID))
+        return try invitation()
+    }
+
+    func invitation() throws -> ChannelInvitation {
+        ChannelInvitation(invite: try #require(workspaces.channelInvite), workspaces: workspaces, directory: directory)
+    }
+
+    func signOut() {
+        tokens.save(nil)
+        workspaces.reset()
+        directory.reset()
+    }
+
+    func signIn() { tokens.save(SessionTokens(accessToken: "b1", refreshToken: "b2")) }
+
+    func realtime() -> RealtimeStore {
+        RealtimeStore(
+            apiBaseURL: site, directory: directory, connector: FakeConnector([]), currentUserID: { me },
+            token: { "a1" }, refreshToken: {})
+    }
+
+    var rows: [String] { directory.projects.flatMap(\.channels).map(\.id) }
+
+    /// Lets what was started without being waited for come to its end.
+    func settled(_ done: () async -> Bool) async {
+        for _ in 0..<2_000 where !(await done()) { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+}
+
+private func channelEvent(_ name: String) -> SocketEvent {
+    let body = name == "channel:removed"
+        ? #"{"channelIds":["\#(secret)"]}"# : #"{"workspaceSlug":"team","channelId":"\#(secret)"}"#
+    return SocketEvent(payload: #"["\#(name)",\#(body)]"#)!
+}
+
+private enum Ending: CaseIterable {
+    case signedOut, anotherSignIn, otherWorkspace
+
+    @MainActor func happen(_ world: ChannelWorld) async {
+        switch self {
+        case .signedOut: world.signOut()
+        case .anotherSignIn: world.signIn()
+        case .otherWorkspace: await world.directory.load(workspace: "side")
+        }
+    }
+}
+
+@MainActor
+struct ChannelAboutTests {
+    @Test func theLinkIsTheWebsWithEachPartEncoded() {
+        #expect(
+            ChannelInviteLink.url(site: site, slug: "my-team", channelID: secret, inviteID: inviteID)?.absoluteString
+                == "https://app.example.com/channel-invite/my-team/\(secret)/\(inviteID)")
+        let odd = ChannelInviteLink.url(
+            site: URL(string: "https://app.example.com/")!, slug: "a/b?c", channelID: "x", inviteID: "y z")
+        #expect(odd?.absoluteString == "https://app.example.com/channel-invite/a%2Fb%3Fc/x/y%20z")
+        // The app reads back what it writes.
+        #expect(
+            odd.map { AppDestination(url: $0, host: "app.example.com") }
+                == .channelInvite(workspaceSlug: "a/b?c", channelId: "x", inviteId: "y z"))
+    }
+
+    // MARK: Reading
+
+    @Test func anAdminSeesTheMembersTheCandidatesAndTheInvitations() async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        #expect(about.members?.map(\.name) == ["Ada", "Grace"])
+        #expect(about.members?.map(\.isAdmin) == [true, false])
+        #expect(about.members?.map(\.canRemove) == [false, true])
+        #expect(about.candidates?.map(\.id) == [linus])
+        #expect(about.invitations?.map(\.recipientName) == ["Linus"])
+        #expect(about.isInvited(linus))
+        #expect(about.isPrivate)
+        #expect(about.exit != nil)
+    }
+
+    @Test func aMemberSeesNoInvitationsAndTheyAreNotAskedFor() async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(membersPath)", asMember)
+        let about = try await world.about()
+        #expect(about.members?.count == 2)
+        #expect(about.candidates == nil)
+        #expect(about.invitations == nil)
+        #expect(await world.server.count("GET \(invitesPath)") == 0)
+        await about.remove(grace)
+        await about.invite(linus)
+        #expect(await world.server.count("DELETE \(removePath)") == 0)
+        #expect(await world.server.count("POST \(invitesPath)") == 0)
+    }
+
+    /// Leaving a public one is answered with "not found", which would delete what is unsent there.
+    @Test func aPublicChannelHasMembersAndNoLeave() async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET /api/workspaces/team/channels/\(open)/members", asMember)
+        let about = try await world.about(open)
+        #expect(!about.isPrivate)
+        #expect(about.exit == nil)
+        #expect(about.members?.count == 2)
+    }
+
+    @Test func onlyAListedChannelOfAProjectHasTheScreen() async throws {
+        let world = ChannelWorld()
+        await world.load()
+        #expect(ChannelAbout(directory: world.directory, channelID: inviteID, site: site) == nil)
+    }
+
+    @Test(arguments: [500, timeout, offline])
+    func aFailedReadKeepsWhatIsShown(status: Int) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(membersPath)", refusal(status))
+        let about = try await world.about()
+        #expect(about.loadFailed)
+        #expect(about.members == nil)
+        await world.server.set("GET \(membersPath)", asAdmin)
+        await about.load()
+        #expect(!about.loadFailed)
+        await world.server.set("GET \(membersPath)", refusal(status))
+        await world.server.set("GET \(invitesPath)", refusal(status))
+        await about.load()
+        #expect(about.loadFailed)
+        #expect(about.members?.count == 2)
+        #expect(!about.isRefused)
+    }
+
+    @Test func invitationsThatFailKeepTheRestAndCanBeReadAgain() async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", refusal(500))
+        let about = try await world.about()
+        #expect(about.invitationsFailed)
+        #expect(about.members?.count == 2)
+        await world.server.set("GET \(invitesPath)", onePending)
+        await about.load()
+        #expect(!about.invitationsFailed)
+        #expect(about.invitations?.count == 1)
+    }
+
+    /// Nothing of the channel shows, and the lists are read once, however often it is refused.
+    @Test(arguments: [refusal(403), refusal(404), channelGone], [false, true])
+    func aRefusedChannelShowsNothingUntilALaterRead(answer: (Int, String), byInvitations: Bool) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        let lists = await world.server.count("GET \(projectsPath)")
+        // 403 of the invitations is about the right only.
+        let key = byInvitations && answer.0 == 404 ? "GET \(invitesPath)" : "GET \(membersPath)"
+        let before = await world.server[key]
+        await world.server.set(key, answer)
+        await about.load()
+        await about.load()
+        #expect(about.isRefused)
+        #expect(about.members == nil)
+        #expect(about.candidates == nil)
+        #expect(about.invitations == nil)
+        await world.settled { await world.server.count("GET \(projectsPath)") > lists }
+        await about.load()
+        #expect(await world.server.count("GET \(projectsPath)") == lists + 1)
+
+        await world.server.set(key, try #require(before))
+        await about.load()
+        #expect(!about.isRefused)
+        #expect(about.members?.count == 2)
+        #expect(about.invitations?.count == 1)
+    }
+
+    /// Demoted between the two answers: asked for once more, never in a loop.
+    @Test(arguments: [false, true])
+    func refusedInvitationsTakeTheRights(rosterFollows: Bool) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        let reads = await world.server.count("GET \(membersPath)")
+        let gate = await world.server.hold("GET \(invitesPath)")
+        await world.server.set("GET \(invitesPath)", refusal(403, "channel.invite_forbidden"))
+        let load = Task { await about.load() }
+        await gate.arrived.untilRaised()
+        if rosterFollows { await world.server.set("GET \(membersPath)", asMember) }
+        await gate.release.raise()
+        await load.value
+        #expect(about.candidates == nil)
+        #expect(about.invitations == nil)
+        #expect(about.members?.contains(where: \.canRemove) == false)
+        #expect(about.members?.first?.isAdmin == !rosterFollows)
+        #expect(await world.server.count("GET \(membersPath)") == reads + 2)
+        #expect(!about.isRefused)
+    }
+
+    @Test(arguments: Ending.allCases, ["GET \(membersPath)", "GET \(invitesPath)", "POST \(invitesPath)"])
+    private func aLateAnswerChangesNothing(ending: Ending, held: String) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("GET \(membersPath)", withLinus)
+        await world.server.set("GET \(invitesPath)", onePending)
+        await world.server.set("POST \(invitesPath)", made)
+        let gate = await world.server.hold(held)
+        let work = Task { if held.hasPrefix("POST") { await about.invite(linus) } else { await about.load() } }
+        await gate.arrived.untilRaised()
+        await ending.happen(world)
+        let sent = await world.server.sent.count
+        await gate.release.raise()
+        await work.value
+        #expect(about.invitations?.isEmpty == true)
+        #expect(about.created == nil)
+        #expect(about.failure == nil)
+        #expect(about.working == nil)
+        if held != "GET \(invitesPath)" { #expect(about.members?.count == 2) }
+        await about.load()
+        await about.invite(linus)
+        #expect(await world.server.sent.count == sent)
+    }
+
+    @Test(arguments: ["channel:changed", "channel:updated", "reconnect"])
+    func somethingChangedElsewhereAsksForAnotherRead(event: String) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let before = about.changesElsewhere
+        if event == "reconnect" { world.directory.noteReconnected() } else { await world.realtime().handle(channelEvent(event)) }
+        #expect(about.changesElsewhere > before)
+    }
+
+    @Test func aReadAskedForDuringAnotherFollowsIt() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let gate = await world.server.hold("GET \(membersPath)")
+        let first = Task { await about.load() }
+        await gate.arrived.untilRaised()
+        let reads = await world.server.count("GET \(membersPath)")
+        await world.server.set("GET \(membersPath)", withLinus)
+        let more = (0..<3).map { _ in Task { await about.load() } }
+        await Task.yield()
+        for _ in 0..<20 { await Task.yield() }
+        await gate.release.raise()
+        await first.value
+        for task in more { await task.value }
+        #expect(about.members?.count == 3)
+        #expect(await world.server.count("GET \(membersPath)") == reads + 1)
+    }
+
+    @Test func aRemovalOfTheReaderClosesTheScreen() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.update { $0.listsChannel = false }
+        #expect(!about.isOver)
+        await world.realtime().handle(channelEvent("channel:removed"))
+        #expect(about.isOver)
+        let sent = await world.server.count("GET \(membersPath)")
+        await about.load()
+        #expect(await world.server.count("GET \(membersPath)") == sent)
+    }
+
+    // MARK: Inviting
+
+    @Test func anInvitationGivesItsLink() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("POST \(invitesPath)", made)
+        await world.server.set("GET \(invitesPath)", onePending)
+        await about.invite(linus)
+        #expect(await world.server.bodies == [#"{"recipientId":"\#(linus)"}"#])
+        let created = try #require(about.created)
+        #expect(created.recipientName == "Linus")
+        #expect(
+            about.link(of: created.id)?.absoluteString
+                == "https://app.example.com/channel-invite/team/\(secret)/\(inviteID)")
+        #expect(about.invitations?.map(\.id) == [inviteID])
+        #expect(about.failure == nil)
+
+        // Accepted or revoked elsewhere: the link goes with the next list.
+        await world.server.set("GET \(invitesPath)", nonePending)
+        await about.load()
+        #expect(about.created == nil)
+    }
+
+    @Test func aSecondChangeWhileOneIsOutSendsNothing() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("POST \(invitesPath)", made)
+        let gate = await world.server.hold("POST \(invitesPath)")
+        let invite = Task { await about.invite(linus) }
+        await gate.arrived.untilRaised()
+        #expect(about.working == .init(action: .invite, id: linus))
+        await about.invite(linus)
+        await about.remove(grace)
+        await gate.release.raise()
+        await invite.value
+        #expect(await world.server.count("POST \(invitesPath)") == 1)
+        #expect(await world.server.count("DELETE \(removePath)") == 0)
+        #expect(about.working == nil)
+    }
+
+    @Test(arguments: [
+        (refusal(409, "channel.invite_already_member"), ChannelAbout.Reason.alreadyMember, 1),
+        (refusal(404, "channel.invite_recipient_not_found"), .recipientGone, 1),
+        (refusal(403, "channel.invite_forbidden"), .notAllowed, 1),
+        (refusal(400), .failed, 1), (refusal(429), .rateLimited, 0), ((offline, ""), .offline, 0),
+    ])
+    func aRefusedInvitationSaysWhy(answer: (Int, String), reason: ChannelAbout.Reason, reads: Int) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let before = await world.server.count("GET \(membersPath)")
+        await world.server.set("POST \(invitesPath)", answer)
+        await about.invite(linus)
+        #expect(about.failure == .init(action: .invite, reason: reason))
+        #expect(about.created == nil)
+        #expect(await world.server.count("POST \(invitesPath)") == 1)
+        #expect(await world.server.count("GET \(membersPath)") == before + reads)
+    }
+
+    /// The right is gone at once, also when nothing can be read; a later read decides.
+    @Test(arguments: ["invite", "revoke", "remove"])
+    func aForbiddenChangeTakesTheControlsAway(action: String) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        await world.server.set("GET \(membersPath)", refusal(500))
+        for key in ["POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"] {
+            await world.server.set(key, refusal(403, "channel.member_remove_forbidden"))
+        }
+        switch action {
+        case "invite": await about.invite(linus)
+        case "revoke": await about.revoke(inviteID)
+        default: await about.remove(grace)
+        }
+        #expect(about.failure?.reason == .notAllowed)
+        #expect(about.candidates == nil)
+        #expect(about.invitations == nil)
+        #expect(about.members?.contains(where: \.canRemove) == false)
+        await world.server.set("GET \(membersPath)", asAdmin)
+        await about.load()
+        #expect(about.candidates != nil)
+        #expect(about.invitations?.count == 1)
+    }
+
+    /// An answer from before the refusal does not bring the rights back.
+    @Test func aReadFromBeforeARefusalIsDropped() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let old = await world.server.hold("GET \(membersPath)")
+        let read = Task { await about.load() }
+        await old.arrived.untilRaised()
+        await world.server.set("GET \(membersPath)", asMember)
+        await world.server.set("POST \(invitesPath)", refusal(403, "channel.invite_forbidden"))
+        let invite = Task { await about.invite(linus) }
+        await world.settled { about.failure != nil }
+        #expect(about.candidates == nil)
+        await old.release.raise()
+        await read.value
+        await invite.value
+        #expect(about.candidates == nil)
+        #expect(about.members?.first?.isAdmin == false)
+    }
+
+    @Test(arguments: ["POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"])
+    func aChangeInAChannelThatIsGoneShowsNothingMore(key: String) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        let feed = try world.feed()
+        await world.server.set(key, channelGone)
+        await world.server.set("GET \(membersPath)", channelGone)
+        await world.server.update { $0.listsChannel = false }
+        if key.hasPrefix("POST") {
+            await about.invite(linus)
+        } else if key.hasSuffix(inviteID) {
+            await about.revoke(inviteID)
+        } else {
+            await about.remove(grace)
+        }
+        #expect(about.isRefused)
+        #expect(about.members == nil)
+        #expect(about.failure == nil)
+        // The lists lack it, the channel itself confirms it, and the screen closes.
+        await world.settled { about.isOver }
+        #expect(about.isOver)
+        #expect(!feed.canSend)
+    }
+
+    // MARK: A lost answer
+
+    private enum After: CaseIterable { case done, notDone, unknown }
+
+    @Test(arguments: [timeout, 500, 408], After.allCases)
+    private func theListsSayWhetherAnInvitationWithoutAnAnswerWasMade(status: Int, after: After) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("POST \(invitesPath)", refusal(status))
+        await world.server.set(
+            "GET \(invitesPath)", after == .done ? onePending : after == .notDone ? nonePending : refusal(500))
+        await about.invite(linus)
+        #expect(await world.server.count("POST \(invitesPath)") == 1)
+        #expect(about.created?.id == (after == .done ? inviteID : nil))
+        #expect(about.failure?.reason == (after == .done ? nil : after == .notDone ? .failed : .unclear))
+        guard after == .unknown else { return }
+        // "Try again" of the list ends the doubt.
+        await world.server.set("GET \(invitesPath)", onePending)
+        await about.load()
+        #expect(about.created?.id == inviteID)
+        #expect(about.failure == nil)
+    }
+
+    @Test func aLostInvitationWhosePersonIsInSaysSo() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("POST \(invitesPath)", (timeout, ""))
+        await world.server.set("GET \(membersPath)", withLinus)
+        await about.invite(linus)
+        #expect(about.failure?.reason == .alreadyMember)
+    }
+
+    @Test(arguments: After.allCases)
+    private func theListsSayWhetherARevocationWithoutAnAnswerWasMade(after: After) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        await world.server.set("DELETE \(invitePath)", (timeout, ""))
+        await world.server.set(
+            "GET \(invitesPath)", after == .done ? nonePending : after == .notDone ? onePending : refusal(500))
+        await about.revoke(inviteID)
+        #expect(about.failure?.reason == (after == .done ? nil : after == .notDone ? .failed : .unclear))
+        #expect(about.invitations?.count == (after == .done ? 0 : 1))
+        #expect(about.joinedMeanwhile == nil)
+    }
+
+    @Test(arguments: After.allCases)
+    private func theListsSayWhetherARemovalWithoutAnAnswerWasMade(after: After) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("DELETE \(removePath)", (timeout, ""))
+        await world.server.set(
+            "GET \(membersPath)", after == .done ? withoutGrace : after == .notDone ? asAdmin : refusal(500))
+        await about.remove(grace)
+        #expect(about.failure?.reason == (after == .done ? nil : after == .notDone ? .failed : .unclear))
+        #expect(about.members?.count == (after == .done ? 1 : 2))
+        #expect(await world.server.count("DELETE \(removePath)") == 1)
+    }
+
+    // MARK: Revoking and removing
+
+    @Test(arguments: [false, true])
+    func aRevokedInvitationGoesAlsoWithoutTheList(gone: Bool) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        await world.server.set("DELETE \(invitePath)", gone ? refusal(404, "invite.not_found") : (204, ""))
+        await world.server.set("GET \(invitesPath)", refusal(500))
+        await about.revoke(inviteID)
+        #expect(about.failure == nil)
+        #expect(about.invitations?.isEmpty == true)
+        #expect(about.joinedMeanwhile == nil)
+    }
+
+    /// Accepted while it was being revoked: whoever revoked must learn that the person is in.
+    @Test(arguments: [refusal(404, "invite.not_found"), (timeout, "")])
+    func anInvitationAcceptedFirstIsSaid(answer: (Int, String)) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        await world.server.set("DELETE \(invitePath)", answer)
+        await world.server.set("GET \(membersPath)", withLinus)
+        await world.server.set("GET \(invitesPath)", nonePending)
+        await about.revoke(inviteID)
+        #expect(about.joinedMeanwhile == "Linus")
+        #expect(about.failure == nil)
+        #expect(about.invitations?.isEmpty == true)
+        #expect(about.members?.count == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func aRemovedMemberGoesAlsoWithoutTheList(gone: Bool) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("DELETE \(removePath)", gone ? refusal(404, "channel.member_not_found") : (204, ""))
+        await world.server.set("GET \(membersPath)", refusal(500))
+        await about.remove(grace)
+        #expect(about.failure == nil)
+        #expect(about.members?.map(\.id) == [me])
+        await world.server.set("GET \(membersPath)", withoutGrace)
+        await about.load()
+        #expect(about.candidates?.map(\.id) == [grace, linus])
+    }
+
+    // MARK: Leaving (the cases of every answer and event: `GroupAboutTests`)
+
+    @Test(arguments: [204, 404, timeout])
+    func leavingTakesTheRowAndClosesTheChannelBeforeAnyEvent(status: Int) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("POST \(leavePath)", status == 204 ? (204, "") : status == 404 ? channelGone : (timeout, ""))
+        await world.server.set("GET \(base)", channelGone)
+        // No list says so: the row goes by the leave alone.
+        await world.server.update { $0.lists = false }
+        await exit.leave(closing: world.navigation, told: exit.unsent())
+        #expect(exit.left)
+        #expect(about.isOver)
+        #expect(world.rows == [open])
+        #expect(world.navigation.channelID == nil)
+        #expect(world.directory.projectChannel(secret) == nil)
+        #expect(!feed.canSend)
+
+        await world.realtime().handle(channelEvent("channel:removed"))
+        #expect(world.rows == [open])
+        #expect(await world.server.count("POST \(leavePath)") == 1)
+    }
+
+    @Test(arguments: [500, 429])
+    func aFailedLeaveKeepsTheChannelAndTheScreenReadsOn(status: Int) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let exit = try #require(about.exit)
+        await world.server.set("POST \(leavePath)", refusal(status))
+        await exit.leave(closing: world.navigation, told: exit.unsent())
+        #expect(exit.leaveFailed)
+        #expect(!about.isOver)
+        #expect(world.rows == [open, secret])
+        #expect(world.navigation.channelID == secret)
+        await world.server.set("GET \(membersPath)", withLinus)
+        await about.load()
+        #expect(about.members?.count == 3)
+    }
+
+    @Test func whatIsWrittenAfterTheQuestionStopsTheLeave() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let exit = try #require(about.exit)
+        let told = exit.unsent()
+        try world.feed().draft = "Not sent"
+        await exit.leave(closing: world.navigation, told: told)
+        #expect(exit.leaveFailed)
+        #expect(exit.unsentSince?.draft == true)
+        #expect(await world.server.count("POST \(leavePath)") == 0)
+    }
+
+    @Test func nothingIsReadWhileALeaveIsOut() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let exit = try #require(about.exit)
+        await world.server.set("POST \(leavePath)", (204, ""))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        let sent = await world.server.count("GET \(membersPath)")
+        await about.load()
+        #expect(await world.server.count("GET \(membersPath)") == sent)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.left)
+    }
+}
+
+@MainActor
+struct ChannelInvitationTests {
+    private let accepted = (200, "{\(theChannel)}")
+
+    /// Not a member yet: the channel is in no list and cannot be read.
+    private func outside(_ world: ChannelWorld) async {
+        await world.server.update { $0.listsChannel = false }
+        await world.server.set("GET \(base)", channelGone)
+    }
+
+    @Test func acceptingOpensTheChannel() async throws {
+        let world = ChannelWorld()
+        await outside(world)
+        let model = try await world.invited()
+        await world.server.set("POST \(acceptPath)", accepted)
+        await world.server.update { $0.listsChannel = true }
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == nil)
+        #expect(world.navigation.channelID == secret)
+        #expect(world.rows == [open, secret])
+        #expect(world.workspaces.channelInvite == nil)
+        #expect(await world.server.count("POST \(acceptPath)") == 1)
+    }
+
+    /// The window closes what it had open in the old workspace, and only then opens the channel.
+    @Test func anotherWorkspaceIsChosenOnceTheReaderIsIn() async throws {
+        let world = ChannelWorld()
+        await outside(world)
+        let model = try await world.invited("side")
+        world.navigation.open(channel: open)
+        let accept = "POST /api/workspaces/side/channels/\(secret)/invites/\(inviteID)/accept"
+        await world.server.set(accept, accepted)
+        let gate = await world.server.hold(accept)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        #expect(world.workspaces.currentSlug == "team")
+        await gate.release.raise()
+        await work.value
+        #expect(world.workspaces.currentSlug == "side")
+        #expect(world.directory.workspaceSlug == "side")
+        #expect(world.navigation.channelID == secret)
+        // The shell says it as well, whenever its turn comes.
+        world.navigation.shows(workspace: "side")
+        #expect(world.navigation.channelID == secret)
+        world.navigation.shows(workspace: "team")
+        #expect(world.navigation.channelID == nil)
+    }
+
+    private enum Channel: CaseIterable { case readable, gone, unclear }
+
+    @Test(arguments: [404, timeout, 500, 408], Channel.allCases)
+    private func withoutAYesTheChannelItselfIsAsked(status: Int, channel: Channel) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        let base = "/api/workspaces/side/channels/\(secret)"
+        await world.server.set("POST \(base)/invites/\(inviteID)/accept", refusal(status, status == 404 ? "invite.not_found" : nil))
+        await world.server.set(
+            "GET \(base)", channel == .readable ? (200, "{\(theChannel),\"canManageChannel\":false}") : channel == .gone ? channelGone : refusal(500))
+        await model.accept(opening: world.navigation)
+        switch channel {
+        case .readable:
+            #expect(model.failure == nil)
+            #expect(world.navigation.channelID == secret)
+        case .gone: #expect(model.failure == (status == 404 ? .unavailable : .failed))
+        case .unclear: #expect(model.failure == (status == 404 ? .failed : .unclear))
+        }
+        #expect(model.isOver == (status == 404 && channel == .gone))
+        // A link that is no good leaves the reader where they are.
+        #expect(world.workspaces.currentSlug == (channel == .readable ? "side" : "team"))
+        #expect(await world.server.count("POST \(base)/invites/\(inviteID)/accept") == 1)
+    }
+
+    @Test(arguments: [
+        (refusal(410, "invite.expired"), ChannelInvitation.Failure.expired, true), (refusal(400), .unavailable, true),
+        (refusal(429), .rateLimited, false), (refusal(403), .failed, false), ((offline, ""), .offline, false),
+    ])
+    func aRefusalSaysWhy(answer: (Int, String), failure: ChannelInvitation.Failure, over: Bool) async throws {
+        let world = ChannelWorld()
+        await outside(world)
+        let model = try await world.invited()
+        await world.server.set("POST \(acceptPath)", answer)
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == failure)
+        #expect(model.isOver == over)
+        #expect(world.navigation.channelID == nil)
+        await world.server.set("POST \(acceptPath)", accepted)
+        await world.server.update { $0.listsChannel = true }
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count("POST \(acceptPath)") == (over ? 1 : 2))
+        #expect(world.navigation.channelID == (over ? nil : secret))
+    }
+
+    @Test(arguments: [200, 500, offline])
+    func aWorkspaceThatIsNotTheReadersIsNotChosen(status: Int) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("strange")
+        if status != 200 { await world.server.set("GET \(workspacesPath)", refusal(status)) }
+        let lists = await world.server.count("GET \(workspacesPath)")
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == (status == 200 ? .unavailable : status == 500 ? .failed : .offline))
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(await world.server.count("GET \(workspacesPath)") == lists + 1)
+        #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
+    }
+
+    @Test func aSecondPressWhileOneIsOutSendsNothing() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited()
+        await world.server.set("POST \(acceptPath)", accepted)
+        let gate = await world.server.hold("POST \(acceptPath)")
+        let first = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        await model.accept(opening: world.navigation)
+        await gate.release.raise()
+        await first.value
+        #expect(await world.server.count("POST \(acceptPath)") == 1)
+    }
+
+    @Test(arguments: [false, true], [200, 404])
+    func anAnswerAfterTheSignInOpensNothing(another: Bool, status: Int) async throws {
+        let world = ChannelWorld()
+        await outside(world)
+        let model = try await world.invited()
+        await world.server.set("POST \(acceptPath)", status == 200 ? accepted : refusal(404))
+        let gate = await world.server.hold("POST \(acceptPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.signOut()
+        if another { world.signIn() }
+        let sent = await world.server.sent.count
+        await gate.release.raise()
+        await work.value
+        #expect(world.navigation.channelID == nil)
+        #expect(model.failure == nil)
+        #expect(world.workspaces.currentSlug == nil)
+        #expect(await world.server.sent.count == sent)
+    }
+
+    @Test func aSheetClosedMeanwhileOpensNothingAndTheListHasTheChannel() async throws {
+        let world = ChannelWorld()
+        await outside(world)
+        let model = try await world.invited()
+        await world.server.set("POST \(acceptPath)", accepted)
+        let gate = await world.server.hold("POST \(acceptPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        await world.server.update { $0.listsChannel = true }
+        model.close()
+        await gate.release.raise()
+        await work.value
+        #expect(world.navigation.channelID == nil)
+        #expect(world.rows == [open, secret])
+    }
+
+    /// Accepted, and removed before the channel could open.
+    @Test func aRemovalBeforeTheChannelOpensIsSaid() async throws {
+        let world = ChannelWorld()
+        await outside(world)
+        let model = try await world.invited()
+        await world.server.set("POST \(acceptPath)", accepted)
+        let gate = await world.server.hold("GET \(projectsPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [secret])
+        await gate.release.raise()
+        await work.value
+        #expect(world.navigation.channelID == nil)
+        #expect(model.failure == .unavailable)
+    }
+
+    /// Invited again after a leave: the old removal does not keep the channel closed.
+    @Test func aReturnAfterALeaveOpensAndTakesText() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited()
+        world.directory.forget(channels: [secret])
+        await world.server.set("POST \(acceptPath)", accepted)
+        await model.accept(opening: world.navigation)
+        #expect(world.navigation.channelID == secret)
+        #expect(try world.feed().canSend)
+    }
+
+    // MARK: Whose invitation it is
+
+    private let link = AppDestination.channelInvite(workspaceSlug: "team", channelId: secret, inviteId: inviteID)
+
+    @Test func aLinkOpenedSignedOutWaitsForTheNextSignInOnly() async throws {
+        let world = ChannelWorld(signedIn: false)
+        world.workspaces.open(channelInvite: link)
+        // The sign-in screen forgets the last account, also at a start without one.
+        world.workspaces.reset()
+        world.signIn()
+        #expect(world.workspaces.channelInvite?.channelID == secret)
+        world.workspaces.claimChannelInvite()
+        #expect(world.workspaces.channelInvite != nil)
+        // Seen by this account, not answered.
+        world.signOut()
+        world.signIn()
+        #expect(world.workspaces.channelInvite == nil)
+    }
+
+    @Test func aLinkOpenedByOneAccountIsNotShownToAnother() async throws {
+        let world = ChannelWorld()
+        world.workspaces.open(channelInvite: link)
+        #expect(world.workspaces.channelInvite != nil)
+        // Also before the screens have heard of the sign-out.
+        world.signIn()
+        #expect(world.workspaces.channelInvite == nil)
+        world.workspaces.reset()
+        world.workspaces.claimChannelInvite()
+        #expect(world.workspaces.channelInvite == nil)
+    }
+
+    @Test func onlyTheInvitationThatWasShownIsClosed() async throws {
+        let world = ChannelWorld()
+        world.workspaces.open(channelInvite: link)
+        let first = try #require(world.workspaces.channelInvite)
+        world.workspaces.open(channelInvite: .channelInvite(workspaceSlug: "team", channelId: open, inviteId: inviteID))
+        world.workspaces.closeChannelInvite(first.id)
+        #expect(world.workspaces.channelInvite?.channelID == open)
+        world.workspaces.open(channelInvite: .home)
+        #expect(world.workspaces.channelInvite?.channelID == open)
+    }
+}

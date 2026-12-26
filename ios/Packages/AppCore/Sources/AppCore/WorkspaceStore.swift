@@ -33,6 +33,16 @@ public struct PendingInvite: Equatable, Identifiable, Sendable {
     }
 }
 
+/// An invitation to a private channel (UL-620), as its link names it. Only the invited account can accept it.
+public struct PendingChannelInvite: Equatable, Identifiable, Sendable {
+    public let workspaceSlug: String
+    public let channelID: String
+    public let inviteID: String
+    /// The sign-in it was opened under; nil while nobody was signed in.
+    fileprivate(set) var signIn: Int?
+    public var id: String { [workspaceSlug, channelID, inviteID].joined(separator: "/") }
+}
+
 /// Why a workspace action failed, by status and `code` (packages/contracts/src/workspace.ts, invite.ts).
 public enum WorkspaceFailure: Error, Equatable, Sendable {
     case slugTaken
@@ -132,7 +142,10 @@ public final class WorkspaceStore {
     /// An invitation link opened (or returned by a sign-in) and not answered yet.
     public var pendingInvite: PendingInvite?
 
-    private let sessionClient: SessionClient
+    /// See `channelInvite`: also one of another sign-in.
+    private var openedChannelInvite: PendingChannelInvite?
+
+    let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
     private let defaults: UserDefaults
@@ -154,20 +167,47 @@ public final class WorkspaceStore {
         workspaces.first { $0.slug == currentSlug }
     }
 
-    /// Loads the list and settles the current workspace.
-    public func load() async {
+    /// The channel invitation to show. One opened while signed out waits for whoever signs in next; after
+    /// that it is of that sign-in alone, and nobody else sees it.
+    public var channelInvite: PendingChannelInvite? {
+        guard let invite = openedChannelInvite, invite.signIn == nil || invite.signIn == sessionClient.signIn
+        else { return nil }
+        return invite
+    }
+
+    public func open(channelInvite destination: AppDestination) {
+        guard case .channelInvite(let slug, let channelID, let inviteID) = destination else { return }
+        openedChannelInvite = PendingChannelInvite(
+            workspaceSlug: slug, channelID: channelID, inviteID: inviteID, signIn: sessionClient.signIn)
+    }
+
+    /// Somebody is signed in and sees the app: a link opened before that is theirs from now on.
+    public func claimChannelInvite() {
+        if openedChannelInvite?.signIn == nil { openedChannelInvite?.signIn = sessionClient.signIn }
+    }
+
+    public func closeChannelInvite(_ id: PendingChannelInvite.ID) {
+        if openedChannelInvite?.id == id { openedChannelInvite = nil }
+    }
+
+    /// Loads the list and settles the current workspace. False without an answer of its own: it failed, or
+    /// a newer load or a sign-out took its place.
+    @discardableResult
+    public func load() async -> Bool {
         generation += 1
         let started = generation
         do {
             let list = try await client.workspaceList().ok.body.json
-            guard started == generation else { return }
+            guard started == generation else { return false }
             workspaces = list.map { Workspace(id: $0.id, name: $0.name, slug: $0.slug) }
             loaded = true
             loadFailure = nil
             settleCurrent()
+            return true
         } catch {
-            guard started == generation else { return }
+            guard started == generation else { return false }
             loadFailure = WorkspaceFailure(error)
+            return false
         }
     }
 
@@ -224,8 +264,9 @@ public final class WorkspaceStore {
     }
 
     /// Signed out: forget the list and the current workspace. A pending invitation stays, to be
-    /// answered after the next sign-in.
+    /// answered after the next sign-in; one to a channel only if nobody has seen it.
     public func reset() {
+        if openedChannelInvite?.signIn != nil { openedChannelInvite = nil }
         generation += 1
         scope += 1
         workspaces = []
