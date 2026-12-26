@@ -34,7 +34,7 @@ struct DndSection: View {
                 "Paused until \(QuietTimeEndFormat.text(for: until, now: now, zone: zone))",
                 systemImage: "moon.zzz")
                 .foregroundStyle(.secondary)
-            Button("Turn off") { Task { await quietTime.clearDnd() } }
+            Button("Turn off") { turnOffDnd() }
                 .disabled(quietTime.changingDnd)
             Text("Change the period")
                 .font(.callout.weight(.semibold))
@@ -49,11 +49,11 @@ struct DndSection: View {
                 .controlSize(.small)
                 .accessibilityLabel("Changing do not disturb")
         }
-        Button("For 30 minutes") { Task { await quietTime.setDnd(.halfHour) } }
+        Button("For 30 minutes") { turnOnDnd(.halfHour) }
             .disabled(quietTime.changingDnd)
-        Button("For 1 hour") { Task { await quietTime.setDnd(.hour) } }
+        Button("For 1 hour") { turnOnDnd(.hour) }
             .disabled(quietTime.changingDnd)
-        Button("Until morning (9:00)") { Task { await quietTime.setDnd(.morning) } }
+        Button("Until morning (9:00)") { turnOnDnd(.morning) }
             .disabled(quietTime.changingDnd)
         Button("Until a time…") {
             quietTime.dismissDndFailure()
@@ -69,6 +69,26 @@ struct DndSection: View {
                 .disabled(quietTime.loading)
         }
     }
+
+    private func turnOnDnd(_ choice: DndChoice) {
+        Task {
+            if await quietTime.setDnd(choice) { announceDndOn() }
+        }
+    }
+
+    private func turnOffDnd() {
+        Task {
+            if await quietTime.clearDnd() { announceDndOff() }
+        }
+    }
+}
+
+private func announceDndOn() {
+    AccessibilityNotification.Announcement(String(localized: "Do not disturb is on")).post()
+}
+
+private func announceDndOff() {
+    AccessibilityNotification.Announcement(String(localized: "Do not disturb is off")).post()
 }
 
 /// The exact-time sheet. The picker is shown and edited in the profile zone; the value itself is
@@ -123,7 +143,10 @@ struct CustomDndSheet: View {
 
     private func turnOn() {
         Task {
-            if await quietTime.setDnd(.until(picked)) { dismiss() }
+            if await quietTime.setDnd(.until(picked)) {
+                announceDndOn()
+                dismiss()
+            }
         }
     }
 }
@@ -135,8 +158,8 @@ struct WorkHoursSection: View {
 
     var body: some View {
         Section {
-            if let stored = quietTime.workHours {
-                WorkHoursEditor(quietTime: quietTime, zone: zone, initial: stored)
+            if quietTime.workHoursFormState != nil {
+                WorkHoursEditor(quietTime: quietTime, zone: zone)
                 if let problem = quietTime.loadFailure?.workHours {
                     QuietTimeFailureText(text: QuietTimeCopy.loadProblem(problem))
                     Button("Try again") { Task { await quietTime.load() } }
@@ -164,24 +187,19 @@ struct WorkHoursSection: View {
 private struct WorkHoursEditor: View {
     let quietTime: QuietTimeStore
     let zone: TimeZone
-    @State private var form: WorkHoursForm
-    @State private var saved = false
-    @State private var dirty = false
+    @ScaledMetric(relativeTo: .callout) private var chipWidth = 44
+    @ScaledMetric(relativeTo: .callout) private var chipHeight = 44
 
-    init(quietTime: QuietTimeStore, zone: TimeZone, initial: WorkHours?) {
-        self.quietTime = quietTime
-        self.zone = zone
-        _form = State(initialValue: WorkHoursForm(stored: initial))
-    }
+    private var state: WorkHoursFormState? { quietTime.workHoursFormState }
+    private var form: WorkHoursForm { state?.form ?? WorkHoursForm(stored: nil) }
 
     var body: some View {
         Group {
             Toggle("Limit notifications to working hours", isOn: enabledBinding)
-                .disabled(quietTime.saving)
             VStack(alignment: .leading, spacing: 8) {
                 Text("Working days")
                     .font(.callout.weight(.semibold))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: chipWidth), spacing: 8)], spacing: 8) {
                     ForEach(1...7, id: \.self) { day in
                         dayChip(day)
                     }
@@ -190,17 +208,17 @@ private struct WorkHoursEditor: View {
             .disabled(!form.enabled)
             DatePicker("Start", selection: timeBinding(\.start), displayedComponents: .hourAndMinute)
                 .environment(\.timeZone, zone)
-                .disabled(!form.enabled || quietTime.saving)
+                .disabled(!form.enabled)
             DatePicker("workingHours.end", selection: timeBinding(\.end), displayedComponents: .hourAndMinute)
                 .environment(\.timeZone, zone)
-                .disabled(!form.enabled || quietTime.saving)
+                .disabled(!form.enabled)
             if let failure = quietTime.saveFailure {
                 QuietTimeFailureText(text: QuietTimeCopy.workHoursFailure(failure))
             }
-            if saved {
+            if state?.saved == true {
                 Text("Working hours saved")
                     .font(.callout)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.tint)
             }
             Button {
                 save()
@@ -217,41 +235,41 @@ private struct WorkHoursEditor: View {
             .buttonStyle(.borderedProminent)
             .disabled(quietTime.saving)
         }
-        .onChange(of: quietTime.workHours) { _, stored in
-            // Another device (or a pull/foreground read) replaces a clean form. Text already being
-            // edited is not thrown away under the finger; a successful save below settles it.
-            guard !dirty, let stored else { return }
-            form = WorkHoursForm(stored: stored)
-            saved = false
-        }
     }
 
     private var enabledBinding: Binding<Bool> {
         Binding(
             get: { form.enabled },
             set: { enabled in
-                change { $0.enabled = enabled }
+                quietTime.editWorkHours { $0.enabled = enabled }
             })
     }
 
     private func dayChip(_ day: Int) -> some View {
         let selected = form.days.contains(day)
         return Button {
-            change { form in
+            quietTime.editWorkHours { form in
                 if form.days.contains(day) { form.days.remove(day) } else { form.days.insert(day) }
             }
         } label: {
             Text(shortDay(day))
                 .font(.callout.weight(.semibold))
-                .frame(minWidth: 38, minHeight: 32)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? Color.accentColor : Color.clear, in: Capsule())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .frame(minWidth: chipWidth, minHeight: chipHeight)
+                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .background(
+                    selected ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(Color.clear),
+                    in: Capsule())
                 .overlay {
-                    Capsule().stroke(selected ? Color.accentColor : Color.secondary.opacity(0.45), lineWidth: 1)
+                    Capsule().stroke(
+                        selected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.45)),
+                        lineWidth: 1)
                 }
         }
         .buttonStyle(.plain)
-        .disabled(!form.enabled || quietTime.saving)
+        .disabled(!form.enabled)
         .accessibilityLabel(fullDay(day))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -282,44 +300,17 @@ private struct WorkHoursEditor: View {
 
     private func timeBinding(_ keyPath: WritableKeyPath<WorkHoursForm, Int>) -> Binding<Date> {
         Binding(
-            get: { Self.date(minutes: form[keyPath: keyPath], zone: zone) },
+            get: { QuietTimeZone.pickerDate(minutes: form[keyPath: keyPath], in: zone) },
             set: { date in
-                let minutes = Self.minutes(of: date, zone: zone)
-                change { $0[keyPath: keyPath] = minutes }
+                let minutes = QuietTimeZone.pickerMinutes(of: date, in: zone)
+                quietTime.editWorkHours { $0[keyPath: keyPath] = minutes }
             })
     }
 
-    /// A fixed date only carries the wall time for the picker; its day never leaves the control.
-    private static func date(minutes: Int, zone: TimeZone) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        return calendar.date(
-            from: DateComponents(year: 2000, month: 1, day: 3, hour: minutes / 60, minute: minutes % 60))!
-    }
-
-    private static func minutes(of date: Date, zone: TimeZone) -> Int {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-    }
-
-    private func change(_ edit: (inout WorkHoursForm) -> Void) {
-        var next = form
-        edit(&next)
-        form = next
-        saved = false
-        dirty = true
-        quietTime.dismissSaveFailure()
-    }
-
     private func save() {
-        saved = false
         Task {
-            if let answer = await quietTime.save(form) {
-                form = answer
-                dirty = false
-                saved = true
+            if await quietTime.saveWorkHours() {
+                AccessibilityNotification.Announcement(String(localized: "Working hours saved")).post()
             }
         }
     }

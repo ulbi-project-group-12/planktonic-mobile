@@ -6440,6 +6440,26 @@
           }
         }
       }
+    },
+    "Do not disturb is on": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим «не беспокоить» включён"
+          }
+        }
+      }
+    },
+    "Do not disturb is off": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим «не беспокоить» выключен"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
