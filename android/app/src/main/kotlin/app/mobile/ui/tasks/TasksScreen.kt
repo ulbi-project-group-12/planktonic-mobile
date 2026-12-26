@@ -4,11 +4,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,7 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -142,15 +142,14 @@ fun TaskListPane(
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         val project = state.selectedProject
         val list = project?.let { state.tasks.lists[it] }
-        TopAppBar(
-            title = title,
-            actions = {
-                ProjectPicker(state.projects, project, onPickProject)
-                TextButton(onClick = onNewTask, enabled = list?.items != null) {
-                    Text(stringResource(R.string.task_create_open))
-                }
-            },
-        )
+        TopAppBar(title = title)
+        // A row of their own: a long project name and a large font leave the workspace switcher its room.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ProjectPicker(state.projects, project, onPickProject, Modifier.weight(1f))
+            TextButton(onClick = onNewTask, enabled = list?.items != null, modifier = Modifier.atMostHalf()) {
+                Text(stringResource(R.string.task_create_open), textAlign = TextAlign.Center)
+            }
+        }
         ConnectionBanner(connection)
         val waitingForList = project != null && list?.items == null && list?.failure == null
         PullToRefreshBox(isRefreshing = state.projects == null || waitingForList, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
@@ -206,18 +205,19 @@ fun TaskListPane(
     }
 }
 
+/** Not more than half of the width its row has left, so that its neighbour keeps some at any font scale. */
+private fun Modifier.atMostHalf(): Modifier = layout { measurable, constraints ->
+    val half = if (constraints.hasBoundedWidth) constraints.maxWidth / 2 else constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = constraints.minWidth.coerceAtMost(half), maxWidth = half))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+}
+
 @Composable
-private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (String) -> Unit) {
+private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (String) -> Unit, modifier: Modifier = Modifier) {
     var open by rememberSaveable { mutableStateOf(false) }
     val selectedName = projects?.firstOrNull { it.key == selected }?.name ?: selected
     val pickerLabel = selectedName ?: stringResource(R.string.task_project_picker)
-    val fontScale = LocalDensity.current.fontScale
-    val pickerMaxWidth = when {
-        fontScale >= 1.5f -> 72.dp
-        fontScale >= 1.2f -> 100.dp
-        else -> 128.dp
-    }
-    Box(Modifier.widthIn(max = pickerMaxWidth)) {
+    Box(modifier) {
         TextButton(
             onClick = { open = true },
             enabled = !projects.isNullOrEmpty(),
@@ -255,17 +255,19 @@ private fun TaskListItem(item: TaskItem, selected: Boolean, onOpen: () -> Unit) 
     ListItem(
         headlineContent = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(item.key, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                Text(item.key, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.atMostHalf())
                 Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             }
         },
         supportingContent = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // What does not fit beside the others goes to the next line instead of shrinking to nothing.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 TaskStatusChip(item)
-                Text(assignee, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text(assignee, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 Text(
                     if (overdue) stringResource(R.string.task_due_overdue) else due,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -289,7 +291,7 @@ fun TaskStatusChip(item: TaskItem) {
         TaskStatusKind.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.small) {
-        Text(statusLabel(item), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1)
+        Text(statusLabel(item), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

@@ -1,17 +1,17 @@
 package app.mobile
 
 import android.app.Application
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -24,6 +24,9 @@ import app.mobile.ui.tasks.TaskListKey
 import app.mobile.ui.tasks.TasksListDetail
 import app.mobile.ui.tasks.TasksUiState
 import app.mobile.ui.theme.AppTheme
+import app.mobile.ui.workspace.WorkspaceSwitcher
+import app.mobile.ui.workspace.WorkspacesState
+import app.mobile.workspace.Workspace
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,7 +43,7 @@ class TasksWidthTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun show(projectName: String, fontScale: Float) {
+    private fun show(projectName: String, fontScale: Float, workspaceName: String = "Acme workspace") {
         val item = TaskItem(task(dueAt = OffsetDateTime.parse("2020-01-02T10:00:00Z"))).copy(
             assigneeName = "Konstantin Konstantinopolsky the Third",
         )
@@ -56,7 +59,10 @@ class TasksWidthTest {
                         ),
                         ConnectionState.CONNECTED,
                         currentWindowAdaptiveInfo(),
-                        title = { TextButton(onClick = {}) { Text("Acme workspace", maxLines = 1) } },
+                        title = {
+                            val workspace = Workspace("acme", workspaceName)
+                            WorkspaceSwitcher(WorkspacesState(listOf(workspace), workspace, synced = true, syncFailed = false), {}, {}, {})
+                        },
                         onPickProject = {},
                         onRefresh = {},
                         onNewTask = {},
@@ -67,36 +73,75 @@ class TasksWidthTest {
         }
     }
 
-    private fun assertNothingIsZeroWide(projectName: String, fontScale: Float) {
-        show(projectName, fontScale)
+    /** Every control can be hit and read: its touch target, and room for a few letters of its text. */
+    private fun assertEveryControlHasRoom(fontScale: Float, newTask: String = "New task", overdue: String = "Overdue") {
+        val projectName = "Marketing website and customer portal for the whole company and all its partners."
+        val workspaceName = "The whole company with all of its many partners"
+        show(projectName, fontScale, workspaceName)
         compose.waitForIdle()
-        for (text in listOf("Acme workspace", projectName, "New task", "Overdue")) {
+        val screen = compose.onRoot().fetchSemanticsNode().size.width
+        val targets = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
+        assertEquals(4, targets.size)
+        for (target in targets) {
+            val bounds = target.boundsInRoot
+            assertTrue("$bounds at $fontScale", bounds.width >= 48 && bounds.height >= 40)
+            assertTrue("$bounds leaves the screen at $fontScale", bounds.left >= 0 && bounds.right <= screen)
+        }
+        for (text in listOf(workspaceName, projectName, newTask, overdue, "To do", "Сделать", "WEB-1", "task 1", "Konstantin Konstantinopolsky the Third")) {
             val node = compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
-            assertTrue("$text is missing at font scale $fontScale", node != null)
-            assertTrue("$text is zero wide at font scale $fontScale: ${node?.size}", node != null && node.size.width > 0)
+            if (node == null && text in listOf("To do", "Сделать")) continue
+            assertTrue("$text is missing", node != null)
+            assertTrue("$text has ${node?.size} at $fontScale", node!!.boundsInRoot.width >= 24 * fontScale)
         }
     }
 
     @Test
-    @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
-    fun longProjectNamesLeaveEveryControlWidthAtFontScale1() {
-        val name = "Marketing website and customer portal for the whole company and all its partners."
-        assertNothingIsZeroWide(name, 1f)
-    }
+    @Config(sdk = [36], application = Application::class, qualifiers = "w320dp-h740dp-mdpi")
+    fun everyControlHasRoomAt320WithFontScale1() = assertEveryControlHasRoom(1f)
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "ru-w320dp-h740dp-mdpi")
+    fun everyControlHasRoomAt320WithFontScale1InRussian() = assertEveryControlHasRoom(1f, "Новая задача", "Просрочено")
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "w320dp-h740dp-mdpi")
+    fun everyControlHasRoomAt320WithFontScale13() = assertEveryControlHasRoom(1.3f)
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "ru-w320dp-h740dp-mdpi")
+    fun everyControlHasRoomAt320WithFontScale13InRussian() = assertEveryControlHasRoom(1.3f, "Новая задача", "Просрочено")
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "w320dp-h740dp-mdpi")
+    fun everyControlHasRoomAt320WithFontScale2() = assertEveryControlHasRoom(2f)
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "ru-w320dp-h740dp-mdpi")
+    fun everyControlHasRoomAt320WithFontScale2InRussian() = assertEveryControlHasRoom(2f, "Новая задача", "Просрочено")
 
     @Test
     @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
-    fun longProjectNamesLeaveEveryControlWidthAtFontScale13() {
-        val name = "Marketing website and customer portal for the whole company and all its partners."
-        assertNothingIsZeroWide(name, 1.3f)
-    }
+    fun everyControlHasRoomAt360WithFontScale1() = assertEveryControlHasRoom(1f)
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "ru-w360dp-h740dp-mdpi")
+    fun everyControlHasRoomAt360WithFontScale1InRussian() = assertEveryControlHasRoom(1f, "Новая задача", "Просрочено")
 
     @Test
     @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
-    fun longProjectNamesLeaveEveryControlWidthAtFontScale2() {
-        val name = "Marketing website and customer portal for the whole company and all its partners."
-        assertNothingIsZeroWide(name, 2f)
-    }
+    fun everyControlHasRoomAt360WithFontScale13() = assertEveryControlHasRoom(1.3f)
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "ru-w360dp-h740dp-mdpi")
+    fun everyControlHasRoomAt360WithFontScale13InRussian() = assertEveryControlHasRoom(1.3f, "Новая задача", "Просрочено")
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
+    fun everyControlHasRoomAt360WithFontScale2() = assertEveryControlHasRoom(2f)
+
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "ru-w360dp-h740dp-mdpi")
+    fun everyControlHasRoomAt360WithFontScale2InRussian() = assertEveryControlHasRoom(2f, "Новая задача", "Просрочено")
 
     @Test
     @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
