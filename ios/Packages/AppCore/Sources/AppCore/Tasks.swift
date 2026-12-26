@@ -582,7 +582,9 @@ public final class TaskStore {
     }
 
     /// A task the server has just made, put into its list, which is by number.
-    func add(_ item: TaskItem, to projectKey: String) {
+    func add(_ made: TaskItem, to projectKey: String) {
+        // It can be edited before any read of it, and a read can have been faster than this answer.
+        let item = unsaved.newest(made)
         cards[item.key] = Card(item: item)
         if let items = lists[projectKey]?.items, !items.contains(where: { $0.id == item.id }) {
             // Two windows can make tasks, and their answers can come in either order.

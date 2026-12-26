@@ -565,6 +565,32 @@ struct TaskEditingTests {
         #expect(world.store.edit(of: .title, web)?.trouble == (status == offline ? .conflict : nil))
     }
 
+    /// A task just made, no read of which succeeded.
+    @Test func aLostAnswerCountsForATaskThatWasNeverRead() async throws {
+        let world = try await EditWorld()
+        world.directory.reset()
+        await world.directory.load(workspace: "team")
+        let store = try #require(world.directory.tasks)
+        await world.server.update {
+            ($0.card, $0.list) = ((500, "{}"), (500, "{}"))
+            $0.patches = [(timeout, ""), ServerTask(version: 4, title: "B").conflict, ServerTask(version: 5, title: "C").ok]
+        }
+        store.add(TaskItem(version: 3, title: "A"), to: "WEB")
+        await store.save(.title("B"), of: web, seen: try #require(store.item(web)))?.value
+        #expect(store.edit(of: .title, web)?.trouble == .failed(.noAnswer))
+        await store.save(.title("C"), of: web, seen: try #require(store.item(web)))?.value
+        #expect(await world.patches().count == 3)
+        #expect(store.edit(of: .title, web) == nil)
+        #expect(store.item(web)?.title == "C")
+        #expect(await until { !store.isReading })
+    }
+
+    @Test func theAnswerToTheCreationDoesNotReplaceANewerRead() async throws {
+        let world = try await EditWorld(ServerTask(version: 4, title: "X"), listed: false)
+        world.store.add(TaskItem(version: 3, title: "A"), to: "WEB")
+        #expect(world.shown?.title == "X")
+    }
+
     /// The 409 had my value, so nothing of mine was stored: for an older sheet it is somebody else's.
     @Test func aValueSomebodyElseWasFirstWithIsNotMine() async throws {
         let world = try await EditWorld()
