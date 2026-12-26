@@ -225,7 +225,7 @@ struct ChannelAboutSheet: View {
             case .failed: String(localized: "Try again.")
             case .offline: String(localized: "No connection. Check the network and try again.")
             case .rateLimited: String(localized: "You are going too fast. Try again in a few seconds.")
-            case .notAllowed: String(localized: "Only an admin of the channel can do this.")
+            case .notAllowed: String(localized: "Only an admin can do this, and only while the channel is not archived.")
             case .alreadyMember: String(localized: "This person is already in the channel.")
             case .recipientGone: String(localized: "This person is no longer in the project.")
             case .unclear:
@@ -299,26 +299,45 @@ struct ChannelInviteSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                Image(systemName: "lock").font(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true)
-                Text("Private channel invitation").font(.title2.bold()).multilineTextAlignment(.center)
-                if let failure {
-                    Text(verbatim: failure).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
-                }
-                Button {
-                    // Not the view's task: closing the sheet does not take the answer back.
-                    Task { await model.accept(opening: navigation) }
-                } label: {
-                    Group {
-                        if model.accepting { ProgressView() } else { Text("Accept invitation") }
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: "lock").font(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text("Private channel invitation").font(.title2.bold()).multilineTextAlignment(.center)
+                    if model.isIn {
+                        Text("You are in the channel now.").multilineTextAlignment(.center)
                     }
-                    .frame(maxWidth: .infinity)
+                    if !model.isOver, let workspace = model.switchesTo {
+                        Text("The app will switch to the workspace \(workspace).").multilineTextAlignment(.center)
+                    }
+                    if !model.isOver, let warning {
+                        Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle") }
+                            .font(.callout).foregroundStyle(.red)
+                    }
+                    if let failure {
+                        Text(verbatim: failure).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
+                    }
+                    Button {
+                        // Not the view's task: closing the sheet does not take the answer back.
+                        Task { await model.accept(opening: navigation) }
+                    } label: {
+                        Group {
+                            if model.accepting {
+                                ProgressView()
+                            } else if model.isIn {
+                                Text("Open channel")
+                            } else {
+                                Text("Accept invitation")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.accepting || model.isOver)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.accepting || model.isOver)
+                .padding()
+                .frame(maxWidth: 420)
+                .frame(maxWidth: .infinity)
             }
-            .padding()
-            .frame(maxWidth: 420)
             .navigationTitle("Invitation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -327,10 +346,34 @@ struct ChannelInviteSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .onAppear { model.look() }
+        // A press that found more to lose has asked for nothing: that must not pass unheard.
+        .onChange(of: warning) { _, warning in
+            if let warning { AccessibilityNotification.Announcement(warning).post() }
+        }
         .onChange(of: failure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(failure).post() }
         }
+    }
+
+    /// What goes with the switch: the reader can close the sheet and send it first.
+    private var warning: String? {
+        var (draft, file, edit) = (false, false, false)
+        for item in model.losing {
+            switch item {
+            case .draft: draft = true
+            case .file: file = true
+            case .edit: edit = true
+            }
+        }
+        guard draft || file || edit else { return nil }
+        return [
+            draft ? String(localized: "Your unsent message text will be lost.") : nil,
+            file ? String(localized: "Your attached files that are not sent will be lost.") : nil,
+            edit ? String(localized: "Your unsaved edit of a message will be lost.") : nil,
+            String(localized: "To keep it, choose \u{201C}Not now\u{201D} and send or save it first."),
+        ].compactMap { $0 }.joined(separator: " ")
     }
 
     private var failure: String? {

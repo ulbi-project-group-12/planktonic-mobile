@@ -64,6 +64,11 @@ private let nonePending = (200, "[]")
 private let made = (201, #"{"id":"\#(inviteID)","recipientId":"\#(linus)","expiresAt":"2027-01-02T10:00:00.000Z"}"#)
 private let theChannel = #""id":"\#(secret)","name":"secret","description":"","type":"PRIVATE","archivedAt":null"#
 
+private let ownID = "0190f5c4-0000-7000-9000-000000000001"
+/// The history of the public channel: one message of the reader's.
+private let ownMessage =
+    #"{"messages":[{"id":"\#(ownID)","seq":"1","channelId":"\#(open)","authorId":"\#(me)","clientMsgId":"\#(ownID)","body":"sent","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":false}"#
+
 /// Answers by "METHOD path"; a held request waits until the test lets it go.
 private actor ChannelServer {
     var answers: [String: (Int, String)] = [
@@ -110,6 +115,7 @@ private actor ChannelServer {
 
     private func listing(_ key: String) -> (Int, String)? {
         guard key.hasPrefix("GET /api/workspaces/") else {
+            if key.hasPrefix("GET /api/channels/\(open)/messages") { return (200, ownMessage) }
             // Of the feed and of the question whether a channel is lost.
             guard key.hasPrefix("GET /api/channels/\(secret)/messages") else { return nil }
             return listsChannel ? (200, #"{"messages":[],"hasMore":false}"#) : channelGone
@@ -924,6 +930,132 @@ struct ChannelInvitationTests {
         await model.accept(opening: world.navigation)
         #expect(world.navigation.channelID == secret)
         #expect(try world.feed().canSend)
+    }
+
+    // MARK: What a switch of the workspace deletes
+
+    private let sideAccept = "POST /api/workspaces/side/channels/\(secret)/invites/\(inviteID)/accept"
+
+    private enum Writing: CaseIterable { case nothing, blank, sending, thread, draft, file, edit }
+
+    private func write(_ writing: Writing, _ world: ChannelWorld) async throws -> MessageFeed {
+        let feed = try #require(world.directory.feed(for: open, authorID: me))
+        switch writing {
+        case .nothing: break
+        case .blank: feed.draft = " \n"
+        // These outlive a switch.
+        case .sending: _ = try #require(feed.enqueue("on its way"))
+        case .thread:
+            world.outbox.openComposer(of: ownID, in: feed)
+            try #require(feed.threadComposers[ownID]).draft = "half a reply"
+        case .draft: feed.draft = "half a thought"
+        case .file: feed.uploads.attach([.bytes("a.txt")])
+        case .edit:
+            await feed.loadLatest()
+            feed.changes.beginEdit(ownID)
+            try #require(feed.changes.edit != nil)
+        }
+        return feed
+    }
+
+    @Test(arguments: Writing.allCases, [false, true])
+    private func theSheetNamesWhatASwitchDeletes(writing: Writing, sameWorkspace: Bool) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited(sameWorkspace ? "team" : "side")
+        _ = try await write(writing, world)
+        model.look()
+        #expect(model.switchesTo == (sameWorkspace ? nil : "Side"))
+        #expect(model.losing.count == (!sameWorkspace && [.draft, .file, .edit].contains(writing) ? 1 : 0))
+        // Named before the press: one press is enough.
+        await world.server.set(sideAccept, accepted)
+        await world.server.set("POST \(acceptPath)", accepted)
+        await model.accept(opening: world.navigation)
+        #expect(world.navigation.channelID == secret)
+        #expect(world.workspaces.currentSlug == (sameWorkspace ? "team" : "side"))
+    }
+
+    /// Another window writes while the sheet is open.
+    @Test func whatIsWrittenAfterTheSheetOpenedIsNamedBeforeAnythingIsSent() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        await world.server.set(sideAccept, accepted)
+        model.look()
+        let feed = try await write(.draft, world)
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(sideAccept) == 0)
+        #expect(model.losing == [.draft(channel: open)])
+        #expect(model.failure == nil)
+        #expect(!model.accepting)
+        // More text in the draft that was named is nothing new; a file is.
+        feed.draft += ", and more"
+        feed.uploads.attach([.bytes("a.txt")])
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(sideAccept) == 0)
+        #expect(model.losing.count == 2)
+        #expect(feed.draft == "half a thought, and more")
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(sideAccept) == 1)
+        #expect(world.workspaces.currentSlug == "side")
+    }
+
+    /// The list of the workspaces is read first, and that takes a while.
+    @Test func whatIsWrittenDuringTheListIsNamedToo() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("late")
+        #expect(model.switchesTo == "late")
+        await world.server.set(
+            "GET \(workspacesPath)",
+            (200, #"[{"id":"1","name":"Team","slug":"team"},{"id":"3","name":"Late","slug":"late"}]"#))
+        let gate = await world.server.hold("GET \(workspacesPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        _ = try await write(.draft, world)
+        await gate.release.raise()
+        await work.value
+        #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
+        #expect(model.losing.count == 1)
+        #expect(world.workspaces.currentSlug == "team")
+    }
+
+    @Test func whatIsWrittenDuringTheRequestKeepsTheWorkspaceUntilAnotherPress() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        await world.server.set(sideAccept, accepted)
+        let gate = await world.server.hold(sideAccept)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        let feed = try await write(.draft, world)
+        await gate.release.raise()
+        await work.value
+        #expect(model.isIn)
+        #expect(model.losing.count == 1)
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(feed.draft == "half a thought")
+        #expect(world.workspaces.channelInvite != nil)
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(sideAccept) == 1)
+        #expect(world.workspaces.currentSlug == "side")
+        #expect(world.navigation.channelID == secret)
+    }
+
+    @Test(arguments: [refusal(404), refusal(410, "invite.expired"), refusal(429), refusal(500), (offline, "")])
+    func aFailedAcceptDeletesNothing(answer: (Int, String)) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        let feed = try await write(.edit, world)
+        feed.draft = "half a thought"
+        feed.uploads.attach([.bytes("a.txt")])
+        model.look()
+        await world.server.set(sideAccept, answer)
+        await world.server.set("GET /api/workspaces/side/channels/\(secret)", channelGone)
+        await model.accept(opening: world.navigation)
+        #expect(model.failure != nil)
+        #expect(!model.isIn)
+        #expect(world.directory.keptFeed(open) === feed)
+        #expect(feed.draft == "half a thought")
+        #expect(feed.uploads.items.count == 1)
+        #expect(feed.changes.edit != nil)
+        #expect(model.losing.count == 3)
     }
 
     // MARK: Whose invitation it is

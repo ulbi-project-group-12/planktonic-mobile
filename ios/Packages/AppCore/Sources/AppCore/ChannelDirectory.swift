@@ -1124,6 +1124,19 @@ public final class ChannelDirectory {
             ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items)
     }
 
+    /// What opening the workspace [slug] would delete from this device (UL-620): see `MessageFeed.retire`. The
+    /// queued messages and what is written in threads outlive a switch, so they are not among it.
+    func lostBySwitching(to slug: String) -> Set<UnsentItem> {
+        guard slug != workspaceSlug else { return [] }
+        var items: Set<UnsentItem> = []
+        for (id, feed) in feeds {
+            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert(.draft(channel: id)) }
+            items.formUnion(feed.uploads.items.map { .file(channel: id, id: "\($0.id)") })
+            if let edit = feed.changes.edit { items.insert(.edit(channel: id, token: edit.token)) }
+        }
+        return items
+    }
+
     /// The reader left the channel (UL-624, UL-620): what `channel:removed` removes, and the row at once.
     /// The caller has just compared the `Membership`, with nothing awaited since, and reloads the lists.
     func leftChannel(_ channelID: String) {

@@ -2,11 +2,21 @@ import APIClient
 import Foundation
 import Observation
 
+/// Something written in a channel's composer and not sent. More text in the same draft is the same item.
+public enum UnsentItem: Hashable, Sendable {
+    case draft(channel: String)
+    case file(channel: String, id: String)
+    case edit(channel: String, token: Int)
+}
+
 /// The sheet of an opened invitation to a private channel (UL-620): accept it, then open the channel.
 ///
 /// The workspace changes only once the reader is in the channel: a link that is no good leaves them where
 /// they are. The server takes an invitation once, and deletes it then. So "not found" may mean that an
 /// earlier answer was lost or that the link was opened twice: the channel itself says whether the reader is in.
+///
+/// Another workspace drops what is unsent in the open one. So the sheet names that (`losing`) before the press,
+/// and nothing is asked for or opened while there is more of it than the sheet has named.
 @MainActor
 @Observable
 public final class ChannelInvitation {
@@ -22,6 +32,13 @@ public final class ChannelInvitation {
     public private(set) var accepting = false
     public private(set) var failure: Failure?
 
+    /// What the switch would delete, as the sheet names it: read by `look` and at each press.
+    public private(set) var losing: Set<UnsentItem> = []
+    /// The reader is in the channel, and it is not open: something came to be unsent during the request.
+    public private(set) var isIn = false
+    /// `ChannelDirectory.removalCount` before the invitation was accepted.
+    private var removals = 0
+
     private let invite: PendingChannelInvite
     private let workspaces: WorkspaceStore
     private let directory: ChannelDirectory
@@ -33,6 +50,23 @@ public final class ChannelInvitation {
     /// Another try can change nothing.
     public var isOver: Bool { failure == .expired || failure == .unavailable }
 
+    /// The workspace that the app will switch to; nil when it is the current one. By its address while the
+    /// list does not have it.
+    public var switchesTo: String? {
+        guard let current = workspaces.currentSlug, current != invite.workspaceSlug else { return nil }
+        return workspaces.workspaces.first { $0.slug == invite.workspaceSlug }?.name ?? invite.workspaceSlug
+    }
+
+    /// The sheet opened: what would be lost now.
+    public func look() { losing = directory.lostBySwitching(to: invite.workspaceSlug) }
+
+    /// False when there is more to lose than the sheet has named; now it names all of it.
+    private func hasNamedLosses() -> Bool {
+        let named = losing
+        look()
+        return losing.isSubset(of: named)
+    }
+
     /// The sheet can be closed at any time: an answer after that opens nothing.
     public func close() { workspaces.closeChannelInvite(invite.id) }
 
@@ -43,6 +77,7 @@ public final class ChannelInvitation {
         accepting = true
         defer { accepting = false }
         failure = nil
+        guard hasNamedLosses() else { return }
         let client = workspaces.sessionClient.current
         let isSameSignIn = { [workspaces] in workspaces.sessionClient.signIn == signIn }
         let slug = invite.workspaceSlug
@@ -54,15 +89,22 @@ public final class ChannelInvitation {
                 return
             }
         }
-        let removals = directory.removalCount
-        let refusal = await enter(client)
-        guard isSameSignIn() else { return }
-        if let refusal { return failure = refusal }
+        if !isIn {
+            // The list may have taken a while.
+            guard hasNamedLosses() else { return }
+            removals = directory.removalCount
+            let refusal = await enter(client)
+            guard isSameSignIn() else { return }
+            if let refusal { return failure = refusal }
+            isIn = true
+        }
         guard isShown else {
             // Closed meanwhile: the channel belongs in the list all the same.
             if directory.workspaceSlug == slug { await directory.reload() }
             return
         }
+        // Written in another window during the request.
+        guard hasNamedLosses() else { return }
         await workspaces.select(slug)
         guard isSameSignIn(), isShown, workspaces.currentSlug == slug else { return }
         navigation.shows(workspace: slug)

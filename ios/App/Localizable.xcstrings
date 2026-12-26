@@ -351,12 +351,82 @@
         }
       }
     },
-    "Only an admin of the channel can do this.": {
+    "Only an admin can do this, and only while the channel is not archived.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Это может сделать только админ канала."
+            "value": "Это может сделать только админ и только пока канал не в архиве."
+          }
+        }
+      }
+    },
+    "The app will switch to the workspace %@.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приложение перейдёт в пространство «%@»."
+          }
+        }
+      }
+    },
+    "You are in the channel now.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы уже в канале."
+          }
+        }
+      }
+    },
+    "Open channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть канал"
+          }
+        }
+      }
+    },
+    "Your unsent message text will be lost.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неотправленный текст сообщения пропадёт."
+          }
+        }
+      }
+    },
+    "Your attached files that are not sent will be lost.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикреплённые, но не отправленные файлы пропадут."
+          }
+        }
+      }
+    },
+    "Your unsaved edit of a message will be lost.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Несохранённая правка сообщения пропадёт."
+          }
+        }
+      }
+    },
+    "To keep it, choose “Not now” and send or save it first.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы сохранить написанное, нажмите «Не сейчас» и сначала отправьте или сохраните его."
           }
         }
       }
