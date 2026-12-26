@@ -1130,8 +1130,16 @@ public final class ChannelDirectory {
         if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
-    /// Signed out, or no workspace: nothing to list.
+    /// Signed out.
     public func reset() {
+        leaveWorkspace()
+        for kept in unsavedTasks.values { kept.clear() }
+        unsavedTasks = [:]
+    }
+
+    /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the
+    /// workspace can come back.
+    public func leaveWorkspace() {
         generation += 1
         scope += 1
         lostChannels.reset()
@@ -1148,8 +1156,6 @@ public final class ChannelDirectory {
         search = nil
         tasks?.retire()
         tasks = nil
-        for kept in unsavedTasks.values { kept.clear() }
-        unsavedTasks = [:]
         projects = []
         conversations = []
         workspaceSlug = nil

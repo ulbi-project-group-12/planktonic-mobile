@@ -454,14 +454,7 @@ public final class TaskStore {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             // The answer says which tasks there are; what is known newer than it stays as it is.
-            let own = cards.compactMap { $0.key.hasPrefix("\(projectKey)-") ? $0.value.item : nil }
-            let known = Dictionary(
-                ((lists[projectKey]?.items ?? []) + own).map { ($0.id, $0) },
-                uniquingKeysWith: { $0.version >= $1.version ? $0 : $1 })
-            let items = answer.map(TaskItem.init).map { item in
-                known[item.id].flatMap { $0.version > item.version ? $0 : nil } ?? item
-            }
-            lists[projectKey] = ProjectList(items: items)
+            lists[projectKey] = ProjectList(items: answer.map { unsaved.newest(TaskItem($0)) })
             for key in edits.keys where key.hasPrefix("\(projectKey)-") { settle(key, in: projectKey) }
             forgetRefusals(projectKey)
         } catch {
@@ -502,8 +495,7 @@ public final class TaskStore {
             ).ok.body.json
             guard isSame(route.projectKey, epoch) else { return }
             // It can be older than the answer to a save that went out after it was asked.
-            let read = TaskItem(answer)
-            let item = cards[route.taskKey]?.item.flatMap { $0.version > read.version ? $0 : nil } ?? read
+            let item = unsaved.newest(TaskItem(answer))
             let source = answer.sourceMessage.map {
                 TaskSource(
                     channelID: $0.channelId, messageID: $0.messageId, readable: $0.channelReadable,

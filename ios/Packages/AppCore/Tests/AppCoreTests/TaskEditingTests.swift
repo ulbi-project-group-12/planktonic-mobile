@@ -120,6 +120,14 @@ private struct Failing: ClientTransport {
     }
 }
 
+extension TaskItem {
+    fileprivate init(version: Int, title: String) {
+        self.init(
+            id: "1", key: "WEB-1", number: 1, title: title, description: "", column: todo, authorID: ada,
+            authorName: "Ada", assignee: nil, priority: "LOW", dueAt: nil, createdAt: .now, version: version)
+    }
+}
+
 @MainActor
 private struct EditWorld {
     let server = EditServer()
@@ -420,7 +428,8 @@ struct TaskEditingTests {
         try world.save(.title("B"))
         await world.settled()
         #expect(await world.patches().count == 1 + TaskFieldSave.maxRepeats)
-        #expect(world.store.edit(of: .title, web)?.trouble == .conflict)
+        // The title is as it was: nobody is said to have changed it.
+        #expect(world.store.edit(of: .title, web)?.trouble == .failed(.taskChanged))
         #expect(world.shown?.title == "A")
     }
 
@@ -464,6 +473,133 @@ struct TaskEditingTests {
         await world.settled()
         #expect(await world.patches().count == 3)
         #expect(world.store.edit(of: .title, web)?.trouble == .conflict)
+    }
+
+    // MARK: whose a value on the server is
+
+    /// A sheet opened at version 3; Jan was saved from the other window, a read showed Feb, and Jan is back.
+    @Test(arguments: [true, false])
+    func aValueSeenReplacedIsNoLongerMine(lost: Bool) async throws {
+        let world = try await EditWorld()
+        let seen = try #require(world.shown)
+        let january = ServerTask(version: 4, due: "2027-01-01T00:00:00.000Z")
+        await world.server.update { ($0.patches, $0.card) = ([lost ? (timeout, "") : january.ok], january.ok) }
+        try world.save(EditCase.all[5].mine)
+        await world.settled()
+        #expect(world.store.edit(of: .due, web) == nil)
+        await world.server.update { $0.card = january.with { $0.version = 5; $0.due = "2027-02-01T00:00:00.000Z" }.ok }
+        await world.updated()
+        await world.quiet()
+        let back = january.with { $0.version = 6 }
+        await world.server.update { ($0.patches, $0.card) = ([back.conflict], back.ok) }
+        world.store.save(.due(Date(timeIntervalSince1970: 1_803_859_200)), of: web, seen: seen)
+        await world.settled()
+        #expect(await world.patches().count == 2)
+        #expect(world.store.edit(of: .due, web)?.trouble == .conflict)
+    }
+
+    /// The first save was stored, its answer lost, and a read found the value.
+    @Test func aLostAnswerFoundByAReadLeavesTheValueMine() async throws {
+        let world = try await EditWorld()
+        let seen = try #require(world.shown)
+        let first = ServerTask(version: 4, due: "2027-01-01T00:00:00.000Z")
+        await world.server.update { ($0.patches, $0.card) = ([(timeout, "")], first.ok) }
+        try world.save(EditCase.all[5].mine)
+        await world.settled()
+        #expect(world.store.edit(of: .due, web) == nil)
+        let second = first.with { $0.due = "2027-03-01T00:00:00.000Z"; $0.version = 5 }
+        await world.server.update { ($0.patches, $0.card) = ([first.conflict, second.ok], second.ok) }
+        world.store.save(.due(Date(timeIntervalSince1970: 1_803_859_200)), of: web, seen: seen)
+        await world.settled()
+        #expect(world.store.edit(of: .due, web) == nil)
+        #expect(await world.patches().count == 3)
+    }
+
+    /// B was lost and stored. C went out over it and was lost too. Then somebody put A back.
+    @Test func aRetryKeepsWhatTheConflictShowed() async throws {
+        let world = try await EditWorld()
+        await world.server.update { ($0.patches, $0.card) = ([(timeout, "")], (500, "{}")) }
+        try world.save(.title("B"))
+        await world.settled()
+        await world.server.update { $0.patches = [ServerTask(version: 4, title: "B").conflict, (timeout, "")] }
+        try world.save(.title("C"))
+        await world.settled()
+        #expect(world.store.edit(of: .title, web)?.trouble == .failed(.noAnswer))
+        let back = ServerTask(version: 5, title: "A")
+        await world.server.update { ($0.patches, $0.card) = ([back.conflict], back.ok) }
+        try world.retry(.title)
+        await world.settled()
+        #expect(await world.patches().count == 4)
+        #expect(world.store.edit(of: .title, web)?.trouble == .conflict)
+    }
+
+    /// The edit began on A, a read showed X, and somebody put A back.
+    @Test func aValueThatWentAndCameBackIsAConflict() async throws {
+        let world = try await EditWorld()
+        world.store.beginTyping(.title, of: web, seen: try #require(world.shown))
+        world.store.type("B", in: .title, of: web)
+        await world.server.update { $0.card = ServerTask(version: 4, title: "X").ok }
+        await world.updated()
+        await world.quiet()
+        let back = ServerTask(version: 5, title: "A")
+        await world.server.update { ($0.patches, $0.card) = ([back.conflict], back.ok) }
+        world.store.saveTyped(.title, of: web)
+        await world.settled()
+        #expect(await world.patches().count == 1)
+        #expect(world.store.edit(of: .title, web)?.trouble == .conflict)
+    }
+
+    /// B is on the server afterwards. Only the attempt that may have arrived can have put it there.
+    @Test(arguments: [offline, timeout])
+    func anAttemptThatNeverLeftProvesNothing(status: Int) async throws {
+        let world = try await EditWorld()
+        await world.server.update { ($0.patches, $0.card) = ([(status, "")], (500, "{}")) }
+        try world.save(.title("B"))
+        await world.settled()
+        let theirs = ServerTask(version: 4, title: "B")
+        let mine = ServerTask(version: 5, title: "C")
+        await world.server.update { $0.patches = [theirs.conflict, mine.ok] }
+        try world.save(.title("C"))
+        await world.settled()
+        #expect(await world.patches().count == (status == offline ? 2 : 3))
+        #expect(world.store.edit(of: .title, web)?.trouble == (status == offline ? .conflict : nil))
+    }
+
+    /// The 409 had my value, so nothing of mine was stored: for an older sheet it is somebody else's.
+    @Test func aValueSomebodyElseWasFirstWithIsNotMine() async throws {
+        let world = try await EditWorld()
+        let seen = try #require(world.shown)
+        let theirs = ServerTask(version: 4, title: "B")
+        await world.server.update { ($0.patches, $0.card) = ([theirs.conflict], theirs.ok) }
+        try world.save(.title("B"))
+        await world.settled()
+        #expect(world.store.edit(of: .title, web) == nil)
+        world.store.save(.title("C"), of: web, seen: seen)
+        await world.settled()
+        #expect(await world.patches().count == 2)
+        #expect(world.store.edit(of: .title, web)?.trouble == .conflict)
+    }
+
+    /// My B was stored and replaced before its late answer came: B on the server later is somebody's.
+    @Test func aStoredValueReplacedBeforeItsAnswerIsNotMine() {
+        var sightings = TaskSightings(TaskItem(version: 3, title: "A"))
+        sightings.note(TaskItem(version: 5, title: "X"))
+        sightings.mayHaveStored(.title("B"), sentFor: 3)
+        sightings.note(TaskItem(version: 6, title: "B"))
+        #expect(!sightings.isNoChange(.title("B"), since: .init(version: 3, value: .title("A"))))
+    }
+
+    /// An answer older than what is known can also tell that the value was another one in between.
+    @Test func anOlderAnswerCountsToo() {
+        func task(_ version: Int, _ title: String) -> TaskItem { TaskItem(version: version, title: title) }
+        let base = TaskFieldSave.Base(version: 3, value: .title("A"))
+        var sightings = TaskSightings(task(3, "A"))
+        sightings.note(task(6, "A"))
+        #expect(sightings.isNoChange(.title("A"), since: base))
+        sightings.note(task(5, "X"))
+        #expect(sightings.newest.version == 6)
+        #expect(!sightings.isNoChange(.title("A"), since: base))
+        #expect(sightings.isNoChange(.title("A"), since: .init(version: 5, value: .title("A"))))
     }
 
     @Test func aRenamedColumnOrPersonIsTheSameValue() {
@@ -981,7 +1117,7 @@ struct TaskEditingTests {
             case .failed: .failed(.unavailable)
             case .refused: .failed(.forbidden)
             case .theirs: .conflict
-            case .otherField: away ? .conflict : nil
+            case .otherField: away ? .failed(.taskChanged) : nil
             }
         #expect(store.edit(of: .title, web)?.trouble == trouble)
         #expect((store.edit(of: .title, web) == nil) == (trouble == nil))
@@ -989,6 +1125,11 @@ struct TaskEditingTests {
         guard trouble != nil else { return }
         #expect(store.edit(of: .title, web)?.value == .title("B"))
         #expect(store.hasUnsaved("WEB-1"))
+        guard answer == .otherField else { return }
+        // Nobody else touched the title: Retry just saves it.
+        store.retry(.title, of: web, seen: try #require(store.item(web)))
+        #expect(await until { store.edit(of: .title, web) == nil })
+        #expect(store.item(web)?.title == "B")
     }
 
     /// The store of the second visit has not read the task, or was refused it.
@@ -1008,6 +1149,74 @@ struct TaskEditingTests {
         #expect(store.item(web) == nil)
         #expect(store.edit(of: .title, web)?.trouble == (saved || refused ? nil : .failed(.unavailable)))
         #expect(store.draft(of: .title, web)?.text == (!saved && refused ? "B" : nil))
+    }
+
+    /// The answer is in before the first read of the next visit, which was asked before the save was stored.
+    @Test(arguments: [true, false])
+    func aSaveAnsweredBeforeTheFirstReadIsNotTakenBack(list: Bool) async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        let saved = ServerTask(version: 4, title: "B")
+        await world.server.update { $0.patches = [saved.ok] }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        let store = try await revisit(world)
+        let read = await world.server.hold(list ? "\(projectPath)/tasks" : taskPath)
+        let first = list ? store.readList("WEB") : store.readCard(web)
+        await read.arrived.untilRaised()
+        // Every later read fails.
+        await world.server.update { ($0.card, $0.list) = ((500, "{}"), (500, "{}")) }
+        await gate.release.raise()
+        await save?.value
+        #expect(store.item(web) == nil)
+        await read.release.raise()
+        await first.value
+        #expect(await until { !store.isReading })
+        #expect(store.item(web)?.title == "B")
+        #expect(store.item(web)?.version == 4)
+    }
+
+    /// The conflict ends in the store on screen, not in the one the save began in.
+    @Test func aConflictAfterTheReturnShowsTheirsAtOnce() async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [ServerTask(version: 4, title: "X").conflict] }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        let store = try await revisit(world)
+        await store.readCard(web).value
+        await world.server.update { $0.card = (500, "{}") }
+        await gate.release.raise()
+        await save?.value
+        #expect(await until { !store.isReading })
+        #expect(store.edit(of: .title, web)?.trouble == .conflict)
+        #expect(store.item(web)?.title == "X")
+    }
+
+    /// Removed from the only workspace and added again, without a sign-out.
+    @Test(arguments: [true, false])
+    func unsavedTextOutlivesTheLastWorkspace(saving: Bool) async throws {
+        let world = try await EditWorld()
+        world.store.beginTyping(.description, of: web, seen: try #require(world.shown))
+        world.store.type("Mine", in: .description, of: web)
+        let gate = await world.server.hold("PATCH")
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        if !saving {
+            await gate.release.raise()
+            await save?.value
+            await world.quiet()
+        }
+        world.directory.leaveWorkspace()
+        #expect(world.directory.tasks == nil)
+        await gate.release.raise()
+        await save?.value
+        await world.directory.load(workspace: "team")
+        let store = try #require(world.directory.tasks)
+        await store.readCard(web).value
+        #expect(store.draft(of: .description, web)?.text == "Mine")
+        #expect(store.edit(of: .title, web)?.trouble == .failed(.unavailable))
+        #expect(await world.patches().count == 1)
     }
 
     @Test func aProjectLostMeanwhileTakesThePickedValuesOnly() async throws {

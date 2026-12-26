@@ -99,24 +99,59 @@ extension TaskItem {
     }
 }
 
+/// What the answers of the server told of one task during a sign-in, whichever store asked. It is never shown
+/// by itself: it says what is newest, and whose a value found on the server is.
+struct TaskSightings {
+    /// A value sent from here that the server stored, or may have. It stores one only at the version it was
+    /// sent for.
+    private struct Own: Equatable {
+        let value: TaskFieldValue
+        let sentVersion: Int
+    }
+
+    private(set) var newest: TaskItem
+    /// The last version at which the field had another value than in `newest`.
+    private var changed: [TaskField: Int] = [:]
+    private var own: [Own] = []
+
+    init(_ task: TaskItem) { newest = task }
+
+    mutating func note(_ task: TaskItem) {
+        for field in TaskField.allCases where !task.value(of: field).isSame(as: newest.value(of: field)) {
+            changed[field] = max(changed[field] ?? 0, min(task.version, newest.version))
+        }
+        // The same version can bring a new name of a column or a person.
+        if task.version >= newest.version { newest = task }
+        own = own.filter { !wasSeenWithout($0.value, after: $0.sentVersion) }
+    }
+
+    /// A save of [value] for [version] was stored, or its answer does not tell.
+    mutating func mayHaveStored(_ value: TaskFieldValue, sentFor version: Int) {
+        let new = Own(value: value, sentVersion: version)
+        if !own.contains(new) { own.append(new) }
+    }
+
+    /// Whether [value] on the server is no change by somebody else since [base]: it is the one the person saw,
+    /// or the person's own. A value that was seen replaced was put back by somebody.
+    func isNoChange(_ value: TaskFieldValue, since base: TaskFieldSave.Base) -> Bool {
+        if value.isSame(as: base.value), !wasSeenWithout(value, after: base.version) { return true }
+        return own.contains { $0.value.isSame(as: value) }
+    }
+
+    private func wasSeenWithout(_ value: TaskFieldValue, after version: Int) -> Bool {
+        let isNewest = newest.value(of: value.field).isSame(as: value)
+        return (isNewest ? changed[value.field] ?? 0 : newest.version) > version
+    }
+}
+
 /// One save of one field: what is sent, and what a version conflict means for it. The rule of the web's
 /// `use-task-field-mutation.ts`, without requests.
 struct TaskFieldSave: Equatable, Sendable {
     /// What the person saw when the edit began. It tells a change of this field by somebody else from a
-    /// change of another field.
+    /// change of another field. Sending the same again keeps it, so a change made meanwhile still shows.
     struct Base: Equatable, Sendable {
         var version: Int
         var value: TaskFieldValue
-        /// The person's own earlier values that may have reached the server without an answer: one of
-        /// them there is not somebody else's change.
-        var unconfirmed: [Unconfirmed] = []
-    }
-
-    /// The server refuses a save at an older version than the task has. So a task newer than
-    /// `sentVersion` without the value says that it did not land and will not.
-    struct Unconfirmed: Equatable, Sendable {
-        let value: TaskFieldValue
-        let sentVersion: Int
     }
 
     enum Verdict: Equatable {
@@ -124,6 +159,8 @@ struct TaskFieldSave: Equatable, Sendable {
         case saved
         /// Only other fields changed: the same value goes out at the newer version.
         case again
+        /// The same, too many times in a row.
+        case tooOften
         case conflict
     }
 
@@ -134,47 +171,24 @@ struct TaskFieldSave: Equatable, Sendable {
     let base: Base
     /// Of the last request.
     private(set) var version: Int
-    /// What may be on the server once this save has ended without success.
-    private(set) var unconfirmed: [Unconfirmed]
-    private var seen: TaskFieldValue
-    private var known: [Unconfirmed]
     private var repeats = 0
 
     init(_ value: TaskFieldValue, over base: Base) {
         self.value = value
         self.base = base
         version = base.version
-        seen = base.value
-        known = base.unconfirmed
-        unconfirmed = base.unconfirmed
     }
 
-    /// The server has [current], newer than what the last request named.
-    mutating func refused(by current: TaskItem) -> Verdict {
+    /// The server has [current], newer than what the last request named and noted in [sightings].
+    mutating func refused(by current: TaskItem, _ sightings: TaskSightings) -> Verdict {
         let theirs = current.value(of: value.field)
         if theirs.isSame(as: value) { return .saved }
-        guard repeats < Self.maxRepeats, theirs.isSame(as: seen) || known.contains(where: { theirs.isSame(as: $0.value) })
-        else { return .conflict }
+        guard sightings.isNoChange(theirs, since: base) else { return .conflict }
+        guard repeats < Self.maxRepeats else { return .tooOften }
         repeats += 1
         version = current.version
-        // An older value that comes back later was put there by somebody else.
-        seen = theirs
-        known = Self.open(known, at: version)
         return .again
     }
-
-    /// The last request got no answer that tells whether the value was stored.
-    mutating func lostAnswer() {
-        unconfirmed.append(Unconfirmed(value: value, sentVersion: version))
-    }
-
-    /// Those of [values] that a task of [version] does not rule out.
-    static func open(_ values: [Unconfirmed], at version: Int) -> [Unconfirmed] {
-        values.filter { $0.sentVersion >= version }
-    }
-
-    /// For sending the same again: a change made meanwhile still shows as a conflict.
-    var sameBase: Base { Base(version: base.version, value: base.value, unconfirmed: unconfirmed) }
 }
 
 /// Why a save failed; the kept value stays with it.
@@ -189,6 +203,8 @@ public enum TaskSaveFailure: Equatable, Sendable {
     case noSuchColumn
     case invalid
     case tooMany
+    /// Other fields changed meanwhile, by whomever, and it was not sent again.
+    case taskChanged
     case unavailable
 
     init(_ error: any Error) {
@@ -211,7 +227,7 @@ public enum TaskSaveFailure: Equatable, Sendable {
     /// Whether sending the same again can help.
     public var canRetry: Bool {
         switch self {
-        case .offline, .noAnswer, .tooMany, .unavailable: true
+        case .offline, .noAnswer, .tooMany, .taskChanged, .unavailable: true
         case .forbidden, .gone, .notAMember, .noSuchColumn, .invalid: false
         }
     }
@@ -220,7 +236,7 @@ public enum TaskSaveFailure: Equatable, Sendable {
 extension Error {
     /// Whether this failure leaves open that the server did what it was asked.
     var mayHaveLanded: Bool {
-        guard let status = apiError?.status else { return true }
+        guard let status = apiError?.status else { return !neverLeft }
         return status == 408 || status >= 500
     }
 }

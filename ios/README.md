@@ -161,8 +161,9 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   `PATCH` with the version and that field only (`TaskFieldSave.swift` is the rule, `TaskEditing.swift` the
   requests). The value is on the card and in the list at once, laid over the server's copy and never written
   into it, so a rollback only drops it. A 409 where only other fields changed is sent again at the newer
-  version, three times at most; one that already has my value is a success; the reader's own value whose answer
-  was lost is not a conflict either. Any other 409 shows the other person's value and keeps mine with Retry,
+  version, three times at most; one that already has my value is a success; the reader's own earlier value, stored
+  or perhaps stored, is not a conflict either, unless an answer showed another value after it (`TaskSightings`
+  keeps what the answers told of a task). Any other 409 shows the other person's value and keeps mine with Retry,
   which saves it over. Another failure keeps the value too; Retry then sends the same version again, so a change
   made meanwhile still shows as a conflict. There is no Retry where it cannot help (400, 403, 404). After an
   answer the card is read again, and a read that shows a kept value settles it.
@@ -171,8 +172,10 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   background, and are the same in both windows. When the task is refused, picked values go; typed text is kept
   unseen, the screen says so, and it is back in its editor once the task can be read. It outlives a visit to
   another workspace too (`UnsavedTasks`, one per workspace and sign-in, kept by `ChannelDirectory`): a save
-  that was out ends there with its answer, and the next visit shows the outcome once the task is read. Signing
-  out and the end of the app drop everything: nothing is written to disk and there is no offline queue.
+  that was out ends there with its answer, and the next visit shows the outcome once the task is read; a 409
+  of other fields is not answered there, it is a failure with Retry. Being left without any workspace keeps it
+  too. Signing out and the end of the app drop everything: nothing is written to disk and there is no offline
+  queue.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
   idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
   reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
