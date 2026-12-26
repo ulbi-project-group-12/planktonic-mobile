@@ -1119,7 +1119,8 @@ private fun rememberComposerField(composer: ComposerState, editing: MessageEdit?
 }
 
 private fun changeField(field: ComposerField, next: ComposerText, editing: Boolean, actions: MessageActions) {
-    val typed = next.text != field.text.text
+    // A pick may leave the text as it was, and is sent as something else; a moved caret writes nothing.
+    val typed = next.text != field.text.text || next.picks != field.text.picks
     field.set(next)
     if (editing) actions.onEditText(next) else if (typed) actions.onDraft()
 }

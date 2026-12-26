@@ -22,6 +22,7 @@ val USER_MENTION = Regex("<@([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-
 
 private const val MAX_QUERY_LENGTH = 40
 private const val MAX_SUGGESTIONS = 8
+private const val MAX_LABEL_TRIES = 9
 
 /** What may stand right before `@`, besides white space and the start. */
 private const val OPENING = "([{\"'«"
@@ -205,6 +206,22 @@ fun decodeMentions(body: String, candidates: List<MentionCandidate>): Pair<Strin
         kept += id
     }
     return best
+}
+
+/**
+ * Two texts became one, whose body is [body], and their [picks] do not make that body of it: a name that one of them has
+ * by hand, or the start of a longer one, would become a mention or somebody else's. Like [decodeMentions], each person
+ * with the first of `Ann`, `Ann (1)`, … that means only them here; who has none of these stays a token.
+ */
+fun decodeMerged(body: String, picks: List<MentionPick>): Pair<String, List<MentionPick>> {
+    val people = picks.filter { it.userId != HERE_PICK_ID && body.contains("<@${it.userId.lowercase()}>") }.distinctBy { it.userId.lowercase() }
+    var named = emptyList<MentionCandidate>()
+    for (person in people) {
+        val labels = listOf(person.label) + (1..MAX_LABEL_TRIES).map { "${person.label} ($it)" }
+        named = labels.asSequence().map { named + MentionCandidate(person.userId, it) }
+            .firstOrNull { all -> decodeMentions(body, all).second.count { it.userId != HERE_PICK_ID } == all.size } ?: named
+    }
+    return decodeMentions(body, named)
 }
 
 /** The people mentioned in [body], each once and in lower case, in the order they first appear. */

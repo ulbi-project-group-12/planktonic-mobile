@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +69,7 @@ class MentionUiTest {
     private val edited = mutableListOf<ComposerText>()
     private val covered = mutableListOf<Boolean>()
     private var asked = 0
+    private var drafts = 0
     private var accepts = true
 
     private fun message(body: String, seq: Long = 1) = FeedItem("a", "m$seq", "Zed", body, 0, false, false, false, MessageStatus.SENT, seq, false)
@@ -77,7 +79,7 @@ class MentionUiTest {
             AppTheme {
                 ChannelFeed(
                     ui, onLoadOlder = {}, onRefresh = {}, onSend = { sent += it.body; accepts }, onRetry = {}, onFeedCovered = { covered += it },
-                    actions = MessageActions(onMention = { asked += 1 }, onEditText = { edited += it }),
+                    actions = MessageActions(onMention = { asked += 1 }, onEditText = { edited += it }, onDraft = { drafts += 1 }),
                     composer = composer,
                 )
             }
@@ -124,6 +126,24 @@ class MentionUiTest {
         compose.onNodeWithContentDescription("Send").performClick()
         assertEquals(listOf("<@$ann> hello"), sent)
         compose.runOnIdle { assertEquals("", composer.draft.text) }
+    }
+
+    /** A leave that is under way must see it: another message would be sent now. */
+    @Test
+    fun aPickThatLeavesTheTextAsItWasIsWritingAndAMovedCaretIsNot() {
+        show()
+        type("@Ann ")
+        val typed = drafts
+        field.performTextInputSelection(TextRange(4))
+        compose.waitForIdle()
+        assertEquals(typed, drafts)
+
+        suggestion("Ann").performClick()
+        compose.waitForIdle()
+
+        assertEquals("@Ann ", composer.draft.text)
+        assertEquals("<@$ann> ", composer.draft.body)
+        assertEquals(typed + 1, drafts)
     }
 
     /** A hardware keyboard goes to the list, which stays, and is back in the field after the pick. */
@@ -229,12 +249,12 @@ class MentionUiTest {
         ui = ui.copy(
             editing = MessageEdit(
                 1, "c1", "a", "m1", "s1", 1, "stored", 1, "stored", problem = EditProblem.CONFLICT,
-                latest = LatestText(2, "ask <@$ann> and <@00000000-0000-4000-8000-000000000000>, <!here>"),
+                latest = LatestText(2, "ask <@$ann> and <@00000000-0000-4000-8000-000000000000>, <!here>, `<!here> <@$ann>`"),
             ),
         )
         show()
 
-        compose.onNodeWithText("ask @Ann and @Former member, @here").assertIsDisplayed()
+        compose.onNodeWithText("ask @Ann and @Former member, @here, `<!here> <@$ann>`").assertIsDisplayed()
     }
 
     @Test

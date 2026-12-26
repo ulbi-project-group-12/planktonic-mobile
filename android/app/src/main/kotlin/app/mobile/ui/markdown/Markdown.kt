@@ -43,6 +43,9 @@ import androidx.compose.ui.unit.dp
 import app.mobile.chats.HERE_MENTION
 import app.mobile.chats.HERE_PICK_ID
 import app.mobile.chats.USER_MENTION
+import app.mobile.chats.codeRanges
+
+private val ANY_MENTION = Regex("${USER_MENTION.pattern}|$HERE_MENTION")
 
 /**
  * What a mention is shown with (UL-596): [names] of now by the id in lower case, [me] who reads, and [unknown] for
@@ -52,8 +55,18 @@ import app.mobile.chats.USER_MENTION
 data class MentionNames(val names: Map<String, String> = emptyMap(), val me: String? = null, val unknown: String = "") {
     fun nameOf(userId: String): String = names[userId] ?: unknown
 
-    /** [body] without Markdown: as it was written, only its mentions as names. */
-    fun plain(body: String): String = USER_MENTION.replace(body) { "@" + nameOf(it.groupValues[1].lowercase()) }.replace(HERE_MENTION, "@$HERE_PICK_ID")
+    /** [body] without Markdown: as it was written, code too, only its mentions as names. */
+    fun plain(body: String): String {
+        val code = codeRanges(body)
+        return ANY_MENTION.replace(body) { token ->
+            val id = token.groupValues[1]
+            when {
+                code.any { token.range.first in it } -> token.value
+                id.isEmpty() -> "@$HERE_PICK_ID"
+                else -> "@" + nameOf(id.lowercase())
+            }
+        }
+    }
 
     fun isReader(userId: String): Boolean = userId.equals(me, ignoreCase = true)
 }

@@ -10,6 +10,7 @@ import app.mobile.ui.feed.ComposerText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.util.Random
 
 class ComposerStateTest {
     private val ann = "0190a6f2-7c4e-7a10-8b2a-ba9876543210"
@@ -81,6 +82,69 @@ class ComposerStateTest {
 
         assertEquals("one label is one person", "@Ann (1) lost\n@Ann since", composer.draft.text)
         assertEquals("<@$ann> lost\n<@$other> since", composer.draft.body)
+    }
+
+    /** The name typed by hand in one of the texts, picked in the other. */
+    @Test
+    fun aNameTypedByHandStaysTextNextToAMessageThatMentionsThem() {
+        val pick = listOf(MentionPick("Ann", ann))
+        for ((since, sent) in listOf(ComposerText("@Ann since") to ComposerText("@Ann lost", pick), ComposerText("@Ann since", pick) to ComposerText("@Ann lost"))) {
+            val composer = ComposerState(since)
+            composer.giveBack(sent)
+            assertEquals(sent.body + "\n" + since.body, composer.draft.body)
+            assertEquals("@Ann (1)", "@" + composer.draft.picks.single().label)
+        }
+        val composer = ComposerState(ComposerText("@here since"))
+        composer.giveBack(ComposerText("@here lost", listOf(MentionPick(HERE_PICK_ID, HERE_PICK_ID))))
+        assertEquals("<!here> lost\n@here since", composer.draft.text)
+        assertEquals("<!here> lost\n@here since", composer.draft.body)
+    }
+
+    @Test
+    fun aLongerNameThatComesBackTakesNoMentionOver() {
+        val composer = ComposerState(ComposerText("@Ann Lee since", listOf(MentionPick("Ann", ann))))
+        composer.giveBack(ComposerText("@Ann Lee lost", listOf(MentionPick("Ann Lee", other))))
+
+        assertEquals("<@$other> lost\n<@$ann> Lee since", composer.draft.body)
+        assertEquals("both by name", 2, composer.draft.picks.size)
+    }
+
+    @Test
+    fun theCaretStaysWhereItWasWhenANameBeforeItIsWrittenOtherwise() {
+        val composer = ComposerState(ComposerText(TextFieldValue("hi @Ann since", TextRange(9, 11)), listOf(MentionPick("Ann", ann))))
+        composer.giveBack(ComposerText("@Ann lost"))
+
+        val draft = composer.draft
+        assertEquals("@Ann lost\nhi @Ann (1) since", draft.text)
+        assertEquals("in", draft.text.substring(draft.value.selection.start, draft.value.selection.end))
+        composer.giveBack(ComposerText("more"))
+        assertEquals("in", composer.draft.text.substring(composer.draft.value.selection.start, composer.draft.value.selection.end))
+    }
+
+    /** What is sent after any give-backs is what each text said, one after the other. */
+    @Test
+    fun whatCameBackMeansWhatItMeant() {
+        val pieces = listOf("@Ann", "@Ann", "@Ann Lee", "@Ann Lee", "@Ann (1)", "@here", "`", "```", "~~~", "\n", "\n", "    ", " ", " ", "x", ",", "<@$ann>", "<!here>", "@")
+        val labels = listOf("Ann", "Ann Lee", "Ann (1)")
+        val random = Random(596)
+        fun text(): ComposerText {
+            val written = (0..random.nextInt(7)).joinToString("") { pieces[random.nextInt(pieces.size)] }
+            val picks = labels.filter { random.nextBoolean() }.map { MentionPick(it, listOf(ann, other)[random.nextInt(2)]) }
+            return ComposerText("").typed(TextFieldValue(written, TextRange(random.nextInt(written.length + 1))))
+                .copy(picks = picks + if (random.nextBoolean()) listOf(MentionPick(HERE_PICK_ID, HERE_PICK_ID)) else emptyList())
+        }
+        repeat(3_000) {
+            val since = text()
+            val composer = ComposerState(since)
+            val bodies = mutableListOf<String>()
+            repeat(3) {
+                val sent = text()
+                if (sent.body.isBlank()) return@repeat
+                composer.giveBack(sent)
+                bodies += sent.body
+                assertEquals((bodies + listOfNotNull(since.body.takeIf { since.text.isNotBlank() })).joinToString("\n"), composer.draft.body)
+            }
+        }
     }
 
     @Test

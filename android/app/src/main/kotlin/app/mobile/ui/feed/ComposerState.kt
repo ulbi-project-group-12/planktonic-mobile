@@ -11,11 +11,11 @@ import app.mobile.chats.HERE_PICK_ID
 import app.mobile.chats.MentionCandidate
 import app.mobile.chats.MentionPick
 import app.mobile.chats.MentionTrigger
+import app.mobile.chats.decodeMerged
 import app.mobile.chats.encodeMentions
 import app.mobile.chats.findMentionTrigger
 import app.mobile.chats.insertMention
 import app.mobile.chats.keepPresentPicks
-import app.mobile.chats.replaceMentions
 import kotlinx.serialization.Serializable
 
 /** What a field holds (UL-596): the text with names, the caret, and which of the names were picked. */
@@ -80,17 +80,33 @@ class ComposerState(draft: ComposerText = ComposerText(), private val onChange: 
     /** Empties the field for a send, before it: a refusal may give the text back at once. */
     fun take(): ComposerText = draft.also { set(ComposerText()) }
 
-    /** A message that could not be stored: before what was typed since, with whose text the caret stays. */
+    /**
+     * A message that could not be stored: before what was typed since, with whose text the caret stays. What the server
+     * would get is the two bodies one after the other: what was a mention stays one of the same person, and nothing else
+     * becomes one ([decodeMerged]).
+     */
     fun giveBack(sent: ComposerText) {
         val now = draft
-        val back = sent.withLabelsApartFrom(now.picks)
-        val head = (if (givenBack == 0) "" else now.text.take(givenBack) + "\n") + back.text
-        val typedSince = now.text.drop(if (givenBack == 0) 0 else givenBack + 1)
-        val text = if (typedSince.isBlank()) head else "$head\n$typedSince"
-        fun moved(offset: Int) = (offset + text.length - now.text.length).coerceIn(0, text.length)
-        val caret = if (typedSince.isBlank()) TextRange(text.length) else TextRange(moved(now.value.selection.start), moved(now.value.selection.end))
-        draft = ComposerText(TextFieldValue(text, caret), (now.picks + back.picks).distinct())
-        givenBack = head.length
+        val typedFrom = if (givenBack == 0) 0 else givenBack + 1
+        val earlier = now.text.take(givenBack)
+        val typedSince = now.text.drop(typedFrom)
+        val isTyping = typedSince.isNotBlank()
+        // A name has no line break, so a body has the lines of its text.
+        val lines = if (givenBack == 0) 0 else earlier.lineCount()
+        val bodyFrom = now.body.lineStart(lines)
+        fun joined(earlier: String, back: String, typed: String) =
+            listOfNotNull(earlier.takeIf { givenBack > 0 }, back, typed.takeIf { isTyping }).joinToString("\n")
+
+        val merged = joined(earlier, sent.text, typedSince)
+        val body = joined(now.body.take((bodyFrom - 1).coerceAtLeast(0)), sent.body, now.body.drop(bodyFrom))
+        val all = (now.picks + sent.picks).distinct()
+        val (text, picks) = if (encodeMentions(merged, all) == body) merged to all else decodeMerged(body, all)
+        val head = if (isTyping) text.lineStart(lines + sent.text.lineCount()) - 1 else text.length
+        fun moved(offset: Int) =
+            if (offset < typedFrom) offset.coerceAtMost(text.length) else head + 1 + movedOffset(typedSince, text.substring(head + 1), offset - typedFrom)
+        val caret = if (isTyping) TextRange(moved(now.value.selection.start), moved(now.value.selection.end)) else TextRange(text.length)
+        draft = ComposerText(TextFieldValue(text, caret), picks)
+        givenBack = head
         onChange()
     }
 
@@ -100,17 +116,17 @@ class ComposerState(draft: ComposerText = ComposerText(), private val onChange: 
     }
 }
 
-/** A label that [others] have for somebody else gets a number: in one text it is one person. */
-private fun ComposerText.withLabelsApartFrom(others: List<MentionPick>): ComposerText {
-    val owners = others.associate { it.label to it.userId }
-    fun isTaken(pick: MentionPick) = owners[pick.label].let { it != null && it != pick.userId }
-    if (picks.none(::isTaken)) return this
-    val taken = (picks + others).mapTo(mutableSetOf()) { it.label }
-    val renamed = picks.associateWith { pick ->
-        if (!isTaken(pick)) return@associateWith pick
-        val free = generateSequence(1) { it + 1 }.map { "${pick.label} ($it)" }.first { it !in taken }
-        taken += free
-        pick.copy(label = free)
-    }
-    return ComposerText(replaceMentions(text, picks) { "@${renamed.getValue(it).label}" }, renamed.values.toList())
+private fun String.lineCount() = count { it == '\n' } + 1
+
+/** Where the line with the index [line] starts, after its line break; after the end when there is none. */
+private fun String.lineStart(line: Int): Int {
+    var start = 0
+    repeat(line) { start = indexOf('\n', start).let { if (it < 0) return length + 1 else it + 1 } }
+    return start
+}
+
+/** The place [offset] of [old] in [new], where some names are written otherwise: never inside one of them. */
+private fun movedOffset(old: String, new: String, offset: Int): Int {
+    val after = old.commonSuffixWith(new).length
+    return if (offset <= old.commonPrefixWith(new).length) offset else new.length - minOf(after, old.length - offset)
 }
