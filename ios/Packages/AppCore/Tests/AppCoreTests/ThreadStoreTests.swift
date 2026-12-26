@@ -911,12 +911,21 @@ struct ThreadStoreTests {
                 id: id, clientMsgId: id, seq: 1, authorId: grace, body: "", createdAt: .now,
                 thread: replies.map { ThreadSummary(replyCount: $0, lastReplyAt: .now, recentReplierIDs: []) })
         }
-        let before = ThreadLines([row("a"), row("b")])
-        #expect(ThreadLines([row("a"), row("b", replies: 1)]).grew(since: before))
+        func lines(_ rows: [FeedMessage], reactions: Int = 0) -> FeedRowLines {
+            FeedRowLines(rows) { row in
+                row.id == "b" ? (0..<reactions).map { Reaction(emoji: "\($0)", count: 1, mine: false) } : []
+            }
+        }
+        let before = lines([row("a"), row("b")])
+        #expect(lines([row("a"), row("b", replies: 1)]).grew(since: before))
         // One more reply changes no height; an older page and a new message have their own rules.
-        #expect(!ThreadLines([row("a"), row("b", replies: 2)]).grew(since: ThreadLines([row("a"), row("b", replies: 1)])))
-        #expect(!ThreadLines([row("z", replies: 1), row("a"), row("b")]).grew(since: before))
-        #expect(!ThreadLines([row("a"), row("b", replies: 1), row("c")]).grew(since: before))
+        #expect(!lines([row("a"), row("b", replies: 2)]).grew(since: lines([row("a"), row("b", replies: 1)])))
+        #expect(!lines([row("z", replies: 1), row("a"), row("b")]).grew(since: before))
+        #expect(!lines([row("a"), row("b", replies: 1), row("c")]).grew(since: before))
+        // A reaction under a row, and one more that may not fit beside it.
+        #expect(lines([row("a"), row("b")], reactions: 1).grew(since: before))
+        #expect(lines([row("a"), row("b")], reactions: 2).grew(since: lines([row("a"), row("b")], reactions: 1)))
+        #expect(!before.grew(since: lines([row("a"), row("b")], reactions: 1)))
     }
 
     private func reply(_ seq: Int, by author: String = grace) -> ThreadReply {
