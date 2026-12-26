@@ -1094,6 +1094,153 @@ struct ChannelReactionsTests {
         await world.shows(4, "👍2*")
     }
 
+    /// The page was asked for before changes were forgotten; that says nothing about the access.
+    @Test func forgottenChangesDoNotMakeARefusalOld() async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3) { await $0.react(grace, "👍", on: 8) }
+        world.feed.pendingChangesLimit = 2
+        await world.server.refusePages(404, "channel.not_found")
+        await world.server.hold { $0.contains("beforeSeq") }
+        let reading = Task { await world.feed.loadOlder() }
+        await world.waits()
+        for seq in 1...3 { await world.hear(world.server.react(grace, "👍", on: seq)) }
+        await world.server.release()
+        await reading.value
+        #expect(!world.feed.takesReactions)
+        #expect(world.chips(8) == "")
+    }
+
+    /// The socket or the channel came back after the page was asked for: another read decides.
+    @Test(arguments: [false, true]) func aRefusalOfBeforeAReturnDoesNotDecide(listed: Bool) async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3)
+        await world.server.refusePages(404, "channel.not_found")
+        await world.server.hold { $0.contains("beforeSeq") }
+        let reading = Task { await world.feed.loadOlder() }
+        await world.waits()
+        await world.server.allowPages()
+        await world.server.hold { $0.hasPrefix("GET /api/channels") }
+        if listed {
+            world.feed.suspend()
+            world.feed.resume()
+        } else {
+            world.feed.noteReconnected()
+        }
+        await world.server.releaseOne()
+        await reading.value
+        #expect(world.feed.takesReactions)
+        await world.server.release()
+    }
+
+    // MARK: own marks that are not known
+
+    /// Rows 4 to 9 after a refusal, let in again by the newest page. The read of the older ones waits.
+    private func worldWithUnreadRows(prepare: (ReactionServer) async -> Void) async -> ReactionWorld {
+        let world = await ReactionWorld(messages: 9, pageSize: 3, prepare: prepare)
+        await world.feed.loadOlder()
+        await world.server.fail(.answer(404, "channel.not_found"))
+        await world.server.hold { $0.hasPrefix("GET \(messagesPath)") }
+        world.tap("🎉", 9)
+        await world.waits()
+        let newest = Task { await world.feed.loadLatest() }
+        await world.waits(2)
+        await world.server.releaseLast()
+        await newest.value
+        #expect(world.feed.takesReactions)
+        return world
+    }
+
+    /// Or a tap on the reader's own chip would put it once more.
+    @Test func anEventAfterTheReturnShowsNothingOfAnUnreadRow() async {
+        let world = await worldWithUnreadRows { await $0.react(ada, "👍", on: 4) }
+        await world.hear(world.server.react(grace, "🎉", on: 4))
+        #expect(world.chips(4) == "")
+        // Nor does an edit, which brings a copy without reactions.
+        await world.hear(event("message:updated", #"{"message":\#(wireMessage(4, body: "new", version: 2))}"#))
+        #expect(world.chips(4) == "")
+        await world.server.release()
+        await world.shows(4, "👍1* 🎉1")
+        world.tap("👍", 4)
+        await world.settle()
+        #expect(await world.toggles().last == "DELETE 4 👍")
+    }
+
+    /// The picker shows no mark, so the reader means to put it: the server keeps the one there.
+    @Test func aTapOnAnUnreadRowPuts() async {
+        let world = await worldWithUnreadRows {
+            await $0.react(ada, "🚀", on: 4)
+            await $0.react(ada, "👍", on: 4)
+        }
+        world.tap("👍", 4)
+        #expect(await eventually { await world.toggles().last == "PUT 4 👍" })
+        // The answer knows all the marks.
+        await world.shows(4, "🚀1* 👍1*")
+        await world.server.release()
+        await world.settle()
+        #expect(world.chips(4) == "🚀1* 👍1*")
+    }
+
+    @Test func anAnswerTellsTheMarksOfAnUnreadRowAlsoAfterAnEvent() async {
+        let world = await worldWithUnreadRows { await $0.react(ada, "🚀", on: 4) }
+        await world.server.hold { _ in true }
+        world.tap("👍", 4)
+        await world.waits(2)
+        await world.hear(world.server.react(grace, "🎉", on: 4))
+        await world.server.releaseLast()
+        await world.shows(4, "🚀1* 👍1* 🎉1")
+        await world.server.release()
+        await world.settle()
+        #expect(world.chips(4) == "🚀1* 👍1* 🎉1")
+    }
+
+    /// The reader took 👍 back on another device, and that is forgotten: the older page must not mark it.
+    @Test func aPageOlderThanForgottenChangesShowsNoMarks() async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3) { await $0.react(ada, "👍", on: 4) }
+        world.feed.pendingChangesLimit = 2
+        await world.server.hold { $0.hasPrefix("GET") }
+        let reading = Task { await world.feed.loadOlder() }
+        await world.waits()
+        await world.hear(world.server.react(ada, "👍", on: 4, false))
+        for seq in [4, 5, 6] { await world.hear(world.server.react(grace, "🎉", on: seq)) }
+        await world.server.releaseOne()
+        await reading.value
+        await world.waits()
+        #expect(world.chips(4) == "")
+        await world.server.release()
+        await world.shows(4, "🎉1")
+    }
+
+    @Test func anEventOfAMessageNotLoadedIsNoChip() async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3)
+        await world.hear(world.server.react(grace, "👍", on: 2))
+        #expect(world.feed.reactions.shown(messageID(2)).isEmpty)
+    }
+
+    /// No page brought it, but nothing about it was missed.
+    @Test func aLiveMessageShowsItsReactions() async {
+        let world = await ReactionWorld()
+        await world.server.addMessage()
+        // Of two devices' events this one was faster than the message.
+        await world.hear(world.server.react(ada, "🎉", on: 4))
+        await world.hear(event("message:new", #"{"message":\#(wireMessage(4))}"#))
+        #expect(world.chips(4) == "🎉1*")
+        await world.hear(world.server.react(grace, "👍", on: 4))
+        #expect(world.chips(4) == "🎉1* 👍1")
+    }
+
+    @Test func aLiveMessageOfARefusedChannelWaitsForARead() async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3)
+        await world.server.refusePages(404, "channel.not_found")
+        await world.feed.loadLatest()
+        await world.server.addMessage()
+        await world.hear(event("message:new", #"{"message":\#(wireMessage(10))}"#))
+        await world.hear(world.server.react(grace, "👍", on: 10))
+        #expect(world.chips(10) == "")
+        await world.server.allowPages()
+        #expect(await eventually { world.clock.waiting > 0 })
+        // The first page ends at 9.
+        world.clock.advance(by: .seconds(60))
+        await world.shows(10, "👍1")
+    }
+
     // MARK: the end of the feed
 
     enum End: CaseIterable { case removed, signOut, workspace }
@@ -1123,6 +1270,17 @@ struct ChannelReactionsTests {
         #expect(world.feed.reactions.shown(messageID(3)).isEmpty)
         #expect(world.feed.reactions.notice == nil)
         #expect(await world.toggles().count == 1)
+    }
+
+    @Test func aLatePageAfterTheEndBringsNoReactions() async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3) { await $0.react(grace, "👍", on: 5) }
+        await world.server.hold { $0.contains("beforeSeq") }
+        let reading = Task { await world.feed.loadOlder() }
+        await world.waits()
+        world.directory.reset()
+        await world.server.release()
+        await reading.value
+        #expect(world.feed.reactions.shown(messageID(5)).isEmpty)
     }
 
     @Test func aLateFailureAfterTheEndSaysNothing() async {

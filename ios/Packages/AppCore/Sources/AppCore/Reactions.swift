@@ -108,6 +108,8 @@ public final class ChannelReactions {
     /// Why a tap was not saved; the screen says it once.
     public var notice: Notice?
 
+    /// Only messages whose own marks are known, from a read, an answer or their first moment. One that is
+    /// not here shows no chips, since a tap goes by the mark.
     private var confirmed: [String: [Reaction]] = [:]
     private var queue: [Toggle] = []
 
@@ -116,8 +118,9 @@ public final class ChannelReactions {
     @ObservationIgnored private var doubts: [String: Int] = [:]
     /// Counts the changes heard.
     @ObservationIgnored private(set) var moment = 0
-    /// An answer to a request from before it shows nothing.
-    @ObservationIgnored private var refusedAt = 0
+    /// The last refusal, or the last time that changes were forgotten: a page asked for before it may
+    /// lack what nobody remembers.
+    @ObservationIgnored private var readableFrom = 0
     @ObservationIgnored private var toggles = 0
     @ObservationIgnored private var runner: Task<Void, Never>?
     @ObservationIgnored private var retired = false
@@ -196,21 +199,24 @@ public final class ChannelReactions {
 
     private func land(_ answer: [Reaction], of toggle: Toggle, sentAt: Int) {
         let id = toggle.messageID
+        var known = heard[id]?.own ?? [:]
+        for emoji in Set(answer.map(\.emoji) + [toggle.emoji]) where known[emoji].map({ $0.at <= sentAt }) ?? true {
+            known[emoji] = (moment + 1, answer.has(emoji))
+        }
         var chips = answer
         let inOrder = !toggle.disturbed && (toggle.echo ?? answer.counts) == answer.counts
         if !inOrder {
-            // The other chips stay as the event told them, or they would blink until the read.
-            chips = confirmed[id] ?? []
+            // The other chips stay as the event told them, or they would blink until the read. The answer
+            // knows whose they are.
+            chips = confirmed[id] ?? (heard[id]?.counts ?? answer.counts).map { chip in
+                Reaction(emoji: chip.emoji, count: chip.count, mine: known[chip.emoji]?.mine ?? false)
+            }
             let index = chips.firstIndex { $0.emoji == toggle.emoji }
             let own = answer.first { $0.emoji == toggle.emoji }
             if let index { chips.remove(at: index) }
             if let own { chips.insert(own, at: index ?? chips.count) }
         }
         moment += 1
-        var known = heard[id]?.own ?? [:]
-        for emoji in Set(answer.map(\.emoji) + [toggle.emoji]) where known[emoji].map({ $0.at <= sentAt }) ?? true {
-            known[emoji] = (moment, answer.has(emoji))
-        }
         let kept = hear(Heard(at: moment, counts: chips.counts, own: known), of: id)
         if !kept { feed?.noteForgottenChanges() }
         confirm(chips, of: id)
@@ -250,7 +256,6 @@ public final class ChannelReactions {
     /// `reaction:changed`. False when more messages have changed than are kept: a page on its way may be
     /// from before them.
     func apply(_ change: ReactionChange) -> Bool {
-        guard !retired else { return true }
         let id = change.messageID
         let own = change.actorID.caseInsensitiveCompare(readerID) == .orderedSame
         moment += 1
@@ -276,14 +281,14 @@ public final class ChannelReactions {
             }
         }
         let kept = hear(Heard(at: moment, counts: change.counts, uncertain: uncertain, own: known), of: id)
-        // After a refusal it waits for a read, which knows what is the reader's.
-        if feed?.accessRefused != true { confirm(chips, of: id) }
+        // Else it waits for a read, which knows what is the reader's.
+        if confirmed[id] != nil { confirm(chips, of: id) }
         return kept
     }
 
     /// The chips of a message in a history read asked for at [askedAt]. None there: it has none.
     func take(_ page: [Reaction], of id: String, askedAt: Int) {
-        guard !retired, askedAt >= refusedAt else { return }
+        guard askedAt >= readableFrom else { return }
         var chips = page
         if let heard = heard[id], heard.at > askedAt {
             chips = heard.counts.map { chip in
@@ -296,10 +301,18 @@ public final class ChannelReactions {
         settleDoubt(id, askedAt: askedAt)
     }
 
+    /// A message that came by itself, not in a page: it is new, so all its changes were heard.
+    func begin(_ id: String) {
+        confirm(
+            (heard[id]?.counts ?? []).map { chip in
+                Reaction(emoji: chip.emoji, count: chip.count, mine: heard[id]?.own[chip.emoji]?.mine ?? false)
+            }, of: id)
+    }
+
     /// The rows are these now. What was heard of others waits for their page.
     func keep(_ ids: Set<String>) {
-        if confirmed.contains(where: { !ids.contains($0.key) && heard[$0.key] == nil }) {
-            confirmed = confirmed.filter { ids.contains($0.key) || heard[$0.key] != nil }
+        if confirmed.contains(where: { !ids.contains($0.key) }) {
+            confirmed = confirmed.filter { ids.contains($0.key) }
         }
         doubts = doubts.filter { ids.contains($0.key) }
     }
@@ -315,7 +328,7 @@ public final class ChannelReactions {
     /// The server refused the channel: nothing shows until it is read again, and nothing more goes out.
     func refuse() {
         moment += 1
-        refusedAt = moment
+        readableFrom = moment
         queue = []
         confirmed = [:]
         heard = [:]
@@ -330,7 +343,6 @@ public final class ChannelReactions {
     }
 
     private func confirm(_ chips: [Reaction], of id: String) {
-        let chips = chips.isEmpty ? nil : chips
         if confirmed[id] != chips { confirmed[id] = chips }
     }
 
@@ -339,6 +351,7 @@ public final class ChannelReactions {
         var kept = true
         if heard[id] == nil, heard.count >= feed?.pendingChangesLimit ?? .max {
             heard = [:]
+            readableFrom = moment
             kept = false
         }
         heard[id] = change

@@ -310,6 +310,8 @@ public final class MessageFeed: ComposerDraft {
     /// socket connected again, the server refused the channel, or more changes came than
     /// `pendingChanges` holds.
     private var returns = 0
+    /// The returns of the socket and of the channel alone: `returns` also counts forgotten changes.
+    @ObservationIgnored private var accessChanges = 0
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
     /// The socket is down: its next connection asks for the rows that wait.
@@ -1090,6 +1092,7 @@ public final class MessageFeed: ComposerDraft {
         cancelVerification()
         verificationPaused = false
         returns += 1
+        accessChanges += 1
         unverified = Set(messages.compactMap(\.seq))
         for thread in threads.values { thread.noteReconnected() }
     }
@@ -1427,6 +1430,7 @@ public final class MessageFeed: ComposerDraft {
         guard !available, !retired else { return }
         available = true
         returns += 1
+        accessChanges += 1
         unverified = Set(messages.compactMap(\.seq))
         for thread in threads.values { thread.noteMissedEvents() }
         // Off screen nothing is fetched: the next visit loads the newest page anyway, and a return to
@@ -1702,7 +1706,7 @@ public final class MessageFeed: ComposerDraft {
 
     /// Changes when the server lets the reader in, or the channel comes back: a refusal asked for before
     /// that is an old answer.
-    var accessMoment: [Int] { [grants, returns] }
+    var accessMoment: [Int] { [grants, accessChanges] }
 
     /// A refusal that is too old to decide. The lists say what became of the channel.
     func noteOldRefusal() {
@@ -2342,6 +2346,8 @@ public final class MessageFeed: ComposerDraft {
     /// `returns` when the page was asked for.
     private func merge(_ incoming: [FeedMessage], askedAt: Int? = nil) {
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        /// Rows whose reactions only a read may tell.
+        var unread: [FeedMessage] = []
         for var message in incoming {
             rememberSettledImages(of: message)
             message = message.replacing(pendingChanges.removeValue(forKey: message.id))
@@ -2349,6 +2355,9 @@ public final class MessageFeed: ComposerDraft {
             message.thread = ThreadSummary.newer(
                 message.thread, than: pendingSummaries.removeValue(forKey: message.id))
             message = applyingKnownSettlements(to: message)
+            if askedAt == nil, byID[message.id] == nil {
+                if accessRefused { unread.append(message) } else { reactions.begin(message.id) }
+            }
             byID[message.id] = message.replacing(byID[message.id])
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
                 readTracker?.noteOwn(seq: seq)
@@ -2370,6 +2379,7 @@ public final class MessageFeed: ComposerDraft {
                 unverified.formUnion(seqs)
             }
         }
+        unverified.formUnion(unread.compactMap(\.seq))
         unverified.formUnion(doubtfulSeqs)
         unverified.formIntersection(loadedSeqs)
         verifyRows()
