@@ -318,7 +318,7 @@ class MessageRepository @Inject constructor(
     /** What is known of reactions beside the rows; it lies over every row a screen gets. */
     val reactions = ReactionLedger()
 
-    /** Written in this process and never asked to be sent: the server cannot have them yet. */
+    /** Written in this process and never asked to be sent: the server cannot have them yet, also after a sign-out. */
     private val neverSent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
@@ -869,7 +869,10 @@ class MessageRepository @Inject constructor(
         var end = rows.mapNotNull { it.seq }.maxOrNull() ?: 0
         val after = generateSequence { live[end + 1]?.also { end += 1 } }.toList()
         // The page does not have them: what a read has brought to the stored ones stays.
-        return withLiveChanges(rows) + after.map { row -> storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }?.let(row::withExtrasOf) ?: row }
+        val kept = after.map { row -> storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }?.let(row::withExtrasOf) ?: row }
+        // Only an edit of it came.
+        if (kept.any { !it.deleted && it.reactionsJson == null }) doubt(channelId)
+        return withLiveChanges(rows) + kept
     }
 
     /**
@@ -1325,9 +1328,8 @@ class MessageRepository @Inject constructor(
                     row.id?.let { reactions.noteNew(row.channelId, it) }
                     write { storeAnswer(row.copy(reactionsJson = NO_REACTIONS), askedAt = askedAt) }
                 } else {
-                    // An earlier request may have stored it: somebody may have reacted since.
+                    // An earlier request may have stored it: somebody may have reacted since, so it is read.
                     write { storeAnswer(row, askedAt = askedAt) }
-                    doubt(channelId)
                 }
             } catch (_: NotSentException) {
                 continue
@@ -1427,7 +1429,14 @@ class MessageRepository @Inject constructor(
             if (removals != removals(answer.channelId) || dao.find(answer.authorId, answer.clientMsgId) == null) return
             storeSingle(answer)
             answer.seq?.let { verified.note(answer.channelId, SeqRange(it, it), askedAt) }
+            doubtUnknown(answer)
         }
+    }
+
+    /** Under [runMutex]: a copy that is no read may leave the reactions of [row] unknown, and only a read tells them. */
+    private suspend fun doubtUnknown(row: MessageEntity) {
+        val stored = storedCopy(row)?.takeIf { it.status == MessageStatus.SENT && !it.deleted } ?: return
+        if (stored.reactionsJson == null) doubt(row.channelId)
     }
 
     /** Shows [change] over [before] while [request] is out, then the server's copy if there is one. */
@@ -1485,7 +1494,10 @@ class MessageRepository @Inject constructor(
             write {
                 runMutex.withLock {
                     val id = message.id.toString()
-                    if (readsOut > 0 && liveDuringReads[id]?.let { isStaleCopy(it, row) } != true) liveDuringReads[id] = row
+                    if (readsOut > 0 && liveDuringReads[id]?.let { isStaleCopy(it, row) } != true) {
+                        // An edit does not say that the new message before it had no reactions yet.
+                        liveDuringReads[id] = liveDuringReads[id]?.let(row::withExtrasOf) ?: row
+                    }
                     newestLive.merge(channelId, seq, ::maxOf)
                     val known = storedCopy(row) != null
                     if (!known && seq > (dao.maxSeq(channelId) ?: 0)) reactions.noteNew(channelId, id)
@@ -1496,6 +1508,7 @@ class MessageRepository @Inject constructor(
                     if (dao.history(channelId) == null) return@write
                     if (!known && seq == (syncedSeq(dao.seqs(channelId)) ?: 0) + 1) store(listOf(row))
                     noteBehind(channelId)
+                    doubtUnknown(row)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -1832,7 +1845,6 @@ class MessageRepository @Inject constructor(
                 signOuts += 1
                 verified.clear()
                 reactions.clear()
-                neverSent.clear()
                 stored()
                 newestLive.clear()
                 failedCatchUps.clear()

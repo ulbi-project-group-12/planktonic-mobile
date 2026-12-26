@@ -13,6 +13,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.Reaction
 import app.mobile.data.local.encodeReactions
 import app.mobile.data.local.reactions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -220,6 +221,127 @@ class ReactionReadsTest {
         assertEquals(listOf("👍1", "🎉1"), listOf(chips(4), chips(5)))
     }
 
+    /** All of it while the first page is on its way: the message is not in it, and counts as checked. */
+    @Test
+    fun aMessageThatComesAndIsEditedDuringAReadStartsWithNone() = reactionWorld {
+        messages.removeChannels(listOf(channel))
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        api.server += serverMessage(4)
+        messages.receiveLive(LiveMessageKind.NEW, api.server.last())
+        hearEdit(4)
+        page.complete(Unit)
+        reading.await()
+        assertEquals(listOf("new", "[]"), listOf(row(4).body, row(4).reactionsJson))
+        hear(server.react(BOB, "👍", 4))
+        assertEquals("👍1", chips(4))
+    }
+
+    /** The message itself was lost, so nobody has told of its reactions: it is read, though an event brought it. */
+    @Test
+    fun aMessageKnownFromItsEditAloneIsRead() {
+        for (duringARead in listOf(false, true)) reactionWorld {
+            api.server += serverMessage(4)
+            server.react(ME, "👍", 4)
+            feed.noteVisibleSeqs(setOf(1L, 2L, 3L, 4L))
+            val page = if (duringARead) CompletableDeferred<Unit>() else null
+            val sent = api.server.removeAt(3)
+            if (page != null) api.afterList = { page.await() }
+            val reading = begin { if (page != null) messages.refreshLatest(channel) }
+            api.server += sent
+            api.afterList = null
+            hearEdit(4)
+            server.react(BOB, "👍", 4)
+            page?.complete(Unit)
+            reading.await()
+            settle()
+            assertEquals("during a read: $duringARead", listOf("new", "👍2*"), listOf(item(4).body, chips(4)))
+        }
+    }
+
+    /** The same during the first read, whose page ends before it. */
+    @Test
+    fun aMessageKnownFromItsEditAloneIsReadAfterTheFirstPage() = reactionWorld {
+        messages.removeChannels(listOf(channel))
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        api.afterList = null
+        api.server += serverMessage(4)
+        server.react(ME, "👍", 4)
+        hearEdit(4)
+        page.complete(Unit)
+        reading.await()
+        assertNull(row(4).reactionsJson)
+        feed.noteVisibleSeqs(setOf(1L, 2L, 3L, 4L))
+        settle()
+        assertEquals("👍1*", chips(4))
+    }
+
+    /** An event on a message whose reactions are not known does not make them known. */
+    @Test
+    fun anEditOfAMessageSentAgainDoesNotCountAsAReadOfIt() = reactionWorld {
+        api.lostResponse = true
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        server.react(ME, "👍", 4)
+        messages.drain(channel)
+        hearEdit(4)
+        feed.noteVisibleSeqs(setOf(4L))
+        settle()
+        assertEquals("👍1*", chips(4))
+    }
+
+    // A page that does not reach the stored run, and a message that is stored beyond the gap.
+
+    private suspend fun ReactionWorld.ownBeyondAGap() {
+        api.server += (4L..9L).map { serverMessage(it) }
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        withThread(10)
+    }
+
+    @Test
+    fun aPageThatReplacesTheRunBringsTheExtrasOfANewerCopy() = reactionWorld {
+        ownBeyondAGap()
+        server.react(BOB, "👍", 10)
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        messages.edit("$ME", row(10).clientMsgId, "changed")
+        page.complete(Unit)
+        reading.await()
+        assertTrue("the run was replaced", dao.messages.value.none { it.seq == 1L })
+        assertEquals(listOf("changed", "👍1", 3), listOf(row(10).body, stored(10), row(10).threadReplyCount))
+    }
+
+    @Test
+    fun aPageThatReplacesTheRunDoesNotStoreOldChips() = reactionWorld {
+        ownBeyondAGap()
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        tap("👍", 10)
+        assertEquals("👍1*", stored(10))
+        page.complete(Unit)
+        reading.await()
+        assertTrue("the run was replaced", dao.messages.value.none { it.seq == 1L })
+        assertEquals("👍1*", stored(10))
+    }
+
+    /** It came after the page, and something else has read it since. */
+    @Test
+    fun aLiveMessageAfterAPageKeepsWhatAReadBrought() = reactionWorld {
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        api.server += serverMessage(4)
+        messages.receiveLive(LiveMessageKind.NEW, api.server.last())
+        withThread(4)
+        api.afterList = null
+        messages.readAgain(channel, ReactionDoubt("${idOf("message:4")}", 4))
+        assertEquals(3, row(4).threadReplyCount)
+        page.complete(Unit)
+        reading.await()
+        assertEquals(3, row(4).threadReplyCount)
+    }
+
     /** The first request was stored, and the reader reacted on another device before the second. */
     @Test
     fun aMessageSentAgainShowsNoChipsUntilItIsRead() = reactionWorld {
@@ -298,6 +420,30 @@ class ReactionReadsTest {
         tap("🎉", 10)
         settle()
         assertEquals("read again", "👍1* 🎉1", chips(10))
+    }
+
+    /** Nothing was heard of either change, so only the row of the window can bring them. */
+    @Test
+    fun aWindowGetsTheMessageThatIsReadAgain() = reactionWorld(count = 200) {
+        feed.jumpTo(10)
+        settle()
+        api.server[9] = api.server[9].copy(body = "changed", version = 2, editedAt = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z"))
+        server.losesAnswer = true
+        tap("👍", 10)
+        testAdvance(1)
+        assertEquals(listOf("changed", "👍1*"), listOf(item(10).body, chips(10)))
+    }
+
+    @Test
+    fun aWindowThatIsReadAgainAfterAReconnectGetsNewChips() = reactionWorld(count = 200) {
+        feed.jumpTo(10)
+        settle()
+        feed.noteVisibleSeqs(setOf(10L))
+        server.react(BOB, "👍", 10)
+        reconnect()
+        settle()
+        assertTrue(dao.messages.value.none { it.seq == 10L })
+        assertEquals("👍1", chips(10))
     }
 
     /** Known only from an event: whose the chips are comes with the page. */
@@ -420,6 +566,50 @@ class ReactionReadsTest {
         ledger.apply(event(BOB, "🔥", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
         ledger.take(row.channelId, listOf(ledgerRow("m", Reaction("👍", 2, mine = true))), askedAt)
         assertEquals("👍2* 🔥1", ledger.shown(row).text())
+    }
+
+    /** The own event of the change was lost, and the last page of before it had other marks. */
+    @Test
+    fun aPageOfBeforeAnEventStillTellsTheMarks() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        ledger.event("m")
+        ledger.take(row.channelId, listOf(row), ledger.asking())
+        val askedAt = ledger.asking()
+        ledger.apply(event(BOB, "🔥", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
+        ledger.take(row.channelId, listOf(ledgerRow("m", Reaction("👍", 2, mine = true))), askedAt)
+        assertEquals("👍2* 🔥1", ledger.shown(row).text())
+    }
+
+    /** Taken back on another device: the same count as in the answer, and yet not the same. */
+    @Test
+    fun theOwnEventOfTheOppositeIsNotTheAnswer() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m")
+        val sent = ledger.sent(row, "👍")
+        ledger.apply(event(ME, "👍", false, ReactionCount("👍", 1)), "$ME")
+        ledger.land(sent, listOf(Reaction("👍", 1, mine = true)))
+        assertNotNull(ledger.nextDoubt(row.channelId))
+    }
+
+    /** Each new one makes the rows be read again, which would be refused again. */
+    @Test
+    fun aRefusalCountsOnceUntilARead() {
+        val ledger = ReactionLedger()
+        assertTrue(ledger.refuse("$CHANNEL", ledger.asking()))
+        assertFalse(ledger.refuse("$CHANNEL", ledger.asking()))
+        ledger.take("$CHANNEL", emptyList(), ledger.asking())
+        assertTrue(ledger.refuse("$CHANNEL", ledger.asking()))
+    }
+
+    @Test
+    fun aChangeDuringAWriteIsStillToBeStored() {
+        val ledger = ReactionLedger()
+        ledger.event("m")
+        val written = ledger.unsaved().getValue("m")
+        ledger.event("m")
+        ledger.saved("m", written)
+        assertEquals(setOf("m"), ledger.unsaved().keys)
     }
 
     /** The page may be of before the tap. */

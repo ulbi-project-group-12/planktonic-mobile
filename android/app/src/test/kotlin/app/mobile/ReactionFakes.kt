@@ -5,11 +5,13 @@ import app.mobile.api.apis.ReactionsApi
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerReactionsInner
 import app.mobile.api.models.ReactionsAdd200Response
 import app.mobile.auth.SessionApi
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
+import app.mobile.chats.ReactionNotice
 import app.mobile.chats.ReactionRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.ConversationEntity
@@ -116,7 +118,8 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
     private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, tokens.signIns)
-    val conversations = ConversationRepository(conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    private val access = ChannelAccess()
+    val conversations = ConversationRepository(conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access)
     val realtime = FakeRealtime(onState = messages::noteConnection)
     val reactions = ReactionRepository(messages, conversations, SessionApi(server), tokens.signIns, test.backgroundScope)
     lateinit var feed: FeedViewModel
@@ -169,6 +172,14 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
         // An event has only what every copy has.
         messages.receiveLive(if (deleted) LiveMessageKind.DELETED else LiveMessageKind.UPDATED, api.server[index].copy(reactions = null, thread = null, tasks = null))
         test.testScheduler.runCurrent()
+    }
+
+    /** Some answer of the server says that the reader is in the channel. */
+    fun comeBack() = access.note(channel)
+
+    /** What the reader is told, also twice the same. */
+    fun notices(): List<ReactionNotice.Kind> = mutableListOf<ReactionNotice.Kind>().also { heard ->
+        begin { reactions.notices.collect { heard += it.kind } }
     }
 
     /** Holds the answers of the message list that are given from now on. */

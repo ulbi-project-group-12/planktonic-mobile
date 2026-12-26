@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.Tokens
+import app.mobile.chats.ReactionNotice
 import app.mobile.chats.ReactionRepository
 import app.mobile.chats.SendResult
 import app.mobile.data.local.ConversationKind
@@ -329,6 +330,32 @@ class ReactionRepositoryTest {
         assertEquals(FeedNotice.REACTION_FORBIDDEN, feed.notice.value)
     }
 
+    /** The channel left the lists: whatever waited hears of it once. */
+    @Test
+    fun anUnlistedChannelDropsAllThatWaitsWithOneNotice() = reactionWorld {
+        val notices = notices()
+        val gate = hold(this)
+        for (emoji in listOf("👍", "🎉", "🚀")) tap(emoji, 3)
+        conversationDao.rows.value = emptyList()
+        gate.complete(Unit)
+        settle()
+        assertEquals(listOf(ReactionNotice.Kind.FORBIDDEN), notices)
+        assertEquals(1, server.sent.size)
+    }
+
+    /** The screen may still have the chips of before. */
+    @Test
+    fun aTapOnAnOldChipOfAnArchivedChannelIsNotTaken() = reactionWorld {
+        val notices = notices()
+        val old = item(3)
+        list(archived = true)
+        testAdvance(1)
+        feed.react(old, "👍")
+        testAdvance(1)
+        assertEquals(emptyList<ReactionNotice.Kind>(), notices)
+        assertEquals("", chips(3))
+    }
+
     @Test
     fun nobodyReactsInADirectMessageWhosePeerLeft() = reactionWorld(before = { react(BOB, "👍", 3) }) {
         list(kind = ConversationKind.DIRECT)
@@ -389,6 +416,49 @@ class ReactionRepositoryTest {
             assertTrue(item(3).canReact)
             assertEquals("the taps are gone", listOf("PUT 3 🎉"), server.sent)
         }
+    }
+
+    /** The page has hidden the chips and dropped the tap: its own refusal is no news. */
+    @Test
+    fun aTapThatAPageHasRefusedAlreadySaysNothing() = reactionWorld {
+        val notices = notices()
+        val gate = hold(this)
+        server.failures += refusal(403, "channel.forbidden")
+        tap("👍", 3)
+        api.listFailure = { refusal(403, "channel.forbidden") }
+        runCatching { messages.refreshLatest(channel) }
+        gate.complete(Unit)
+        testAdvance(1)
+        assertEquals(emptyList<ReactionNotice.Kind>(), notices)
+    }
+
+    /** The reader was let in again while the request was out. */
+    @Test
+    fun aRefusalOfBeforeTheAccessDoesNotDecide() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        val gate = hold(this)
+        server.failures += refusal(403, "channel.forbidden")
+        tap("🎉", 3)
+        comeBack()
+        val page = holdPages()
+        gate.complete(Unit)
+        testAdvance(1)
+        assertEquals("👍1", chips(3))
+        page.complete(Unit)
+    }
+
+    /** All tries of the reader failed: the row is left to the check of what is on screen. */
+    @Test
+    fun aDoubtThatCouldNotBeReadIsLeftToTheFeed() = reactionWorld {
+        feed.noteVisibleSeqs(setOf(1L, 2L, 3L))
+        settle()
+        server.losesAnswer = true
+        api.listFailure = { IOException("offline") }
+        tap("👍", 3)
+        testAdvance(70_000)
+        assertNull(messages.reactions.nextDoubt(channel))
+        api.listFailure = null
+        settle()
+        assertEquals("👍1*", chips(3))
     }
 
     /** The feed is not on screen, so nobody else asks: the refusal is known, and what watches refused channels takes over. */

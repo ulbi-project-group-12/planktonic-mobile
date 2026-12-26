@@ -5,6 +5,7 @@ import app.mobile.chats.toggleReaction
 import app.mobile.data.local.Reaction
 import app.mobile.data.local.encodeReactions
 import app.mobile.data.local.reactions
+import app.mobile.data.local.withExtrasOf
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -43,6 +44,15 @@ class ReactionsTest {
         assertEquals(16, REACTION_EMOJIS.toSet().size)
         assertEquals("\u2764\uFE0F", REACTION_EMOJIS[2])
         assertEquals(listOf("👍", "💯"), listOf(REACTION_EMOJIS.first(), REACTION_EMOJIS.last()))
+    }
+
+    /** Whatever the other copy has. The replies of a deleted message stay. */
+    @Test
+    fun aDeletedCopyTakesNoChips() {
+        val known = reactionRow().copy(reactionsJson = encodeReactions(chips), threadJson = "{}", threadReplyCount = 2)
+        val deleted = reactionRow().copy(deleted = true).withExtrasOf(known)
+        assertEquals(listOf(null, "{}", 2), listOf(deleted.reactionsJson, deleted.threadJson, deleted.threadReplyCount))
+        assertEquals(chips, reactionRow().withExtrasOf(known).reactions())
     }
 
     @Test
