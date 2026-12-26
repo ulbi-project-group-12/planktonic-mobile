@@ -22,9 +22,7 @@ private let members = #"{"canInvite":false,"inviteCandidates":[],"members":[{"us
 
 @MainActor
 private func feed(_ transport: ScriptedTransport) -> MessageFeed {
-    MessageFeed(
-        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
-        workspaceSlug: "team", channelID: channel, authorID: ada)
+    attachmentFeed(transport, clock: ManualClock())
 }
 
 /// The newest page is 101...200; older pages are asked with `beforeSeq`.
@@ -82,9 +80,10 @@ private func imagePage(seq: Int, ready: Bool) -> String {
 
 @MainActor
 private func attachmentFeed(_ transport: ScriptedTransport, clock: ManualClock) -> MessageFeed {
-    MessageFeed(
-        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
-        workspaceSlug: "team", channelID: channel, authorID: ada, clock: clock)
+    let api: Client = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+    return MessageFeed(
+        client: api, workspaceSlug: "team", channelID: channel, authorID: ada,
+        outbox: Outbox(client: api, accountID: ada, clock: clock), clock: clock)
 }
 
 @MainActor
@@ -561,13 +560,13 @@ struct MessageFeedTests {
         let api: Client = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
         let group = MessageFeed(
             client: api, workspaceSlug: "team", channelID: channel, authorID: ada,
-            conversationNames: [grace: "Grace", ada: "Ada"], conversationIsGroup: true)
+            conversationNames: [grace: "Grace", ada: "Ada"], conversationIsGroup: true, clock: ManualClock())
         #expect(group.offersHere)
         #expect(group.mentionCandidates.map(\.userId) == [grace])
 
         let direct = MessageFeed(
             client: api, workspaceSlug: "team", channelID: channel, authorID: ada,
-            conversationNames: [grace: "Grace"], conversationIsGroup: false)
+            conversationNames: [grace: "Grace"], conversationIsGroup: false, clock: ManualClock())
         #expect(!direct.offersHere)
     }
 
@@ -627,7 +626,7 @@ struct MessageFeedTests {
         let transport = historyServer()
         let feed = MessageFeed(
             client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
-            workspaceSlug: "team", channelID: channel, authorID: ada, conversationNames: [grace: "Grace H."])
+            workspaceSlug: "team", channelID: channel, authorID: ada, conversationNames: [grace: "Grace H."], clock: ManualClock())
         await feed.loadLatest()
         await feed.loadLatest()
         #expect(feed.names[grace] == "Grace H.")
@@ -638,7 +637,7 @@ struct MessageFeedTests {
         let feed = MessageFeed(
             client: client(historyServer(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
             workspaceSlug: "team", channelID: channel, authorID: ada, conversationNames: [grace: "Grace H."],
-            conversationMembers: [MentionCandidate(userId: grace, name: "Grace H.")], conversationIsGroup: true)
+            conversationMembers: [MentionCandidate(userId: grace, name: "Grace H.")], conversationIsGroup: true, clock: ManualClock())
         feed.draft = "hi @Grace H."
         feed.recordMentionPick(label: "Grace H.", userId: grace)
         feed.updateConversationRoster([MentionCandidate(userId: ada, name: "Ada")], names: [ada: "Ada"])

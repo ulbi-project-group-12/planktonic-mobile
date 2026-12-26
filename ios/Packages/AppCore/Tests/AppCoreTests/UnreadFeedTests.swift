@@ -1,3 +1,4 @@
+import APIClient
 import Foundation
 import Testing
 
@@ -22,18 +23,20 @@ private func readAnswer(_ seq: Int, unread: Int = 0) -> String {
     #"{"channelId":"\#(unreadChannel)","lastReadSeq":"\#(seq)","unreadCount":\#(unread),"mentionCount":0}"#
 }
 
+/// The time stands still unless the test moves its clock: with the real one a slow machine runs a jump
+/// into its 15 seconds (`MessageFeed.jumpDeadline`).
 @MainActor
 private func unreadFeed(
     _ transport: ScriptedTransport,
     unread: ChannelUnread? = nil,
     readPause: Duration = .milliseconds(20),
-    clock: any PauseClock = SystemPauseClock(),
+    clock: any PauseClock = ManualClock(),
     onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
 ) -> MessageFeed {
-    MessageFeed(
-        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
-        workspaceSlug: "team", channelID: unreadChannel, authorID: unreadAda,
-        unread: unread, readPause: readPause, clock: clock, onRead: { state, _ in onRead(state) })
+    let api: Client = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+    return MessageFeed(
+        client: api, workspaceSlug: "team", channelID: unreadChannel, authorID: unreadAda,
+        unread: unread, outbox: Outbox(client: api, accountID: unreadAda, clock: clock), readPause: readPause, clock: clock, onRead: { state, _ in onRead(state) })
 }
 
 /// Pauses the feed's marking timers until the test releases them, so their order of completion
@@ -126,22 +129,28 @@ struct UnreadFeedTests {
 
     @Test func aVisibleMessageBeyondAGapIsNeverMarkedRead() async {
         let transport = readEchoServer()
-        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2))
+        let clock = ManualClock()
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2), clock: clock)
         feed.noteVisible(seq: 12)
-        try? await Task.sleep(for: .milliseconds(60))
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(60))
+        await quiet()
         #expect(await transport.count(readPath) == 0)
         #expect(feed.readThroughSeq == 10)
     }
 
     @Test func rowsSeenBeyondAGapCountOnceTheStretchReachesThem() async {
         let transport = readEchoServer()
+        let clock = ManualClock()
         let feed = unreadFeed(
-            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 6), readPause: .milliseconds(5))
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 6), readPause: .milliseconds(5),
+            clock: clock)
 
         // A jump puts 15 on screen. Its pause completes, but 11...14 are unproven, so nothing goes out.
         feed.noteVisible(seq: 15)
         await feed.completeMarkWait(15)
-        try? await Task.sleep(for: .milliseconds(20))
+        clock.advance(by: .milliseconds(20))
+        await quiet()
         #expect(await transport.count(readPath) == 0)
 
         // Scrolling back up closes the stretch. The already-seen 15 is not shown again and is not
@@ -152,7 +161,8 @@ struct UnreadFeedTests {
         }
         #expect(await eventually { await transport.count(readPath) >= 1 })
         #expect(await eventually {
-            await transport.sent.contains { $0.path == readPath && $0.body.contains(#""seq":"15""#) }
+            clock.advance(by: .milliseconds(5))
+            return await transport.sent.contains { $0.path == readPath && $0.body.contains(#""seq":"15""#) }
         })
         #expect(feed.readThroughSeq == 15)
     }
@@ -160,12 +170,16 @@ struct UnreadFeedTests {
     @Test func anOwnMessageDoesNotBlockOrCountAsUnread() async {
         let ownThenForeign = #"{"messages":[\#(unreadMessage(seq: 11, author: unreadAda)),\#(unreadMessage(seq: 12))],"hasMore":false}"#
         let transport = readEchoServer(messages: ownThenForeign)
-        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), readPause: .milliseconds(5))
+        let clock = ManualClock()
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), readPause: .milliseconds(5),
+            clock: clock)
         #expect(await feed.loadLatest())
 
         feed.noteVisible(seq: 12)
         #expect(await eventually {
-            await transport.sent.contains { $0.path == readPath && $0.body.contains(#""seq":"12""#) }
+            clock.advance(by: .milliseconds(5))
+            return await transport.sent.contains { $0.path == readPath && $0.body.contains(#""seq":"12""#) }
         })
         // The stretch goes over own 11 without a pause and reaches foreign 12 only after its pause.
         #expect(feed.readThroughSeq == 12)
@@ -190,23 +204,30 @@ struct UnreadFeedTests {
 
     @Test func scrollingAwayBeforeThePauseDoesNotMarkItRead() async {
         let transport = readEchoServer()
-        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2))
+        let clock = ManualClock()
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2), clock: clock)
         feed.noteVisible(seq: 11)
         feed.noteHidden(seq: 11)
-        try? await Task.sleep(for: .milliseconds(50))
+        clock.advance(by: .milliseconds(50))
+        await quiet()
         #expect(await transport.count(readPath) == 0)
     }
 
     @Test func timeInTheBackgroundDoesNotCountTowardThePause() async {
         let transport = readEchoServer()
-        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2))
+        let clock = ManualClock()
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2), clock: clock)
         feed.noteVisible(seq: 11)
         feed.setReadingActive(false)
-        try? await Task.sleep(for: .milliseconds(50))
+        clock.advance(by: .milliseconds(50))
+        await quiet()
         #expect(await transport.count(readPath) == 0)
 
         // The row is still on screen when the app returns: its second starts again.
         feed.setReadingActive(true)
+        #expect(await eventually { clock.waiting == 1 })
+        #expect(await transport.count(readPath) == 0)
+        clock.advance(by: .milliseconds(20))
         #expect(await eventually { await transport.count(readPath) == 1 })
     }
 
@@ -284,14 +305,16 @@ struct UnreadFeedTests {
 
     @Test func aPauseThatWinsAnInactiveRaceStillDoesNotCount() async {
         let transport = readEchoServer()
-        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1))
+        let clock = ManualClock()
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), clock: clock)
         feed.noteVisible(seq: 11)
         // Models the completion task already being past cancellation when the app goes inactive:
         // completion itself still checks the active state.
         feed.setReadingActive(false)
         await feed.completeMarkWait(11)
         #expect(feed.readThroughSeq == 10)
-        try? await Task.sleep(for: .milliseconds(20))
+        clock.advance(by: .milliseconds(20))
+        await quiet()
         #expect(await transport.count(readPath) == 0)
         feed.setReadingActive(true)
     }
@@ -305,8 +328,10 @@ struct UnreadFeedTests {
             if path.contains("aroundSeq=41") { return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true)) }
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
         }
+        let clock = ManualClock()
         let feed = unreadFeed(
-            transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 40), readPause: .milliseconds(5))
+            transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 40), readPause: .milliseconds(5),
+            clock: clock)
         #expect(await feed.jumpTo(seq: 41))
 
         // The row after the jump can complete its second; the foreign rows above it were skipped,
@@ -323,7 +348,8 @@ struct UnreadFeedTests {
             FeedMessage(
                 id: "id-70", clientMsgId: "key-70", seq: 70, authorId: unreadGrace, body: "live",
                 createdAt: .now, version: 1))
-        try? await Task.sleep(for: .milliseconds(20))
+        clock.advance(by: .milliseconds(20))
+        await quiet()
         #expect(await transport.count(readPath) == 0)
 
         // Scrolling back through 21...40 closes the gap. The remembered 41 joins the stretch
@@ -333,7 +359,8 @@ struct UnreadFeedTests {
             await feed.completeMarkWait(Int64(seq))
         }
         #expect(await eventually {
-            await transport.sent.contains { $0.path == readPath && $0.body.contains(#""seq":"41""#) }
+            clock.advance(by: .milliseconds(5))
+            return await transport.sent.contains { $0.path == readPath && $0.body.contains(#""seq":"41""#) }
         })
         #expect(feed.readThroughSeq == 41)
     }
@@ -575,14 +602,20 @@ struct UnreadFeedTests {
             }
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
         }
-        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5), readPause: .milliseconds(5))
+        let clock = ManualClock()
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5), readPause: .milliseconds(5),
+            clock: clock)
         feed.noteVisible(seq: 11)
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(5))
         #expect(await eventually { await transport.count(readPath) == 1 })
         #expect(feed.lastReadSeq == 10)
 
         // The cooldown alone must not become a tight retry loop. The reconnect catch-up is the
         // event that tries the same contiguous frontier again.
-        try? await Task.sleep(for: .milliseconds(50))
+        clock.advance(by: .milliseconds(50))
+        await quiet()
         #expect(await transport.count(readPath) == 1)
         feed.retryVisibleReads()
         #expect(await eventually { await transport.count(readPath) == 2 })
@@ -744,11 +777,16 @@ struct UnreadFeedTests {
             return await failing.raised == 1
                 ? (503, #"{"statusCode":503,"message":"Unavailable"}"#) : (200, readAnswer(11))
         }
+        let clock = ManualClock()
         let feed = unreadFeed(
-            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), readPause: .milliseconds(5))
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), readPause: .milliseconds(5),
+            clock: clock)
         feed.noteVisible(seq: 11)
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(5))
         #expect(await eventually { await transport.count(readPath) == 1 })
-        try? await Task.sleep(for: .milliseconds(40))
+        clock.advance(by: .milliseconds(40))
+        await quiet()
         #expect(await transport.count(readPath) == 1)
 
         feed.endVisit()

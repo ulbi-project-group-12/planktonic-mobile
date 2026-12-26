@@ -922,7 +922,7 @@ struct LostChannelsTests {
         let posts = await device.server.posts.count
         let files = OutboxFiles(directory: device.directory)
         let flaky = FlakyNotes(files, failing: 2...4, deletes: false, marks: marks)
-        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: flaky)
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: flaky, clock: ManualClock())
         #expect(outbox.messages(in: group).isEmpty)
         outbox.retryNotes()
         #expect(flaky.readings.withLock { $0 } == 3)
@@ -942,7 +942,7 @@ struct LostChannelsTests {
         device.app.life.end()
         let files = OutboxFiles(directory: device.directory)
         try files.saveLeaveNotes(StoredLeaveNotes(signIn: key, accountId: World.ada, channels: [:], owed: [waiting]))
-        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: FlakyNotes(files, failing: 1...1))
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: FlakyNotes(files, failing: 1...1), clock: ManualClock())
         #expect(outbox.messages(in: group).map(\.body) == ["unsent"])
         #expect(files.load().map(\.body) == ["unsent"])
     }
