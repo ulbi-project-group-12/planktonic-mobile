@@ -558,10 +558,10 @@ struct TaskEditingTests {
     }
 
     /// A → B with the answer lost, then C. B on the server is mine, X is not.
-    @Test(arguments: ["B", "X"])
-    func myOwnUnconfirmedValueIsNoConflict(onServer: String) async throws {
+    @Test(arguments: ["B", "X"], [timeout, 408, 500])
+    func myOwnUnconfirmedValueIsNoConflict(onServer: String, lost: Int) async throws {
         let world = try await EditWorld()
-        await world.server.update { $0.patches = [(timeout, "")] }
+        await world.server.update { $0.patches = [(lost, "{}")] }
         try world.save(.title("B"))
         await world.settled()
         await world.server.update {
@@ -624,11 +624,31 @@ struct TaskEditingTests {
         #expect(world.store.edit(of: .title, web)?.value == .title("B"))
     }
 
+    /// The same read as the one that settles a failure, while the answer is still awaited.
+    @Test func aReadThatShowsTheValueDoesNotEndTheSave() async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        let saved = ServerTask(version: 4, title: "B")
+        await world.server.update {
+            $0.patches = [saved.ok]
+            $0.card = saved.ok
+        }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        await world.updated()
+        await world.quiet()
+        #expect(world.store.server(web)?.title == "B")
+        #expect(world.store.edit(of: .title, web)?.isSaving == true)
+        await gate.release.raise()
+        await world.settled()
+        #expect(world.store.edit(of: .title, web) == nil)
+    }
+
+    /// Without the other of the two, which would hide an older one.
     @Test(arguments: [true, false])
     func aReadAskedBeforeTheSaveDoesNotTakeItBack(list: Bool) async throws {
-        let world = try await EditWorld(listed: !list)
-        let path = list ? "\(projectPath)/tasks" : taskPath
-        let gate = await world.server.hold(path)
+        let world = try await EditWorld(listed: false)
+        let gate = await world.server.hold(list ? "\(projectPath)/tasks" : taskPath)
         if list { world.store.readList("WEB") } else { world.store.readCard(web) }
         await gate.arrived.untilRaised()
         let saved = ServerTask(version: 4, title: "B")
@@ -644,11 +664,12 @@ struct TaskEditingTests {
         await world.settled()
         #expect(world.shown?.title == "B")
         #expect(world.store.server(web)?.version == 4)
-        #expect(world.store.lists["WEB"]?.items?.first?.title == "B")
+        #expect(world.store.lists["WEB"]?.items?.first?.title == (list ? "B" : nil))
     }
 
-    @Test func aNewerCardIsNotReplacedByTheAnswer() async throws {
-        let world = try await EditWorld()
+    @Test(arguments: [true, false])
+    func whatIsNewerThanTheAnswerIsNotReplaced(listed: Bool) async throws {
+        let world = try await EditWorld(listed: listed)
         let gate = await world.server.hold("PATCH")
         await world.server.update { $0.patches = [ServerTask(version: 4, title: "B").ok] }
         try world.save(.title("B"))
@@ -657,9 +678,14 @@ struct TaskEditingTests {
         await world.updated()
         await world.quiet()
         #expect(world.shown?.title == "B")
+        await world.server.update {
+            $0.card = (500, "{}")
+            $0.list = (500, "{}")
+        }
         await gate.release.raise()
         await world.settled()
         #expect(world.shown?.title == "X")
+        #expect(world.store.lists["WEB"]?.items?.first?.version == (listed ? 5 : nil))
         #expect(world.store.edit(of: .title, web) == nil)
     }
 
@@ -805,6 +831,29 @@ struct TaskEditingTests {
         await world.settled()
         #expect(await world.patches().count == 1)
         #expect(world.store.hasUnsavedText("WEB-1"))
+    }
+
+    /// It was stored: nothing of it is left to save.
+    @Test func aConflictWithMyValueLeavesNoTextOfARefusedTask() async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [ServerTask(version: 4, title: "B").conflict] }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        try await lose(world, .project)
+        await gate.release.raise()
+        await world.settled()
+        #expect(!world.store.hasUnsaved("WEB-1"))
+    }
+
+    @Test func aRefusalLeavesTheTextThatIsTypedAfterAFailure() async throws {
+        let world = try await EditWorld()
+        try world.save(.title("B"))
+        await world.settled()
+        world.store.beginTyping(.title, of: web, seen: try #require(world.shown))
+        world.store.type("Better", in: .title, of: web)
+        try await lose(world, .project)
+        #expect(world.store.draft(of: .title, web)?.text == "Better")
     }
 
     enum End: CaseIterable { case otherWorkspace, signOut, otherSignIn }
