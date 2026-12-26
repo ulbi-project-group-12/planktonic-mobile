@@ -2058,7 +2058,7 @@ class GroupConversationsTest {
             val viewModel = privateChannel()
             assertEquals(ConversationKind.CHANNEL, viewModel.state.value.kind)
             assertTrue(viewModel.state.value.isPrivate)
-            assertTrue("its people are not read here", channelsApi.membersRead.isEmpty())
+            assertTrue("its people are not read here", channelsApi.read.isEmpty())
             channelsApi.leave = answer
 
             viewModel.leave()

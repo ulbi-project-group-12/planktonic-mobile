@@ -88,6 +88,14 @@ internal fun LazyListScope.channelMembers(
     state.notice?.takeUnless { it.aboutInvite && isInviting }?.let { notice ->
         item(key = "notice") { ErrorText(stringResource(textOf(notice)), Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
     }
+    state.joinedMeanwhile?.let { name ->
+        item(key = "joined") {
+            Text(
+                stringResource(R.string.channel_joined_meanwhile, name),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
     val roster = state.roster
     if (roster?.canInvite == true) {
         item(key = "invite") {
@@ -239,7 +247,7 @@ fun InviteForm(state: ChannelMembersState, draft: InviteDraft, onDraft: (InviteD
             state.created != null -> Created(state.created, onAnother = actions.onForgetInvite)
             roster == null && state.failed -> FailedRead(R.string.channel_members_failed, actions.onRetry)
             roster == null -> CircularProgressIndicator(Modifier.padding(24.dp))
-            !roster.canInvite -> if (state.notice != MembersNotice.INVITE_FORBIDDEN) ErrorText(stringResource(R.string.channel_invite_forbidden), inset)
+            !roster.canInvite -> if (state.notice != MembersNotice.INVITE_FORBIDDEN) ErrorText(stringResource(R.string.channel_members_forbidden), inset)
             else -> Candidates(state, roster.candidates, draft, onDraft, actions)
         }
     }
@@ -249,7 +257,7 @@ fun InviteForm(state: ChannelMembersState, draft: InviteDraft, onDraft: (InviteD
 private fun Created(created: CreatedInvitation, onAnother: () -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val inset = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-        Text(stringResource(R.string.channel_invite_created, created.name), modifier = inset.semantics { liveRegion = LiveRegionMode.Polite })
+        Text(stringResource(R.string.channel_invite_created), modifier = inset.semantics { liveRegion = LiveRegionMode.Polite })
         SelectionContainer(inset) { Text(created.link, style = MaterialTheme.typography.bodySmall) }
         Column(Modifier.padding(horizontal = 8.dp)) { LinkButtons(created.link, created.name) }
         TextButton(onClick = onAnother, modifier = Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.channel_invite_another)) }
@@ -331,12 +339,12 @@ internal fun ConfirmDialog(title: String, text: String?, confirm: Int, onConfirm
 private fun textOf(notice: MembersNotice): Int = when (notice) {
     MembersNotice.ALREADY_MEMBER -> R.string.channel_invite_already_member
     MembersNotice.NOT_IN_PROJECT -> R.string.channel_invite_not_in_project
-    MembersNotice.INVITE_FORBIDDEN -> R.string.channel_invite_forbidden
+    MembersNotice.INVITE_FORBIDDEN -> R.string.channel_members_forbidden
     MembersNotice.INVITE_FAILED -> R.string.channel_invite_failed_to_create
-    MembersNotice.INVITE_UNCLEAR -> R.string.channel_invite_unclear_created
+    MembersNotice.INVITE_UNCLEAR -> R.string.channel_change_unclear
     MembersNotice.REVOKE_FAILED -> R.string.channel_revoke_failed
-    MembersNotice.REVOKE_UNCLEAR -> R.string.channel_revoke_unclear
+    MembersNotice.REVOKE_UNCLEAR -> R.string.channel_change_unclear
     MembersNotice.REMOVE_FAILED -> R.string.channel_remove_failed
-    MembersNotice.REMOVE_UNCLEAR -> R.string.channel_remove_unclear
+    MembersNotice.REMOVE_UNCLEAR -> R.string.channel_change_unclear
     MembersNotice.FORBIDDEN -> R.string.channel_members_forbidden
 }

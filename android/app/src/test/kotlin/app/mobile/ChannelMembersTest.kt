@@ -21,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -329,10 +330,19 @@ class ChannelMembersTest {
                 api.revoke = { throw refusal(404, "invite.not_found") }
                 api.remove = { throw refusal(404, "channel.member_not_found") }
             }
-            api.roster = { awaitCancellation() }
+            val read = CompletableDeferred<Unit>()
+            api.roster = {
+                read.await()
+                answer()
+            }
 
             viewModel.revoke(inviteId("Grace").toString())
             runCurrent()
+            assertEquals(emptyList<String>(), invited)
+            pending.clear()
+            read.complete(Unit)
+            runCurrent()
+            api.roster = { awaitCancellation() }
             viewModel.remove(user("Alan").toString())
             runCurrent()
 
@@ -360,6 +370,38 @@ class ChannelMembersTest {
         viewModel.load()
         runCurrent()
         assertNull(state.created)
+        viewModel.stop()
+    }
+
+    /** T38: the person was faster than the admin. */
+    @Test
+    fun whoAcceptedBeforeTheRevocationIsNamed() = runTest {
+        for (failure in listOf(refusal(404, "invite.not_found"), IOException("lost"))) {
+            people.remove("Grace")
+            pending.clear()
+            pending += "Grace"
+            start()
+            api.revoke = { throw failure }
+            pending.clear()
+            people += "Grace"
+
+            viewModel.revoke(inviteId("Grace").toString())
+            runCurrent()
+
+            assertEquals("$failure", "Grace", state.joinedMeanwhile)
+            assertNull(state.notice)
+            assertNull(state.busy)
+            viewModel.stop()
+        }
+        // Gone for another reason: nothing to say, and the next change forgets the name.
+        people.remove("Grace")
+        pending += "Grace"
+        start()
+        api.revoke = { throw refusal(404, "invite.not_found") }
+        pending.clear()
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        assertNull(state.joinedMeanwhile)
         viewModel.stop()
     }
 
@@ -420,6 +462,12 @@ class ChannelMembersTest {
         viewModel.load()
         runCurrent()
         api.roster = { answer() }
+        // Lost, so the change reads for itself and starts no other read that would stop the old one.
+        val real = api.remove
+        api.remove = {
+            real(it)
+            throw IOException("lost")
+        }
 
         viewModel.remove(user("Alan").toString())
         runCurrent()
@@ -450,14 +498,18 @@ class ChannelMembersTest {
     /** T33, T34: a list that still has a channel nobody may read does not go round with its refusal. */
     @Test
     fun aRefusalAndAListDoNotGoRound() = runTest {
-        api.roster = { throw refusal(404, "channel.not_found") }
+        api.roster = {
+            delay(10) // The answer comes when the screen follows the lists already.
+            throw refusal(404, "channel.not_found")
+        }
         start()
+        advanceTimeBy(11)
         assertEquals(1, listReads)
 
         advanceTimeBy(60_000)
 
         assertEquals(1, listReads)
-        assertTrue(api.membersRead.size <= 2)
+        assertEquals(2, api.membersRead.size)
         viewModel.stop()
     }
 

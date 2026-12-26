@@ -212,6 +212,10 @@ class ChannelInviteTest {
         pending.open(link)
         advanceUntilIdle()
         assertEquals(AcceptResult.EXPIRED, viewModel.result)
+        // Nor does what the device learns of the user meanwhile.
+        tokens.noteUser("$ada".uppercase())
+        advanceUntilIdle()
+        assertEquals(AcceptResult.EXPIRED, viewModel.result)
 
         val newer = link.copy(inviteId = idOf("newer").toString())
         pending.open(newer)
@@ -224,7 +228,11 @@ class ChannelInviteTest {
     /** T3 */
     @Test
     fun aNewerLinkEndsTheWorkOfTheOlder() = runTest {
-        channelsApi.accept = { awaitCancellation() }
+        val answer = CompletableDeferred<Unit>()
+        channelsApi.accept = {
+            answer.await()
+            listed = listOf("secret")
+        }
         val viewModel = shown()
         viewModel.accept()
         runCurrent()
@@ -232,6 +240,8 @@ class ChannelInviteTest {
 
         pending.open(newer)
         runCurrent()
+        answer.complete(Unit)
+        advanceUntilIdle()
 
         assertEquals(newer, viewModel.state.value?.link)
         assertTrue(viewModel.state.value?.canAccept == true)

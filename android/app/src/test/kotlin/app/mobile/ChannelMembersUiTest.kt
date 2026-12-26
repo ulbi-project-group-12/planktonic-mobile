@@ -79,13 +79,13 @@ class ChannelMembersUiTest {
         val removed = mutableListOf<String>()
         show(admin, actions = MembersActions(onRemove = { removed += it }))
 
-        compose.onNodeWithContentDescription("Remove Ada").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Remove Alan").performClick()
+        compose.onNodeWithContentDescription("Remove Ada from the channel").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Remove Alan from the channel").performClick()
         compose.onNodeWithText("Remove Alan from the channel?").assertExists()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(emptyList<String>(), removed)
 
-        compose.onNodeWithContentDescription("Remove Alan").performClick()
+        compose.onNodeWithContentDescription("Remove Alan from the channel").performClick()
         compose.onAllNodesWithText("Remove").let { it[it.fetchSemanticsNodes().lastIndex].performClick() }
         assertEquals(listOf("b"), removed)
     }
@@ -159,9 +159,10 @@ class ChannelMembersUiTest {
 
     @Test
     fun whatWentWrongIsAnnounced() {
-        show(admin.copy(notice = MembersNotice.REMOVE_UNCLEAR))
+        show(admin.copy(notice = MembersNotice.REMOVE_UNCLEAR, joinedMeanwhile = "Ken"))
+        compose.onNodeWithText("Ken has already accepted the invitation and is in the channel.").assert(polite)
 
-        compose.onNodeWithText("No answer from the server: the member may have been removed. Check the list before trying again.").assert(polite)
+        compose.onNodeWithText("The server’s answer was lost, so the change may have been made. Read the lists again before another try.").assert(polite)
     }
 
     // The invite form.
@@ -202,14 +203,14 @@ class ChannelMembersUiTest {
     fun aMadeInvitationShowsItsLink() {
         form({ admin.copy(created = CreatedInvitation("n", "Linus", "https://app.example.com/new")) })
 
-        compose.onNodeWithText("Invitation created for Linus. Send them the link: they can join by accepting it.").assert(polite)
+        compose.onNodeWithText("Invitation created. The recipient can join by accepting it.").assert(polite)
         compose.onNodeWithText("https://app.example.com/new").assertExists()
         compose.onNodeWithContentDescription("Copy the invitation link for Linus").assertExists()
     }
 
     @Test
     fun aRightLostWhileTheFormIsOpenIsSaidOnce() {
-        val text = "Only a channel admin can invite people to an active private channel."
+        val text = "Only an admin of the channel can do this."
         val state = mutableStateOf(ChannelMembersState(roster = roster.withoutRights(), invitations = emptyList()))
         form({ state.value })
         compose.onAllNodesWithText(text).assertCountEquals(1)
