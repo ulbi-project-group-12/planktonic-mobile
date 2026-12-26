@@ -532,16 +532,18 @@ struct ChannelAboutTests {
         let old = await world.server.hold("GET \(membersPath)")
         let read = Task { await about.load() }
         await old.arrived.untilRaised()
-        await world.server.set("GET \(membersPath)", asMember)
+        await world.server.set("GET \(membersPath)", refusal(500))
         await world.server.set("POST \(invitesPath)", refusal(403, "channel.invite_forbidden"))
         let invite = Task { await about.invite(linus) }
         await world.settled { about.failure != nil }
         #expect(about.candidates == nil)
+        // The read after it fails, so nothing hides what the old answer did.
         await old.release.raise()
         await read.value
         await invite.value
         #expect(about.candidates == nil)
-        #expect(about.members?.first?.isAdmin == false)
+        #expect(about.members?.contains { $0.canRemove } == false)
+        #expect(about.loadFailed)
     }
 
     @Test(arguments: ["POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"])
