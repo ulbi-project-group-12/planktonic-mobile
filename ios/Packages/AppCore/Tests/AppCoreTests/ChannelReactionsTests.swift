@@ -14,11 +14,14 @@ private func messageID(_ seq: Int) -> String { String(format: "0190f5c4-0000-700
 
 private func wireMessage(
     _ seq: Int, author: String = grace, body: String = "hi", version: Int = 1, deleted: Bool = false,
-    reactions: String? = nil
+    reactions: String? = nil, image: Bool = false
 ) -> String {
     let deletedAt = deleted ? #""2026-12-10T10:05:00.000Z""# : "null"
     let chips = reactions.map { #","reactions":\#($0)"# } ?? ""
-    return #"{"id":"\#(messageID(seq))","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(author)","clientMsgId":"\#(messageID(seq))","body":"\#(body)","createdAt":"2026-12-10T10:00:00.000Z","version":\#(version),"editedAt":null,"deletedAt":\#(deletedAt),"deletedByModerator":false\#(chips)}"#
+    let file = image
+        ? #","attachments":[{"fileId":"0190f5c4-0000-7000-8000-0000000000f1","name":"p.png","mime":"image/png","size":1200,"status":"PENDING","width":null,"height":null}]"#
+        : ""
+    return #"{"id":"\#(messageID(seq))","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(author)","clientMsgId":"\#(messageID(seq))","body":"\#(body)","createdAt":"2026-12-10T10:00:00.000Z","version":\#(version),"editedAt":null,"deletedAt":\#(deletedAt),"deletedByModerator":false\#(chips)\#(file)}"#
 }
 
 private func event(_ name: String, _ argument: String) -> SocketEvent {
@@ -38,6 +41,7 @@ private actor ReactionServer: ClientTransport {
     private var chips: [Int: [(emoji: String, people: [String])]] = [:]
     private var deleted: Set<Int> = []
     private var omitted: Set<Int> = []
+    private var imaged: Int?
     private var failures: [Failure] = []
     private var pageRefusal: (Int, String)?
     private var archived = false
@@ -46,6 +50,7 @@ private actor ReactionServer: ClientTransport {
     private var held: [Held] = []
     /// Method and path of every request about messages.
     private(set) var sent: [String] = []
+    private(set) var listReads = 0
 
     init(messages: Int, pageSize: Int) {
         newest = messages
@@ -68,6 +73,8 @@ private actor ReactionServer: ClientTransport {
     func addMessage() { newest += 1 }
     /// Leaves it out of every page.
     func omit(_ seq: Int) { omitted.insert(seq) }
+    /// An image that the server has not looked at yet.
+    func attachImage(to seq: Int) { imaged = seq }
     func delete(_ seq: Int) { deleted.insert(seq) }
     func fail(_ failures: Failure...) { self.failures += failures }
     func refusePages(_ status: Int, _ code: String) { pageRefusal = (status, #"{"code":"\#(code)"}"#) }
@@ -129,7 +136,7 @@ private actor ReactionServer: ClientTransport {
         let messages = rows.filter { !omitted.contains($0) }.map { seq in
             let gone = deleted.contains(seq)
             let has = !gone && !(chips[seq] ?? []).isEmpty
-            return wireMessage(seq, version: gone ? 2 : 1, deleted: gone, reactions: has ? summary(seq) : nil)
+            return wireMessage(seq, version: gone ? 2 : 1, deleted: gone, reactions: has ? summary(seq) : nil, image: seq == imaged)
         }
         return #"{"messages":[\#(messages.joined(separator: ","))],"hasMore":\#(more)\#(after)}"#
     }
@@ -164,6 +171,7 @@ private actor ReactionServer: ClientTransport {
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
         }
         if path.hasSuffix("/projects/BE/channels") {
+            listReads += 1
             guard case .channel = listing else { return (200, "[]") }
             let at = archived ? #""2026-12-10T10:00:00.000Z""# : "null"
             return (200, #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(at),"lastReadSeq":"\#(newest)","unreadCount":0,"mentionCount":0}]"#)
@@ -193,7 +201,7 @@ private actor ReactionServer: ClientTransport {
 }
 
 /// Every way in that brings a page.
-enum ReadWay: CaseIterable { case latest, older, newer, window, catchUp, verified }
+enum ReadWay: CaseIterable { case latest, older, newer, window, catchUp, pastEnd, verified, attachments }
 
 @MainActor
 private final class ReactionWorld {
@@ -240,6 +248,15 @@ private final class ReactionWorld {
         case .verified:
             feed.noteReconnected()
             feed.rereadDoubtful()
+        case .pastEnd:
+            // More is unread than the rows explain.
+            feed.updateReadState(ChannelUnread(lastReadSeq: 9, unreadCount: 1, mentionCount: 0))
+            #expect(await eventually { self.clock.waiting > 0 })
+            clock.advance(by: .seconds(1))
+        case .attachments:
+            // An image without a size is asked for again.
+            #expect(await eventually { self.clock.waiting > 0 })
+            clock.advance(by: .seconds(2))
         }
     }
 
@@ -635,9 +652,10 @@ struct ChannelReactionsTests {
     func aPageAskedForBeforeAnEventDoesNotBringOldCountsBack(read: ReadWay, own: Bool) async {
         let world = await ReactionWorld(messages: 9, pageSize: 3) {
             for seq in 1...10 { await $0.react(ada, "👍", on: seq) }
+            if read == .attachments { await $0.attachImage(to: 8) }
         }
-        let seq = read == .older ? 5 : read == .newer ? 7 : read == .window ? 2 : read == .catchUp ? 10 : 8
-        if read == .catchUp { await world.server.addMessage() }
+        let seq = read == .older ? 5 : read == .newer ? 7 : read == .window ? 2 : [.catchUp, .pastEnd].contains(read) ? 10 : 8
+        if seq == 10 { await world.server.addMessage() }
         if read == .newer { #expect(await world.feed.jumpTo(seq: 5)) }
         #expect(await eventually { await world.feed.unverifiedSeqsForTests.isEmpty })
         await world.server.hold { $0.hasPrefix("GET") }
@@ -742,6 +760,31 @@ struct ChannelReactionsTests {
         await world.server.release()
         await reading.value
         for seq in 4...6 { await world.shows(seq, "👍1") }
+    }
+
+    /// The answer to a tap is one more change to keep.
+    @Test func aTapThatFillsWhatIsKeptRepeatsThePage() async {
+        let world = await ReactionWorld(messages: 9, pageSize: 3)
+        world.feed.pendingChangesLimit = 2
+        await world.server.hold { $0.contains("beforeSeq") }
+        let reading = Task { await world.feed.loadOlder() }
+        await world.waits()
+        for seq in [4, 5] { await world.hear(world.server.react(grace, "👍", on: seq)) }
+        world.tap("👍", 9)
+        await quiet(rounds: 10)
+        #expect(await world.toggles() == ["PUT 9 👍"])
+        await world.server.release()
+        await reading.value
+        for seq in 4...5 { await world.shows(seq, "👍1") }
+        #expect(world.chips(9) == "👍1*")
+    }
+
+    /// The read for an image brings the reactions of its rows too.
+    @Test func theReadForAnImageBringsReactions() async {
+        let world = await ReactionWorld { await $0.attachImage(to: 2) }
+        _ = await world.server.react(grace, "👍", on: 2)
+        await world.read(.attachments)
+        await world.shows(2, "👍1")
     }
 
     /// The events of the absence are lost; the re-read of the loaded rows brings the chips (UL-831).
@@ -919,7 +962,10 @@ struct ChannelReactionsTests {
 
     /// Any page tells the same.
     @Test(arguments: ReadWay.allCases) func aRefusedPageHidesTheChips(read: ReadWay) async {
-        let world = await ReactionWorld(messages: 9, pageSize: 3) { await $0.react(grace, "👍", on: 8) }
+        let world = await ReactionWorld(messages: 9, pageSize: 3) {
+            await $0.react(grace, "👍", on: 8)
+            if read == .attachments { await $0.attachImage(to: 8) }
+        }
         if read == .newer {
             await world.server.react(grace, "👍", on: 5)
             #expect(await world.feed.jumpTo(seq: 5))
@@ -956,6 +1002,39 @@ struct ChannelReactionsTests {
         if !gone { await world.settle() }
         #expect(await eventually { await world.feed.takesReactions == !gone })
         #expect(world.feed.reactions.notice == .failed)
+    }
+
+    /// Every further refusal says nothing new.
+    @Test func refusalsInARowReloadTheListsOnce() async {
+        let world = await ReactionWorld()
+        await world.server.refusePages(404, "channel.not_found")
+        let (lists, reads) = (await world.server.listReads, await world.reads())
+        await world.feed.loadLatest()
+        for _ in 0..<5 {
+            await quiet(rounds: 5)
+            world.clock.advance(by: .seconds(61))
+        }
+        await quiet(rounds: 5)
+        #expect(await world.reads() >= reads + 5)
+        #expect(await world.server.listReads == lists + 1)
+    }
+
+    /// The refusal dropped the tap, but its request is still out; its answer is not the next one's.
+    @Test func theAnswerOfADroppedTapDoesNotTakeTheNext() async {
+        let world = await ReactionWorld()
+        await world.server.holdToggles()
+        world.tap("👍", 3)
+        await world.waits()
+        await world.server.refusePages(404, "channel.not_found")
+        await world.feed.loadLatest()
+        await world.server.allowPages()
+        await world.feed.loadLatest()
+        #expect(world.feed.takesReactions)
+        world.tap("🎉", 2)
+        await world.server.release()
+        #expect(await eventually { await world.toggles() == ["PUT 3 👍", "PUT 2 🎉"] })
+        await world.settle()
+        #expect(world.chips(2) == "🎉1*")
     }
 
     /// The refused page is older than one that the server gave.

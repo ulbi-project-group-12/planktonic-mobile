@@ -211,7 +211,8 @@ public final class ChannelReactions {
         for emoji in Set(answer.map(\.emoji) + [toggle.emoji]) where known[emoji].map({ $0.at <= sentAt }) ?? true {
             known[emoji] = (moment, answer.has(emoji))
         }
-        hear(Heard(at: moment, counts: chips.counts, own: known), of: id)
+        let kept = hear(Heard(at: moment, counts: chips.counts, own: known), of: id)
+        if !kept { feed?.noteForgottenChanges() }
         confirm(chips, of: id)
         if inOrder { settleDoubt(id, askedAt: sentAt) } else { doubt(id) }
     }
@@ -333,7 +334,7 @@ public final class ChannelReactions {
         if confirmed[id] != chips { confirmed[id] = chips }
     }
 
-    @discardableResult
+    /// False: what was heard of the other messages is forgotten.
     private func hear(_ change: Heard, of id: String) -> Bool {
         var kept = true
         if heard[id] == nil, heard.count >= feed?.pendingChangesLimit ?? .max {

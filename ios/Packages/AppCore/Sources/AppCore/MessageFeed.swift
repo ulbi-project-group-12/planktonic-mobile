@@ -415,9 +415,12 @@ public final class MessageFeed: ComposerDraft {
 
     /// `reaction:changed`.
     func apply(_ change: ReactionChange) {
-        // As for the edits: the rows of a page on its way are read again.
-        if !reactions.apply(change) { returns += 1 }
+        if !reactions.apply(change) { noteForgottenChanges() }
     }
+
+    /// More messages changed than `ChannelReactions` keeps. As for the edits: the rows of a page on its
+    /// way are read again.
+    func noteForgottenChanges() { returns += 1 }
 
     /// Whether `@here` is offered: in project channels and groups, not in a direct message.
     public var offersHere: Bool { !isConversation || groupConversation }
@@ -2308,7 +2311,9 @@ public final class MessageFeed: ComposerDraft {
                 }
             }
             merge(history, asked: asked)
-        } catch {}
+        } catch {
+            noteRefusedPage(error, asked: asked)
+        }
     }
 
     private func loadNames() async {
