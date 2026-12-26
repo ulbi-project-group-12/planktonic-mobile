@@ -401,9 +401,32 @@ class RealtimeSync @Inject constructor(
         uploads?.of(channelId).orEmpty().mapTo(mutableSetOf()) { it.id },
     )
 
+    /** Why [removeMembership] is asked for: the server said that the user is out, and */
+    enum class RemovalCause {
+        /** nobody was told of it ([LostChannels]). */
+        LOSS,
+
+        /** the user has asked to leave, but the server did not confirm that: it may be a loss of before. */
+        LEAVE,
+
+        /** it took the user's leave (a 204). */
+        CONFIRMED_LEAVE,
+    }
+
+    enum class RemovalResult {
+        /** It was not as asked, or could not be noted. */
+        NOTHING_DELETED,
+
+        /** A loss: no more went than was named, and the chat stays open with the rest. */
+        CHAT_STAYS,
+
+        /** A leave: everything went, and the chat closes. */
+        CHAT_CLOSES,
+    }
+
     /**
-     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and [closesChat], but
-     * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
+     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat of a leave, but
+     * only when [isLeft] says so of the membership of that moment: nothing is deleted otherwise.
      * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. Throws when the rows could
      * not be deleted; they are all there then, and noted for [LostChannels].
      *
@@ -411,23 +434,28 @@ class RealtimeSync @Inject constructor(
      * - [isAsNoted], [isLeft] and the note of this deletion are under the lock of the notes. A leave that begins at that
      *   moment is noted before, and [isAsNoted] tells, or after, and its note is not this one's.
      * - What goes is what was there then. A repeated deletion takes the same ([PendingRemovals.Note.only]) if nobody
-     *   told the user of the loss, and does not begin before that is on the disk: false when it does not get there.
-     *   The user's own leave ([closesChat]) takes everything, whatever was named before it: `GroupMembership.leave`
-     *   decides whether it is one.
-     * - Files go once Room has committed. Those of a leave ([closesChat]) go first: the user is out for certain, and
-     *   nothing more is sent.
+     *   told the user of the loss, and does not begin before that is on the disk: nothing is deleted when it does not get
+     *   there. A confirmed leave takes everything, whatever was named before it.
+     * - Any other leave is a loss when the channel is known as lost at that moment: its removal is noted with names, or was
+     *   done and nothing has had the channel since. It takes what is named, or nothing that came later. With nothing on the
+     *   device the chat closes all the same, but the note still allows nothing newer.
+     * - Files go once Room has committed. Those of a chat that closes go first: the user is out for certain, and nothing
+     *   more is sent.
      */
     suspend fun removeMembership(
         channelId: String,
-        closesChat: Boolean = true,
+        cause: RemovalCause,
         isAsNoted: () -> Boolean = { true },
         isLeft: (Membership) -> Boolean,
-    ): Boolean = signIns.bound {
+    ): RemovalResult = signIns.bound {
+        // What comes after this is a change that [isLeft] sees.
+        val closesEmpty = cause == RemovalCause.LEAVE && isEmptied(channelId)
+        var closesChat = cause != RemovalCause.LOSS
         var removed = false
         counting {
             lateinit var note: PendingRemovals.Note
             var files = emptySet<String>()
-            removed = messages.leaveChannel(channelId, closesChat) { unsent, delete ->
+            removed = messages.leaveChannel(channelId, { closesChat }) { unsent, delete ->
                 // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
                 conversations.removeChannels(
                     listOf(channelId),
@@ -437,11 +465,18 @@ class RealtimeSync @Inject constructor(
                             val now = membership(channelId)
                             if (!isAsNoted() || !isLeft(now)) return@removeChannels false
                             val noted = removals.of(channelId)?.takeIf { it.signInId == signInId }
-                            note = if (closesChat) {
-                                noted?.takeIf { it.only == null } ?: removals.note(signInId, listOf(channelId)).single()
-                            } else {
-                                noted ?: removals.noteOnDisk(signInId, channelId, unsent + now.uploads) ?: return@removeChannels false
+                            note = when (cause) {
+                                RemovalCause.LOSS ->
+                                    noted ?: removals.noteOnDisk(signInId, channelId, unsent + now.uploads) ?: return@removeChannels false
+                                // As it is noted. Without a note the channel's removal was done meanwhile, or taken back.
+                                RemovalCause.LEAVE -> {
+                                    val only = emptySet<String>().takeIf { conversations.isRemoved(channelId) }
+                                    noted ?: removals.note(signInId, listOf(channelId), only).single()
+                                }
+                                RemovalCause.CONFIRMED_LEAVE ->
+                                    noted?.takeIf { it.only == null } ?: removals.note(signInId, listOf(channelId)).single()
                             }
+                            if (cause == RemovalCause.LEAVE) closesChat = note.only == null || closesEmpty
                             files = note.only?.intersect(now.uploads) ?: now.uploads
                         }
                         if (closesChat) uploads?.removeAll(channelId, files)
@@ -458,9 +493,9 @@ class RealtimeSync @Inject constructor(
                 if (closesChat) uploads?.removeChannels(listOf(channelId)) else uploads?.removeAll(channelId, files)
             }
         }
-        // Without a leave it is [LostChannels], which asks once for all it removes.
-        if (removed && closesChat) askForList()
-        removed
+        // [LostChannels] asks once for all it removes.
+        if (removed && cause != RemovalCause.LOSS) askForList()
+        if (!removed) RemovalResult.NOTHING_DELETED else if (closesChat) RemovalResult.CHAT_CLOSES else RemovalResult.CHAT_STAYS
     }
 
     /** The server cannot be asked under the lock of this call: beside it. */
@@ -477,9 +512,6 @@ class RealtimeSync @Inject constructor(
 
     /** See [PendingRemovals.release]. */
     fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) = removals.release(note, open)
-
-    /** Whether the removal that is noted now may take only what it names, see [PendingRemovals.Note.only]. */
-    fun hasNames(channelId: String): Boolean = removals.of(channelId)?.only != null
 
     /** The channel was removed from the device, all of it, and nothing has had it since: what is there came later. */
     fun isDone(channelId: String): Boolean = conversations.isRemoved(channelId) && removals.of(channelId) == null

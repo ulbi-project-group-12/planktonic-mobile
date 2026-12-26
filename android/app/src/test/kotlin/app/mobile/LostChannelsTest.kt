@@ -28,9 +28,12 @@ import app.mobile.workspace.WorkspaceRepository
 import app.mobile.workspace.WorkspaceResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -1341,6 +1344,127 @@ class LostChannelsTest {
 
         assertEquals(listOf("after it"), stored().map { it.body })
         assertFalse(lost in app.departed)
+    }
+
+    private suspend fun Process.removedByEvent() =
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+
+    /** The note of the leave is replaced, with names or without, and gone again: what is written after that is newer than any decision. */
+    @Test
+    fun aRemovalWhileTheLeaveIsOutLeavesWhatIsWrittenAfterIt() {
+        val answers = mapOf<String, Process.() -> Throwable>(
+            "out already" to { refusal(404, "channel.not_found") },
+            "403, overtaken" to { httpError(403) },
+            "no answer" to { IOException("offline") },
+        )
+        for ((name, answer) in answers) for (named in listOf(true, false)) for (writes in listOf(true, false)) with(LostChannelsTest()) {
+            runLostTest {
+                val case = "$name, names: $named, writes: $writes"
+                val app = if (named) listedWithNames() else loaded()
+                listing()
+                channelsApi.byId = { throw refusal(404, "channel.not_found") }
+                channelsApi.leave = {
+                    app.removedByEvent()
+                    if (writes) app.messages.send(lost, "newer")
+                    throw app.answer()
+                }
+
+                assertEquals(case, if (writes) LeaveResult.OUT else LeaveResult.LEFT, app.membership.leave("team", lost))
+                runCurrent()
+
+                assertEquals(case, if (writes) listOf("newer") else emptyList(), stored().map { it.body })
+                assertEquals(case, !writes, lost in app.departed)
+                assertTrue(case, app.removals.notes.isEmpty())
+            }
+        }
+    }
+
+    /** The event's own deletion failed: it is repeated as the event's, and takes what is there then (UL-902). */
+    @Test
+    fun aRemovalThatRoomRefusedWhileTheLeaveIsOutTakesWhatIsThere() = runLostTest {
+        val app = listedWithNames()
+        listing()
+        channelsApi.byId = { throw refusal(404, "channel.not_found") }
+        channelsApi.leave = {
+            messageDao.deleteChannelFailure = IOException("disk full")
+            runCatching { app.removedByEvent() }
+            messageDao.deleteChannelFailure = null
+            app.messages.send(lost, "newer")
+            throw refusal(404, "channel.not_found")
+        }
+
+        assertEquals(LeaveResult.LEFT, app.membership.leave("team", lost))
+
+        assertGone(app)
+    }
+
+    /** The leave is noted over the removal, which then is done: the note of the leave allows nothing that came after it. */
+    @Test
+    fun aLeaveThatBeginsWhileTheEventIsHandledTakesNothingNewer() {
+        for (end in listOf("out already", "not known")) for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val case = "$end, restarts: $restarts"
+                val app = loaded()
+                serverSaysOut()
+                val answer = CompletableDeferred<Unit>()
+                channelsApi.byId = { throw if (end == "not known") IOException("offline") else refusal(404, "channel.not_found") }
+                channelsApi.leave = {
+                    answer.await()
+                    throw if (end == "not known") IOException("offline") else refusal(404, "channel.not_found")
+                }
+                lateinit var leaving: Deferred<LeaveResult>
+                messageDao.afterClear = {
+                    leaving = async(start = CoroutineStart.UNDISPATCHED) { app.membership.leave("team", lost) }
+                    assertTrue(app.removals.of(lost)!!.held)
+                }
+                app.removedByEvent()
+                messageDao.afterClear = {}
+                app.messages.send(lost, "newer")
+                answer.complete(Unit)
+                runCurrent()
+
+                assertEquals(case, if (end == "not known") LeaveResult.FAILED else LeaveResult.OUT, leaving.await())
+                val next = if (restarts && end == "not known") process().also { it.start() } else app.also { it.sync.onState(ConnectionState.CONNECTED) }
+                app.conversations.refresh("team")
+                runCurrent()
+
+                assertEquals(case, listOf("newer"), stored().map { it.body })
+                assertTrue(case, next.removals.notes.isEmpty())
+            }
+        }
+    }
+
+    /** Nothing is there any more, so the leave ends as one; if Room refuses even that, its repetition takes nothing newer. */
+    @Test
+    fun anEmptyDeletionThatRoomRefusesAllowsNothingNewer() {
+        for (way in listOf("names", "removed before", "removed during the leave")) for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val case = "$way, restarts: $restarts"
+                val app = if (way == "names") listedWithNames() else loaded()
+                serverSaysOut()
+                if (way == "names") {
+                    messageDao.messages.value = emptyList()
+                    conversationDao.rows.value = emptyList()
+                }
+                if (way == "removed before") app.removedByEvent()
+                channelsApi.leave = {
+                    if (way == "removed during the leave") app.removedByEvent()
+                    messageDao.deleteChannelFailure = IOException("disk full")
+                    throw refusal(404, "channel.not_found")
+                }
+                channelsApi.byId = { throw refusal(404, "channel.not_found") }
+
+                assertEquals(case, LeaveResult.FAILED, app.membership.leave("team", lost))
+                assertNotNull(case, app.removals.of(lost)?.only)
+                app.messages.send(lost, "newer")
+                messageDao.deleteChannelFailure = null
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+
+                assertEquals(case, listOf("newer"), stored().map { it.body })
+                assertTrue(case, next.removals.notes.isEmpty())
+            }
+        }
     }
 
     /** The user is out by their own word and the server's: everything goes, now or when Room can. */

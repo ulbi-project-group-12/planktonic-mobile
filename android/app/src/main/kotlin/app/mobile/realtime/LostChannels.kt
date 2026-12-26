@@ -8,6 +8,8 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
 import app.mobile.files.AttachmentUploads
+import app.mobile.realtime.RealtimeSync.RemovalCause
+import app.mobile.realtime.RealtimeSync.RemovalResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -128,10 +130,11 @@ internal class LostChannels(
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
                 // A leave, a removal or a read that took the note away since, whatever has become of it: the answer is older.
                 val isAsNoted = { removals.changes(candidate.id) == changes }
-                val isLost = answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false, isAsNoted) { now ->
+                val result = if (answer != ChannelAnswer.Lost) RemovalResult.NOTHING_DELETED
+                else sync.removeMembership(candidate.id, RemovalCause.LOSS, isAsNoted) { now ->
                     now == asked && sync.notices(candidate.id) == notices
                 }
-                if (isLost) {
+                if (result != RemovalResult.NOTHING_DELETED) {
                     removed = true
                     continue
                 }

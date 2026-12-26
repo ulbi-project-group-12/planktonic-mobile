@@ -18,6 +18,8 @@ import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.realtime.RealtimeSync.RemovalCause
+import app.mobile.realtime.RealtimeSync.RemovalResult
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -679,11 +681,11 @@ class ChannelRemovalRetryTest {
         val app = process()
         app.loaded()
 
-        assertFalse(app.sync.removeMembership(lost) { false })
+        assertEquals(RemovalResult.NOTHING_DELETED, app.sync.removeMembership(lost, RemovalCause.CONFIRMED_LEAVE) { false })
         assertNull(app.removals.of(lost))
 
         app.removals.note(tokens.signIns.currentId!!, listOf(lost))
-        assertFalse(app.sync.removeMembership(lost) { false })
+        assertEquals(RemovalResult.NOTHING_DELETED, app.sync.removeMembership(lost, RemovalCause.CONFIRMED_LEAVE) { false })
         assertNotNull(app.removals.of(lost))
         assertEquals(3, stored().size)
     }
@@ -1150,13 +1152,13 @@ class ChannelRemovalRetryTest {
                     true
                 }
 
-                val removed = app.sync.removeMembership(lost, closesChat = false, isAsNoted = asNoted) {
+                val removed = app.sync.removeMembership(lost, RemovalCause.LOSS, isAsNoted = asNoted) {
                     assertTrue("not before the decision", leaving.waitsToHold())
                     left
                 }
                 leaving.join()
 
-                assertEquals(left, removed)
+                assertEquals(if (left) RemovalResult.CHAT_STAYS else RemovalResult.NOTHING_DELETED, removed)
                 assertSame(held, app.removals.notes.single())
                 assertEquals(if (left) 0 else 3, stored().size)
             }

@@ -108,6 +108,17 @@ class PendingRemovalsTest {
         check("refused over an event", null, hold, "all", "all") { release(held!!, open = false) }
         check("its end is not known", none, hold, "all", "all") { release(held!!, open = true) }
         check("not known over names", names, hold, "one", "one") { release(held!!, open = true) }
+        var over: PendingRemovals.Note? = null
+        val holdOver: PendingRemovals.() -> Unit = {
+            over = of("a")
+            hold()
+        }
+        // What is there after that came later.
+        check("an event is done under a leave", null, holdOver, "", "all") { finish(over!!) }
+        check("names are done under a leave", names, holdOver, "one", "one") { finish(over!!) }
+        // Only one of them is noted: the later one, whichever ends first.
+        check("a second leave over names", names, hold, "one", "one") { hold("a") { "s" } }
+        check("the first of two leaves ends", names, { hold(); over = held; hold() }, "one", "one") { release(over!!, open = false) }
     }
 
     @Test

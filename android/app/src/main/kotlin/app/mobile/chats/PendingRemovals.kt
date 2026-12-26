@@ -29,7 +29,11 @@ class PendingRemovals(private val file: SecretFile? = null) {
      * ([LostChannels]); what the user adds after it stays. Null, for an event or a leave: whatever is there. A leave over
      * such a note keeps the names until the server confirms it, so that the disk never allows more than was decided.
      */
-    class Note(val signInId: String, val channelId: String, val only: Set<String>? = null) {
+    class Note(val signInId: String, val channelId: String, only: Set<String>? = null) {
+        @Volatile
+        var only: Set<String>? = only
+            internal set
+
         /** The leave that it is for is still out, see [hold]. For this process only: the next one asks about it. */
         internal var held = false
 
@@ -118,12 +122,19 @@ class PendingRemovals(private val file: SecretFile? = null) {
         write(notes - note + again)
     }
 
-    /** The removal of [note] is done. A later note of the channel stays: a leave may have begun meanwhile. */
+    /**
+     * The removal of [note] is done. A later note of the channel stays: a leave may have begun meanwhile. What is there from
+     * now on came after the removal, so a leave over it names nothing of that, as one that begins now (see [hold]).
+     */
     @Synchronized
     fun finish(note: Note) {
         count(note.channelId)
-        notes.forEach { if (it.over === note) it.over = null }
-        if (note in notes) write(notes - note)
+        val over = notes.filter { it.over === note }
+        over.forEach {
+            it.over = null
+            it.only = it.only ?: emptySet()
+        }
+        if (note in notes || over.isNotEmpty()) write(notes - note)
     }
 
     /** Nothing when a later removal has replaced [note]. */

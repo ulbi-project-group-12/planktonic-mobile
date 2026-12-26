@@ -1506,12 +1506,12 @@ class MessageRepository @Inject constructor(
      * and calls the deletion of messages, history and list row, which is one transaction (of the unsent messages, those
      * it names or, null, all; it is given the ones there are): when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
-     * a Send waits, and is refused when the user is out. [closesChat] false: the user did not ask for it, and the chat
-     * stays with its draft, as after `channel:removed`.
+     * a Send waits, and is refused when the user is out. [closesChat], asked once the rows are gone:
+     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`.
      */
     suspend fun leaveChannel(
         channelId: String,
-        closesChat: Boolean = true,
+        closesChat: () -> Boolean = { true },
         removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean,
     ): Boolean =
         runMutex.withLock {
@@ -1519,7 +1519,7 @@ class MessageRepository @Inject constructor(
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
                 val isRemoved = removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }
                 if (!isRemoved) return@withContext false
-                if (closesChat) departed.add(channelId)
+                if (closesChat()) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
                 true

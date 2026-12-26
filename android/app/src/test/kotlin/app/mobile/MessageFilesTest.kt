@@ -32,6 +32,8 @@ import app.mobile.files.UploadFiles
 import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.realtime.RealtimeSync.RemovalCause
+import app.mobile.realtime.RealtimeSync.RemovalResult
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -528,6 +530,26 @@ class MessageFilesTest {
         assertTrue(app.dao.messages.value.isEmpty())
     }
 
+    /** The leave finds the user out after the event was handled: a file picked since stays, and so does the chat. */
+    @Test
+    fun aFileAttachedAfterTheRemovalIsNotTheLeaves() = runTest {
+        val composer = composer()
+        val sync = leaving(composer)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+        assertTrue(composer.uploads.of(channel).isEmpty())
+        composer.viewModel.attach(listOf(picked("2.txt")))
+        advanceUntilIdle()
+
+        assertEquals(RemovalResult.CHAT_STAYS, sync.removeMembership(channel, RemovalCause.LEAVE) { true })
+
+        assertEquals(1, composer.uploads.of(channel).size)
+        assertFalse(channel in departed)
+        assertEquals(RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true })
+        assertTrue(composer.uploads.of(channel).isEmpty())
+    }
+
     /** Leaving a group: a file attached after the server was asked shows that the user is in it. */
     @Test
     fun aFileAttachedSinceTheQuestionKeepsTheChannel() = runTest {
@@ -541,12 +563,12 @@ class MessageFilesTest {
         composer.viewModel.attach(listOf(picked("2.txt")))
         advanceUntilIdle()
 
-        assertFalse(sync.removeMembership(channel) { it == asked })
+        assertEquals(RemovalResult.NOTHING_DELETED, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked })
         assertEquals(2, composer.uploads.of(channel).size)
         assertTrue(composer.messages.hasStored(channel))
         assertFalse(sync.isEmptied(channel))
 
-        assertTrue(sync.removeMembership(channel) { true })
+        assertEquals(RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true })
         assertTrue(sync.isEmptied(channel))
 
         // A file is a sign of a return by itself; one that a removal took is not.
@@ -575,7 +597,7 @@ class MessageFilesTest {
             composer.viewModel.attach(listOf(picked("1.txt")))
         }
 
-        assertTrue(sync.removeMembership(channel) { true })
+        assertEquals(RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true })
         advanceUntilIdle()
         assertTrue(sync.isEmptied(channel))
 
@@ -611,7 +633,7 @@ class MessageFilesTest {
         assertFalse(ended)
         dao.deleteChannelFailure = IllegalStateException("disk")
 
-        assertTrue(runCatching { sync.removeMembership(channel) { true } }.isFailure)
+        assertTrue(runCatching { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true } }.isFailure)
         advanceUntilIdle()
 
         assertTrue(ended)
@@ -775,7 +797,7 @@ class MessageFilesTest {
         for (write in listOf({ composer.viewModel.noteDraft() }, { composer.viewModel.retryUpload("any") })) {
             val asked = sync.membership(channel)
             write()
-            assertFalse(sync.removeMembership(channel) { it == asked })
+            assertEquals(RemovalResult.NOTHING_DELETED, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked })
         }
     }
 
@@ -808,7 +830,7 @@ class MessageFilesTest {
             val other = launch { composer.messages.send(channel, "slow") }
             runCurrent()
             val asked = sync.membership(channel)
-            val leave = async { sync.removeMembership(channel) { it == asked } }
+            val leave = async { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked } }
             runCurrent()
             assertFalse(leave.isCompleted)
 
@@ -816,7 +838,7 @@ class MessageFilesTest {
             dao.afterUpsert = {}
             storing.complete(Unit)
 
-            assertFalse(name, leave.await())
+            assertEquals(name, RemovalResult.NOTHING_DELETED, leave.await())
             other.join()
             advanceUntilIdle()
             assertTrue(name, "failed" in dao.messages.value.map { it.body })
@@ -847,7 +869,7 @@ class MessageFilesTest {
             runCurrent()
             assertFalse(name, holder.isCompleted)
             val asked = sync.membership(channel)
-            val leave = async { sync.removeMembership(channel) { it == asked } }
+            val leave = async { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked } }
             runCurrent()
             assertFalse(name, leave.isCompleted)
             assertEquals("$name: nothing goes before the comparison", 1, composer.uploads.of(channel).size)
@@ -856,7 +878,7 @@ class MessageFilesTest {
             conversationDao.beforeRows = {}
             busy.complete(Unit)
 
-            assertFalse(name, leave.await())
+            assertEquals(name, RemovalResult.NOTHING_DELETED, leave.await())
             holder.join()
             assertEquals(name, 1, composer.uploads.of(channel).size)
             assertTrue(name, composer.messages.hasStored(channel))
@@ -877,7 +899,7 @@ class MessageFilesTest {
         val other = launch { composer.messages.send(channel, "slow") }
         runCurrent()
         val asked = sync.membership(channel)
-        val leave = async { sync.removeMembership(channel) { it.hasNoSignOfReturnSince(asked) } }
+        val leave = async { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it.hasNoSignOfReturnSince(asked) } }
         runCurrent()
         assertFalse(leave.isCompleted)
 
@@ -885,7 +907,7 @@ class MessageFilesTest {
         dao.afterUpsert = {}
         storing.complete(Unit)
 
-        assertFalse(leave.await())
+        assertEquals(RemovalResult.NOTHING_DELETED, leave.await())
         other.join()
         assertEquals(1, composer.uploads.of(channel).size)
     }
