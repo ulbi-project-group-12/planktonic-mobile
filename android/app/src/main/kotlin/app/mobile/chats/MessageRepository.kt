@@ -1503,15 +1503,17 @@ class MessageRepository @Inject constructor(
     /**
      * The one gate of a leave (UL-938): deletes the channel and closes its chat. [removeRow] takes the lock of the
      * lists, confirms under it that it is still the membership that was left (false when not: nothing is deleted),
-     * and calls the deletion of messages, history and list row, which is one transaction: when it throws, all of it
+     * and calls the deletion of messages, history and list row, which is one transaction (of the unsent messages, those
+     * it names or, null, all; it is given the ones there are): when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
      * a Send waits, and is refused when the user is out. [closesChat] false: the user did not ask for it, and the chat
      * stays with its draft, as after `channel:removed`.
      */
-    suspend fun leaveChannel(channelId: String, closesChat: Boolean = true, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
+    suspend fun leaveChannel(channelId: String, closesChat: Boolean = true, removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean): Boolean =
         runMutex.withLock {
             withContext(NonCancellable) {
-                if (!removeRow { dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now()) }) return@withContext false
+                val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
+                if (!removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }) return@withContext false
                 if (closesChat) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))

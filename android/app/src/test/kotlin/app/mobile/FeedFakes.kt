@@ -303,9 +303,9 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     /** Only the deletion of this channel fails with [deleteChannelFailure]; null: of any. */
     var deleteChannelFailureOf: String? = null
 
-    override suspend fun deleteChannel(channelId: String, signIn: String?, now: Long) {
+    override suspend fun deleteChannel(channelId: String, signIn: String?, now: Long, only: Set<String>?) {
         deleteChannelFailure?.takeIf { (deleteChannelFailureOf ?: channelId) == channelId }?.let { throw it }
-        super.deleteChannel(channelId, signIn, now)
+        super.deleteChannel(channelId, signIn, now, only)
         afterClear()
     }
 
@@ -314,12 +314,12 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     }
 
     /** All or nothing, as in Room. */
-    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long) {
+    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long, only: Set<String>?) {
         val before = messages.value
         val historyBefore = history.value
         val keptBefore = kept.value
         try {
-            super.deleteChannelAndRow(channelId, signIn, now)
+            super.deleteChannelAndRow(channelId, signIn, now, only)
         } catch (error: Throwable) {
             messages.value = before
             history.value = historyBefore

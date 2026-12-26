@@ -26,10 +26,13 @@ class PendingRemovalsTest {
         val removals = PendingRemovals(context)
         // A session stored before sign-ins had ids has an empty one.
         removals.note("", listOf("a"))
-        removals.note("s", listOf("b", "c"))
-        removals.forget(listOf("C"))
+        removals.note("s", listOf("b", "c")).last().let(removals::finish)
+        // What each is to take, too: nothing named, two, or whatever is there.
+        removals.note("s", listOf("d"), only = emptySet())
+        removals.note("s", listOf("e"), only = setOf("one", "two"))
 
-        assertEquals(listOf("" to "a", "s" to "b"), PendingRemovals(context).shown())
+        assertEquals(listOf("" to "a", "s" to "b", "s" to "d", "s" to "e"), PendingRemovals(context).shown())
+        assertEquals(listOf(null, null, emptySet(), setOf("one", "two")), PendingRemovals(context).notes.map { it.only })
         assertEquals(1, PreferencesSecretFile(context).read()!!.size)
 
         removals.clear()

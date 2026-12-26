@@ -504,6 +504,30 @@ class MessageFilesTest {
         assertEquals(1, api.accessQuestions.size)
     }
 
+    /** Room refuses: what the composer had is still there, and what comes after it is not the repeated deletion's. */
+    @Test
+    fun aRefusedDeletionOfALostChannelTakesNoPhoto() = runTest {
+        val app = lost()
+        val before = app.composer.uploads.of(channel).single()
+        app.dao.deleteChannelFailure = IllegalStateException("disk")
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(listOf(before.id), app.composer.uploads.of(channel).map { it.id })
+        val photo = app.composer.viewModel.newPhoto()!!.apply { writeText("photo") }
+        app.composer.viewModel.attachPhoto(photo.path, taken = true)
+        runCurrent()
+        val after = app.composer.uploads.of(channel).last()
+        assertEquals(2, app.composer.uploads.of(channel).size)
+        app.dao.deleteChannelFailure = null
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(listOf(after.id), app.composer.uploads.of(channel).map { it.id })
+        assertTrue(photo.exists())
+        assertTrue(app.dao.messages.value.isEmpty())
+    }
+
     /** Leaving a group: a file attached after the server was asked shows that the user is in it. */
     @Test
     fun aFileAttachedSinceTheQuestionKeepsTheChannel() = runTest {
@@ -518,8 +542,6 @@ class MessageFilesTest {
         advanceUntilIdle()
 
         assertFalse(sync.removeMembership(channel) { it == asked })
-        // Attached at the last moment, after the rest was compared.
-        assertFalse(composer.uploads.removeAllIf(channel, asked.uploads))
         assertEquals(2, composer.uploads.of(channel).size)
         assertTrue(composer.messages.hasStored(channel))
         assertFalse(sync.isEmptied(channel))

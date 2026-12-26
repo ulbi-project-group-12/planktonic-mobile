@@ -64,8 +64,8 @@ internal class LostChannels(
         var end: Job? = null
     }
 
-    /** As it was when its turn was planned. */
-    private class Candidate(val id: String, val noted: Boolean, val removals: Int, val listings: Int)
+    /** As it was when its turn was planned. [changes] of [PendingRemovals], for one without a note; null: it has one. */
+    private class Candidate(val id: String, val changes: Int?, val listings: Int)
 
     private val occasions = Channel<Unit>(Channel.CONFLATED)
 
@@ -115,11 +115,12 @@ internal class LostChannels(
         for (candidate in due()) {
             val asked = sync.membership(candidate.id)
             val notices = sync.notices(candidate.id)
-            // Before the note is looked at: what comes in between is no part of the question.
-            val changes = removals.changes(candidate.id)
+            // Before the note is looked at: what comes in between is no part of the question. Without a note, from before
+            // the device was looked through: a removal since then has done it, and what came after that one stays.
+            val changes = candidate.changes ?: removals.changes(candidate.id)
             try {
                 val note = removals.of(candidate.id)
-                val current = if (candidate.noted) note != null else candidate.removals == asked.removals && candidate.listings == asked.listings
+                val current = if (candidate.changes == null) note != null else removals.changes(candidate.id) == changes && candidate.listings == asked.listings
                 if (!current || note?.held == true) continue
                 synchronized(pauses) { turns[candidate.id.lowercase()] = ++questions }
                 val answer = messages.askAccess(candidate.id)
@@ -146,7 +147,7 @@ internal class LostChannels(
             } catch (ended: SignInChangedException) {
                 throw ended
             } catch (_: Exception) {
-                // Room failed: the channel is noted by now, for the next occasion.
+                // Room failed, for the next occasion: the channel is noted if its deletion had begun.
             }
         }
         // Once for all of them. A list read before may still be on its way and bring a channel back.
@@ -156,6 +157,7 @@ internal class LostChannels(
     /** Whom to ask about now: those not asked for longest first, so one that never answers holds up no other. */
     private suspend fun due(): List<Candidate> {
         if (synchronized(pauses) { limit != null }) return emptyList()
+        val changes = removals.allChanges()
         val noted = removals.notes.filterNot { it.held }.map { it.channelId }
         val known = noted.mapTo(mutableSetOf()) { it.lowercase() }
         val missing = try {
@@ -166,12 +168,12 @@ internal class LostChannels(
             // Room failed: the notes are not in it.
             emptyList()
         }
-        fun candidate(id: String, noted: Boolean) = Candidate(id, noted, messages.removals(id), conversations.listings(id))
-        val candidates = noted.map { candidate(it, noted = true) } + missing.map { candidate(it, noted = false) }
+        val candidates = noted.map { Candidate(it, changes = null, conversations.listings(it)) } +
+            missing.map { Candidate(it, changes[it.lowercase()] ?: 0, conversations.listings(it)) }
         return synchronized(pauses) {
             // A note is newer than the answer that the channel could be read, which ended the one before.
             fun waits(candidate: Candidate) = pauses[candidate.id.lowercase()]
-                ?.let { !it.over && it.listings == candidate.listings && !(it.readable && candidate.noted) } == true
+                ?.let { !it.over && it.listings == candidate.listings && !(it.readable && candidate.changes == null) } == true
             candidates.filterNot(::waits).sortedBy { turns[it.id.lowercase()] ?: 0 }
         }
     }

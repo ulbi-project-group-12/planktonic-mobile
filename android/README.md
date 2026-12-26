@@ -214,19 +214,25 @@ Versions without a path in their filter leave its links to the browser.
   Nothing is asked because of a list that failed or that an earlier process stored, nor before the first list of the open
   workspace; an archived channel is listed.
   What goes is what `channel:removed` removes, through the deletion of a leave (`RealtimeSync.removeMembership`): one
-  transaction, noted before it, repeated when Room refuses. An open chat stays open and empty with its draft, as after the event.
+  transaction, noted before it, repeated when Room refuses. The files go once Room has committed (those of a leave go
+  first, UL-938). An open chat stays open and empty with its draft, as after the event.
   An answer that something overtook (`RealtimeSync.Membership`: a list with the channel, stored or not, a direct message
   opened again, an accepted invitation, an upload link, a push of a message, a live event, a tap, a message, a file; and
   an event that a list changed around the channel, also when the list read for it fails, or that the user came into a
   project, for which no list is read) deletes nothing and is asked for again. A leave does not count
   the pushes and these events: some are still on their way when it has worked. Every leave that began or ended, every
-  removal noted and every note that went since the question makes the answer too old as well, whatever became of it (a count per channel,
-  `PendingRemovals.changes`). Messages kept for another account are not
+  removal noted, done or taken back makes the answer too old as well, whatever became of it: a count per channel
+  (`PendingRemovals.changes`), read before the app looks at what is on the device and compared under the lock of the notes, in
+  one step with the last comparison and the deletion's own note. A leave that begins after that keeps its own note:
+  a deletion that is done takes only its own away. Messages kept for another account are not
   touched (UL-876); those that Room could not put aside yet are put aside in the deletion itself, for `channel:removed`
   and a leave too, or nothing is deleted.
   What is added to the open chat while the channel is being deleted, or after, was no part of the question: a message
   sent in that moment goes back to the composer, a later one stays as not sent, and a file or a photo stays with "You
-  cannot upload files here". They are asked about again once a list has the channel, it is opened as a direct message, a
+  cannot upload files here". That holds as well when Room refuses the deletion: the note names the unsent messages and
+  files that it was to take (`PendingRemovals.Note.only`), and the repeated deletion takes no others. The note of an event or
+  a leave names none, and takes what is there then (UL-902, UL-941).
+  They are asked about again once a list has the channel, it is opened as a direct message, a
   read of it that was sent after the removal succeeds (`ChannelAccess.isRemoved`; no write, tap, push or live event ends
   that), a leave or a removal of it is noted, or after the next start or sign-in.
   Only a leave, which closes the chat, takes such a file along.

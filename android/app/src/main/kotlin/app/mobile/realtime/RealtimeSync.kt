@@ -361,10 +361,10 @@ class RealtimeSync @Inject constructor(
                     false
                 }
                 counting {
-                    signIns.currentId?.let { removals.note(it, ids) }
+                    val noted = signIns.currentId?.let { removals.note(it, ids) }.orEmpty()
                     uploads?.removeChannels(ids)
                     val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
-                    if (done { conversations.removeChannels(ids) }) removals.forget(emptied)
+                    if (done { conversations.removeChannels(ids) }) noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
                     forgetWaiting(ids)
                 }
                 // A list read before the removal may still be on its way and bring the channel back.
@@ -402,10 +402,16 @@ class RealtimeSync @Inject constructor(
     /**
      * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
      * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
-     * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The uploads end
-     * first, whatever becomes of the rest. [isAsNoted] is asked right before this deletion makes its own note, and
-     * nothing is noted in between. Throws when the rows could not be deleted; they are all there then, and
-     * noted for [LostChannels].
+     * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. Throws when the rows could
+     * not be deleted; they are all there then, and noted for [LostChannels].
+     *
+     * One step, so that nothing falls between a decision and its deletion (UL-889):
+     * - [isAsNoted], [isLeft] and the note of this deletion are under the lock of the notes. A leave that begins at that
+     *   moment is noted before, and [isAsNoted] tells, or after, and its note is not this one's.
+     * - What goes is what was there then. A repeated deletion takes the same ([PendingRemovals.Note.only]) if nobody
+     *   told the user of the loss.
+     * - Files go once Room has committed. Those of a leave ([closesChat]) go first: the user is out for certain, and
+     *   nothing more is sent.
      */
     suspend fun removeMembership(
         channelId: String,
@@ -415,36 +421,33 @@ class RealtimeSync @Inject constructor(
     ): Boolean = signIns.bound {
         var removed = false
         counting {
-            removed = messages.leaveChannel(channelId, closesChat) { delete ->
+            lateinit var note: PendingRemovals.Note
+            var files = emptySet<String>()
+            removed = messages.leaveChannel(channelId, closesChat) { unsent, delete ->
                 // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
                 conversations.removeChannels(
                     listOf(channelId),
                     confirm = {
-                        // Noted before the comparison: an answer after it that has the channel takes the note away again.
                         val signInId = signIns.currentId.orEmpty()
-                        var own: PendingRemovals.Note? = null
                         synchronized(removals) {
-                            if (!isAsNoted()) return@removeChannels false
-                            if (removals.of(channelId)?.signInId != signInId) {
-                                removals.note(signInId, listOf(channelId))
-                                own = removals.of(channelId)
-                            }
+                            val now = membership(channelId)
+                            if (!isAsNoted() || !isLeft(now)) return@removeChannels false
+                            note = removals.of(channelId)?.takeIf { it.signInId == signInId }
+                                ?: removals.note(signInId, listOf(channelId), only = (unsent + now.uploads).takeUnless { closesChat }).single()
+                            files = note.only?.intersect(now.uploads) ?: now.uploads
                         }
-                        val now = membership(channelId)
-                        val left = isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
-                        // Not the note of a leave that began since.
-                        if (!left) own?.let(removals::drop)
-                        left
+                        if (closesChat) uploads?.removeAll(channelId, files)
+                        true
                     },
-                    deleteRows = delete,
+                    deleteRows = { delete(note.only) },
                 )
             }
             if (removed) {
-                removals.forget(listOf(channelId))
+                removals.finish(note)
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it
                 // was no part of the answer, and stays: the server refuses it, and the composer says so.
-                if (closesChat) uploads?.removeChannels(listOf(channelId))
+                if (closesChat) uploads?.removeChannels(listOf(channelId)) else uploads?.removeAll(channelId, files)
             }
         }
         // Without a leave it is [LostChannels], which asks once for all it removes.

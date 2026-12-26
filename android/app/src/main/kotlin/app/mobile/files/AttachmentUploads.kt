@@ -197,14 +197,9 @@ class AttachmentUploads @Inject constructor(
         synchronized(lock) { ids.flatMap { id -> forget(id) { true } } }.forEach(::end)
     }
 
-    /** The user left the channel: its files go, unless they are no longer [ids]. False when they were left alone. */
-    fun removeAllIf(channelId: String, ids: Set<String>): Boolean {
-        val gone = synchronized(lock) {
-            if (of(channelId).mapTo(mutableSetOf()) { it.id } != ids) return false
-            forget(channelId) { true }
-        }
-        gone.forEach(::end)
-        return true
+    /** The user is out of the channel: the files [ids] go, and one that was attached since stays. */
+    fun removeAll(channelId: String, ids: Set<String>) {
+        synchronized(lock) { forget(channelId) { it.id in ids } }.forEach(::end)
     }
 
     /** Deletes what an ended process left. */

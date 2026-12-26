@@ -193,6 +193,7 @@ class LostChannelsTest {
     fun aListWithoutTheChannelHasItAskedAboutAndDeleted() = runLostTest {
         val app = loaded()
         serverSaysOut()
+        val unsent = stored().single { it.seq == null }.clientMsgId
         var noted: String? = null
         messageDao.afterClear = { noted = preferences.file("channels").read()?.decodeToString() }
 
@@ -200,7 +201,7 @@ class LostChannelsTest {
         runCurrent()
 
         assertGone(app)
-        assertEquals("on the disk before the deletion: the process may end in it", "${tokens.signIns.currentId} $lost", noted)
+        assertEquals("on the disk before the deletion: the process may end in it", "${tokens.signIns.currentId} $lost $unsent", noted)
         assertEquals(listOf(lost), questions)
         assertEquals("an open chat hears of it as of channel:removed", 1, app.messages.removals(lost))
         assertFalse("and stays with its draft", lost in app.departed)
@@ -919,6 +920,32 @@ class LostChannelsTest {
         assertEquals(listOf("back"), stored().map { it.body })
     }
 
+    /** `channel:removed` is handled while the lists are still looked through, and a message follows in the open chat. */
+    @Test
+    fun whatIsWrittenAfterARemovalDuringTheInventoryStays() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        val removed = CompletableDeferred<Unit>()
+        val reached = CompletableDeferred<Unit>()
+        conversationDao.beforeListed = {
+            reached.complete(Unit)
+            removed.await()
+        }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertTrue(reached.isCompleted)
+
+        app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+        app.messages.send(lost, "after it")
+        conversationDao.beforeListed = {}
+        removed.complete(Unit)
+        runCurrent()
+        advanceTimeBy(600_001)
+
+        assertEquals(listOf("after it"), stored().map { it.body })
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
     // Accounts.
 
     @Test
@@ -1037,6 +1064,78 @@ class LostChannelsTest {
                 runCurrent()
 
                 assertGone(next)
+            }
+        }
+    }
+
+    /** The later answer is about the access, not about what the first deletion was to take. */
+    @Test
+    fun aRepeatedDeletionTakesOnlyWhatTheFirstOneWasToTake() {
+        for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                messageDao.deleteChannelFailure = IOException("disk full")
+                app.conversations.refresh("team")
+                runCurrent()
+                app.messages.send(lost, "after it")
+                assertEquals(4, stored().size)
+                messageDao.deleteChannelFailure = null
+
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+
+                assertEquals("restarts: $restarts", listOf("after it"), stored().map { it.body })
+                assertTrue(messageDao.history.value.isEmpty())
+                assertTrue(conversationDao.rows.value.isEmpty())
+                assertTrue(next.removals.notes.isEmpty())
+            }
+        }
+    }
+
+    /** A leave that the server refuses gives the note back as it was; one whose end is not known takes everything. */
+    @Test
+    fun aLeaveOverARefusedDeletionKeepsWhatThatOneWasToTake() {
+        for (refused in listOf(true, false)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                messageDao.deleteChannelFailure = IOException("disk full")
+                app.conversations.refresh("team")
+                runCurrent()
+                app.messages.send(lost, "after it")
+                channelsApi.leave = { throw if (refused) httpError(403) else IOException("offline") }
+                channelsApi.byId = { throw IOException("offline") }
+                assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+                messageDao.deleteChannelFailure = null
+
+                app.conversations.refresh("team")
+                runCurrent()
+
+                assertEquals("refused: $refused", if (refused) listOf("after it") else emptyList(), stored().map { it.body })
+                assertTrue(app.removals.notes.isEmpty())
+            }
+        }
+    }
+
+    /** A leave begins while Room commits the deletion before it: that one takes only its own note away. */
+    @Test
+    fun aLeaveThatBeginsDuringTheDeletionKeepsItsNote() {
+        for (way in listOf("a question", "the event")) for (open in listOf(true, false)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                lateinit var held: PendingRemovals.Note
+                messageDao.afterClear = { held = tokens.signIns.bound { app.sync.holdRemoval(this, lost) } }
+
+                if (way == "a question") app.conversations.refresh("team")
+                else app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+                runCurrent()
+
+                assertTrue(stored().isEmpty())
+                assertSame("$way, $open", held, app.removals.of(lost))
+                app.sync.releaseRemoval(held, open)
+                assertEquals("$way: asked about later only when its end is not known", open, app.removals.of(lost) != null)
             }
         }
     }

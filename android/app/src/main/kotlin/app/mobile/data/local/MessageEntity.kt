@@ -196,13 +196,14 @@ abstract class MessageDao {
     /**
      * A channel the user of [signIn] lost access to: nothing of it stays on the device. That says nothing about another
      * sign-in, whose unsent messages may still be here when [putAsideOthers] failed: they are put aside now, or
-     * nothing is deleted (UL-889).
+     * nothing is deleted (UL-889). Of this one's unsent messages only those in [only] (`clientMsgId`) go, null: all.
      */
     @Transaction
-    open suspend fun deleteChannel(channelId: String, signIn: String?, now: Long) {
-        val others = unsent().filter { it.channelId == channelId && it.signInId != null && it.signInId != signIn }
+    open suspend fun deleteChannel(channelId: String, signIn: String?, now: Long, only: Set<String>? = null) {
+        val (others, own) = unsent().filter { it.channelId == channelId }.partition { it.signInId != null && it.signInId != signIn }
         upsertKept(others.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
         clearChannelMessages(channelId)
+        if (only != null) upsert(own.filterNot { it.clientMsgId in only })
         clearChannelHistory(channelId)
     }
 
@@ -211,8 +212,8 @@ abstract class MessageDao {
 
     /** [deleteChannel] and its row in the lists, all or nothing: a leave that fails keeps the unsent messages (UL-938). */
     @Transaction
-    open suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long) {
-        deleteChannel(channelId, signIn, now)
+    open suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long, only: Set<String>? = null) {
+        deleteChannel(channelId, signIn, now, only)
         clearConversationRow(channelId)
     }
 

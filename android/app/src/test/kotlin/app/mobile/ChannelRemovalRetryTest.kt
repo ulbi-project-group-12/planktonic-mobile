@@ -688,13 +688,15 @@ class ChannelRemovalRetryTest {
         assertEquals(3, stored().size)
     }
 
-    /** The comparison refused, and the disk kept the note: what goes then is what `channel:removed` takes, and only when the user is out. */
+    /** The note was dropped, and the disk kept it: what goes then is what `channel:removed` takes, and only when the user is out. */
     @Test
     fun aRefusedRemovalWhoseNoteStayedOnTheDiskEndsAsTheServerSays() {
         suspend fun ChannelRemovalRetryTest.refused(scope: TestScope): Process = with(scope) {
             val app = process()
             app.loaded()
-            assertFalse(app.sync.removeMembership(lost) { false.also { preferences.fails = true } })
+            val note = app.removals.note(tokens.signIns.currentId!!, listOf(lost)).single()
+            preferences.fails = true
+            app.removals.drop(note)
             assertNull(app.removals.of(lost))
             preferences.fails = false
             restarted().also { assertNotNull(it.removals.of(lost)) }
@@ -1119,6 +1121,11 @@ class ChannelRemovalRetryTest {
         app.removals.release(leave, open = false)
         counted("and ends")
         assertTrue(app.removals.notes.isEmpty())
+        val done = app.removals.note(signIn, listOf(lost)).single()
+        counted("another removal")
+        app.removals.finish(done)
+        counted("that is done")
+        assertTrue(app.removals.notes.isEmpty())
         app.removals.note(signIn, listOf(lost))
         assertEquals("of its own channel", 0, app.removals.changes(other))
 
@@ -1126,27 +1133,34 @@ class ChannelRemovalRetryTest {
         assertEquals(0, app.removals.changes(lost))
     }
 
-    /** A leave begins right when an answer is compared: after the note of that deletion, which takes only its own away. */
+    /** A leave begins right when an answer is compared: it waits for the decision, and the note of that is not its own. */
     @Test
-    fun aLeaveThatBeginsDuringTheComparisonKeepsItsNote() = runRetryTest {
-        val app = process()
-        app.loaded()
-        lateinit var held: PendingRemovals.Note
-        val leaving = thread(start = false) { held = runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } } }
-        val asNoted = {
-            leaving.start()
-            leaving.awaitHold()
-            true
-        }
+    fun aLeaveThatBeginsDuringTheComparisonWaitsForTheDecision() {
+        for (left in listOf(true, false)) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.loaded()
+                var held: PendingRemovals.Note? = null
+                val leaving = thread(start = false) { held = runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } } }
+                // The deletion goes on only once the leave is noted.
+                messageDao.afterClear = { leaving.join() }
+                val asNoted = {
+                    leaving.start()
+                    leaving.awaitHold()
+                    true
+                }
 
-        val removed = app.sync.removeMembership(lost, isAsNoted = asNoted) {
-            leaving.join()
-            false
-        }
+                val removed = app.sync.removeMembership(lost, closesChat = false, isAsNoted = asNoted) {
+                    assertTrue("not before the decision", leaving.waitsToHold())
+                    left
+                }
+                leaving.join()
 
-        assertFalse(removed)
-        assertSame(held, app.removals.notes.single())
-        assertTrue("noted after the deletion's own", held.overAnother)
+                assertEquals(left, removed)
+                assertSame(held, app.removals.notes.single())
+                assertEquals(if (left) 0 else 3, stored().size)
+            }
+        }
     }
 
     /** Noted after the sign-out had cleared the notes, and before the session was gone. */

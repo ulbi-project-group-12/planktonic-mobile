@@ -11,6 +11,7 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -80,6 +81,23 @@ class MessageDaoTransactionTest {
         assertEquals(listOf(theirs.copy(status = MessageStatus.FAILED, keptAt = 5)), runBlocking { dao.allKept() }.map { it.message })
         assertEquals(listOf(elsewhere), runBlocking { dao.unsent() })
         assertEquals(emptyList<Long>(), runBlocking { dao.seqs("general") })
+    }
+
+    /** Of a deletion that is repeated: what this sign-in wrote since stays, and nothing else (UL-889). */
+    @Test
+    fun aDeletedChannelKeepsWhatIsNotNamed() = runBlocking {
+        fun unsent(id: String, signIn: String?) =
+            row(1).copy(clientMsgId = id, id = null, seq = null, status = MessageStatus.FAILED, signInId = signIn)
+        val since = unsent("since", "now")
+        dao.upsertWithHistory(
+            listOf(row(1), unsent("named", "now"), since, unsent("theirs", "before")), ChannelHistoryEntity("general", hasMoreBefore = true),
+        )
+
+        dao.deleteChannelAndRow("general", "now", 5, only = setOf("named", "a file"))
+
+        assertEquals(listOf(since), dao.observe("general").first())
+        assertEquals(emptyList<String>(), dao.loadedChannels())
+        assertEquals(listOf("theirs"), dao.allKept().map { it.message.clientMsgId })
     }
 
     /** A leave that could not delete everything keeps the unsent messages (UL-938). */

@@ -23,13 +23,17 @@ class PendingRemovals(private val file: SecretFile? = null) {
     @Inject
     constructor(@ApplicationContext context: Context) : this(PreferencesSecretFile(context, "channels", file = "pending_removals"))
 
-    /** One removal: a later one of the same channel is another note. Only the sign-in [signInId] acts on it. */
-    class Note(val signInId: String, val channelId: String) {
+    /**
+     * One removal: a later one of the same channel is another note. Only the sign-in [signInId] acts on it. [only]: the
+     * unsent messages (`clientMsgId`) and attached files that it is to take, for one that nobody was told of
+     * ([LostChannels]); what the user adds after it stays. Null, for an event or a leave: whatever is there.
+     */
+    class Note(val signInId: String, val channelId: String, val only: Set<String>? = null) {
         /** The leave that it is for is still out, see [hold]. For this process only: the next one asks about it. */
         internal var held = false
 
-        /** It took the place of a removal that was noted already. */
-        internal var overAnother = false
+        /** The removal whose place it took, as long as that one is not done. */
+        internal var over: Note? = null
     }
 
     /** Replaced as a whole, under the lock of this object. */
@@ -52,12 +56,18 @@ class PendingRemovals(private val file: SecretFile? = null) {
      */
     fun changes(channelId: String): Int = counts[channelId.lowercase()] ?: 0
 
+    /** [changes] of every channel, by lowercase id. */
+    fun allChanges(): Map<String, Int> = counts.toMap()
+
     private fun count(channelId: String) = counts.merge(channelId.lowercase(), 1, Int::plus)
 
+    /** The new notes, for [finish]. */
     @Synchronized
-    fun note(signInId: String, channelIds: List<String>) {
+    fun note(signInId: String, channelIds: List<String>, only: Set<String>? = null): List<Note> {
         channelIds.forEach(::count)
-        write(notes.filterNot { it.isOf(channelIds) } + channelIds.distinctBy { it.lowercase() }.map { Note(signInId, it) })
+        val added = channelIds.distinctBy { it.lowercase() }.map { Note(signInId, it, only) }
+        write(notes.filterNot { it.isOf(channelIds) } + added)
+        return added
     }
 
     /**
@@ -74,21 +84,30 @@ class PendingRemovals(private val file: SecretFile? = null) {
         count(channelId)
         val note = Note(signInId, channelId)
         note.held = true
-        note.overAnother = of(channelId)?.signInId == signInId
+        note.over = of(channelId)?.takeIf { it.signInId == signInId }
         write(notes.filterNot { it.isOf(listOf(channelId)) } + note)
         return note
     }
 
     /**
      * The leave is over. [open]: how it ended is not known, and it is noted anew, so that an answer to what was asked
-     * for before now does not drop it. Nothing when the channel is removed by now, or its removal noted since.
+     * for before now does not drop it. Else the removal that was noted before the leave is, as it was. Nothing when
+     * the channel is removed by now, or its removal noted since.
      */
     @Synchronized
     fun release(note: Note, open: Boolean) {
         count(note.channelId)
         if (note !in notes) return
-        val again = if (open || note.overAnother) listOf(Note(note.signInId, note.channelId)) else emptyList()
-        write(notes - note + again)
+        val again = if (open) Note(note.signInId, note.channelId) else note.over?.let { Note(it.signInId, it.channelId, it.only) }
+        write(notes - note + listOfNotNull(again))
+    }
+
+    /** The removal of [note] is done. A later note of the channel stays: a leave may have begun meanwhile. */
+    @Synchronized
+    fun finish(note: Note) {
+        count(note.channelId)
+        notes.forEach { if (it.over === note) it.over = null }
+        if (note in notes) write(notes - note)
     }
 
     /** Nothing when a later removal has replaced [note]. */
@@ -98,8 +117,6 @@ class PendingRemovals(private val file: SecretFile? = null) {
     fun returned(asked: List<Note>, channelIds: List<String>) {
         if (asked.isNotEmpty()) remove { it in asked && !it.held && it.isOf(channelIds) }
     }
-
-    fun forget(channelIds: List<String>) = remove { it.isOf(channelIds) }
 
     /** The sign-in is over, and every question with it. */
     fun clear() {
@@ -135,11 +152,13 @@ class PendingRemovals(private val file: SecretFile? = null) {
     /** Under the lock. */
     private fun write(next: List<Note>) {
         notes = next
-        val lines = next.joinToString("\n") { "${it.signInId} ${it.channelId}" }
+        val lines = next.joinToString("\n") { note -> "${note.signInId} ${note.channelId}" + note.only?.joinToString(",", prefix = " ").orEmpty() }
         unwritten = file?.write(if (next.isEmpty()) null else lines.toByteArray()) == false
     }
 
     private fun read(): List<Note> = file?.read()?.decodeToString()?.split('\n').orEmpty().mapNotNull { line ->
-        line.split(' ').takeIf { it.size == 2 }?.let { (signInId, channelId) -> Note(signInId, channelId) }
+        val parts = line.split(' ')
+        if (parts.size !in 2..3) return@mapNotNull null
+        Note(parts[0], parts[1], parts.getOrNull(2)?.split(',')?.filterTo(mutableSetOf()) { it.isNotEmpty() })
     }
 }
