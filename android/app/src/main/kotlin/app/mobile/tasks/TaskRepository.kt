@@ -464,33 +464,33 @@ class WorkspaceTaskStore internal constructor(
     }
 
     private fun start(read: TaskRead): Job? {
-        synchronized(lock) {
+        var job: Job? = null
+        val created = synchronized(lock) {
             if (retired) return null
             reading[read]?.let {
                 wanted += read
                 return it
             }
-        }
-        var job: Job? = null
-        job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                do {
-                    synchronized(lock) { wanted.remove(read) }
-                    perform(read)
-                } while (synchronized(lock) { wanted.contains(read) })
-            } finally {
-                val restart = synchronized(lock) {
-                    if (reading[read] == job) reading.remove(read)
-                    wanted.contains(read) && isActiveLive()
+            val launched = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    do {
+                        synchronized(lock) { wanted.remove(read) }
+                        perform(read)
+                    } while (synchronized(lock) { wanted.contains(read) })
+                } finally {
+                    val restart = synchronized(lock) {
+                        if (reading[read] == job) reading.remove(read)
+                        wanted.contains(read) && isActiveLive()
+                    }
+                    if (restart) start(read)
                 }
-                if (restart) start(read)
             }
+            job = launched
+            reading[read] = launched
+            launched
         }
-        synchronized(lock) {
-            if (!retired) reading[read] = job
-        }
-        job.start()
-        return job
+        created.start()
+        return created
     }
 
     private fun isActiveLive(): Boolean = synchronized(lock) { !retired }
