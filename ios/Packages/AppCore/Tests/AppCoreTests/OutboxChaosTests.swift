@@ -10,7 +10,7 @@ import Testing
 struct OutboxChaosTests {
     /// More with `OUTBOX_SEEDS=1000 swift test --filter OutboxChaos`.
     nonisolated static let seeds = ProcessInfo.processInfo.environment["OUTBOX_SEEDS"].flatMap(UInt64.init) ?? 60
-    struct Msg { let key: String; let author: String }
+    struct Msg { let key: String; let author: String; let channel: String }
 
     /// marksWork: the marks file can always be read and written; then nothing erased may ever be back.
     @Test(arguments: 0..<seeds, [true, false]) func chaos(seed: UInt64, marksWork: Bool) async {
@@ -56,6 +56,12 @@ struct OutboxChaosTests {
                 #expect(stored.contains(m.key) || files.contains(m.key + ".json"), "LOST \(m.key) \(c)")
             }
         }
+        /// What a removal excuses from "LOST" is only what its person wrote in that channel.
+        func excused(_ keys: Set<String>, by who: String, in channel: String) {
+            for m in written where keys.contains(m.key) {
+                #expect(m.author == who && m.channel == channel, "TAKEN \(m) by \(who) in \(channel), seed \(seed) \(marksWork): \(log.joined(separator: " "))")
+            }
+        }
         func enter() async {
             let n = pct(55) ? "ada" : "grace"; log.append("in:\(n)")
             await device.app.signIn(n); await device.app.directory.load(workspace: "team")
@@ -76,7 +82,7 @@ struct OutboxChaosTests {
             switch a {
             case 0...6:
                 guard let who = me() else { await enter(); break }
-                if let id = device.app.feed(ch).send("by \(who) \(written.count)").id { written.append(Msg(key: id, author: who)) }
+                if let id = device.app.feed(ch).send("by \(who) \(written.count)").id { written.append(Msg(key: id, author: who, channel: ch)) }
             case 7, 8: await device.server.fail([[.unavailable, .offline, .answerLost, .refused].randomElement(using: &rng)!])
             case 9:
                 guard me() != nil, let m = device.app.unsent(ch).filter({ $0.delivery == .failed }).randomElement(using: &rng) else { break }
@@ -127,7 +133,7 @@ struct OutboxChaosTests {
             case 22:
                 for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
             case 25, 26: // The channel is taken away, and is back at once (UL-945).
-                guard me() != nil, !device.app.life.over else { break }
+                guard let who = me(), !device.app.life.over else { break }
                 await device.settle()
                 // Also those noted there whose records cannot be read now.
                 var there = Set(device.app.unsent(ch).map(\.clientMsgId))
@@ -143,6 +149,7 @@ struct OutboxChaosTests {
                     notes?.owed?.contains($0) == true || marks?.clientMsgIds.contains($0) == true
                         || !files.contains($0 + ".json")
                 })
+                excused(there, by: who, in: ch)
                 for k in there {
                     let isOwed = notes?.owed?.contains(k) == true
                     if marks?.clientMsgIds.contains(k) == true || !files.contains(k + ".json") {
@@ -170,7 +177,7 @@ struct OutboxChaosTests {
                 guard let who = me(), !device.app.life.over else { break }
                 await device.settle()
                 // One that a start would send, and mostly a disk that fails then.
-                if let id = device.app.feed(ch).enqueue("by \(who) \(written.count)") { written.append(Msg(key: id, author: who)) }
+                if let id = device.app.feed(ch).enqueue("by \(who) \(written.count)") { written.append(Msg(key: id, author: who, channel: ch)) }
                 var there = Set(device.app.unsent(ch).map(\.clientMsgId))
                     .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
                 let onDisk = noted(ch)
@@ -183,6 +190,7 @@ struct OutboxChaosTests {
                 let owed = (try? device.app.storage.files.loadLeaveNotes())?.owed ?? []
                 // As above: read again with the removal.
                 there.formUnion(onDisk.intersection(owed))
+                excused(there, by: who, in: ch)
                 // Never sent by itself; in sight only if the notes stay unreadable.
                 for k in there {
                     unsure.insert(k)
