@@ -96,7 +96,7 @@ private struct TaskListView: View {
 
     var body: some View {
         Group {
-            if let items = list?.items {
+            if let items = store.rows(projectKey) {
                 List(selection: pushes ? .constant(nil) : selection) {
                     // Above the rows: they are the last loaded ones, and the list can be long.
                     if list?.failure != nil {
@@ -113,7 +113,7 @@ private struct TaskListView: View {
                     }
                     ForEach(items) { task in
                         NavigationLink(value: TaskRoute(projectKey: projectKey, taskKey: task.key)) {
-                            TaskRow(task: task)
+                            TaskRow(task: task, isUnsaved: store.hasUnsaved(task.key))
                         }
                         .hoverEffect(.highlight)
                     }
@@ -147,6 +147,8 @@ private struct TaskListView: View {
 
 private struct TaskRow: View {
     let task: TaskItem
+    /// The card holds a change that is not on the server.
+    let isUnsaved: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -163,12 +165,13 @@ private struct TaskRow: View {
 
     @ViewBuilder private var facts: some View {
         TaskStatusChip(task: task)
-        if let assignee = task.assigneeName {
-            Text(verbatim: assignee).foregroundStyle(.secondary)
+        if let assignee = task.assignee {
+            Text(verbatim: assignee.name).foregroundStyle(.secondary)
         } else {
             Text("Unassigned").foregroundStyle(.secondary)
         }
         if task.dueAt != nil { TaskDue(task: task) }
+        if isUnsaved { Label("Not saved", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
     }
 }
 
@@ -190,18 +193,7 @@ private struct TaskStatusChip: View {
     let task: TaskItem
 
     var body: some View {
-        TaskChip(text: name, color: color)
-    }
-
-    private var name: Text {
-        guard task.hasBaseName else { return Text(verbatim: task.columnName) }
-        return switch task.statusKind {
-        case .todo: Text("task.status.todo")
-        case .inProgress: Text("In progress")
-        case .review: Text("Review")
-        case .done: Text("Done")
-        case .unknown: Text(verbatim: task.columnName)
-        }
+        TaskChip(text: Text(verbatim: task.column.label), color: color)
     }
 
     private var color: Color {
@@ -218,17 +210,7 @@ private struct TaskPriorityChip: View {
     let task: TaskItem
 
     var body: some View {
-        TaskChip(text: name, color: color)
-    }
-
-    private var name: Text {
-        switch task.priorityKind {
-        case .low: Text("Low")
-        case .medium: Text("Medium")
-        case .high: Text("High")
-        case .urgent: Text("Urgent")
-        case .unknown: Text(verbatim: task.priority)
-        }
+        TaskChip(text: Text(verbatim: TaskPriorityKind.label(task.priority)), color: color)
     }
 
     private var color: Color {
@@ -269,6 +251,8 @@ private struct TaskFailureView: View {
 
     let failure: TaskFailure
     let whole: Screen
+    /// The person typed something for this task that was not saved.
+    var keepsText = false
     var back: (() -> Void)?
     let retry: () -> Void
 
@@ -277,6 +261,9 @@ private struct TaskFailureView: View {
             Text(title)
         } description: {
             Text(hint)
+            if keepsText {
+                Text("Your unsaved text is kept until you sign out or change the workspace. It is back when the task opens again.")
+            }
         } actions: {
             Button("Try again", action: retry)
             if let back {
@@ -308,13 +295,15 @@ private struct TaskFailureView: View {
     }
 }
 
-/// A task, read only (UL-634). The card is a list of sections, so later ones (blocked, checklist,
-/// files, linked messages, pull requests, history) slot in.
+/// A task and its fields to edit (UL-634, UL-636). The card is a list of sections, so later ones (blocked,
+/// checklist, files, linked messages, pull requests, history) slot in.
 struct TaskCardView: View {
     let directory: ChannelDirectory
     let route: TaskRoute
     let navigation: AppNavigation
     @State private var viewID = UUID()
+    /// The task the due date is picked for, as it was when the sheet opened.
+    @State private var dueTask: TaskItem?
 
     var body: some View {
         Group {
@@ -322,7 +311,7 @@ struct TaskCardView: View {
                 content(store)
                     .onAppear { store.show(route, in: viewID, window: navigation.windowID) }
                     .onDisappear { store.show(nil, in: viewID, window: navigation.windowID) }
-                    .task { store.readCard(route) }
+                    .task { store.open(route) }
             } else {
                 ProgressView()
             }
@@ -344,18 +333,23 @@ struct TaskCardView: View {
                         }
                     }
                 }
+                let editor = TaskEditor(store: store, route: route, task: task)
                 Section {
-                    Text(verbatim: task.title).font(.title3.bold()).textSelection(.enabled)
-                        .accessibilityAddTraits(.isHeader)
+                    TaskTextRows(editor: editor, field: .title) {
+                        Text(verbatim: task.title).font(.title3.bold()).textSelection(.enabled)
+                            .accessibilityAddTraits(.isHeader)
+                    }
                     LabeledContent("Key") { Text(verbatim: task.key).monospaced().textSelection(.enabled) }
                 }
-                fields(task)
+                fields(editor)
                 Section("Description") {
-                    if task.description.isEmpty {
-                        Text("No description").foregroundStyle(.secondary)
-                    } else {
-                        // Plain text, as on the web.
-                        Text(verbatim: task.description).textSelection(.enabled)
+                    TaskTextRows(editor: editor, field: .description) {
+                        if task.description.isEmpty {
+                            Text("No description").foregroundStyle(.secondary)
+                        } else {
+                            // Plain text, as on the web.
+                            Text(verbatim: task.description).textSelection(.enabled)
+                        }
                     }
                 }
                 if let source = store.source(route) {
@@ -363,8 +357,15 @@ struct TaskCardView: View {
                 }
             }
             .refreshable { await store.readCard(route).value }
+            // With the task: a refusal takes the sheet along.
+            .sheet(item: $dueTask) { seen in
+                TaskDueSheet(editor: TaskEditor(store: store, route: route, task: seen))
+            }
         } else if let failure {
-            TaskFailureView(failure: failure, whole: .card, back: { navigation.tasksPath = [] }) {
+            TaskFailureView(
+                failure: failure, whole: .card, keepsText: store.hasUnsavedText(route.taskKey),
+                back: { navigation.tasksPath = [] }
+            ) {
                 store.readCard(route)
             }
         } else {
@@ -372,29 +373,77 @@ struct TaskCardView: View {
         }
     }
 
-    private func fields(_ task: TaskItem) -> some View {
-        Section {
-            LabeledContent("Status") { TaskStatusChip(task: task) }
-            LabeledContent("Assignee") {
-                if let assignee = task.assigneeName {
-                    Text(verbatim: assignee)
+    private func fields(_ editor: TaskEditor) -> some View {
+        let (store, task, project) = (editor.store, editor.task, route.projectKey)
+        return Section {
+            TaskPickerRows(
+                editor: editor, field: .status, title: "Status",
+                options: store.columnChoices(for: task, in: project).map { ($0.id, $0.label, .status($0)) },
+                selected: task.column.id, value: task.column.label, isReady: store.columns[project]?.items != nil
+            ) {
+                TaskStatusChip(task: task)
+            }
+            if let choices = store.columns[project], choices.items == nil, choices.failure != nil {
+                TaskChoicesFailure(text: "Couldn\u{2019}t load the statuses of this project.") {
+                    store.readColumns(project)
+                }
+            }
+            TaskPickerRows(
+                editor: editor, field: .assignee, title: "Assignee",
+                // No person has an empty id.
+                options: [("", String(localized: "Unassigned"), .assignee(nil))]
+                    + store.peopleChoices(for: task, in: project).map { ($0.id, $0.name, .assignee($0)) },
+                selected: task.assignee?.id ?? "", value: task.assignee?.name ?? String(localized: "Unassigned"),
+                isReady: store.people[project]?.items != nil
+            ) {
+                if let assignee = task.assignee {
+                    Text(verbatim: assignee.name)
                 } else {
                     Text("Unassigned")
                 }
             }
-            LabeledContent("Priority") { TaskPriorityChip(task: task) }
-            LabeledContent("Due") {
-                if task.dueAt == nil {
-                    Text("No due date")
-                } else {
-                    TaskDue(task: task)
-                }
+            if let choices = store.people[project], choices.items == nil, choices.failure != nil {
+                TaskChoicesFailure(text: "Couldn\u{2019}t load the project members") { store.readPeople(project) }
             }
+            TaskPickerRows(
+                editor: editor, field: .priority, title: "Priority",
+                options: ["LOW", "MEDIUM", "HIGH", "URGENT"].map { ($0, TaskPriorityKind.label($0), .priority($0)) },
+                selected: task.priority, value: TaskPriorityKind.label(task.priority)
+            ) {
+                TaskPriorityChip(task: task)
+            }
+            due(editor)
             LabeledContent("Author") { Text(verbatim: task.authorName) }
             LabeledContent("Created") {
                 Text(verbatim: task.createdAt.formatted(date: .abbreviated, time: .shortened))
             }
         }
+    }
+
+    @ViewBuilder private func due(_ editor: TaskEditor) -> some View {
+        LabeledContent("Due") {
+            HStack {
+                TaskSavingMark(editor: editor, field: .due)
+                Button {
+                    dueTask = editor.task
+                } label: {
+                    HStack(spacing: 4) {
+                        if editor.task.dueAt == nil {
+                            Text("No due date")
+                        } else {
+                            TaskDue(task: editor.task)
+                        }
+                        Image(systemName: "calendar").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .disabled(editor.isSaving(.due))
+                .accessibilityHint("Edit")
+            }
+        }
+        .modifier(TaskFieldRow(editor: editor, field: .due))
+        TaskTroubleRow(editor: editor, field: .due)
     }
 
     private func sourceMessage(_ source: TaskSource) -> some View {
@@ -449,7 +498,7 @@ struct NewTaskSheet: View {
                 } header: {
                     Text("Title")
                 } footer: {
-                    counter(model.title, NewTask.titleMax)
+                    TaskTextCounter(value: model.title, max: NewTask.titleMax)
                 }
                 Section {
                     TextField("Details, links or acceptance criteria", text: $model.details, axis: .vertical)
@@ -458,7 +507,7 @@ struct NewTaskSheet: View {
                 } header: {
                     Text("Description")
                 } footer: {
-                    counter(model.details, NewTask.descriptionMax)
+                    TaskTextCounter(value: model.details, max: NewTask.descriptionMax)
                 }
                 Section {
                     Button {
@@ -495,16 +544,6 @@ struct NewTaskSheet: View {
         .onDisappear { model.close() }
         .onChange(of: model.failure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
-        }
-    }
-
-    /// Shown near the limit and over it.
-    @ViewBuilder private func counter(_ value: String, _ max: Int) -> some View {
-        let count = value.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
-        if count * 5 >= max * 4 {
-            Text(verbatim: "\(count)/\(max)")
-                .foregroundStyle(count > max ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                .accessibilityLabel(Text("\(count) of \(max) characters"))
         }
     }
 
