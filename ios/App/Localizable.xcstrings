@@ -1341,6 +1341,26 @@
         }
       }
     },
+    "No clear answer: the message may have been forwarded. It cannot be sent again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Отправить его ещё раз нельзя."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. The chosen channel is not available to you any more, so it cannot be sent there again. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал вам больше недоступен, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
+          }
+        }
+      }
+    },
     "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy. Sending elsewhere does not take it back.": {
       "localizations": {
         "ru": {

@@ -179,6 +179,22 @@ extension ChannelDirectory {
     }
 }
 
+extension String {
+    /// As JavaScript's `trim()`, which the server applies to a note: its white space and line ends, by code
+    /// point. `.whitespacesAndNewlines` differs (it takes U+0085 and leaves U+FEFF).
+    var trimmedAsOnServer: String {
+        func isBlank(_ scalar: Unicode.Scalar) -> Bool {
+            switch scalar.value {
+            case 0x09...0x0D, 0x2028, 0x2029, 0xFEFF: true
+            default: scalar.properties.generalCategory == .spaceSeparator
+            }
+        }
+        let rest = unicodeScalars.drop(while: isBlank)
+        guard let last = rest.lastIndex(where: { !isBlank($0) }) else { return "" }
+        return String(rest[...last])
+    }
+}
+
 /// The "Forward" sheet of one message (UL-607). It belongs to the sign-in and workspace it was opened
 /// in: after that, a late answer changes nothing and nothing of the message is shown.
 @MainActor
@@ -192,6 +208,10 @@ public final class ForwardMessage: Identifiable {
         case offline
         /// No clear answer: the message may have been forwarded.
         case unclear
+        /// The same, and the chosen channel is not there for the reader any more: no retry.
+        case unclearTargetGone
+        /// The same, and the source or the message is gone: no retry. `hidden` says which.
+        case unclearSourceGone
         /// `message.send_forbidden`.
         case sendForbidden
         /// `message.forward_forbidden`.
@@ -222,13 +242,21 @@ public final class ForwardMessage: Identifiable {
     /// The server answered "no such channel" and has not said which one: nothing of the source shows until a
     /// read of it succeeds.
     private var sourceInDoubt = false
+    /// In lower case, as `refused`: the server compares ids without case.
     private var pickedID: String?
     /// Targets the server refused as unreadable.
     private var refused: Set<String> = []
-    /// What a press was made for.
+    /// What a press was made for, as the server sees it: presses it would store as the same copy are equal.
+    /// Swift compares strings by canonical equivalence, so a note in another Unicode normal form, which
+    /// reads the same, is the same note too.
     private struct Press: Hashable {
         let target: String
         let note: String
+
+        init(target: String, note: String) {
+            self.target = target.lowercased()
+            self.note = note.trimmedAsOnServer
+        }
     }
     /// One key for each target and note, kept while the sheet lives: going back to a pair whose answer
     /// was lost must send its own key again, or the server makes a second copy.
@@ -287,7 +315,7 @@ public final class ForwardMessage: Identifiable {
     private var offered: (targets: [ForwardTarget], hidesPublic: Bool) {
         guard sourceReadable else { return ([], false) }
         let offered = directory.forwardTargets(from: feed.channelID)
-        return (offered.targets.filter { !refused.contains($0.id) }, offered.hidesPublic)
+        return (offered.targets.filter { !refused.contains($0.id.lowercased()) }, offered.hidesPublic)
     }
 
     /// The targets the search leaves on screen.
@@ -304,14 +332,16 @@ public final class ForwardMessage: Identifiable {
     public var loadingTargets: Bool { !directory.hasLists(ticket) }
 
     /// The chosen target, while it is still one: an archived or lost channel is not.
-    public var target: ForwardTarget? { offered.targets.first { $0.id == pickedID } }
+    public var target: ForwardTarget? { offered.targets.first { $0.id.lowercased() == pickedID } }
 
     /// The warning of a lost answer stands whenever the chosen pair is one that got none, also after
-    /// other presses.
+    /// other presses. It offers another try only while there can be one.
     public var failure: Failure? {
         guard !sending, copy == nil else { return nil }
-        if let pickedID, doubtful.contains(Press(target: pickedID, note: note)) { return .unclear }
-        return lastFailure
+        let inDoubt = pickedID.map { doubtful.contains(Press(target: $0, note: note)) } ?? false
+        guard inDoubt || lastFailure == .unclear else { return lastFailure }
+        if hidden == .channelUnavailable || hidden == .messageUnavailable { return .unclearSourceGone }
+        return target == nil ? .unclearTargetGone : .unclear
     }
 
     public var noteTooLong: Bool { note.utf16.count > Self.maxNoteLength }
@@ -323,7 +353,7 @@ public final class ForwardMessage: Identifiable {
 
     public func pick(_ id: String) {
         guard !sending else { return }
-        pickedID = id
+        pickedID = id.lowercased()
         lastFailure = nil
     }
 
@@ -345,9 +375,9 @@ public final class ForwardMessage: Identifiable {
         // One for the POST and the read that may follow it: the sheet cannot be closed meanwhile.
         let deadline = clock.now + Self.deadline
         do {
-            let copy = try await post(press, key: id, by: deadline)
+            let copy = try await post(note, to: target.id, key: id, by: deadline)
             guard isLive else { return }
-            sourceInDoubt = false
+            // Not a proof that the source is readable: for a key it knows the server does not look at it.
             self.copy = copy
         } catch {
             guard isLive else { return }
@@ -355,12 +385,15 @@ public final class ForwardMessage: Identifiable {
         }
     }
 
-    private func post(_ press: Press, key: String, by deadline: ContinuousClock.Instant) async throws -> Copy {
+    /// [note] goes as typed: the server trims it.
+    private func post(
+        _ note: String, to target: String, key: String, by deadline: ContinuousClock.Instant
+    ) async throws -> Copy {
         let (client, channelID, messageID) = (ticket.client, feed.channelID, message.id)
         return try await bounded(by: deadline) {
             let copy = try await client.messagesForward(
                 path: .init(channelId: channelID, messageId: messageID),
-                body: .json(.init(clientMsgId: key, note: press.note, targetChannelId: press.target))
+                body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
             ).created.body.json
             return Copy(channelID: copy.channelId, messageID: copy.id, seq: Int64(copy.seq))
         }

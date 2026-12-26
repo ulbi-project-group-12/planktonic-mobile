@@ -184,6 +184,8 @@ private struct ForwardWorld {
     }
 }
 
+private struct SentNote: Decodable { let note: String }
+
 /// What can happen while a request is out.
 private enum Interruption: CaseIterable {
     case sheetClosed, otherWorkspace, signedOut, anotherSignIn
@@ -372,6 +374,101 @@ struct ForwardRequestTests {
         #expect(keys.count == 3 && keys[0] == keys[2] && keys[1] != keys[0])
     }
 
+    /// One note to the server, so one key, or the second press makes a second copy. Each goes as typed.
+    @Test(arguments: [
+        ("hi", "hi "), ("hi", "\n\t hi\u{A0}"), ("hi", "\u{FEFF}hi\u{2028}"), ("", " \n "),
+        ("caf\u{E9}", "cafe\u{301}"),
+    ])
+    func aNoteThatIsTheSameToTheServerKeepsItsKeyAndItsWarning(first: String, second: String) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), (429, "{}"))
+        model.note = first
+        await model.submit()
+        model.pick(ops)
+        model.note = second
+        model.pick(random)
+        #expect(model.failure == .unclear)
+        await model.submit()
+        let keys = await world.keys()
+        #expect(keys.count == 2 && Set(keys).count == 1)
+        let sent = await world.forwards().compactMap { try? JSONDecoder().decode(SentNote.self, from: Data($0.raw.utf8)) }
+        #expect(sent.map { Array($0.note.unicodeScalars) } == [first, second].map { Array($0.unicodeScalars) })
+    }
+
+    /// The server keeps these apart, so a press with the key of the other would lose the change.
+    @Test(arguments: [("hi", "hi\u{85}"), ("hi", "\u{180E}hi"), ("hi", "hi\u{200B}"), ("hi", "Hi"), ("a b", "a  b")])
+    func aNoteThatDiffersToTheServerTakesItsOwnKey(first: String, second: String) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), (429, "{}"))
+        model.note = first
+        await model.submit()
+        model.note = second
+        await model.submit()
+        #expect(model.failure == .rateLimited)
+        #expect(Set(await world.keys()).count == 2)
+    }
+
+    /// Every code point that ECMAScript's `trim()` takes, and none that it leaves.
+    @Test func theTrimIsJavaScripts() {
+        let blank: Set<UInt32> = [
+            0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+            0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+        ]
+        let trimmed = (0...0xFFFF).compactMap(Unicode.Scalar.init).filter { String($0).trimmedAsOnServer.isEmpty }
+        #expect(Set(trimmed.map(\.value)) == blank)
+        #expect(" \u{301}a\r\n b \r\n".trimmedAsOnServer.unicodeScalars.elementsEqual("\u{301}a\r\n b".unicodeScalars))
+    }
+
+    @Test func theLetterCaseOfATargetsIdMakesNoNewKey() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), (429, "{}"))
+        await model.submit()
+        await world.server.set(channels: [channel(general, "general"), channel(random.uppercased(), "random")], of: "BE")
+        await world.directory.reload()
+        #expect(model.target?.id == random.uppercased())
+        model.pick(random.uppercased())
+        #expect(model.failure == .unclear)
+        await model.submit()
+        let keys = await world.keys()
+        #expect(keys.count == 2 && Set(keys).count == 1)
+    }
+
+    @Test func aRefusedTargetStaysAwayInAnyLetterCase() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await model.submit()
+        await world.server.set(channels: [channel(general, "general"), channel(random.uppercased(), "random")], of: "BE")
+        await world.directory.reload()
+        #expect(!model.targets.contains { $0.label == "random" })
+    }
+
+    /// The warning stays, but it does not offer a try that "Forward" refuses.
+    @Test func aTargetInDoubtThatIsGoneIsSaidToBeGone() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), refusal(404, "channel.not_found"))
+        await model.submit()
+        #expect(model.failure == .unclear)
+        await model.submit()
+        #expect(model.failure == .unclearTargetGone && !model.canSubmit)
+    }
+
+    @Test func aMessageDeletedWhileInDoubtOffersNoRetry() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""))
+        await model.submit()
+        let feed = try #require(world.directory.feed(for: general, authorID: me))
+        await world.server.set(messages: [message(original, in: general, body: "", version: 2, deleted: true)])
+        await feed.loadLatest()
+        #expect(model.hidden == .messageUnavailable)
+        #expect(model.failure == .unclearSourceGone && !model.canSubmit)
+    }
+
     /// "No such channel" says nothing about whether a lost copy is stored.
     @Test func aMissingChannelKeepsThePairsDoubt() async throws {
         let world = ForwardWorld()
@@ -551,7 +648,8 @@ struct ForwardRequestTests {
         #expect(model.preview == nil)
         #expect(model.canSubmit, "another try is offered")
         await model.submit()
-        #expect(model.hidden == nil && model.copy != nil)
+        // The key may have been known: then the server did not look at the source.
+        #expect(model.hidden == .unconfirmed && model.preview == nil && model.copy != nil)
     }
 
     @Test func aProbeThatFindsNoMessageSaysSo() async throws {

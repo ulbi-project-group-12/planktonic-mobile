@@ -172,14 +172,18 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   target that leaves it is not sent. The server decides about each request.
 - The note goes as typed, 4000 UTF-16 units at most. One `clientMsgId` for each target and note, kept while
   the sheet lives: going back to a pair sends its key again, so a retry after a lost answer (30 seconds at
-  most) gets the stored copy. A changed note is another pair with its own key, which is stricter than the web:
-  the server would answer a repeated key with the old note.
+  most) gets the stored copy. "The same note" is the note as the server keeps it, without outer white space
+  (JavaScript's `trim()`, so spaces alone are no note), and in any Unicode normal form. A changed note is
+  another pair with its own key, which is stricter than the web: the server would answer a repeated key with
+  the old note.
 - The warning "may have been forwarded" stands whenever the chosen pair got no answer. With A in doubt, picking
   B hides it and B is a forward of its own: it neither takes A's copy back nor says anything about it. Back on A
-  with the same note the warning returns. The keys go with the sheet: a new sheet makes new ones.
+  with the same note the warning returns. When the chosen channel, the source or the message is gone by then, the
+  warning says that it cannot be sent again instead of offering another try. The keys go with the sheet: a new sheet makes new ones.
 - A refusal keeps the sheet and the note. After "channel not found" the source is read again (within the same
-  30 seconds) to learn which channel is gone; nothing of the source shows while that is unknown, until a read,
-  a copy or a send refusal proves it is readable. After a sign-out, another account or
+  30 seconds) to learn which channel is gone; nothing of the source shows while that is unknown, until a read or
+  a send refusal proves it is readable. A copy proves nothing: for a key it knows the server returns the stored
+  copy without looking at the source. After a sign-out, another account or
   workspace a late answer changes nothing.
 - The copy is not inserted by hand: the target gets it by `message:new` or its next read. The sheet then
   offers "Open", which jumps to it.
