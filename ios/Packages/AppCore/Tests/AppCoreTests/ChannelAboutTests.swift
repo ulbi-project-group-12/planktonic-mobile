@@ -620,7 +620,7 @@ struct ChannelAboutTests {
         await about.revoke(inviteID)
         #expect(about.failure?.reason == (after == .done ? nil : after == .notDone ? .failed : .unclear))
         #expect(about.invitations?.count == (after == .done ? 0 : 1))
-        #expect(about.joinedMeanwhile == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
     }
 
     @Test(arguments: After.allCases)
@@ -648,7 +648,7 @@ struct ChannelAboutTests {
         await about.revoke(inviteID)
         #expect(about.failure == nil)
         #expect(about.invitations?.isEmpty == true)
-        #expect(about.joinedMeanwhile == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
     }
 
     /// Accepted while it was being revoked: whoever revoked must learn that the person is in.
@@ -661,7 +661,7 @@ struct ChannelAboutTests {
         await world.server.set("GET \(membersPath)", withLinus)
         await world.server.set("GET \(invitesPath)", nonePending)
         await about.revoke(inviteID)
-        #expect(about.joinedMeanwhile == "Linus")
+        #expect(about.joinedMeanwhile.map(\.recipientName) == ["Linus"])
         #expect(about.failure == nil)
         #expect(about.invitations?.isEmpty == true)
         #expect(about.members?.count == 3)
@@ -675,18 +675,18 @@ struct ChannelAboutTests {
         await world.server.set("DELETE \(invitePath)", refusal(404, "invite.not_found"))
         await world.server.set("GET \(membersPath)", refusal(500))
         await about.revoke(inviteID)
-        #expect(about.joinedMeanwhile == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
         #expect(about.loadFailed)
         await world.server.set("GET \(membersPath)", withLinus)
         await world.server.set("GET \(invitesPath)", nonePending)
         await about.load()
-        #expect(about.joinedMeanwhile == "Linus")
+        #expect(about.joinedMeanwhile.map(\.recipientName) == ["Linus"])
         #expect(await world.server.count("DELETE \(invitePath)") == 1)
         // Nothing of a channel that is refused shows.
         await world.server.set("GET \(membersPath)", refusal(403))
         await about.load()
         #expect(about.isRefused)
-        #expect(about.joinedMeanwhile == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
     }
 
     /// The list says that the reader is no admin before the answer to the invitation comes.
@@ -720,6 +720,178 @@ struct ChannelAboutTests {
         await world.server.set("GET \(membersPath)", withoutGrace)
         await about.load()
         #expect(about.candidates?.map(\.id) == [grace, linus])
+    }
+
+    // MARK: How long each notice stays
+
+    private enum Notice: CaseIterable {
+        case alreadyMember, recipientGone, inviteForbidden, revokeForbidden, removeForbidden
+        case inviteFailed, revokeFailed, removeFailed, limited, offline
+        case inviteUnclear, revokeUnclear, removeUnclear, joined
+
+        var isUnclear: Bool { [.inviteUnclear, .revokeUnclear, .removeUnclear].contains(self) }
+
+        var reason: ChannelAbout.Reason? {
+            switch self {
+            case .alreadyMember: .alreadyMember
+            case .recipientGone: .recipientGone
+            case .inviteForbidden, .revokeForbidden, .removeForbidden: .notAllowed
+            case .inviteFailed, .revokeFailed, .removeFailed: .failed
+            case .limited: .rateLimited
+            case .offline: .offline
+            case .inviteUnclear, .revokeUnclear, .removeUnclear: .unclear
+            case .joined: nil
+            }
+        }
+
+        var answer: (Int, String) {
+            switch self {
+            case .alreadyMember: refusal(409, "channel.invite_already_member")
+            case .recipientGone: refusal(404, "channel.invite_recipient_not_found")
+            case .inviteForbidden, .revokeForbidden, .removeForbidden: refusal(403, "channel.invite_forbidden")
+            case .inviteFailed, .revokeFailed, .removeFailed: refusal(400)
+            case .limited: refusal(429)
+            case .offline: (-1, "")
+            case .inviteUnclear, .revokeUnclear, .removeUnclear: (timeout, "")
+            case .joined: refusal(404, "invite.not_found")
+            }
+        }
+    }
+
+    /// The screen with [notice] on it; one of a lost answer has had no list since.
+    private func saying(_ notice: Notice, _ world: ChannelWorld) async throws -> ChannelAbout {
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        let (members, invites) = notice == .joined ? (withLinus, nonePending) : (asAdmin, onePending)
+        await world.server.set("GET \(membersPath)", notice.isUnclear ? refusal(500) : members)
+        switch notice {
+        case .revokeForbidden, .revokeFailed, .revokeUnclear, .joined:
+            await world.server.set("DELETE \(invitePath)", notice.answer)
+            await world.server.set("GET \(invitesPath)", invites)
+            await about.revoke(inviteID)
+        case .removeForbidden, .removeFailed, .removeUnclear:
+            await world.server.set("DELETE \(removePath)", notice.answer)
+            await about.remove(grace)
+        default:
+            await world.server.set("POST \(invitesPath)", notice.answer)
+            await about.invite(linus)
+        }
+        #expect(about.failure?.reason == notice.reason)
+        #expect(about.joinedMeanwhile.count == (notice == .joined ? 1 : 0))
+        return about
+    }
+
+    /// It is about the press, not about the lists.
+    @Test(arguments: Notice.allCases.filter { !$0.isUnclear })
+    private func aNoticeStaysWithAGoodRead(notice: Notice) async throws {
+        let world = ChannelWorld()
+        let about = try await saying(notice, world)
+        await about.load()
+        #expect(about.failure?.reason == notice.reason)
+        #expect(about.joinedMeanwhile.count == (notice == .joined ? 1 : 0))
+    }
+
+    @Test(arguments: Notice.allCases)
+    private func aRefusedChannelEndsEveryNotice(notice: Notice) async throws {
+        let world = ChannelWorld()
+        let about = try await saying(notice, world)
+        await world.server.set("GET \(membersPath)", refusal(403))
+        await about.load()
+        #expect(about.isRefused)
+        #expect(about.failure == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
+        // Nor does it come back with the channel.
+        await world.server.set("GET \(membersPath)", withLinus)
+        await about.load()
+        #expect(!about.isRefused)
+        #expect(about.failure == nil)
+        #expect(about.created == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
+    }
+
+    @Test(arguments: Notice.allCases)
+    private func anotherChangeEndsEveryNotice(notice: Notice) async throws {
+        let world = ChannelWorld()
+        let about = try await saying(notice, world)
+        await world.server.set("DELETE \(removePath)", (204, ""))
+        let gate = await world.server.hold("DELETE \(removePath)")
+        let work = Task { await about.remove(grace) }
+        await gate.arrived.untilRaised()
+        #expect(about.failure == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
+        await world.server.set("GET \(membersPath)", withoutGrace)
+        await gate.release.raise()
+        await work.value
+        #expect(about.failure == nil)
+        #expect(about.joinedMeanwhile.isEmpty)
+    }
+
+    private enum Later: CaseIterable { case noRights, personIn, rowThere, rowGone, onlyMembers }
+
+    /// A lost answer whose lists could not be read either: the first good read ends the doubt.
+    @Test(arguments: [Notice.inviteUnclear, .revokeUnclear, .removeUnclear], Later.allCases)
+    private func aLaterReadEndsADoubt(notice: Notice, later: Later) async throws {
+        let world = ChannelWorld()
+        let about = try await saying(notice, world)
+        // `withoutGrace` has the reader alone, for a removal that came through.
+        let still = notice == .removeUnclear && later == .rowGone ? withoutGrace : asAdmin
+        await world.server.set("GET \(membersPath)", later == .noRights ? asMember : later == .personIn ? withLinus : still)
+        await world.server.set(
+            "GET \(invitesPath)", later == .onlyMembers ? refusal(500) : later == .rowThere ? onePending : nonePending)
+        await about.load()
+        let expected: ChannelAbout.Reason? =
+            switch (notice, later) {
+            case (.inviteUnclear, .rowThere), (.revokeUnclear, .rowGone), (.revokeUnclear, .personIn): nil
+            case (.inviteUnclear, .personIn): .alreadyMember
+            case (.inviteUnclear, .noRights), (.revokeUnclear, .noRights): .notAllowed
+            case (.inviteUnclear, .onlyMembers), (.revokeUnclear, .onlyMembers): .unclear
+            case (.removeUnclear, .rowGone): nil
+            default: .failed
+            }
+        #expect(about.failure?.reason == expected)
+        #expect(about.created?.id == (notice == .inviteUnclear && later == .rowThere ? inviteID : nil))
+        #expect(about.joinedMeanwhile.count == (notice == .revokeUnclear && later == .personIn ? 1 : 0))
+        guard expected == .unclear else { return }
+        // The person comes in later: the wait was not over.
+        await world.server.set("GET \(membersPath)", withLinus)
+        await about.load()
+        #expect(about.failure?.reason == (notice == .inviteUnclear ? .alreadyMember : nil))
+        #expect(about.joinedMeanwhile.count == (notice == .revokeUnclear ? 1 : 0))
+    }
+
+    @Test func aNameGoesWithItsPerson() async throws {
+        let world = ChannelWorld()
+        let about = try await saying(.joined, world)
+        await world.server.set("GET \(membersPath)", refusal(500))
+        await about.load()
+        #expect(about.joinedMeanwhile.count == 1)
+        await world.server.set("GET \(membersPath)", asAdmin)
+        await about.load()
+        #expect(about.joinedMeanwhile.isEmpty)
+        // Said once: a later return is no news about the invitation.
+        await world.server.set("GET \(membersPath)", withLinus)
+        await about.load()
+        #expect(about.joinedMeanwhile.isEmpty)
+    }
+
+    /// Neither could be named before the next change.
+    @Test(arguments: [refusal(404, "invite.not_found"), (timeout, "")])
+    func everyoneWhoAcceptedFirstIsNamed(answer: (Int, String)) async throws {
+        let world = ChannelWorld()
+        let other = "0190f5c4-0000-7000-8000-0000000000f2"
+        await world.server.set("GET \(invitesPath)", (200, "[\(pending()),\(pending(other, grace))]"))
+        let about = try await world.about()
+        await world.server.set("DELETE \(invitePath)", answer)
+        await world.server.set("DELETE \(invitesPath)/\(other)", answer)
+        await world.server.set("GET \(membersPath)", refusal(500))
+        await about.revoke(inviteID)
+        await about.revoke(other)
+        #expect(about.joinedMeanwhile.isEmpty)
+        await world.server.set("GET \(membersPath)", withLinus)
+        await world.server.set("GET \(invitesPath)", nonePending)
+        await about.load()
+        #expect(about.joinedMeanwhile.map(\.recipientID) == [linus, grace])
+        #expect(about.failure == nil)
     }
 
     // MARK: Leaving (the cases of every answer and event: `GroupAboutTests`)
@@ -1080,6 +1252,48 @@ struct ChannelInvitationTests {
         #expect(world.workspaces.currentSlug == (isBack ? "side" : "team"))
         #expect(model.failure == (isBack ? nil : .unavailable))
         if !isBack { #expect(feed.draft == "half a thought") }
+    }
+
+    /// The answer "in" is older than the removal that came while it was on its way.
+    @Test func aRemovalWhileAskingIsAskedAboutAgain() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        await world.server.set(sideAccept, accepted)
+        await world.server.set(sideBase, (200, "{\(theChannel),\"canManageChannel\":false}"))
+        let accept = await world.server.hold(sideAccept)
+        let ask = await world.server.hold(sideBase)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await accept.arrived.untilRaised()
+        world.directory.forget(channels: [secret])
+        await accept.release.raise()
+        await ask.arrived.untilRaised()
+        world.directory.forget(channels: [secret])
+        await world.server.set(sideBase, channelGone)
+        await ask.release.raise()
+        await work.value
+        #expect(await world.server.count(sideBase) == 2)
+        #expect(model.failure == .unavailable)
+        #expect(world.workspaces.currentSlug == "team")
+    }
+
+    @Test func aSheetClosedWhileAskingSwitchesNothing() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        await world.server.set(sideAccept, accepted)
+        await world.server.set(sideBase, (200, "{\(theChannel),\"canManageChannel\":false}"))
+        let accept = await world.server.hold(sideAccept)
+        let ask = await world.server.hold(sideBase)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await accept.arrived.untilRaised()
+        world.directory.forget(channels: [secret])
+        await accept.release.raise()
+        await ask.arrived.untilRaised()
+        model.close()
+        await ask.release.raise()
+        await work.value
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(world.navigation.channelID == nil)
+        #expect(model.failure == nil)
     }
 
     private enum Writing: CaseIterable { case nothing, blank, sending, thread, draft, file, edit }

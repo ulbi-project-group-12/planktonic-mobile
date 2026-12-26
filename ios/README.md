@@ -148,7 +148,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   read once, and "Lost channels" decides what leaves the device.
 - One change at a time, each sent once. When its answer is lost, the lists say whether it was made; if they cannot
   be read, the screen says that it may have been, until a later read knows. An invitation that turns out to be
-  accepted instead of revoked is said, since that person is in the channel.
+  accepted instead of revoked is said, for as long as that person is in the channel. The next change and a refusal
+  of the channel end every such notice; a good read ends only what it answers.
 - **An invitation is a link** (`https://<host>/channel-invite/<workspace>/<channel>/<invitation>`), and the server
   tells nobody about it: the inviter shares or copies it, also later from the pending list. Inviting the same
   person again gives the same invitation. On a dev build the link has the api's address.

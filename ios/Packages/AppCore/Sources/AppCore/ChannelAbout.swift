@@ -92,8 +92,9 @@ public final class ChannelAbout: Identifiable {
     public private(set) var failure: Failure?
     /// The invitation just made, for its link.
     public private(set) var created: Invitation?
-    /// An invitation could not be revoked, since this person has accepted it.
-    public private(set) var joinedMeanwhile: String?
+    /// Invitations that could not be revoked, since these people had accepted them. Each stays while its person is
+    /// in the channel, until the next change.
+    public private(set) var joinedMeanwhile: [Invitation] = []
     /// Nil for a public channel, which nobody leaves: the server would answer "not found", and that means
     /// "you are out" and deletes what is unsent.
     public let exit: ChannelLeave?
@@ -105,12 +106,12 @@ public final class ChannelAbout: Identifiable {
     private var doubt: Doubt?
     private struct Doubt {
         let work: Work
-        let invitation: Invitation?
         /// `changes` when the answer was lost.
         let since: Int
     }
-    /// An invitation that was gone when it was to be revoked: the next members say whether its person is in.
-    private var gone: (invitation: Invitation, since: Int)?
+    /// Invitations that were gone when they were to be revoked, or whose revoking had no answer: the next
+    /// members say once whose people are in. Another change does not end the wait.
+    private var unsettled: [(invitation: Invitation, since: Int)] = []
     /// Counts the changes made here and the refusals: an answer asked for before one is out of date.
     private var changes = 0
     private var reading: Task<Void, Never>?
@@ -172,11 +173,7 @@ public final class ChannelAbout: Identifiable {
                 readAgain = true
             }
         } while readAgain && isLive
-        settleDoubt()
-        if let gone, isLive, !isRefused, membersAsOf >= gone.since {
-            self.gone = nil
-            noteJoined(gone.invitation)
-        }
+        settle()
     }
 
     /// True when the invitations were refused after the members had said that they are the reader's to see.
@@ -258,7 +255,9 @@ public final class ChannelAbout: Identifiable {
     private func refuse() {
         let isNews = !isRefused
         dropRights()
-        (members, isRefused, loadFailed, joinedMeanwhile) = (nil, true, false, nil)
+        (members, isRefused, loadFailed) = (nil, true, false)
+        // What was said of the changes before is over with it, and is not said later either.
+        (failure, doubt, joinedMeanwhile, unsettled) = (nil, nil, [], [])
         // Once, or the lists and this screen would ask for each other without end.
         if isNews { Task { [directory] in await directory.reload() } }
     }
@@ -305,7 +304,7 @@ public final class ChannelAbout: Identifiable {
         guard isLive, working == nil else { return }
         working = work
         defer { working = nil }
-        (failure, created, joinedMeanwhile, doubt, gone) = (nil, nil, nil, nil, nil)
+        (failure, created, joinedMeanwhile, doubt) = (nil, nil, [], nil)
         do {
             try await request()
             guard isLive else { return }
@@ -317,10 +316,11 @@ public final class ChannelAbout: Identifiable {
         }
     }
 
-    /// The invitation is gone without the server's "revoked": the person may have accepted it before that.
-    private func noteJoined(_ invitation: Invitation?) {
-        guard let invitation, members?.contains(where: { $0.id == invitation.recipientID }) == true else { return }
-        joinedMeanwhile = invitation.recipientName
+    /// [invitation] went without the server's "revoked": the person may have accepted it before that.
+    private func waitForPerson(of invitation: Invitation?) {
+        guard let invitation else { return }
+        unsettled.removeAll { $0.invitation.id == invitation.id }
+        unsettled.append((invitation, changes))
     }
 
     /// Takes the row away before the lists are read.
@@ -346,8 +346,9 @@ public final class ChannelAbout: Identifiable {
             (404, "channel.member_not_found") where work.action == .remove:
             // Gone already, which is what was asked for.
             done(work)
-            if let invitation { gone = (invitation, changes + 1) }
-            await readAfterChange()
+            changes += 1
+            waitForPerson(of: invitation)
+            await load()
         case (404, "channel.invite_recipient_not_found"):
             fail(.recipientGone)
             await readAfterChange()
@@ -365,34 +366,64 @@ public final class ChannelAbout: Identifiable {
         default:
             if error.neverLeft { return fail(.offline) }
             changes += 1
-            doubt = Doubt(work: work, invitation: invitation, since: changes)
+            doubt = Doubt(work: work, since: changes)
+            waitForPerson(of: invitation)
             fail(.unclear)
             await load()
         }
     }
 
-    /// The lists say whether a change without an answer was made, once they were asked for after it.
-    private func settleDoubt() {
-        guard let doubt, isLive, !isRefused else { return }
+    /// What the lists say of the changes before them.
+    private func settle() {
+        guard isLive, !isRefused else { return }
+        joinedMeanwhile.removeAll { !isMember($0.recipientID) }
+        let known = unsettled.filter { membersAsOf >= $0.since }.map(\.invitation)
+        let joined = known.filter { isMember($0.recipientID) }
+        if let doubt, membersAsOf >= doubt.since { settle(doubt, joined: joined) }
+        // Who is not in had not accepted, unless it is still unknown whether the revoking came through.
+        let open = doubt?.work.action == .revoke ? doubt?.work.id : nil
+        unsettled.removeAll { waiting in
+            known.contains { $0.id == waiting.invitation.id }
+                && (waiting.invitation.id != open || joined.contains { $0.id == open })
+        }
+        joinedMeanwhile += joined
+    }
+
+    private func isMember(_ id: String) -> Bool { members?.contains { $0.id == id } == true }
+
+    /// Whether a change without an answer was made, by lists that were asked for after it. The members alone tell
+    /// it of an invitation when its person is in, or when the reader has no right to the invitations any more.
+    private func settle(_ doubt: Doubt, joined: [Invitation]) {
         let work = doubt.work
-        guard (work.action == .remove ? membersAsOf : invitationsAsOf) >= doubt.since else { return }
-        self.doubt = nil
-        failure = nil
-        func isMember(_ id: String) -> Bool { members?.contains { $0.id == id } == true }
+        let list = invitationsAsOf >= doubt.since ? invitations : nil
+        var reason: Reason?
         switch work.action {
         case .invite:
-            created = invitations?.first { $0.recipientID == work.id }
-            if created == nil {
-                failure = Failure(action: .invite, reason: isMember(work.id) ? .alreadyMember : .failed)
+            if let made = list?.first(where: { $0.recipientID == work.id }) {
+                created = made
+            } else if isMember(work.id) {
+                reason = .alreadyMember
+            } else if candidates == nil {
+                reason = .notAllowed
+            } else if list == nil {
+                return
+            } else {
+                reason = .failed
             }
         case .revoke:
-            if invitations?.contains(where: { $0.id == work.id }) == true {
-                failure = Failure(action: .revoke, reason: .failed)
+            if joined.contains(where: { $0.id == work.id }) {
+                break
+            } else if candidates == nil {
+                reason = .notAllowed
+            } else if let list {
+                if list.contains(where: { $0.id == work.id }) { reason = .failed }
             } else {
-                noteJoined(doubt.invitation)
+                return
             }
         case .remove:
-            if isMember(work.id) { failure = Failure(action: .remove, reason: .failed) }
+            if isMember(work.id) { reason = .failed }
         }
+        self.doubt = nil
+        failure = reason.map { Failure(action: work.action, reason: $0) }
     }
 }

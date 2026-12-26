@@ -95,14 +95,18 @@ struct ChannelAboutSheet: View {
         }
     }
 
-    /// What became of the last change.
+    /// What became of the last change, and who had accepted before a revoke.
     @ViewBuilder private var outcome: some View {
-        if let announcement {
+        if announcement != nil {
             Section {
-                Text(verbatim: announcement).foregroundStyle(model.failure == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
+                if let result {
+                    Text(verbatim: result)
+                        .foregroundStyle(model.failure == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
+                }
                 if let created = model.created, let link = model.link(of: created.id) {
                     InviteLinkActions(link: link)
                 }
+                ForEach(model.joinedMeanwhile) { Text(verbatim: joined($0)) }
             }
         }
     }
@@ -204,13 +208,18 @@ struct ChannelAboutSheet: View {
     }
 
     private var announcement: String? {
+        let said = [result].compactMap { $0 } + model.joinedMeanwhile.map(joined)
+        return said.isEmpty ? nil : said.joined(separator: " ")
+    }
+
+    private var result: String? {
         if let failure = model.failure { return text(of: failure) }
-        if model.created != nil {
-            return String(localized: "Invitation created. The recipient can join by accepting it.")
-        }
-        return model.joinedMeanwhile.map {
-            String(localized: "\($0) has already accepted the invitation and is in the channel.")
-        }
+        guard model.created != nil else { return nil }
+        return String(localized: "Invitation created. The recipient can join by accepting it.")
+    }
+
+    private func joined(_ invitation: ChannelAbout.Invitation) -> String {
+        String(localized: "\(invitation.recipientName) has already accepted the invitation and is in the channel.")
     }
 
     private func text(of failure: ChannelAbout.Failure) -> String {
@@ -396,7 +405,7 @@ struct ChannelInviteSheet: View {
         case .failed: String(localized: "Couldn\u{2019}t accept the invitation. Try again.")
         case .unclear:
             String(localized: "The server\u{2019}s answer was lost: you may already be in the channel. Try again.")
-        case .notOpened: String(localized: "Couldn\u{2019}t open the channel. Check the connection and try again.")
+        case .notOpened: String(localized: "Couldn\u{2019}t open the channel. Try again.")
         }
     }
 }

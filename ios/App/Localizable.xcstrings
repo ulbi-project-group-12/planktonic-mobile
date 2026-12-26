@@ -391,12 +391,12 @@
         }
       }
     },
-    "Couldn’t open the channel. Check the connection and try again.": {
+    "Couldn’t open the channel. Try again.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось открыть канал. Проверьте соединение и попробуйте ещё раз."
+            "value": "Не удалось открыть канал. Попробуйте ещё раз."
           }
         }
       }
