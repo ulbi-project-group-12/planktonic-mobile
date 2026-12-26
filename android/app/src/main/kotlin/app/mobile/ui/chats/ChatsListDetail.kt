@@ -104,6 +104,10 @@ data class ChannelKey(val id: String) : NavKey
 @Serializable
 data class ChannelInfoKey(val id: String) : NavKey
 
+/** The thread of a message (UL-600), over its conversation or, with room for two panes, beside it. */
+@Serializable
+data class ThreadKey(val channelId: String, val rootId: String) : NavKey
+
 /** Opens [id], replacing the conversation that was open: list → one detail, never a pile of them. */
 fun NavBackStack<NavKey>.openChannel(id: String) {
     closeChannel()
@@ -112,13 +116,30 @@ fun NavBackStack<NavKey>.openChannel(id: String) {
 
 /** Back to the bare list, e.g. before starting a new message. */
 fun NavBackStack<NavKey>.closeChannel() {
-    removeAll { it is ChannelKey || it is ChannelInfoKey }
+    removeAll { it is ChannelKey || it is ChannelInfoKey || it is ThreadKey }
 }
 
 /** Closes [id] and what is on top of it, and nothing else. */
 fun NavBackStack<NavKey>.removeChannel(id: String) {
     remove(ChannelInfoKey(id))
+    removeAll { it is ThreadKey && it.channelId == id }
     remove(ChannelKey(id))
+}
+
+/** One thread at a time. Nothing when its conversation was left meanwhile, or for a second tap. */
+fun NavBackStack<NavKey>.openThread(channelId: String, rootId: String) {
+    val key = ThreadKey(channelId, rootId)
+    if (lastOrNull() == key || ChannelKey(channelId) !in this) return
+    removeAll { it is ThreadKey || it is ChannelInfoKey }
+    add(key)
+}
+
+/** On top of its conversation, in place of a thread beside it. */
+private fun NavBackStack<NavKey>.openInfo(channelId: String) {
+    // A second tap during the transition must not stack the screen twice.
+    if (lastOrNull() is ChannelInfoKey) return
+    removeAll { it is ThreadKey }
+    add(ChannelInfoKey(channelId))
 }
 
 /**
@@ -134,9 +155,10 @@ fun ChatsListDetail(
     chats: ChatsUi,
     adaptiveInfo: WindowAdaptiveInfo,
     title: @Composable () -> Unit = { Text(stringResource(R.string.nav_chats)) },
-    conversation: (@Composable (channelId: String) -> Unit)? = null,
+    conversation: (@Composable (channelId: String, onOpenThread: (rootId: String) -> Unit) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
     info: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
+    thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -158,12 +180,9 @@ fun ChatsListDetail(
                     loading = chats.refreshing,
                     showBack = !twoPane,
                     onBack = { backStack.removeLastOrNull() },
-                    content = conversation?.let { feed -> @Composable { feed(key.id) } },
+                    content = conversation?.let { feed -> @Composable { feed(key.id) { rootId -> backStack.openThread(key.id, rootId) } } },
                     // Only a group has something to show there yet (UL-625).
-                    onInfo = info?.let {
-                        // A second tap during the transition must not stack the screen twice.
-                        { if (backStack.lastOrNull() !is ChannelInfoKey) backStack.add(ChannelInfoKey(key.id)) }
-                    },
+                    onInfo = info?.let { { backStack.openInfo(key.id) } },
                 )
             }
             entry<ChannelInfoKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
@@ -173,6 +192,10 @@ fun ChatsListDetail(
                     // Only this screen: another one may be open by now.
                     { backStack.remove(key) },
                 )
+            }
+            // The scene keeps the last panes there is room for: beside the conversation the list goes.
+            entry<ThreadKey>(metadata = ListDetailSceneStrategy.extraPane()) { key ->
+                thread?.invoke(key.channelId, key.rootId, twoPane) { backStack.remove(key) }
             }
         },
     )

@@ -227,6 +227,29 @@
     <string name="feed_reaction_mine_label">%1$s %2$s, including yours</string>
     <string name="feed_reaction_failed">The reaction was not saved. Try again.</string>
     <string name="feed_reaction_forbidden">You cannot react to messages in this channel.</string>
+
+    <!-- Threads (UL-600) -->
+    <string name="thread_title">Thread</string>
+    <string name="thread_close">Close thread</string>
+    <string name="thread_reply_in">Reply in thread</string>
+    <string name="thread_loading">Loading thread</string>
+    <string name="thread_load_failed">Couldn\'t load the thread.</string>
+    <string name="thread_not_available">This message is not available.</string>
+    <string name="thread_load_more">Load more replies</string>
+    <string name="thread_empty">No replies yet</string>
+    <string name="thread_just_now">just now</string>
+    <string name="thread_last_reply">Last reply %s</string>
+    <!-- "3 replies, last reply 5 minutes ago. Open thread" -->
+    <string name="thread_line">%1$s, last reply %2$s. Open thread</string>
+    <string name="thread_line_closed">%1$s, last reply %2$s</string>
+    <plurals name="thread_replies">
+        <item quantity="one">%d reply</item>
+        <item quantity="other">%d replies</item>
+    </plurals>
+    <plurals name="thread_new_replies">
+        <item quantity="one">%d new reply</item>
+        <item quantity="other">%d new replies</item>
+    </plurals>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_syncing">Catching up…</string>
     <string name="connection_reconnecting">Connection lost. Reconnecting…</string>

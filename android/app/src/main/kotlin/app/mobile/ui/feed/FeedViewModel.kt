@@ -35,7 +35,9 @@ import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.ThreadSummary
 import app.mobile.data.local.attachments
+import app.mobile.data.local.thread
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.Reaction
 import app.mobile.data.local.withExtrasOf
@@ -120,12 +122,20 @@ data class FeedItem(
     val knowsReactions: Boolean = true,
     /** The reader may put and take back reactions here. */
     val canReact: Boolean = false,
+    /** Its replies (UL-600); null without any. */
+    val thread: FeedThread? = null,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
 
     /** The menu's edit (UL-519): the user's own message, on the server, not deleted. */
     val canEdit: Boolean get() = !archived && own && status == MessageStatus.SENT && !deleted
+
+    /** Its thread opens. A deleted message keeps the one it has. */
+    val hasThread: Boolean get() = thread != null && id != null
+
+    /** The menu's "Reply in thread": there is no line to tap yet. */
+    val canStartThread: Boolean get() = !archived && status == MessageStatus.SENT && !deleted && id != null && seq != null && thread == null
 
     /** A tap sends a message again that did not go out. */
     val canRetry: Boolean get() = !archived && status == MessageStatus.FAILED && !filesInvalid
@@ -134,6 +144,9 @@ data class FeedItem(
     val canDelete: Boolean get() = !deleted && (!archived || status == MessageStatus.FAILED) &&
         if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
 }
+
+/** The line under a message with replies; the names of the last [repliers], null where one is not known. */
+data class FeedThread(val replyCount: Int, val lastReplyAt: Long, val repliers: List<String?>)
 
 /** The read mark's sign-in is over, or its answer says no position. */
 private class MarkNotTaken : Exception()
@@ -341,8 +354,8 @@ class FeedViewModel @Inject constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                // The chips are looked up below, for the rows as they are shown.
-                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, messages.reactions.changes) { rows, settlements, _ ->
+                // The chips and the threads are looked up below, for the rows as they are shown.
+                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, messages.reactions.changes, messages.threads.changes) { rows, settlements, _, _ ->
                     rows.map { messages.withFileSettlements(it, settlements) } to settlements
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
@@ -368,7 +381,7 @@ class FeedViewModel @Inject constructor(
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
                     val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
                     val feedItems = shown.map {
-                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null)
+                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread())
                     }
                     loadedItems = id to feedItems
                     if (id == channel.value) {
@@ -2670,6 +2683,9 @@ class FeedViewModel @Inject constructor(
         internal const val SAVED_EDIT = "edit"
         internal const val SAVED_DRAFTS = "drafts"
 
+        /** As on the web: the line is one line. */
+        internal const val REPLIERS_SHOWN = 3
+
         /** Between two tries to read the names after Room failed. */
         internal const val NAMES_PAUSE_MS = 5_000L
 
@@ -2699,7 +2715,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2720,6 +2736,7 @@ class FeedViewModel @Inject constructor(
             reactions = reactions,
             knowsReactions = knowsReactions,
             canReact = reacts && status == MessageStatus.SENT && !deleted && seq != null,
+            thread = thread?.let { FeedThread(it.replyCount, it.lastReplyAt, it.repliers.take(REPLIERS_SHOWN).map(authors::get)) },
         )
     }
 }

@@ -42,6 +42,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -157,6 +158,8 @@ data class MessageActions(
     val onDelete: (FeedItem) -> Unit = {},
     /** Puts an emoji on a message, or takes it back (UL-602). */
     val onReact: (FeedItem, String) -> Unit = { _, _ -> },
+    /** Opens the thread of a message (UL-600); null where there is no place for one. */
+    val onOpenThread: ((FeedItem) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -173,9 +176,9 @@ data class MessageActions(
     val onEditOpen: (Boolean) -> Unit = {},
 )
 
-/** The feed of [channelId] wired to its [FeedViewModel]. */
+/** The feed of [channelId] wired to its [FeedViewModel]. [onOpenThread] shows the thread under a message. */
 @Composable
-fun ChannelFeedRoute(channelId: String) {
+fun ChannelFeedRoute(channelId: String, onOpenThread: ((rootId: String) -> Unit)? = null) {
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
     // Restored across rotation, new when this destination is entered again.
     val visitId = rememberSaveable(channelId) { UUID.randomUUID().toString() }
@@ -252,6 +255,7 @@ fun ChannelFeedRoute(channelId: String) {
             onEdit = viewModel::startEdit,
             onDelete = viewModel::delete,
             onReact = viewModel::react,
+            onOpenThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
             onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
@@ -388,6 +392,7 @@ fun ChannelFeed(
                         onDelete = { deleting = it },
                         onReact = actions.onReact,
                         onAddReaction = { reactingKey = it.key },
+                        onOpenThread = actions.onOpenThread,
                         attachmentActions = attachmentActions,
                         onOpenImage = { item, fileId ->
                             openedImageMessageKey = item.key
@@ -457,13 +462,21 @@ fun ChannelFeed(
  * the list for a row taller than it. `visibleItemsInfo` alone also has rows that only touch the
  * content padding, such as a message that arrived below the edge.
  */
-private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int, line: Int, coveredEnd: Int = 0): List<LazyListItemInfo> {
+private fun LazyListLayoutInfo.seenItems(
+    dividerKey: String?,
+    dividerHeight: Int,
+    threadLines: Map<String, Int>,
+    line: Int,
+    coveredEnd: Int = 0,
+): List<LazyListItemInfo> {
     // Offsets start after the padding before the content; the padding after it does not count either.
     val bottom = viewportEndOffset - afterContentPadding
     return visibleItemsInfo.filter { item ->
         // The divider stands above its message in the same row, at the far end of the reversed list.
         val size = if (item.key == dividerKey) item.size - dividerHeight else item.size
-        qualifiesForReading(item.offset, item.offset + size, 0, bottom, coveredEnd, line)
+        // The line of its thread stands below it: whoever sees only that has not seen the message.
+        val start = item.offset + (threadLines[item.key] ?: 0)
+        qualifiesForReading(start, item.offset + size, 0, bottom, coveredEnd, line)
     }
 }
 
@@ -583,6 +596,7 @@ private fun MessageList(
     onDelete: (FeedItem) -> Unit,
     onReact: (FeedItem, String) -> Unit,
     onAddReaction: (FeedItem) -> Unit,
+    onOpenThread: ((FeedItem) -> Unit)?,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -637,6 +651,8 @@ private fun MessageList(
 
     val currentDividerKey = rememberUpdatedState(dividerKey)
     var dividerHeight by remember { mutableIntStateOf(0) }
+    // By the message's key.
+    val threadLines = remember { mutableStateMapOf<String, Int>() }
     // A line of a message, as high as the reader's font size makes it.
     val line = rememberUpdatedState(with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.roundToPx() })
 
@@ -727,10 +743,10 @@ private fun MessageList(
             // The bar floats over the visual top, where the reversed list ends.
             val coveredEnd = if (currentShownBar != null) unreadBarHeight else 0
             val seqsOf = { rows: List<LazyListItemInfo> -> rows.mapNotNull { info -> (info.key as? String)?.let(seqsByKey.value::get) }.toSet() }
-            val seen = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, line.value, coveredEnd))
+            val seen = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, threadLines, line.value, coveredEnd))
             // It decides whether there is a bar, so the bar's own height must not change it: the bar
             // would go and come back for ever, and no row would ever be on screen for a second.
-            val firstSeq = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, line.value)).minOrNull()
+            val firstSeq = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, threadLines, line.value)).minOrNull()
             VisibleFeedState(
                 seen,
                 firstSeq,
@@ -839,6 +855,7 @@ private fun MessageList(
                         onDelete,
                         onReact,
                         onAddReaction,
+                        onOpenThread?.takeIf { item.canStartThread },
                         state.attachmentLinks,
                         state.attachmentDownloads,
                         attachmentActions,
@@ -846,6 +863,14 @@ private fun MessageList(
                         editing = state.editing,
                         mentions = mentions,
                     )
+                    if (item.thread != null) {
+                        ThreadLine(
+                            item.thread,
+                            onOpen = onOpenThread?.takeIf { item.hasThread }?.let { open -> { open(item) } },
+                            modifier = Modifier.onSizeChanged { threadLines[item.key] = it.height },
+                        )
+                        DisposableEffect(item.key) { onDispose { threadLines -= item.key } }
+                    }
                 }
             }
             if (state.hasMoreBefore || state.loadingOlder) {
@@ -1014,6 +1039,8 @@ private fun MessageView(
     onDelete: (FeedItem) -> Unit,
     onReact: (FeedItem, String) -> Unit,
     onAddReaction: (FeedItem) -> Unit,
+    /** Null: its thread has a line to tap, or none can be opened. */
+    onStartThread: ((FeedItem) -> Unit)?,
     attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
@@ -1025,11 +1052,12 @@ private fun MessageView(
     // One edit at a time, and its message stays while its text is not saved.
     val canEdit = item.canEdit && editing == null
     val canDelete = item.canDelete && editing?.key != item.key
-    val hasMenu = canEdit || canDelete || item.canReact
+    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
     val reactLabel = stringResource(R.string.feed_add_reaction)
+    val threadLabel = stringResource(R.string.thread_reply_in)
     Box {
         Column(
             Modifier
@@ -1047,6 +1075,7 @@ private fun MessageView(
                 .semantics {
                     customActions = buildList {
                         if (item.canReact) add(CustomAccessibilityAction(reactLabel) { onAddReaction(item); true })
+                        if (onStartThread != null) add(CustomAccessibilityAction(threadLabel) { onStartThread(item); true })
                         if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
                         if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
                     }
@@ -1054,39 +1083,10 @@ private fun MessageView(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    item.authorName ?: stringResource(R.string.feed_unknown_author),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Text(time(item.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (item.edited && !item.deleted) {
-                    Text(stringResource(R.string.feed_edited), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (item.deleted) {
-                Text(
-                    stringResource(if (item.deletedByModerator) R.string.feed_deleted_by_moderator else R.string.feed_deleted),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Markdown(item.body, mentions = mentions)
-                MessageAttachments(
-                    item.attachments,
-                    attachmentLinks,
-                    attachmentDownloads,
-                    attachmentActions,
-                    unsent = item.status != MessageStatus.SENT,
-                    onOpenImage = onOpenImage,
-                    onLongPress = if (hasMenu) ({ menu = true }) else null,
-                )
-            }
+            MessageContent(
+                item, mentions, attachmentLinks, attachmentDownloads, attachmentActions, onOpenImage,
+                onLongPress = if (hasMenu) ({ menu = true }) else null,
+            )
             when (item.status) {
                 MessageStatus.PENDING -> Text(
                     stringResource(R.string.feed_sending),
@@ -1123,6 +1123,12 @@ private fun MessageView(
                     onAddReaction(item)
                 })
             }
+            if (onStartThread != null) {
+                DropdownMenuItem(text = { Text(threadLabel) }, onClick = {
+                    menu = false
+                    onStartThread(item)
+                })
+            }
             if (canEdit) {
                 DropdownMenuItem(text = { Text(editLabel) }, onClick = {
                     menu = false
@@ -1136,6 +1142,52 @@ private fun MessageView(
                 })
             }
         }
+    }
+}
+
+/** Who wrote a message or a reply, when, and what. */
+@Composable
+internal fun MessageContent(
+    item: FeedItem,
+    mentions: MentionNames,
+    attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
+    attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
+    attachmentActions: AttachmentActions = AttachmentActions(),
+    onOpenImage: (String) -> Unit = {},
+    onLongPress: (() -> Unit)? = null,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            item.authorName ?: stringResource(R.string.feed_unknown_author),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(time(item.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (item.edited && !item.deleted) {
+            Text(stringResource(R.string.feed_edited), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (item.deleted) {
+        Text(
+            stringResource(if (item.deletedByModerator) R.string.feed_deleted_by_moderator else R.string.feed_deleted),
+            style = MaterialTheme.typography.bodyMedium,
+            fontStyle = FontStyle.Italic,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        Markdown(item.body, mentions = mentions)
+        MessageAttachments(
+            item.attachments,
+            attachmentLinks,
+            attachmentDownloads,
+            attachmentActions,
+            unsent = item.status != MessageStatus.SENT,
+            onOpenImage = onOpenImage,
+            onLongPress = onLongPress,
+        )
     }
 }
 

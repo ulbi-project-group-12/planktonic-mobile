@@ -131,7 +131,7 @@ class FeedRouteTest {
                         profile = {},
                         openedChannel = opened,
                         onOpenedHandled = { opened = null },
-                        conversation = { ChannelFeedRoute(it) },
+                        conversation = { id, _ -> ChannelFeedRoute(id) },
                         channelInfo = { id, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${hasComposerDraft(id)}") } },
                     )
                 }

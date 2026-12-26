@@ -435,8 +435,26 @@ Versions without a path in their filter leave its links to the browser.
   a later read has the message; Room is cleared of them, again with the next write if it failed. `reactionsJson` is null while the reader's own marks are not known (then no chips
   show, or a tap could do the opposite of what its chip says) and `[]` for none. In an archived channel, or a direct message whose person left, chips are only labels.
   Room 10 has columns for reactions, the thread line, a forwarded message's source and tasks; all but the forwarded
-  one come only with history reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
+  one come only with reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
   the server's copies, which are read again, and keeps every unsent and kept message.
+- **Threads** (UL-600, reading only; writing is UL-989). The line under a message (`ThreadLine`) has the last three repliers,
+  the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
+  column with room for two panes (`ThreadKey`). A message without replies opens it with "Reply in thread" in its menu.
+  A deleted message keeps its line and its thread. A reply is no channel message: it has no `seq`, so it is not in the
+  feed, the unread count or the read mark, and seeing only the line does not read the message above it.
+  - The count never goes back. The greater `replyCount` wins in every writer of a row, whatever the message's version
+    (`withNewestThread`, `mergeThread`), and `chats/ThreadSummaries.kt` lies over the rows with what was heard live.
+  - `chats/OpenThread.kt` is one open thread, in memory only: the replies from the first on, 50 a page behind "Load more
+    replies". One request is out at a time and `nextRead` alone picks it, so a burst of events or reconnects costs the
+    read under way and one after it. A live reply is added only when the end is loaded and it is the next number; one further
+    on is read from the hole. Changes during a read are kept for its page, 200 at most, else the page is read again. After a
+    reconnect everything here is read again in pages of 100, then at most 5 pages of what followed; a failure repeats after
+    a second, doubled up to a minute, and not before the server's `retryAfterMs`. A page the reader asked for waits for the reader.
+  - A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` also hides the line of that message, any
+    other one everything the channel's reactions hide, until a later history read. A refusal older than a reconnect, an access
+    or a reply heard since is asked for again, three times at most.
+  - `ThreadViewModel` holds it while a screen shows it, also over a rotation, and starts it anew after a change of the workspace. At the
+    end the thread follows new replies; elsewhere a button counts them (`ThreadFollow`).
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
   Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the
