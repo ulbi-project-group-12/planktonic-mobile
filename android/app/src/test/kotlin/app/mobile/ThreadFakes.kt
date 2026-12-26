@@ -49,6 +49,9 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
     /** The count of the thread that the root on a page says, where it is not that of its replies. */
     var rootCount: Int? = null
 
+    /** Says that more follows, also when nothing does. */
+    var alwaysMore = false
+
     fun put(reply: ThreadsList200ResponseRepliesInner, root: Long = 1) {
         val list = replies.getOrPut(root) { mutableListOf() }
         list.removeAll { it.id == reply.id }
@@ -67,7 +70,7 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
         val root = messages.server.firstOrNull { it.id == messageId }
         val all = replies[root?.seq?.toLong() ?: 0].orEmpty().filter { it.threadSeq > after }
         val answer = root?.let { row ->
-            ThreadsList200Response(all.size > size, all.take(size), row.copy(thread = rootCount?.let { summaryOf(it) } ?: row.thread))
+            ThreadsList200Response(alwaysMore || all.size > size, all.take(size), row.copy(thread = rootCount?.let { summaryOf(it) } ?: row.thread))
         }
         gate?.await()
         error?.let { throw it }

@@ -46,6 +46,18 @@ class ThreadsTest {
         assertEquals(listOf(0 to 50, 50 to 100, 150 to 100, 250 to 100), api.asked)
     }
 
+    /** Asking on would never end. */
+    @Test
+    fun aPageThatBringsNothingEndsTheThread() = threadWorld {
+        api.alwaysMore = true
+        val thread = open()
+        assertTrue(thread.now.hasMore)
+        thread.loadMore()
+        settle()
+        assertEquals(listOf(false, false, 3), listOf(thread.now.hasMore, thread.now.loadingMore, thread.now.replies.size))
+        assertEquals(2, api.asked.size)
+    }
+
     @Test
     fun aThreadWithoutRepliesOpensToo() = threadWorld(count = 0) {
         val thread = open()
@@ -304,6 +316,31 @@ class ThreadsTest {
         assertEquals(6, api.asked.size)
         settle()
         assertEquals(6, api.asked.size)
+    }
+
+    @Test
+    fun aChangeDuringACatchUpOutlivesItsPage() = threadWorld {
+        val thread = open()
+        val gate = hold()
+        reconnect()
+        hear(serverReply(1, body = "new", version = 2))
+        hear(serverReply(2, version = 2, deleted = true))
+        release(gate)
+        assertEquals(listOf("new", "–", "reply 3"), thread.now.bodies())
+    }
+
+    @Test
+    fun aCatchUpThatFailedWaitsForTheConnection() = threadWorld {
+        val thread = open()
+        api.failures += httpError(500)
+        reconnect()
+        connection(ConnectionState.OFFLINE)
+        settle()
+        assertEquals(2, api.asked.size)
+        connection(ConnectionState.CONNECTED)
+        settle()
+        assertEquals(3, api.asked.size)
+        assertEquals(replyBodies(1..3), thread.now.bodies())
     }
 
     @Test
