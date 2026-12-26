@@ -41,20 +41,33 @@ public struct ThreadFollow: Equatable, Sendable {
     }
 }
 
-/// The thread lines of the rows of a feed: how many, and between which rows.
-public struct ThreadLines: Equatable, Sendable {
-    public let last: String?
-    private let first: String?
-    private let count: Int
-
-    public init(_ rows: [FeedMessage]) {
-        first = rows.first?.id
-        last = rows.last?.id
-        count = rows.count { ($0.thread?.replyCount ?? 0) > 0 }
+/// What stands under each message of a feed: its thread line and its reactions.
+public struct FeedRowLines: Equatable, Sendable {
+    private struct Lines: Equatable {
+        var threads = 0
+        /// Each may begin another row of them.
+        var reactions = 0
     }
 
-    /// A line came under a row that was there: not with a page of older rows or a new message.
-    public func grew(since old: ThreadLines) -> Bool {
-        first == old.first && last == old.last && count > old.count
+    public let last: String?
+    private let first: String?
+    private var lines: [String: Lines] = [:]
+
+    public init(_ rows: [FeedMessage], reactions: (FeedMessage) -> [Reaction]) {
+        first = rows.first?.id
+        last = rows.last?.id
+        for row in rows {
+            let under = Lines(threads: (row.thread?.replyCount ?? 0) > 0 ? 1 : 0, reactions: reactions(row).count)
+            if under != Lines() { lines[row.id] = under }
+        }
+    }
+
+    /// One came under a row, whatever went from another: not with a page of older rows or a new message.
+    public func grew(since old: FeedRowLines) -> Bool {
+        guard first == old.first, last == old.last else { return false }
+        return lines.contains { id, now in
+            let before = old.lines[id] ?? Lines()
+            return now.threads > before.threads || now.reactions > before.reactions
+        }
     }
 }

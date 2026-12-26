@@ -4692,6 +4692,138 @@
           }
         }
       }
+    },
+    "%lld reactions": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld reaction"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld reactions"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld реакция"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld реакции"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld реакций"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld реакции"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%@ %@, including yours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ — %2$@, включая вашу"
+          }
+        }
+      }
+    },
+    "%@ %@, including yours. Remove yours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ — %2$@, включая вашу. Снять свою"
+          }
+        }
+      }
+    },
+    "%@ %@. React too": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ — %2$@. Поставить тоже"
+          }
+        }
+      }
+    },
+    "Add reaction": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить реакцию"
+          }
+        }
+      }
+    },
+    "React with %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Реакция %@"
+          }
+        }
+      }
+    },
+    "Reactions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Реакции"
+          }
+        }
+      }
+    },
+    "The reaction was not saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Реакция не сохранилась. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "You cannot react to messages in this channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этом канале нельзя ставить реакции."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
