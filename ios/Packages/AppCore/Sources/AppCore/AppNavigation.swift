@@ -154,6 +154,14 @@ public final class AppNavigation {
         if shown { covers.insert(id) } else { covers.remove(id) }
     }
 
+    /// Files were picked for a channel that was lost under the picker. Its composer is gone by then, so the
+    /// window says it.
+    public var filesNotAdded = false
+
+    public func attach(_ sources: [UploadSource], to uploads: AttachmentUploads) {
+        if !uploads.attach(sources) { filesNotAdded = true }
+    }
+
     /// Another workspace: its channels are different ones.
     public func workspaceChanged() {
         channelID = nil

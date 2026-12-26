@@ -31,7 +31,9 @@ public final class ThreadComposer: ComposerDraft {
     /// messages do in another workspace. Not if the lists had lost the channel.
     @ObservationIgnored private var sendsAlone = false
     /// One at a time: the replies keep the order they were written in.
-    @ObservationIgnored private var sender: Task<Void, Never>?
+    @ObservationIgnored private(set) var sender: Task<Void, Never>?
+    /// The server said no to them, and not to those behind them.
+    @ObservationIgnored private var refused: Set<String> = []
     /// A retry gets the same refusal.
     private var refusedForGood: Set<String> = []
     /// A try had no clear answer: the server may have them.
@@ -73,11 +75,13 @@ public final class ThreadComposer: ComposerDraft {
 
     public func canRetry(_ id: String) -> Bool { !refusedForGood.contains(id) }
 
-    /// Sends a failed reply again, under its own `clientMsgId`.
-    public func retry(_ id: String) {
-        guard canSend, canRetry(id), let index = unsent.firstIndex(where: { $0.id == id && $0.delivery == .failed })
-        else { return }
-        unsent[index].delivery = .sending
+    /// Sends a failed reply again, under its own `clientMsgId`. Those that a failure of the sending stopped go
+    /// with it, in their place, as in the channel: a later one does not overtake them. A refused one goes only
+    /// when it is asked for.
+    func retry(_ id: String) {
+        guard canSend, canRetry(id), unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return }
+        refused.remove(id)
+        for index in unsent.indices where !refused.contains(unsent[index].id) { unsent[index].delivery = .sending }
         startSending()
     }
 
@@ -118,7 +122,7 @@ public final class ThreadComposer: ComposerDraft {
 
     private func fail(_ id: String, _ error: any Error) {
         let status = error.apiError?.status
-        let refused = status.map(Outbox.refusals.contains) ?? false
+        let isRefusal = status.map(Outbox.refusals.contains) ?? false
         if !retired { thread?.noteRefusedWrite(error, ofReply: false) }
         // Confirmed meanwhile, by the live event or a read: the answer says nothing about the others.
         guard let index = unsent.firstIndex(where: { $0.id == id }) else { return }
@@ -127,7 +131,7 @@ public final class ThreadComposer: ComposerDraft {
         // `message.client_msg_id_reused`, `thread.nested_reply`.
         if status == 409 { refusedForGood.insert(id) }
         // Those behind it must not overtake it.
-        if !refused { failAll() }
+        if isRefusal { refused.insert(id) } else { failAll() }
     }
 
     private func failAll() {
@@ -155,9 +159,17 @@ public final class ThreadComposer: ComposerDraft {
         self.feed = nil
     }
 
-    /// The channel is lost, or the sign-in over: late answers change nothing.
-    func retire() {
+    /// Nothing here would be missed.
+    var isIdle: Bool {
+        sender == nil && unsent.isEmpty && draft.allSatisfy(\.isWhitespace) && changes.edit == nil
+            && changes.pending.isEmpty && changes.notice == nil
+    }
+
+    /// The channel is lost, or the sign-in over: late answers change nothing. [cancelling]: the reader signed
+    /// out, and the reply on its way is given up too, as the channel's messages are.
+    func retire(cancelling: Bool = false) {
         retired = true
+        if cancelling { sender?.cancel() }
         unsent = []
         (draft, mentionPicks) = ("", [])
         changes.retire()
@@ -167,8 +179,10 @@ public final class ThreadComposer: ComposerDraft {
 /// What the reader has in a channel's threads and only here.
 struct ThreadWork: Equatable {
     var unsent: Set<String> = []
-    /// The drafts and the open edits.
+    /// The drafts and the open edits, as the server would get them.
     var typed: [String] = []
+    /// The same without their text.
+    var items: Set<String> = []
 }
 
 extension ThreadWork {
@@ -176,8 +190,14 @@ extension ThreadWork {
     init(_ composers: [String: ThreadComposer]) {
         for (id, composer) in composers.sorted(by: { $0.key < $1.key }) {
             unsent.formUnion(composer.unsent.map(\.id))
-            if !composer.draft.allSatisfy(\.isWhitespace) { typed.append("\(id) \(composer.draft)") }
-            if let edit = composer.changes.edit { typed.append("\(id) \(edit.token) \(edit.text)") }
+            if !composer.draft.allSatisfy(\.isWhitespace) {
+                typed.append("\(id) \(composer.draftBody)")
+                items.insert("draft \(id)")
+            }
+            if let edit = composer.changes.edit {
+                typed.append("\(id) \(edit.token) \(edit.body)")
+                items.insert("edit \(id) \(edit.token)")
+            }
         }
     }
 }

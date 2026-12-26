@@ -1248,15 +1248,15 @@ public final class MessageFeed: ComposerDraft {
     func showOwn(_ reply: ThreadReply, rootID: String) {
         guard !retired else { return }
         let summary = counting(reply, rootID: rootID)
-        if let summary { noteThread(summary, rootID: rootID) }
+        noteThread(summary, rootID: rootID)
         threads[rootID]?.receive(reply, summary: summary, own: true)
     }
 
-    /// The summary that [reply] proves, until the server's comes; nil when nothing is held to go on from. One
-    /// that counts more stays: see `ThreadSummary.newer`.
-    private func counting(_ reply: ThreadReply, rootID: String) -> ThreadSummary? {
-        guard let root = messages.first(where: { $0.id == rootID }) ?? threads[rootID]?.root else { return nil }
-        let held = ThreadSummary.newer(root.thread, than: threads[rootID]?.root?.thread)
+    /// The summary that [reply] proves, until the server's comes. One that counts more stays: see
+    /// `ThreadSummary.newer`. For a root that is not loaded it waits, like a live one.
+    private func counting(_ reply: ThreadReply, rootID: String) -> ThreadSummary {
+        let row = messages.first { $0.id == rootID }?.thread ?? pendingSummaries[rootID]
+        let held = ThreadSummary.newer(row, than: threads[rootID]?.root?.thread)
         let author = reply.message.authorId
         let (repliers, isDeleted) = (held?.recentReplierIDs ?? [], reply.message.deletedAt != nil)
         return ThreadSummary(
@@ -2219,8 +2219,9 @@ public final class MessageFeed: ComposerDraft {
         for var message in incoming {
             rememberSettledImages(of: message)
             message = message.replacing(pendingChanges.removeValue(forKey: message.id))
+            // Of equal ones the page's: the other may be from an own reply, which knows no other repliers.
             message.thread = ThreadSummary.newer(
-                pendingSummaries.removeValue(forKey: message.id), than: message.thread)
+                message.thread, than: pendingSummaries.removeValue(forKey: message.id))
             message = applyingKnownSettlements(to: message)
             byID[message.id] = message.replacing(byID[message.id])
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {

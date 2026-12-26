@@ -1182,7 +1182,11 @@ struct GroupAboutTests {
         #expect(about.unsent().isEmpty == (here == .nothing || here == .blank))
     }
 
-    private enum Since: CaseIterable { case nothing, delivered, moreOfTheDraft, message, draft, draftSent, replaced }
+    private enum Since: CaseIterable {
+        case nothing, delivered, moreOfTheDraft, message, draft, draftSent, replaced
+        /// The question named a draft and one in a thread.
+        case moreInTheThread, otherThread, edit, file
+    }
 
     /// The reader agreed to lose what the question named, and nothing that came after it opened.
     @Test(arguments: Since.allCases)
@@ -1192,6 +1196,14 @@ struct GroupAboutTests {
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
         let named = try #require(feed.enqueue("named"))
         if since == .moreOfTheDraft || since == .draftSent { feed.draft = "half" }
+        let (namedRoot, otherRoot) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        if [.moreInTheThread, .otherThread, .edit, .file].contains(since) {
+            await feed.loadLatest()
+            feed.draft = "half"
+            feed.showThread(namedRoot, in: UUID())
+            feed.showThread(otherRoot, in: UUID())
+            feed.threadComposers[namedRoot]?.draft = "half"
+        }
         await leaving(world, 204)
         await world.server.update { $0.stores = true }
         let told = about.unsent()
@@ -1205,12 +1217,16 @@ struct GroupAboutTests {
         case .replaced:
             await feed.deliver(named)
             _ = try #require(feed.enqueue("later"))
+        case .moreInTheThread: feed.threadComposers[namedRoot]?.draft = "half a thought"
+        case .otherThread: feed.threadComposers[otherRoot]?.draft = "later"
+        case .edit: feed.changes.beginEdit(sentMessage)
+        case .file: feed.uploads.attach([.bytes("a.txt")])
         case .draftSent:
             _ = try #require(feed.enqueue("half"))
             feed.draft = ""
         }
         await about.leave(closing: world.navigation, told: told)
-        guard [.message, .draft, .draftSent, .replaced].contains(since) else {
+        guard ![.nothing, .delivered, .moreOfTheDraft, .moreInTheThread].contains(since) else {
             await expectOut(world, about, feed)
             #expect(about.unsentSince == nil)
             return
@@ -1220,7 +1236,7 @@ struct GroupAboutTests {
         #expect(about.unsentSince == about.unsent())
         #expect(await world.transport.count(leavePath) == 0)
         #expect(world.navigation.channelID == oldGroup)
-        #expect(feed.outbox.count == (since == .draft || since == .replaced ? 1 : 2))
+        #expect(feed.outbox.count == (since == .message || since == .draftSent ? 2 : 1))
 
         // Asked again, now by its name.
         await about.leave(closing: world.navigation, told: about.unsent())

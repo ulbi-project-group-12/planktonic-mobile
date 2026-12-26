@@ -23,8 +23,10 @@ extension ComposerDraft {
 
     /// The body the server would get from the field now, mention tokens included.
     public var composerBody: String {
-        changes.edit?.body ?? encodeMentions(draft, picks: keepPresentPicks(draft, picks: mentionPicks))
+        changes.edit?.body ?? draftBody
     }
+
+    var draftBody: String { encodeMentions(draft, picks: keepPresentPicks(draft, picks: mentionPicks)) }
 
     var composerPicks: [MentionPick] {
         get { changes.edit?.picks ?? mentionPicks }

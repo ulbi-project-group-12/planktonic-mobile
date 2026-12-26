@@ -96,7 +96,14 @@ private actor ReplyServer {
     private var held: [CheckedContinuation<Void, Never>] = []
     var isHolding: Bool { !held.isEmpty }
 
-    init(replies: Int) { for seq in stride(from: 1, through: replies, by: 1) { rows[seq] = Row(seq) } }
+    /// What a page of the channel says of the root; nil: the page does not reach it.
+    private(set) var pageCount: Int?
+    func page(_ count: Int?) { pageCount = count }
+
+    init(replies: Int) {
+        pageCount = replies
+        for seq in stride(from: 1, through: replies, by: 1) { rows[seq] = Row(seq) }
+    }
 
     func put(_ row: Row) { rows[row.seq] = row }
     func next(_ fates: Fate...) { self.fates += fates }
@@ -200,7 +207,8 @@ private struct ReplyWorld {
                 if await server.lost {
                     return (404, #"{"statusCode":404,"code":"channel.not_found","message":"no"}"#)
                 }
-                return (200, #"{"messages":[\#(wireRoot(replies: replies)),\#(wireRoot(otherRootID, seq: 2))],"hasMore":false}"#)
+                let root = await server.pageCount.map { wireRoot(replies: $0) + "," } ?? ""
+                return (200, #"{"messages":[\#(root)\#(wireRoot(otherRootID, seq: 2))],"hasMore":false}"#)
             }
             if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
             if path == "/api/workspaces/team/projects" {
@@ -358,9 +366,9 @@ struct ThreadComposerTests {
         await world.server.next(garbled ? .garbled : .lost)
         let id = world.send("mine")!
         #expect(await world.settles { world.shown.last == "mine failed" })
-        world.composer.retry(id)
+        world.directory.retry(id, of: world.feed, thread: world.composer)
         // Twice pressed.
-        world.composer.retry(id)
+        world.directory.retry(id, of: world.feed, thread: world.composer)
         #expect(world.shown.last == "mine sending")
         #expect(await world.settles { world.shown == ["re", "re", "mine"] })
         #expect(await world.server.posts.map(\.clientMsgId) == [id, id])
@@ -420,10 +428,34 @@ struct ThreadComposerTests {
         #expect(await world.settles { world.shown == ["re", "re", "one failed", "two failed"] })
         await quiet()
         #expect(await world.server.posts.count == 1)
-        world.composer.retry(one)
-        world.composer.retry(two)
+        world.directory.retry(one, of: world.feed, thread: world.composer)
+        world.directory.retry(two, of: world.feed, thread: world.composer)
         #expect(await world.settles { world.shown == ["re", "re", "one", "two"] })
         #expect(await world.server.posts.map(\.clientMsgId) == [one, one, two])
+    }
+
+    @Test func aRetryOfTheLaterOneTakesTheEarlierAlong() async {
+        let world = await ReplyWorld()
+        await world.server.next(.refused(403, "message.send_forbidden"), .refused(500, "server.internal"))
+        let refused = world.send("refused")!
+        let one = world.send("one")!
+        let two = world.send("two")!
+        #expect(await world.settles { world.composer.unsent.map(\.delivery) == [.failed, .failed, .failed] })
+        world.directory.retry(two, of: world.feed, thread: world.composer)
+        #expect(await world.settles { world.shown == ["re", "re", "one", "two", "refused failed"] })
+        #expect(await world.server.posts.map(\.clientMsgId) == [refused, one, one, two])
+        // Asked for by itself it goes, and is one of those from then on.
+        await world.server.next(.refused(500, "server.internal"))
+        world.directory.retry(refused, of: world.feed, thread: world.composer)
+        #expect(await world.settles { world.shown.last == "refused failed" })
+        let last = world.send("last")!
+        #expect(await world.settles { world.shown.suffix(2) == ["last", "refused failed"] })
+        await world.server.next(.refused(500, "server.internal"))
+        world.send("more")
+        #expect(await world.settles { world.shown.last == "more failed" })
+        world.directory.retry(world.composer.unsent[1].id, of: world.feed, thread: world.composer)
+        #expect(await world.settles { world.shown.suffix(3) == ["last", "refused", "more"] })
+        #expect(await world.server.posts.contains { $0.clientMsgId == last })
     }
 
     @Test func aRefusedReplyStaysWithItsTextAndTheNextGoesOn() async {
@@ -448,7 +480,7 @@ struct ThreadComposerTests {
         let id = world.send("mine")!
         #expect(await world.settles { world.shown.last == "mine failed" })
         #expect(!world.composer.canRetry(id))
-        world.composer.retry(id)
+        world.directory.retry(id, of: world.feed, thread: world.composer)
         #expect(world.shown.last == "mine failed")
         world.composer.discard(id)
         #expect(world.shown == ["re", "re"])
@@ -653,6 +685,81 @@ struct ThreadComposerTests {
         #expect(await world.server.edits == 0)
     }
 
+    /// The row and the question were there before the archive.
+    @Test func anArchiveStopsARetryAndADeletion() async {
+        let world = await withOwnReply()
+        await world.server.next(.refused(500, "server.internal"))
+        let id = world.send("failed")!
+        #expect(await world.settles { world.shown.last == "failed failed" })
+        _ = world.feed.send("in the channel")
+        #expect(await world.settles { world.feed.outbox.first?.delivery == .failed })
+        let inChannel = world.feed.outbox[0].clientMsgId
+        await world.server.archive()
+        await world.directory.load(workspace: "team")
+        world.directory.retry(id, of: world.feed, thread: world.composer)
+        world.directory.retry(inChannel, of: world.feed)
+        #expect(world.shown.last == "failed failed")
+        #expect(world.feed.outbox[0].delivery == .failed)
+        #expect(await !world.directory.delete(world.thread.replies[2].message, of: world.feed, thread: world.composer))
+        await quiet()
+        #expect(await world.server.posts.count == 1)
+        #expect(await world.server.deletions == 0)
+        // It is only on this device.
+        world.composer.discard(id)
+        #expect(world.composer.unsent.isEmpty)
+    }
+
+    /// The thread was opened from a search and closed before the answer.
+    @Test(arguments: [2, 3]) func theCounterWaitsForARootThatIsNotLoaded(pageCount: Int) async {
+        let world = await ReplyWorld()
+        await world.server.page(nil)
+        await world.leaveWorkspace()
+        await world.comeBack()
+        #expect(world.feed.messages.map(\.id) == [otherRootID])
+        await world.server.holdWrites()
+        world.send("mine")
+        #expect(await eventually { await world.server.isHolding })
+        let composer = world.composer
+        world.show(nil)
+        await world.server.release()
+        #expect(await world.settles { composer.unsent.isEmpty })
+        await world.server.page(pageCount)
+        await world.feed.loadLatest()
+        #expect(world.feed.messages[0].thread?.replyCount == 3)
+        // Of equal counts the server's names more of the repliers.
+        #expect(world.feed.messages[0].thread?.recentReplierIDs == (pageCount == 3 ? [grace] : [ada, grace]))
+    }
+
+    /// A leave asks again for whatever its question did not name.
+    @Test func anotherEditIsNotCoveredByTheQuestion() async {
+        let world = await withOwnReply()
+        await world.server.put(own(4))
+        await world.handle(newReply(own(4)))
+        world.edit(3, to: "edited")
+        let told = world.directory.unsent(in: channel)
+        world.composer.setComposerText("edited more", editing: world.composer.changes.edit?.token)
+        #expect(world.directory.unsent(in: channel).isCovered(by: told))
+        world.composer.changes.cancelEdit()
+        #expect(world.directory.unsent(in: channel).isCovered(by: told))
+        world.edit(4, to: "edited")
+        #expect(!world.directory.unsent(in: channel).isCovered(by: told))
+    }
+
+    /// The same text with a mention picked is another body.
+    @Test func aPickedMentionIsAChangeOfTheDraft() async {
+        let world = await ReplyWorld()
+        world.composer.draft = "@Grace"
+        let before = world.directory.membership(of: channel)
+        world.composer.recordMentionPick(label: "Grace", userId: grace)
+        #expect(world.directory.membership(of: channel) != before)
+    }
+
+    @Test func aThreadWithNothingWrittenIsNotKept() async {
+        let world = await ReplyWorld()
+        await world.leaveWorkspace()
+        #expect(world.signIn.outbox?.threadComposers.isEmpty == true)
+    }
+
     // MARK: the channel is lost, the session ends
 
     @Test func aRemovalDuringASendTakesEverything() async {
@@ -801,8 +908,10 @@ struct ThreadComposerTests {
     /// The right belongs to the feed of now.
     @Test func moderationIsAskedOfTheNewFeed() async {
         let world = await ReplyWorld()
+        world.composer.draft = "half"
         await world.leaveWorkspace()
         await world.comeBack()
+        #expect(world.composer.draft == "half")
         await world.server.letModerate()
         world.feed.changes.refreshModeration()
         await world.feed.changes.moderationRead?.value
@@ -828,6 +937,18 @@ struct ThreadComposerTests {
         #expect(await world.settles { world.shown.last == "mine failed" })
         #expect(world.composer === composer)
         #expect(await world.server.posts.count == 1)
+    }
+
+    /// As with the channel's messages. When the server ended the session, the answer is waited for.
+    @Test(arguments: [false, true]) func aSignOutGivesUpTheReplyOnItsWay(byServer: Bool) async throws {
+        let world = await ReplyWorld()
+        await world.server.holdWrites()
+        world.send("mine")
+        #expect(await eventually { await world.server.isHolding })
+        let sender = try #require(world.composer.sender)
+        world.signIn.outbox?.retire(awaitingAnswers: byServer)
+        #expect(sender.isCancelled == !byServer)
+        await world.server.release()
     }
 
     /// Between the end of the sign-in and that of its feeds.
@@ -931,7 +1052,7 @@ struct ThreadComposerTests {
         await world.server.release()
         #expect(await world.settles { world.composer.unsent.map(\.delivery) == [.failed] })
         #expect(await world.server.posts.count == 1)
-        world.composer.retry(try #require(world.composer.unsent.first).id)
+        world.directory.retry(try #require(world.composer.unsent.first).id, of: world.feed, thread: world.composer)
         #expect(world.composer.unsent.map(\.delivery) == [.failed])
     }
 

@@ -570,6 +570,20 @@ public final class ChannelDirectory {
         composerBlock(for: feed) == nil ? thread.send() : nil
     }
 
+    /// Retry of a failed message of [feed], or of a [thread] in it. Not in a closed composer: the channel may
+    /// have been archived since it failed. Deleting the row stays possible.
+    public func retry(_ clientMsgId: String, of feed: MessageFeed, thread: ThreadComposer? = nil) {
+        guard composerBlock(for: feed) == nil else { return }
+        if let thread { thread.retry(clientMsgId) } else { feed.retry(clientMsgId) }
+    }
+
+    /// Deletes a stored message of [feed], or of a [thread] in it: the question may have been open while the
+    /// composer closed.
+    public func delete(_ message: FeedMessage, of feed: MessageFeed, thread: ThreadComposer? = nil) async -> Bool {
+        guard composerBlock(for: feed) == nil else { return false }
+        return await (thread?.changes ?? feed.changes).delete(message)
+    }
+
     /// Saves the open edit of [feed], or of a [thread] in it, unless its composer is closed: the text then
     /// waits, as the draft does.
     public func saveEdit(
@@ -1050,13 +1064,16 @@ public final class ChannelDirectory {
     func unsent(in channelID: String) -> GroupAbout.Unsent {
         let id = channelID.lowercased()
         let feed = feeds[id]
-        let typed = feed?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let queue = outbox?() ?? feed?.unsent
         let threads = queue?.threadWork(in: id) ?? .init()
+        var items = threads.items
+        if let feed {
+            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert("draft") }
+            items.formUnion(feed.uploads.items.map { "file \($0.id)" })
+            if let edit = feed.changes.edit { items.insert("edit \(edit.token)") }
+        }
         return GroupAbout.Unsent(
-            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)),
-            draft: !typed.isEmpty || feed?.uploads.items.isEmpty == false || feed?.changes.edit != nil
-                || !threads.typed.isEmpty)
+            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items)
     }
 
     /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.

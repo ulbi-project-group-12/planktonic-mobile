@@ -361,8 +361,9 @@ private struct ThreadContent: View {
             names: feed.mentionNames(readerID: user.id, readerName: user.name), currentUserID: user.id,
             pinned: false, saved: false, attachments: attachments, window: navigation.windowID,
             openImage: { attachments?.openImage($0, of: message, in: feed) }, download: download,
-            menuContent: menu, canRetry: feed.canSend, offersRetry: composer.canRetry(message.id),
-            onRetry: { composer.retry(message.id) }, onDiscard: { composer.discard(message.id) })
+            menuContent: menu, canRetry: directory.composerBlock(for: feed) == nil,
+            offersRetry: composer.canRetry(message.id),
+            onRetry: { directory.retry(message.id, of: feed, thread: composer) }, onDiscard: { composer.discard(message.id) })
     }
 
     /// The web's two actions: a reply takes no pins, saves or reactions.
@@ -383,7 +384,7 @@ private struct ThreadContent: View {
     /// The composer owns the request, so it goes on when the thread closes.
     private func delete(_ message: FeedMessage) {
         Task {
-            if await composer.changes.delete(message) { announce(String(localized: "Message deleted")) }
+            if await directory.delete(message, of: feed, thread: composer) { announce(String(localized: "Message deleted")) }
         }
     }
 

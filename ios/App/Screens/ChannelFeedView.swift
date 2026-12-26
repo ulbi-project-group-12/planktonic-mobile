@@ -417,8 +417,8 @@ private struct FeedContent: View {
                 openImage: { openImage($0, of: message) },
                 download: { download($0) },
                 menuContent: AnyView(messageMenuItems(for: message)),
-                canRetry: feed.canSend,
-                onRetry: { feed.retry(message.clientMsgId) },
+                canRetry: directory.composerBlock(for: feed) == nil,
+                onRetry: { directory.retry(message.clientMsgId, of: feed) },
                 onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
                 .contextMenu { messageMenuItems(for: message) }
         } footer: {
@@ -652,7 +652,7 @@ private struct FeedContent: View {
     /// The feed owns the request, so it goes on when the reader leaves the channel.
     private func delete(_ message: FeedMessage) {
         Task {
-            if await feed.changes.delete(message), onScreen { announce(String(localized: "Message deleted")) }
+            if await directory.delete(message, of: feed), onScreen { announce(String(localized: "Message deleted")) }
         }
     }
 

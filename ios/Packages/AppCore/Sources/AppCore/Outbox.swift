@@ -208,8 +208,10 @@ public final class Outbox {
     func threadWork(in channelID: String) -> ThreadWork { ThreadWork(threadComposers[channelID] ?? [:]) }
 
     /// The channel is lost, or the sign-in over: nothing of it shows or goes out.
-    func endThreads(in channelID: String) {
-        for composer in (threadComposers.removeValue(forKey: channelID) ?? [:]).values { composer.retire() }
+    func endThreads(in channelID: String, cancelling: Bool = false) {
+        for composer in (threadComposers.removeValue(forKey: channelID) ?? [:]).values {
+            composer.retire(cancelling: cancelling)
+        }
     }
 
     /// All of them, in every channel.
@@ -232,6 +234,8 @@ public final class Outbox {
 
     func detach(_ feed: MessageFeed) {
         if feeds[feed.channelID]?.feed === feed { feeds[feed.channelID] = nil }
+        let kept = threadComposers[feed.channelID]?.filter { !$0.value.isIdle } ?? [:]
+        threadComposers[feed.channelID] = kept.isEmpty ? nil : kept
     }
 
     /// Stores [body] with its uploaded [files] as "sending"; `startSending` then sends it. While its channel is paused and the
@@ -811,7 +815,7 @@ public final class Outbox {
     /// its way is not cancelled, since its answer says whether the message is still unsent (UL-875).
     func retire(awaitingAnswers: Bool = false) {
         retired = true
-        for channelID in threadComposers.keys { endThreads(in: channelID) }
+        for channelID in threadComposers.keys { endThreads(in: channelID, cancelling: !awaitingAnswers) }
         notes.retire()
         for open in feeds.values { open.feed?.uploads.retire() }
         entries = []

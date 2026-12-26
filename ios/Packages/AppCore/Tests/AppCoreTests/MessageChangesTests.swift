@@ -866,6 +866,18 @@ struct MessageChangesDirectoryTests {
         #expect(feed.composerText == "new")
     }
 
+    /// The question was open when the archive came.
+    @Test func anArchivedChannelDeletesNothing() async {
+        let (archived, server) = (Flag(), Server())
+        let (directory, feed) = await open(archived: archived, server: server)
+        let message = feed.messages.first { $0.id == id(1) }!
+        await archived.raise()
+        await directory.load(workspace: "team")
+        #expect(await !directory.delete(message, of: feed))
+        #expect(await server.changes.isEmpty)
+        #expect(feed.changes.pending.isEmpty)
+    }
+
     @Test func aRemovedChannelEndsTheEdit() async {
         let (directory, feed) = await open(archived: Flag(), server: Server())
         feed.changes.beginEdit(id(1))
