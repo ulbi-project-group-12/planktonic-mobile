@@ -140,7 +140,7 @@ Versions without a path in their filter leave its links to the browser.
   invitation link (`/invite/<token>`, from an App Link once UL-494 lands, or pasted) waits in memory
   through sign-in and is accepted right after; the token is a secret and is never persisted or
   logged.
-- **Project tasks** (UL-635): the Tasks tab picks a project in its top bar — the in-memory
+- **Project tasks** (UL-635): the Tasks tab picks a project in a row under its top bar — the in-memory
   `ProjectRepository` is filled from the same project-list answer as the chats, so projects without
   channels are there too — and shows that project's tasks by number: key, title, status, assignee and
   due date. The choice is kept per workspace for the sign-in, in memory. `openTask` is the one way to a
@@ -151,6 +151,14 @@ Versions without a path in their filter leave its links to the browser.
   POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
   without a clear answer the list is read once and searched for the reader's matching task with a number
   above the pre-POST maximum. Text typed meanwhile is never thrown away.
+  `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
+  drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
+  in the saved state, for the same sign-in, within the room of `SavedTexts`. Of a text over 10,000 characters,
+  or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
+  created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet
+  restored without its list waits for it when Create is pressed; nothing is sent without a press.
+  The project list's failure is its own: it is stored when that list was read, whatever becomes of the chats
+  read with it, and only the newest request says whether it failed.
   `tasks/TaskRepository.kt` belongs to one sign-in and workspace and keeps tasks in memory only: they are
   not stored for offline use. What is loaded stays on screen, also when a refresh fails; a 403 or 404
   takes the project or task off the screen until a later read succeeds. This is the deliberate exception
