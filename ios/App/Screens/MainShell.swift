@@ -24,6 +24,8 @@ struct MainShell: View {
     /// "New message" (UL-624), and "About channel" of a group.
     @State private var newMessage: NewConversation?
     @State private var about: GroupAbout?
+    /// "New task" (UL-634).
+    @State private var newTask: NewTask?
 
     /// Three columns need room both ways: a large iPhone in landscape is regular wide but compact
     /// tall, and keeps its tabs.
@@ -36,12 +38,14 @@ struct MainShell: View {
             if columns {
                 SplitShell(
                     configuration: configuration, session: session, workspaces: workspaces,
-                    directory: directory, user: user, navigation: navigation, onAbout: showAbout
+                    directory: directory, user: user, navigation: navigation, onAbout: showAbout,
+                    onNewTask: showNewTask
                 ) { showsCreate = true }
             } else {
                 TabShell(
                     configuration: configuration, session: session, workspaces: workspaces,
-                    directory: directory, user: user, navigation: navigation, onAbout: showAbout
+                    directory: directory, user: user, navigation: navigation, onAbout: showAbout,
+                    onNewTask: showNewTask
                 ) { showsCreate = true }
             }
         }
@@ -84,6 +88,7 @@ struct MainShell: View {
                 navigation.workspaceChanged()
                 newMessage = nil
                 about = nil
+                newTask = nil
             }
         }
         .alert("The files were not added.", isPresented: Bindable(navigation).filesNotAdded) {
@@ -119,6 +124,9 @@ struct MainShell: View {
         .sheet(item: $about) { model in
             GroupAboutSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
+        .sheet(item: $newTask) { model in
+            NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
             ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)
         }
@@ -126,6 +134,11 @@ struct MainShell: View {
 
     private func showAbout(_ channelID: String) {
         about = GroupAbout(directory: directory, channelID: channelID)
+    }
+
+    private func showNewTask(_ projectKey: String) {
+        guard let store = directory.tasks else { return }
+        newTask = NewTask(store: store, projectKey: projectKey, currentUserID: { [session] in session.user?.id })
     }
 
     /// Where the sign-in asked to go (an emailed link with `next`, UL-501).
@@ -151,6 +164,7 @@ private struct TabShell: View {
     let user: CurrentUser?
     let navigation: AppNavigation
     let onAbout: (String) -> Void
+    let onNewTask: (String) -> Void
     let onCreateWorkspace: () -> Void
 
     var body: some View {
@@ -178,7 +192,15 @@ private struct TabShell: View {
                 }
             }
             Tab("Tasks", systemImage: "checklist", value: AppSection.tasks) {
-                NavigationStack { TasksPlaceholder() }
+                NavigationStack(path: $navigation.tasksPath) {
+                    TasksRootView(
+                        workspaces: workspaces, directory: directory, navigation: navigation, pushes: true,
+                        onNewTask: onNewTask
+                    )
+                    .navigationDestination(for: TaskRoute.self) { route in
+                        TaskCardView(directory: directory, route: route, navigation: navigation)
+                    }
+                }
             }
             Tab(value: AppSection.search, role: .search) {
                 NavigationStack { MessageSearchView(directory: directory, navigation: navigation) }
@@ -201,6 +223,7 @@ private struct SplitShell: View {
     let user: CurrentUser?
     let navigation: AppNavigation
     let onAbout: (String) -> Void
+    let onNewTask: (String) -> Void
     let onCreateWorkspace: () -> Void
 
     var body: some View {
@@ -229,7 +252,9 @@ private struct SplitShell: View {
                     workspaces: workspaces, directory: directory, navigation: navigation, user: user,
                     showsWorkspaceSwitcher: false, onCreateWorkspace: onCreateWorkspace)
             case .tasks:
-                TasksPlaceholder()
+                TasksRootView(
+                    workspaces: workspaces, directory: directory, navigation: navigation, pushes: false,
+                    onNewTask: onNewTask)
             case .search:
                 MessageSearchView(directory: directory, navigation: navigation)
             case .profile:
@@ -253,8 +278,15 @@ private struct SplitShell: View {
                 } else {
                     ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
                 }
+            } else if navigation.section == .tasks {
+                if let route = navigation.tasksPath.last {
+                    TaskCardView(directory: directory, route: route, navigation: navigation)
+                        .id(route)
+                } else {
+                    ContentUnavailableView("Select a task", systemImage: AppSection.tasks.systemImage)
+                }
             } else {
-                // Tasks, search and profile use two columns for now.
+                // Search and profile use two columns for now.
                 Color.clear
             }
         }
@@ -399,13 +431,6 @@ private struct ChannelRow: View {
 
     private func link(@ViewBuilder label: () -> some View) -> some View {
         pushes ? NavigationLink(value: ChatsRoute.channel(id), label: label) : NavigationLink(value: id, label: label)
-    }
-}
-
-private struct TasksPlaceholder: View {
-    var body: some View {
-        ContentUnavailableView("Tasks are coming soon.", systemImage: AppSection.tasks.systemImage)
-            .navigationTitle(AppSection.tasks.title)
     }
 }
 
