@@ -367,6 +367,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "admin.user_not_found")
     ADMIN_PERIOD_USER_NOT_FOUND("admin.user_not_found"),
 
+    @SerialName(value = "admin.workspace_not_found")
+    ADMIN_PERIOD_WORKSPACE_NOT_FOUND("admin.workspace_not_found"),
+
     @SerialName(value = "settings.unknown_key")
     SETTINGS_PERIOD_UNKNOWN_KEY("settings.unknown_key"),
 
@@ -534,6 +537,42 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "ticket.key_invalid")
     TICKET_PERIOD_KEY_INVALID("ticket.key_invalid"),
+
+    @SerialName(value = "github.manage_forbidden")
+    GITHUB_PERIOD_MANAGE_FORBIDDEN("github.manage_forbidden"),
+
+    @SerialName(value = "github.state_invalid")
+    GITHUB_PERIOD_STATE_INVALID("github.state_invalid"),
+
+    @SerialName(value = "github.authorization_cancelled")
+    GITHUB_PERIOD_AUTHORIZATION_CANCELLED("github.authorization_cancelled"),
+
+    @SerialName(value = "github.installation_requested")
+    GITHUB_PERIOD_INSTALLATION_REQUESTED("github.installation_requested"),
+
+    @SerialName(value = "github.installation_missing")
+    GITHUB_PERIOD_INSTALLATION_MISSING("github.installation_missing"),
+
+    @SerialName(value = "github.installation_suspended")
+    GITHUB_PERIOD_INSTALLATION_SUSPENDED("github.installation_suspended"),
+
+    @SerialName(value = "github.upstream_failed")
+    GITHUB_PERIOD_UPSTREAM_FAILED("github.upstream_failed"),
+
+    @SerialName(value = "github.repo_not_accessible")
+    GITHUB_PERIOD_REPO_NOT_ACCESSIBLE("github.repo_not_accessible"),
+
+    @SerialName(value = "github.project_already_connected")
+    GITHUB_PERIOD_PROJECT_ALREADY_CONNECTED("github.project_already_connected"),
+
+    @SerialName(value = "github.repo_already_connected")
+    GITHUB_PERIOD_REPO_ALREADY_CONNECTED("github.repo_already_connected"),
+
+    @SerialName(value = "github.not_connected")
+    GITHUB_PERIOD_NOT_CONNECTED("github.not_connected"),
+
+    @SerialName(value = "github.notify_channel_invalid")
+    GITHUB_PERIOD_NOTIFY_CHANNEL_INVALID("github.notify_channel_invalid"),
 
     @SerialName(value = "standup.manage_forbidden")
     STANDUP_PERIOD_MANAGE_FORBIDDEN("standup.manage_forbidden"),
@@ -714,6 +753,9 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "ai.quota_exhausted")
     AI_PERIOD_QUOTA_EXHAUSTED("ai.quota_exhausted"),
+
+    @SerialName(value = "ai.disabled")
+    AI_PERIOD_DISABLED("ai.disabled"),
 
     @SerialName(value = "ai.queue_timeout")
     AI_PERIOD_QUEUE_TIMEOUT("ai.queue_timeout"),
