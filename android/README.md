@@ -439,7 +439,8 @@ Versions without a path in their filter leave its links to the browser.
   the server's copies, which are read again, and keeps every unsent and kept message.
 - **Threads** (UL-600, reading only; writing is UL-989). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
-  column with room for two panes (`ThreadKey`). A message without replies opens it with "Reply in thread" in its menu.
+  column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message
+  without replies stays hidden until a thread has a text field (UL-989 passes `MessageActions.onStartThread`).
   A deleted message keeps its line and its thread. A reply is no channel message: it has no `seq`, so it is not in the
   feed, the unread count or the read mark, and seeing only the line does not read the message above it.
   - The count never goes back. The greater `replyCount` wins in every writer of a row, whatever the message's version

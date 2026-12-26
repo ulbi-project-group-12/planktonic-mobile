@@ -219,8 +219,10 @@ class OpenThread internal constructor(
     // What the app hears.
 
     internal fun receive(reply: ThreadReply, replyCount: Int?) = change {
+        // Of one whose number is known already a later copy may have come, and gone: only a read tells.
+        val isNew = reply.threadSeq > stateFlow.value.newestKnown
         if (replyCount != null) update { copy(newestKnown = maxOf(newestKnown, replyCount)) }
-        take(reply)
+        take(reply, isNew)
     }
 
     /** An edit or the deletion of the root, or the answer to the user's own. Its thread outlives it. */
@@ -244,8 +246,8 @@ class OpenThread internal constructor(
 
     /** The channel left the device, was refused at the moment [refusedAt] (0: it can be read), or can be read again. */
     internal fun noteChannel(refusedAt: Long, removed: Boolean) = change {
-        // A page that was asked for later has shown the thread again.
-        if (refusedAt in 1..landedAt) return@change
+        // A page that was asked for later has shown the thread again; a removal ends it all the same.
+        if (!removed && refusedAt in 1..landedAt) return@change
         if (removed || refusedAt > 0) {
             clear()
             waitsForChannel = true
@@ -268,15 +270,15 @@ class OpenThread internal constructor(
 
     // Live replies.
 
-    private fun take(reply: ThreadReply) {
+    private fun take(reply: ThreadReply, isNew: Boolean) {
         val now = stateFlow.value
         update { copy(newestKnown = maxOf(newestKnown, reply.threadSeq)) }
         val index = now.replies.indexOfFirst { it.id == reply.id }
         if (index >= 0) {
             update { copy(replies = replies.toMutableList().also { it[index] = reply.over(it[index]) }) }
-        } else if (now.root != null && !now.hasMore && reply.threadSeq == now.loadedThrough + 1) {
+        } else if (now.root != null && !now.hasMore && isNew && reply.threadSeq == now.loadedThrough + 1) {
             // Past the pages loaded it would stand before the ones that are not.
-            update { copy(replies = replies + reply.over(heldReplies[reply.id])) }
+            update { copy(replies = replies + reply) }
         } else {
             hold(reply)
         }

@@ -107,13 +107,13 @@ class ThreadUiTest {
     private var seen = emptySet<Long>()
     private var items by mutableStateOf(emptyList<FeedItem>())
 
-    private fun feed(vararg shown: FeedItem, dark: Boolean = false, opens: Boolean = true) {
+    private fun feed(vararg shown: FeedItem, dark: Boolean = false, opens: Boolean = true, starts: Boolean = false) {
         items = shown.toList()
         compose.setContent {
             AppTheme(darkTheme = dark) {
                 ChannelFeed(
                     FeedUi(items), onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}, onVisibleSeqs = { rows, _ -> seen = rows },
-                    actions = MessageActions(onOpenThread = if (opens) ({ opened += it.id }) else null),
+                    actions = MessageActions(onOpenThread = if (opens) ({ opened += it.id }) else null, onStartThread = if (starts) ({ opened += it.id }) else null),
                 )
             }
         }
@@ -157,10 +157,8 @@ class ThreadUiTest {
 
     @Test
     fun withoutAPlaceForAThreadTheLineIsNoButton() {
-        feed(item(1, thread = thread()), item(2), opens = false)
+        feed(item(1, thread = thread()), opens = false)
         described("3 replies, last reply 5 minutes ago").assertHasNoClickAction()
-        compose.onNodeWithText("msg 2").performTouchInput { longClick() }
-        compose.onNodeWithText("Reply in thread").assertDoesNotExist()
     }
 
     /** What TalkBack offers on the message with [text]. */
@@ -172,7 +170,7 @@ class ThreadUiTest {
 
     @Test
     fun aMessageWithoutRepliesOpensAThreadFromItsMenuAndFromTalkBack() {
-        feed(item(1), item(2, thread = thread()))
+        feed(item(1), item(2, thread = thread()), starts = true)
         compose.onNodeWithText("msg 1").performTouchInput { longClick() }
         compose.onNodeWithText("Reply in thread").performClick()
         val action = customActions("msg 1").first { it.label == "Reply in thread" }

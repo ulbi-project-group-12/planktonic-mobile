@@ -1,5 +1,11 @@
 package app.mobile
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -111,6 +117,21 @@ class FeedRouteTest {
             }
         }
         compose.waitForIdle()
+    }
+
+    /** A thread without replies has nothing to do in it before UL-989. */
+    @Test
+    fun nobodyIsLedToAThreadWithoutReplies() {
+        compose.setContent {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { AppTheme { ChannelFeedRoute(CHANNEL.toString(), onOpenThread = {}) } }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("m5").assertExists().performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Reply in thread").assertDoesNotExist()
+        compose.onAllNodes(
+            SemanticsMatcher("starts a thread") { node -> node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().any { it.label == "Reply in thread" } },
+        ).assertCountEquals(0)
     }
 
     @After

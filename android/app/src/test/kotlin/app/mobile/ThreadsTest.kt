@@ -142,6 +142,21 @@ class ThreadsTest {
         assertTrue(api.asked.toString(), api.asked.size <= 3)
     }
 
+    /** Its edit came first and is not kept: the page that has it failed. */
+    @Test
+    fun anOldCopyAfterANewerOneWaitsForARead() = threadWorld {
+        val thread = open()
+        api.put(serverReply(4))
+        api.put(serverReply(5, body = "edited", version = 2))
+        api.failures += httpError(500)
+        hear(serverReply(5, body = "edited", version = 2))
+        hear(serverReply(4), count = 4)
+        hear(serverReply(5), count = 5)
+        assertEquals(replyBodies(1..3), thread.now.bodies())
+        settle()
+        assertEquals(replyBodies(1..4) + "edited", thread.now.bodies())
+    }
+
     @Test
     fun aGapThatTheServerDoesNotFillIsAskedForOnce() = threadWorld {
         val thread = open()
@@ -537,6 +552,19 @@ class ThreadsTest {
         assertEquals(listOf(ThreadFailure.NOT_AVAILABLE, null), listOf(thread.now.failure, thread.now.root))
         release(gate)
         assertNull(thread.now.root)
+    }
+
+    /** The thread was read again after a refusal of the channel, which is still known when the channel goes. */
+    @Test
+    fun aChannelRemovedAfterARefusalEmptiesItsThread() = threadWorld {
+        base.api.listFailure = ::noChannel
+        runCatching { base.messages.refreshLatest(base.channel) }
+        val thread = open()
+        assertEquals(3, thread.now.replies.size)
+        assertTrue(base.messages.reactions.isRefused(base.channel))
+        base.messages.removeChannels(listOf(base.channel))
+        now()
+        assertEquals(listOf(ThreadFailure.NOT_AVAILABLE, null), listOf(thread.now.failure, thread.now.root))
     }
 
     @Test

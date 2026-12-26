@@ -160,6 +160,8 @@ data class MessageActions(
     val onReact: (FeedItem, String) -> Unit = { _, _ -> },
     /** Opens the thread of a message (UL-600); null where there is no place for one. */
     val onOpenThread: ((FeedItem) -> Unit)? = null,
+    /** "Reply in thread" on a message without replies; null hides it. The feed gives it with the text field of a thread (UL-989). */
+    val onStartThread: ((FeedItem) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -393,6 +395,7 @@ fun ChannelFeed(
                         onReact = actions.onReact,
                         onAddReaction = { reactingKey = it.key },
                         onOpenThread = actions.onOpenThread,
+                        onStartThread = actions.onStartThread,
                         attachmentActions = attachmentActions,
                         onOpenImage = { item, fileId ->
                             openedImageMessageKey = item.key
@@ -597,6 +600,7 @@ private fun MessageList(
     onReact: (FeedItem, String) -> Unit,
     onAddReaction: (FeedItem) -> Unit,
     onOpenThread: ((FeedItem) -> Unit)?,
+    onStartThread: ((FeedItem) -> Unit)?,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -855,7 +859,7 @@ private fun MessageList(
                         onDelete,
                         onReact,
                         onAddReaction,
-                        onOpenThread?.takeIf { item.canStartThread },
+                        onStartThread?.takeIf { item.canStartThread },
                         state.attachmentLinks,
                         state.attachmentDownloads,
                         attachmentActions,
