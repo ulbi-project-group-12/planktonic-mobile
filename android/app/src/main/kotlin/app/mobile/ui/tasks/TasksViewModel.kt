@@ -1,5 +1,6 @@
 package app.mobile.ui.tasks
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
@@ -54,8 +55,13 @@ class TasksViewModel @Inject constructor(
     private val tasks: TaskRepository,
     private val signIns: SignIns,
     realtime: Realtime,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
     val connection: StateFlow<ConnectionState> = realtime.state
+
+    companion object {
+        const val SAVED_NEW_TASK = "tasks.newTask"
+    }
 
     private val signIn: StateFlow<Int?> = signIns.changes
         .stateIn(viewModelScope, SharingStarted.Eagerly, signIns.current)

@@ -876,4 +876,147 @@ class TaskRepositoryTest {
         assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
     }
 
+    @Test
+    fun aRetiredStoreIsNotMadeAgainByAProjectsAnswer() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> listOf(task()) }
+        tasks.activate(signIn, slug)
+        readList(tasks)
+        tasks.activate(signIn, "other")
+        assertFalse(tasks.isLive(signIn, slug))
+
+        tasks.keepProjects(slug, setOf("WEB"))
+        tasks.refresh(slug)
+
+        assertFalse(tasks.isLive(signIn, slug))
+    }
+
+    private suspend fun TestScope.anAnswerWaitsBehindTheProjectLoss(card: Boolean) {
+        val tasks = repository()
+        api.list = { _, _ -> listOf(task()) }
+        api.byKey = { _, _, _ -> task() }
+        readList(tasks)
+        tasks.show(slug, TaskRoute("WEB", "WEB-1"))
+        val answer = CompletableDeferred<Unit>()
+        api.list = { _, _ ->
+            answer.await()
+            listOf(task(title = "stale"))
+        }
+        api.byKey = { _, _, _ ->
+            answer.await()
+            task(title = "stale")
+        }
+        if (card) tasks.readCard(slug, TaskRoute("WEB", "WEB-1")) else tasks.readList(slug, "WEB")
+        runCurrent()
+        val store = CompletableDeferred<Unit>()
+        val writer = launch {
+            tokens.signIns.bound {
+                write {
+                    store.await()
+                    tasks.projectRemoved(slug, "WEB")
+                }
+            }
+        }
+        runCurrent()
+        answer.complete(Unit)
+        runCurrent()
+        api.list = { _, _ -> throw UnknownHostException() }
+        api.byKey = { _, _, _ -> throw UnknownHostException() }
+        store.complete(Unit)
+        writer.join()
+        runCurrent()
+
+        val state = state(tasks)
+        assertNull(state.lists["WEB"]?.items)
+        assertNull(state.cards["WEB-1"]?.item)
+    }
+
+    @Test
+    fun aListAnswerWaitingForTheWriteLockIsNotStoredAfterTheLoss() = runTest {
+        anAnswerWaitsBehindTheProjectLoss(card = false)
+    }
+
+    @Test
+    fun aCardAnswerWaitingForTheWriteLockIsNotStoredAfterTheLoss() = runTest {
+        anAnswerWaitsBehindTheProjectLoss(card = true)
+    }
+
+    @Test
+    fun aListAnswerMadeTooOldByACardLossIsAskedAgain() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> listOf(task()) }
+        readList(tasks)
+        val releaseList = CompletableDeferred<Unit>()
+        var refresh = true
+        api.list = { _, _ ->
+            if (refresh) {
+                refresh = false
+                releaseList.await()
+                listOf(task(title = "stale"))
+            } else {
+                emptyList()
+            }
+        }
+        tasks.readList(slug, "WEB")
+        runCurrent()
+        api.byKey = { _, _, _ -> throw httpError(404, """{"code":"project.not_found"}""") }
+        tasks.readCard(slug, TaskRoute("WEB", "WEB-1"))
+        runCurrent()
+        assertNotEquals(0, tasks.epoch(signIn, slug, "WEB"))
+        val calls = api.listCalls.size
+
+        releaseList.complete(Unit)
+        runCurrent()
+
+        assertTrue(api.listCalls.size > calls)
+    }
+
+    @Test
+    fun aLaterPressOwnsTheSheetOverAnEarlierSearch() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> emptyList() }
+        readList(tasks)
+        val holdCreate = CompletableDeferred<Unit>()
+        val searchEntered = CompletableDeferred<Unit>()
+        val releaseSearch = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var creates = 0
+        api.create = { _, key, request ->
+            creates += 1
+            if (creates == 1) {
+                holdCreate.await()
+                task(project = key, number = 2, title = request.title, description = request.description.orEmpty())
+            } else {
+                releaseSecond.await()
+                task(project = key, number = 3, title = request.title, description = request.description.orEmpty())
+            }
+        }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        controller.updateTitle("new")
+        var firstOpened = false
+        val first = async { controller.submit { firstOpened = true } }
+        runCurrent()
+        api.list = { _, _ ->
+            if (!searchEntered.isCompleted) searchEntered.complete(Unit)
+            releaseSearch.await()
+            listOf(task(number = 2, title = "new", description = ""))
+        }
+        advanceTimeBy(30_001)
+        runCurrent()
+        searchEntered.await()
+        var secondOpened = false
+        val second = async { controller.submit { secondOpened = true } }
+        runCurrent()
+        assertEquals(2, api.createCalls.size)
+
+        releaseSearch.complete(Unit)
+        runCurrent()
+        assertFalse(first.await())
+        assertFalse(firstOpened)
+        releaseSecond.complete(Unit)
+        runCurrent()
+        assertTrue(second.await())
+        assertTrue(secondOpened)
+    }
+
 }

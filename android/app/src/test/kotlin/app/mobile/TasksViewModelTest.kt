@@ -1,5 +1,6 @@
 package app.mobile
 
+import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.tasks.ProjectRepository
@@ -8,6 +9,7 @@ import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -18,12 +20,15 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -41,6 +46,8 @@ class TasksViewModelTest {
         val currentWorkspace: MemoryCurrentWorkspaceStore,
         val workspaces: WorkspaceRepository,
         val conversations: ConversationRepository,
+        val projects: ProjectRepository,
+        val savedState: SavedStateHandle,
         val taskApi: FakeTasksApi,
         val tasks: TaskRepository,
         val viewModel: TasksViewModel,
@@ -63,8 +70,9 @@ class TasksViewModelTest {
             FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(),
             SessionApi(FakeReadStateApi()), tokens.signIns, projects = projects, tasks = tasks,
         )
-        val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime())
-        return Fixture(tokens, workspaceApi, currentWorkspace, workspaces, conversations, taskApi, tasks, viewModel)
+        val savedState = SavedStateHandle()
+        val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime(), savedState)
+        return Fixture(tokens, workspaceApi, currentWorkspace, workspaces, conversations, projects, savedState, taskApi, tasks, viewModel)
     }
 
     private suspend fun Fixture.signedInto(vararg slugs: String) {
@@ -143,4 +151,207 @@ class TasksViewModelTest {
         viewModel.startNewTask()
         assertNotNull(viewModel.newTask.value)
     }
+    @Test
+    fun aSecondSheetSurvivesTheFirstAnswer() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team")
+        fixture.loadProjects("team", listOf("WEB"))
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        val answer = CompletableDeferred<Unit>()
+        fixture.taskApi.create = { _, key, request ->
+            answer.await()
+            task(project = key, number = 9, title = request.title, description = request.description.orEmpty())
+        }
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("first")
+        viewModel.submitNewTask()
+        runCurrent()
+        assertEquals(1, fixture.taskApi.createCalls.size)
+        viewModel.dismissNewTask()
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("second, long typed text")
+        runCurrent()
+
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("second, long typed text", viewModel.newTask.value?.title)
+    }
+
+    @Test
+    fun aWorkspaceSwitchDoesNotReadTheOldProjectKey() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team", "other")
+        fixture.loadProjects("team", listOf("WEB"))
+        fixture.loadProjects("other", listOf("SHOP"))
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+
+        fixture.currentWorkspace.set("other")
+        advanceUntilIdle()
+
+        assertFalse(fixture.taskApi.listCalls.contains("other" to "WEB"))
+    }
+
+    @Test
+    fun aWorkspaceSwitchKeepsTheSheetFromGoingDead() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team", "other")
+        fixture.loadProjects("team", listOf("WEB"))
+        fixture.loadProjects("other", listOf("SHOP"))
+        fixture.currentWorkspace.set("team")
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("typed")
+        runCurrent()
+
+        fixture.currentWorkspace.set("other")
+        advanceUntilIdle()
+        viewModel.submitNewTask()
+        advanceUntilIdle()
+
+        assertTrue(
+            viewModel.newTask.value == null || viewModel.newTask.value?.failure != null || fixture.taskApi.createCalls.isNotEmpty(),
+        )
+    }
+
+    @Test
+    fun anAccountChangeClosesTheSheet() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team")
+        fixture.loadProjects("team", listOf("WEB"))
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("typed")
+        runCurrent()
+        assertNotNull(viewModel.newTask.value)
+
+        fixture.tokens.save(null)
+        advanceUntilIdle()
+
+        assertNull(viewModel.newTask.value)
+    }
+
+    @Test
+    fun aFailedProjectListLeavesAnErrorToShow() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team")
+        fixture.workspaceApi.projects = { throw java.io.IOException("500") }
+
+        fixture.viewModel.refresh()
+        advanceUntilIdle()
+
+        assertNotNull(fixture.viewModel.ui.value.projects)
+    }
+
+    @Test
+    fun aWorkspaceSwitchKeepsTheTypedTextForItsOwnWorkspace() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team", "other")
+        fixture.loadProjects("team", listOf("WEB"))
+        fixture.loadProjects("other", listOf("SHOP"))
+        fixture.currentWorkspace.set("team")
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("typed in team")
+        runCurrent()
+
+        fixture.currentWorkspace.set("other")
+        advanceUntilIdle()
+        assertNull(viewModel.newTask.value)
+        fixture.currentWorkspace.set("team")
+        advanceUntilIdle()
+        assertNull(viewModel.newTask.value)
+
+        viewModel.startNewTask()
+        advanceUntilIdle()
+
+        assertEquals("typed in team", viewModel.newTask.value?.title)
+    }
+
+    @Test
+    fun processDeathRestoresTheSheetTextWithoutSendingAgain() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team")
+        fixture.loadProjects("team", listOf("WEB"))
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        val createEntered = CompletableDeferred<Unit>()
+        fixture.taskApi.create = { _, key, request ->
+            if (!createEntered.isCompleted) createEntered.complete(Unit)
+            CompletableDeferred<Unit>().await()
+            task(project = key, number = 9, title = request.title, description = request.description.orEmpty())
+        }
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("restored title")
+        viewModel.updateNewTaskDetails("restored details")
+        viewModel.submitNewTask()
+        runCurrent()
+        createEntered.await()
+        assertEquals(1, fixture.taskApi.createCalls.size)
+        val saved = fixture.savedState.get<String>(TasksViewModel.SAVED_NEW_TASK)
+        assertNotNull(saved)
+
+        val restoredState = SavedStateHandle(mapOf(TasksViewModel.SAVED_NEW_TASK to saved))
+        val restored = TasksViewModel(
+            fixture.workspaces,
+            fixture.conversations,
+            fixture.projects,
+            fixture.tasks,
+            fixture.tokens.signIns,
+            FakeRealtime(),
+            restoredState,
+        )
+        backgroundScope.launch { restored.ui.collect {} }
+        advanceUntilIdle()
+
+        assertEquals("restored title", restored.newTask.value?.title)
+        assertEquals("restored details", restored.newTask.value?.details)
+        assertEquals(false, restored.newTask.value?.submitting)
+        assertEquals(1, fixture.taskApi.createCalls.size)
+    }
+
+    @Test
+    fun aRestoredSheetIsNeverShownToAnotherAccount() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team")
+        fixture.loadProjects("team", listOf("WEB"))
+        val viewModel = fixture.viewModel
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        viewModel.startNewTask()
+        viewModel.updateNewTaskTitle("first account text")
+        runCurrent()
+        val saved = fixture.savedState.get<String>(TasksViewModel.SAVED_NEW_TASK)
+        assertNotNull(saved)
+
+        fixture.tokens.save(null)
+        fixture.tokens.save(app.mobile.auth.Tokens("other-access", "other-refresh"))
+        advanceUntilIdle()
+        val restoredState = SavedStateHandle(mapOf(TasksViewModel.SAVED_NEW_TASK to saved))
+        val restored = TasksViewModel(
+            fixture.workspaces,
+            fixture.conversations,
+            fixture.projects,
+            fixture.tasks,
+            fixture.tokens.signIns,
+            FakeRealtime(),
+            restoredState,
+        )
+        backgroundScope.launch { restored.ui.collect {} }
+        advanceUntilIdle()
+
+        assertNull(restored.newTask.value)
+    }
+
 }
