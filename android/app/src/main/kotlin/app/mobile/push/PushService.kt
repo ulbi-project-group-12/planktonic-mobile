@@ -1,6 +1,7 @@
 package app.mobile.push
 
 import app.mobile.auth.TokenStore
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -21,6 +22,9 @@ class PushService : FirebaseMessagingService() {
     @Inject
     lateinit var conversations: ConversationRepository
 
+    @Inject
+    lateinit var access: ChannelAccess
+
     override fun onNewToken(token: String) {
         registrar.onNewToken(token)
     }
@@ -28,10 +32,12 @@ class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // Signed out (a sign-out the server did not hear of yet): another account's message is not shown.
         val session = tokens.session.value ?: return
+        val channelId = PushExtras.target(message.data::get)?.channelId
+        // Only its members get one. At most a question that is out is asked again: a late push keeps no lost channel.
+        channelId?.let(access::notePush)
         val notification = message.notification ?: return
         // Some launchers aggregate Notification.number over the active notifications. Ours are
         // one per conversation, so this one carries that conversation's count, never a total twice.
-        val channelId = PushExtras.target(message.data::get)?.channelId
         val unread = channelId?.let { id ->
             // The number is an extra: a slow or failing database must not cost the notification.
             runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } } }.getOrNull()

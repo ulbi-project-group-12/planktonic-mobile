@@ -8,6 +8,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.DepartedChats
 import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
@@ -74,6 +75,7 @@ class AttachmentUploads @Inject constructor(
     private val clock: Clock,
     @ApplicationScope private val scope: CoroutineScope,
     private val departed: DepartedChats = DepartedChats(),
+    private val access: ChannelAccess = ChannelAccess(),
 ) : SignOutHook {
     private class Entry(val id: String, val channelId: String, val signIn: Int, val source: UploadSource, val folder: File) {
         /** Under [lock]. */
@@ -195,14 +197,14 @@ class AttachmentUploads @Inject constructor(
         synchronized(lock) { ids.flatMap { id -> forget(id) { true } } }.forEach(::end)
     }
 
-    /** The user left the channel: its files go, unless they are no longer [ids]. False when they were left alone. */
-    fun removeAllIf(channelId: String, ids: Set<String>): Boolean {
-        val gone = synchronized(lock) {
-            if (of(channelId).mapTo(mutableSetOf()) { it.id } != ids) return false
-            forget(channelId) { true }
-        }
-        gone.forEach(::end)
-        return true
+    /** The user is out of the channel: the files [ids] go, and one that was attached since stays. */
+    fun removeAll(channelId: String, ids: Set<String>) {
+        synchronized(lock) { forget(channelId) { it.id in ids } }.forEach(::end)
+    }
+
+    /** Closes the chat, and nothing is attached to it any more; false when it has a file. */
+    fun closeIfEmpty(channelId: String): Boolean = synchronized(lock) {
+        of(channelId).isEmpty().also { if (it) departed.add(channelId) }
     }
 
     /** Deletes what an ended process left. */
@@ -296,6 +298,8 @@ class AttachmentUploads @Inject constructor(
                     )
                 }
             }
+            // The route names no channel in its path, and only a member gets a link.
+            access.note(entry.channelId)
             try {
                 storage.put(issued.uploadUrl.toString(), issued.uploadHeaders.contentType, file.file) { sent ->
                     progress(entry, (sent * STORED_PERCENT / file.size).toInt())

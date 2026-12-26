@@ -8,6 +8,7 @@ import androidx.core.os.bundleOf
 import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenStore
 import app.mobile.auth.Tokens
+import app.mobile.chats.ChannelAccess
 import app.mobile.push.MessageNotifications
 import app.mobile.push.PushService
 import com.google.firebase.messaging.RemoteMessage
@@ -34,6 +35,27 @@ class MessageNotificationsTest {
 
         val notifications = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications
         assertEquals(7, notifications.single().number)
+    }
+
+    /** A running question about the channel is asked again then (UL-889). One that came after the sign-out is nobody's. */
+    @Test
+    fun aPushOfAMessageIsASignOfMembershipWhileSignedIn() {
+        val channel = CHANNEL.toString()
+        val access = ChannelAccess()
+        fun received(tokens: TokenStore, type: String) {
+            val service = Robolectric.buildService(PushService::class.java).get()
+            service.tokens = tokens
+            service.access = access
+            service.onMessageReceived(RemoteMessage(bundleOf("type" to type, "workspaceId" to idOf("team").toString(), "channelId" to channel)))
+        }
+
+        received(MemoryTokenStore(), "message")
+        received(signedInStore(), "something else")
+        assertEquals(0, access.pushes(channel))
+
+        received(signedInStore(), "message")
+        assertEquals(1, access.pushes(channel))
+        assertEquals("not for a leave", 0, access.count(channel))
     }
 
     /** The account changes between the last check and the notification: only that one goes (UL-876). */

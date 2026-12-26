@@ -114,6 +114,14 @@ class FakeConversationDao : ConversationDao() {
 
     override suspend fun countedChannels(): List<String> = rows.value.filter { it.unread != null }.map { it.id }.distinct()
 
+    /** Test hook when the channels of every list are read. */
+    var beforeListed: suspend () -> Unit = {}
+
+    override suspend fun listedChannels(): List<String> {
+        beforeListed()
+        return rows.value.map { it.id }.distinct()
+    }
+
     override suspend fun clearWorkspace(slug: String) {
         rows.value = rows.value.filterNot { it.workspaceSlug == slug }
     }

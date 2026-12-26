@@ -164,14 +164,26 @@ class ConversationRepository @Inject constructor(
     /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
     fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
 
+    /** See [ChannelAccess.isRemoved]. */
+    fun isRemoved(channelId: String): Boolean = access.isRemoved(channelId)
+
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
+
+    /** See [ChannelAccess.pushes]. */
+    fun pushes(channelId: String): Int = access.pushes(channelId)
 
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
 
     /** The channels whose read state is on the device, of every stored workspace. */
     suspend fun countedChannels(): Set<String> = dao.countedChannels().toSet()
+
+    /** The channels in the stored lists of every workspace, archived ones too. */
+    suspend fun listedChannels(): Set<String> = dao.listedChannels().toSet()
+
+    /** Whether a list of [slug] has been read and stored since the start or the sign-in: until then the stored one is old. */
+    suspend fun hasListAnswer(slug: String): Boolean = unreadLock.withLock { slug in answeredRequests }
 
     /**
      * Replaces the workspace's stored list with the server's; throws when a request fails or the
@@ -181,14 +193,14 @@ class ConversationRepository @Inject constructor(
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
-        fun returned(channelIds: List<UUID>) = removals.returned(noted, channelIds.map { it.toString() })
+        fun returned(channelIds: List<UUID>) {
+            // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
+            channelIds.forEach { access.note(it.toString()) }
+            removals.returned(noted, channelIds.map { it.toString() })
+        }
         val rows = coroutineScope {
             val directs = async { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } }
-            val groups = async {
-                // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
-                channelsApi { channelListGroupConversations(slug) }.onEach { access.note(it.channelId.toString()) }
-                    .also { list -> returned(list.map { it.channelId }) }
-            }
+            val groups = async { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } }
             val channels = workspaceApi { projectList(slug) }
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
@@ -254,6 +266,8 @@ class ConversationRepository @Inject constructor(
         // Their ledgers are seeded while Room still has the rows.
         gone.forEach { ledgerFor(it) }
         dao.replaceWorkspace(slug, list + kept)
+        // Without those removed since the list was asked for, see above.
+        ids.forEach { access.noteRead(it) }
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request
@@ -413,6 +427,8 @@ class ConversationRepository @Inject constructor(
         } catch (_: IOException) {
             return@boundOr OpenResult.Offline
         }
+        // At once: the list that would show it may fail, and an older "not found" be on its way.
+        access.note(channelId)
         OpenResult.Opened(channelId)
     }
 
@@ -428,6 +444,7 @@ class ConversationRepository @Inject constructor(
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     dao.insert(listOf(Conversation(channelId, kind, name).toEntity(slug, position)))
+                    access.noteRead(channelId)
                 }
             }
         }
@@ -452,6 +469,7 @@ class ConversationRepository @Inject constructor(
                 val at = ++eventClock
                 ids.forEach {
                     removedAt[it] = at
+                    access.noteRemoved(it)
                     createdAt -= it
                     // Its row is gone: not read for a ledger.
                     ledgers.getOrPut(it) { UnreadLedger.empty() }
@@ -468,6 +486,7 @@ class ConversationRepository @Inject constructor(
             eventClock = 0
             answeredRequests.clear()
             removedAt.clear()
+            access.forgetRemovals()
             createdAt.clear()
             unsettled.clear()
             newestForeign.clear()

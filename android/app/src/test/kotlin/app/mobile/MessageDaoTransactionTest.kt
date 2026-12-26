@@ -8,8 +8,10 @@ import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -44,6 +46,60 @@ class MessageDaoTransactionTest {
         assertEquals(listOf(1L), runBlocking { dao.seqs("general") })
     }
 
+    /** What `LostChannels` looks for; messages kept for their author are of no channel here (UL-889). */
+    @Test
+    fun theChannelsOnTheDeviceAreThoseOfMessagesAndFeeds() = runBlocking {
+        fun unsent(channel: String, signIn: String?) =
+            row(1).copy(clientMsgId = "to $channel", id = null, seq = null, channelId = channel, status = MessageStatus.FAILED, signInId = signIn)
+        dao.upsertWithHistory(listOf(row(1), row(2)), ChannelHistoryEntity("general", hasMoreBefore = true))
+        dao.upsertHistory(ChannelHistoryEntity("empty", hasMoreBefore = false))
+        dao.upsert(listOf(unsent("mine", "now"), unsent("old", null), unsent("theirs", "before")))
+        dao.upsertKept(listOf(KeptMessageEntity(unsent("kept", "before"))))
+
+        assertEquals(setOf("general", "empty", "mine", "old", "theirs"), dao.storedChannels().toSet())
+        assertEquals(listOf("theirs"), dao.channelsWithUnsentOfOthers("now"))
+        dao.deleteChannelAndRow("kept", "now", 5)
+        assertEquals(1, dao.allKept().size)
+    }
+
+    /** The loss is of one sign-in. What another one has not sent waits for its author, or everything stays (UL-889). */
+    @Test
+    fun aDeletedChannelPutsTheUnsentMessagesOfOthersAside() {
+        fun unsent(id: String, signIn: String?, channel: String = "general") =
+            row(1).copy(clientMsgId = id, id = null, seq = null, channelId = channel, status = MessageStatus.PENDING, signInId = signIn)
+        val theirs = unsent("theirs", "before")
+        val elsewhere = unsent("elsewhere", "before", channel = "another")
+        runBlocking { dao.upsert(listOf(row(1), row(2).copy(signInId = "before"), theirs, elsewhere, unsent("mine", "now"), unsent("old", null))) }
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER refuse BEFORE INSERT ON kept_messages BEGIN SELECT RAISE(ABORT, 'refused'); END")
+
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannel("general", "now", 5) } }
+        assertEquals(4 to listOf(1L, 2L), runBlocking { dao.unsent().size to dao.seqs("general") })
+
+        sql.execSQL("DROP TRIGGER refuse")
+        runBlocking { dao.deleteChannel("general", "now", 5) }
+        assertEquals(listOf(theirs.copy(status = MessageStatus.FAILED, keptAt = 5)), runBlocking { dao.allKept() }.map { it.message })
+        assertEquals(listOf(elsewhere), runBlocking { dao.unsent() })
+        assertEquals(emptyList<Long>(), runBlocking { dao.seqs("general") })
+    }
+
+    /** Of a deletion that is repeated: what this sign-in wrote since stays, and nothing else (UL-889). */
+    @Test
+    fun aDeletedChannelKeepsWhatIsNotNamed() = runBlocking {
+        fun unsent(id: String, signIn: String?) =
+            row(1).copy(clientMsgId = id, id = null, seq = null, status = MessageStatus.FAILED, signInId = signIn)
+        val since = unsent("since", "now")
+        dao.upsertWithHistory(
+            listOf(row(1), unsent("named", "now"), since, unsent("theirs", "before")), ChannelHistoryEntity("general", hasMoreBefore = true),
+        )
+
+        dao.deleteChannelAndRow("general", "now", 5, only = setOf("named", "a file"))
+
+        assertEquals(listOf(since), dao.observe("general").first())
+        assertEquals(emptyList<String>(), dao.loadedChannels())
+        assertEquals(listOf("theirs"), dao.allKept().map { it.message.clientMsgId })
+    }
+
     /** A leave that could not delete everything keeps the unsent messages (UL-938). */
     @Test
     fun aChannelWhoseRowCannotBeDeletedKeepsItsMessages() {
@@ -57,11 +113,11 @@ class MessageDaoTransactionTest {
         val sql = db.openHelper.writableDatabase
         sql.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'refused'); END")
 
-        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general") } }
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general", "now", 5) } }
         assertEquals(everything, runBlocking { left() })
 
         sql.execSQL("DROP TRIGGER refuse")
-        runBlocking { dao.deleteChannelAndRow("general") }
+        runBlocking { dao.deleteChannelAndRow("general", "now", 5) }
         assertEquals(Triple(emptyList<Long>(), emptyList<String>(), emptyList<String>()), runBlocking { left() })
     }
 }

@@ -260,9 +260,9 @@ class FeedCatchUpTest {
 
         connect()
         runCurrent()
-        assertEquals("the connect has asked, and the repeat waits", 1, api.listArgs.size)
+        assertEquals("the connect has asked, and the repeat waits", 1, api.listArgs.size - api.accessQuestions.size)
         advanceTimeBy(2_001)
-        assertEquals(2, api.listArgs.size)
+        assertEquals(2, api.listArgs.size - api.accessQuestions.size)
     }
 
     @Test

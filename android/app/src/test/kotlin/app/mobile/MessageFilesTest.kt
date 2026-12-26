@@ -22,18 +22,21 @@ import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageDao
+import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.attachments
 import app.mobile.di.apiJson
 import app.mobile.files.AttachmentUploads
+import app.mobile.files.UploadFailureReason
 import app.mobile.files.UploadFiles
 import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.realtime.RealtimeSync.RemovalCause
+import app.mobile.realtime.RealtimeSync.RemovalResult
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -389,8 +393,161 @@ class MessageFilesTest {
     ): RealtimeSync {
         val workspaces = WorkspaceRepository(
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
-        )
+        ).also { it.refresh() }
         return RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
+    }
+
+    /** Lost without a connection: a file alone is enough to ask about the channel (UL-889). */
+    @Test
+    fun aFileInAChannelThatNoListHasGoesOnceTheServerSaysOut() = runTest {
+        val composer = composer()
+        val conversations = conversations(FakeConversationDao())
+        leaving(composer, conversations = conversations)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        workspaceApi.projects = { emptyList() }
+
+        conversations.refresh("team")
+        runCurrent()
+        assertEquals("it can be read", 1, composer.uploads.of(channel).size)
+        assertEquals(listOf(channel), api.accessQuestions)
+
+        advanceTimeBy(600_001)
+        api.accessAnswer = { httpError(404, """{"code":"channel.not_found"}""") }
+        conversations.refresh("team")
+        runCurrent()
+        assertTrue(composer.uploads.of(channel).isEmpty())
+        assertFalse("the chat stays open, as after channel:removed", channel in departed)
+    }
+
+    private class Lost(val composer: Composer, val conversations: ConversationRepository, val rows: FakeConversationDao, val dao: FakeMessageDao)
+
+    /** A file is in a channel that no list has, and the server says that the user is out. */
+    private suspend fun TestScope.lost(): Lost {
+        val rows = FakeConversationDao()
+        val dao = FakeMessageDao(rows)
+        val composer = composer(dao)
+        val conversations = conversations(rows)
+        leaving(composer, rows, conversations)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        workspaceApi.projects = { emptyList() }
+        api.accessAnswer = { httpError(404, """{"code":"channel.not_found"}""") }
+        return Lost(composer, conversations, rows, dao)
+    }
+
+    /** Room failed to put the other one's message aside: no file of this user brings the channel back into the question. */
+    @Test
+    fun aFileDoesNotNominateAChannelWhereAnotherSignInHasUnsentMessages() = runTest {
+        val app = lost()
+        val theirs = MessageEntity(
+            authorId = "ada", clientMsgId = "theirs", channelId = channel, id = null, seq = null, body = "theirs", createdAt = 1, editedAt = null,
+            deleted = false, deletedByModerator = false, version = 1, status = MessageStatus.FAILED, signInId = "before",
+        )
+        app.dao.upsert(listOf(theirs))
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(emptyList<String>(), api.accessQuestions)
+        assertEquals(listOf(theirs), app.dao.messages.value)
+        assertEquals(1, app.composer.uploads.of(channel).size)
+
+        app.dao.putAsideOthers(tokens.signIns.currentId!!, 1)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertTrue("a file alone is enough again", app.composer.uploads.of(channel).isEmpty())
+    }
+
+    /** The answer was about what was there before. The chat is still open, and the photo is the only copy. */
+    @Test
+    fun aPhotoTakenWhileALostChannelIsDeletedStaysAndSaysThatItCannotGo() = runTest {
+        val app = lost()
+        filesApi.createAnswer = { throw httpError(404, """{"code":"channel.not_found"}""") }
+        val photo = app.composer.viewModel.newPhoto()!!.apply { writeText("photo") }
+        app.rows.beforeDelete = { app.composer.viewModel.attachPhoto(photo.path, taken = true) }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        fun left() = app.composer.uploads.of(channel).single()
+        assertEquals("the file of before is gone", UploadFailureReason.FORBIDDEN, (left().state as UploadState.Failed).failure.reason)
+        assertTrue(photo.exists())
+        // No later question takes it away either, as long as no list has the channel again.
+        app.rows.beforeDelete = {}
+        advanceTimeBy(600_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertTrue(photo.exists())
+        assertEquals(1, api.accessQuestions.size)
+
+        app.composer.viewModel.removeUpload(left().id)
+        advanceUntilIdle()
+        assertFalse(photo.exists())
+    }
+
+    @Test
+    fun aMessageWrittenWhileALostChannelIsDeletedGoesBackToTheComposer() = runTest {
+        val app = lost()
+        app.rows.beforeDelete = { assertTrue(app.composer.viewModel.send("written")) }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(app.dao.messages.value.isEmpty())
+        assertEquals("written", app.composer.viewModel.unsentText.value)
+        // Sent once more from the open chat: it stays there as not sent.
+        app.rows.beforeDelete = {}
+        app.composer.messages.send(channel, "again")
+        advanceTimeBy(600_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(listOf("again"), app.dao.messages.value.map { it.body })
+        assertEquals(1, api.accessQuestions.size)
+    }
+
+    /** Room refuses: what the composer had is still there, and what comes after it is not the repeated deletion's. */
+    @Test
+    fun aRefusedDeletionOfALostChannelTakesNoPhoto() = runTest {
+        val app = lost()
+        val before = app.composer.uploads.of(channel).single()
+        app.dao.deleteChannelFailure = IllegalStateException("disk")
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(listOf(before.id), app.composer.uploads.of(channel).map { it.id })
+        val photo = app.composer.viewModel.newPhoto()!!.apply { writeText("photo") }
+        app.composer.viewModel.attachPhoto(photo.path, taken = true)
+        runCurrent()
+        val after = app.composer.uploads.of(channel).last()
+        assertEquals(2, app.composer.uploads.of(channel).size)
+        app.dao.deleteChannelFailure = null
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(listOf(after.id), app.composer.uploads.of(channel).map { it.id })
+        assertTrue(photo.exists())
+        assertTrue(app.dao.messages.value.isEmpty())
+    }
+
+    /** The leave finds the user out after the event was handled: a file picked since stays, and so does the chat. */
+    @Test
+    fun aFileAttachedAfterTheRemovalIsNotTheLeaves() = runTest {
+        val composer = composer()
+        val sync = leaving(composer)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+        assertTrue(composer.uploads.of(channel).isEmpty())
+        composer.viewModel.attach(listOf(picked("2.txt")))
+        advanceUntilIdle()
+
+        assertEquals(RemovalResult.CHAT_STAYS, sync.removeMembership(channel, RemovalCause.LEAVE) { true })
+
+        assertEquals(1, composer.uploads.of(channel).size)
+        assertFalse(channel in departed)
+        assertEquals(RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true })
+        assertTrue(composer.uploads.of(channel).isEmpty())
     }
 
     /** Leaving a group: a file attached after the server was asked shows that the user is in it. */
@@ -406,14 +563,12 @@ class MessageFilesTest {
         composer.viewModel.attach(listOf(picked("2.txt")))
         advanceUntilIdle()
 
-        assertFalse(sync.removeMembership(channel) { it == asked })
-        // Attached at the last moment, after the rest was compared.
-        assertFalse(composer.uploads.removeAllIf(channel, asked.uploads))
+        assertEquals(RemovalResult.NOTHING_DELETED, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked })
         assertEquals(2, composer.uploads.of(channel).size)
         assertTrue(composer.messages.hasStored(channel))
         assertFalse(sync.isEmptied(channel))
 
-        assertTrue(sync.removeMembership(channel) { true })
+        assertEquals(RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true })
         assertTrue(sync.isEmptied(channel))
 
         // A file is a sign of a return by itself; one that a removal took is not.
@@ -442,7 +597,7 @@ class MessageFilesTest {
             composer.viewModel.attach(listOf(picked("1.txt")))
         }
 
-        assertTrue(sync.removeMembership(channel) { true })
+        assertEquals(RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true })
         advanceUntilIdle()
         assertTrue(sync.isEmptied(channel))
 
@@ -457,6 +612,34 @@ class MessageFilesTest {
         composer.viewModel.attach(listOf(picked("3.txt")))
         advanceUntilIdle()
         assertEquals(1, composer.uploads.of(channel).size)
+    }
+
+    /** Known as lost and empty, so the chat was to close: what comes while Room works keeps it open, unless the server took the leave. */
+    @Test
+    fun whatIsAddedDuringAnEmptyDeletionKeepsTheChatOfALeaveThatIsNotConfirmed() {
+        for (added in listOf("a photo", "a word", "a photo of a tap before")) for (cause in listOf(RemovalCause.LEAVE, RemovalCause.CONFIRMED_LEAVE)) runTest {
+            val case = "$added, $cause"
+            val conversationDao = FakeConversationDao()
+            val composer = composer(FakeMessageDao(conversationDao))
+            val sync = leaving(composer, conversationDao)
+            sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+            conversationDao.beforeDelete = {
+                when (added) {
+                    "a photo" -> composer.viewModel.attach(listOf(picked("1.txt")))
+                    "a word" -> composer.viewModel.noteDraft()
+                    else -> composer.uploads.attach(channel, listOf(UploadSource.Picked(picked("1.txt"))))
+                }
+            }
+
+            val stays = cause == RemovalCause.LEAVE
+            assertEquals(case, if (stays) RemovalResult.CHAT_STAYS else RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, cause) { true })
+            advanceUntilIdle()
+
+            assertEquals(case, !stays, channel in departed)
+            assertEquals(case, if (stays && added != "a word") 1 else 0, composer.uploads.of(channel).size)
+            departed.closed(setOf(channel))
+            composer.uploads.removeChannels(listOf(channel))
+        }
     }
 
     /** The user is out for certain: no byte more goes to the server, whatever Room does. */
@@ -478,7 +661,7 @@ class MessageFilesTest {
         assertFalse(ended)
         dao.deleteChannelFailure = IllegalStateException("disk")
 
-        assertTrue(runCatching { sync.removeMembership(channel) { true } }.isFailure)
+        assertTrue(runCatching { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { true } }.isFailure)
         advanceUntilIdle()
 
         assertTrue(ended)
@@ -642,7 +825,7 @@ class MessageFilesTest {
         for (write in listOf({ composer.viewModel.noteDraft() }, { composer.viewModel.retryUpload("any") })) {
             val asked = sync.membership(channel)
             write()
-            assertFalse(sync.removeMembership(channel) { it == asked })
+            assertEquals(RemovalResult.NOTHING_DELETED, sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked })
         }
     }
 
@@ -675,7 +858,7 @@ class MessageFilesTest {
             val other = launch { composer.messages.send(channel, "slow") }
             runCurrent()
             val asked = sync.membership(channel)
-            val leave = async { sync.removeMembership(channel) { it == asked } }
+            val leave = async { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked } }
             runCurrent()
             assertFalse(leave.isCompleted)
 
@@ -683,7 +866,7 @@ class MessageFilesTest {
             dao.afterUpsert = {}
             storing.complete(Unit)
 
-            assertFalse(name, leave.await())
+            assertEquals(name, RemovalResult.NOTHING_DELETED, leave.await())
             other.join()
             advanceUntilIdle()
             assertTrue(name, "failed" in dao.messages.value.map { it.body })
@@ -714,7 +897,7 @@ class MessageFilesTest {
             runCurrent()
             assertFalse(name, holder.isCompleted)
             val asked = sync.membership(channel)
-            val leave = async { sync.removeMembership(channel) { it == asked } }
+            val leave = async { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it == asked } }
             runCurrent()
             assertFalse(name, leave.isCompleted)
             assertEquals("$name: nothing goes before the comparison", 1, composer.uploads.of(channel).size)
@@ -723,7 +906,7 @@ class MessageFilesTest {
             conversationDao.beforeRows = {}
             busy.complete(Unit)
 
-            assertFalse(name, leave.await())
+            assertEquals(name, RemovalResult.NOTHING_DELETED, leave.await())
             holder.join()
             assertEquals(name, 1, composer.uploads.of(channel).size)
             assertTrue(name, composer.messages.hasStored(channel))
@@ -744,7 +927,7 @@ class MessageFilesTest {
         val other = launch { composer.messages.send(channel, "slow") }
         runCurrent()
         val asked = sync.membership(channel)
-        val leave = async { sync.removeMembership(channel) { it.hasNoSignOfReturnSince(asked) } }
+        val leave = async { sync.removeMembership(channel, RemovalCause.CONFIRMED_LEAVE) { it.hasNoSignOfReturnSince(asked) } }
         runCurrent()
         assertFalse(leave.isCompleted)
 
@@ -752,7 +935,7 @@ class MessageFilesTest {
         dao.afterUpsert = {}
         storing.complete(Unit)
 
-        assertFalse(leave.await())
+        assertEquals(RemovalResult.NOTHING_DELETED, leave.await())
         other.join()
         assertEquals(1, composer.uploads.of(channel).size)
     }

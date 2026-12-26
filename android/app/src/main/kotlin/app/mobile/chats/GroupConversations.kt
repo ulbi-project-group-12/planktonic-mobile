@@ -13,6 +13,8 @@ import app.mobile.di.SingleShot
 import app.mobile.files.AttachmentUploads
 import app.mobile.files.UploadItem
 import app.mobile.realtime.RealtimeSync
+import app.mobile.realtime.RealtimeSync.RemovalCause
+import app.mobile.realtime.RealtimeSync.RemovalResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -74,6 +76,9 @@ data class Unsent(val messages: Int, val files: Boolean)
 
 enum class LeaveResult {
     LEFT,
+
+    /** Not by this leave, as far as is known: the group went as a lost channel does. Its chat stays, with what came later. */
+    OUT,
     FAILED,
 
     /** The sign-in that asked is over: nothing changes here. */
@@ -138,6 +143,10 @@ class GroupMembership(
      * to a later question. One that came only while the deletion waited for its locks gets one question more.
      * After a 204 the group's live events need one such answer, and count no more once it is "no".
      *
+     * "Not in the group" is no word about this leave unless the POST said 204. When the channel is known as lost by the
+     * time of the deletion, whether before the leave or during it, the group goes as a lost channel does, and the chat
+     * stays with what is newer: OUT (UL-889), see [RealtimeSync.RemovalCause.LEAVE].
+     *
      * The last comparison, the deletion and LEFT are one step, see [RealtimeSync.removeMembership]. LEFT closes
      * the chat, and the draft goes with it. [slug] must be the group's own workspace. The group goes from the
      * device whichever workspace is shown by then: channel ids are global. When the device could not delete, the
@@ -195,9 +204,13 @@ class GroupMembership(
 
         // Judged only under the locks: something may come while the deletion waits for them.
         var refused = false
+        val cause = if (accepted) RemovalCause.CONFIRMED_LEAVE else RemovalCause.LEAVE
+        var closesChat = false
         // Not on the caller's thread, the main one: the removal is noted on the disk while it has the locks.
         suspend fun delete(): Boolean = onDevice {
-            withContext(io) { sync.removeMembership(channelId) { now -> isLeft(now).also { refused = !it } } }
+            val result = withContext(io) { sync.removeMembership(channelId, cause) { now -> isLeft(now).also { refused = !it } } }
+            closesChat = result == RemovalResult.CHAT_CLOSES
+            result != RemovalResult.NOTHING_DELETED
         }
         val wasLeft = isLeft(sync.membership(channelId))
         var left = delete()
@@ -206,7 +219,7 @@ class GroupMembership(
             left = delete()
         }
         if (!left && inGroup == true) stays()
-        return if (left) LeaveResult.LEFT else LeaveResult.FAILED
+        return if (!left) LeaveResult.FAILED else if (closesChat) LeaveResult.LEFT else LeaveResult.OUT
     }
 
     /** The `channel:removed` of the group as they are counted, the count of now first. */
@@ -215,9 +228,9 @@ class GroupMembership(
     /** Grows with each `channel:removed` of the group. */
     fun removals(channelId: String): Int = messages.removals(channelId)
 
-    /** A `channel:removed` came after the count was [since], and it has emptied the device: its deletion can fail. */
+    /** A removal came after the count was [since], and it is done: its deletion can fail. What was written later may be there. */
     suspend fun isRemoved(channelId: String, since: Int): Boolean =
-        messages.removals(channelId) != since && onDevice { sync.isEmptied(channelId) }
+        messages.removals(channelId) != since && onDevice { sync.isEmptied(channelId) || sync.isDone(channelId) }
 
     /** False when Room fails. */
     private suspend fun onDevice(work: suspend () -> Boolean): Boolean = try {

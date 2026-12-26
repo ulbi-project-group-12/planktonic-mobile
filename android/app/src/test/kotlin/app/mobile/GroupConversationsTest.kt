@@ -1313,6 +1313,7 @@ class GroupConversationsTest {
     /**
      * What happens while the POST and then the first GET are out, with every answer. The last answer that
      * nothing overtook decides, and "in the group" does in any case; without one, a 204 does as long as only removals came since.
+     * What was written after a removal that was handled goes only with a 204 (UL-889).
      */
     @Test
     fun everyOrderOfAnswersAndEvents() = runTest {
@@ -1350,9 +1351,10 @@ class GroupConversationsTest {
             val onlyRemoved = seen.all { it == Between.NOTHING || it == Between.REMOVED || (it == Between.EVENT && settled) }
             val left = decided == false || (decided == null && n == 0 && onlyRemoved)
             val case = "$first $second post=$n get=${one.first},${two.first}"
-            assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
-            assertEquals(case, if (left) setOf(groupId) else emptySet<String>(), departed.ids.value)
-            if (left) {
+            val newer = left && n != 0 && seen == listOf(Between.REMOVED, Between.SENT)
+            assertEquals(case, if (newer) LeaveResult.OUT else if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
+            assertEquals(case, if (left && !newer) setOf(groupId) else emptySet<String>(), departed.ids.value)
+            if (left && !newer) {
                 assertGone()
             } else {
                 val removed = seen.lastIndexOf(Between.REMOVED)
@@ -1361,6 +1363,32 @@ class GroupConversationsTest {
             }
             departed.closed(setOf(groupId))
             removedByTheServer()
+        }
+    }
+
+    /** In a busy group pushes are still on their way after the server took the leave: they cost it nothing (UL-889). */
+    @Test
+    fun pushesStillOnTheirWayDoNotFailALeaveThatWorked() = runTest {
+        for (questions in 0..1) {
+            inTheGroup()
+            groupAnswers()
+            var asked = 0
+            channelsApi.leave = {
+                access.notePush(groupId)
+                // Only this one makes the leave ask.
+                if (questions == 1) liveEvent()
+            }
+            channelsApi.byId = {
+                asked++
+                access.notePush(groupId)
+                throw notFound()
+            }
+
+            assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+            assertEquals(questions, asked)
+            assertGone()
+            departed.closed(setOf(groupId))
         }
     }
 

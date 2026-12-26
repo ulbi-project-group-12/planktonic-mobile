@@ -18,6 +18,8 @@ import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.realtime.RealtimeSync.RemovalCause
+import app.mobile.realtime.RealtimeSync.RemovalResult
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -345,6 +347,8 @@ class ChannelRemovalRetryTest {
     fun aLaterListWithTheChannelKeepsTheMessagesWhateverTheServerSaysThen() = runRetryTest {
         val app = process()
         app.lostWithoutDeletion()
+        // What the first lists asked for is over.
+        runCurrent()
         messageDao.deleteChannelFailure = null
         listing(lost)
         val before = questions()
@@ -394,7 +398,7 @@ class ChannelRemovalRetryTest {
         assertTrue(app.conversations.observe("team").first().isEmpty())
     }
 
-    /** A 404 of a proxy, a 5xx, no network: nothing is deleted, and the next occasion asks again. */
+    /** A 404 of a proxy, a 5xx, no network: nothing is deleted, and the next occasion after a pause asks again. */
     @Test
     fun withoutAClearAnswerNothingIsDeleted() = runRetryTest {
         val app = process()
@@ -406,6 +410,7 @@ class ChannelRemovalRetryTest {
             runCurrent()
             assertEquals("$unclear", 3, stored().size)
             assertNotNull("$unclear", app.removals.of(lost))
+            testScheduler.advanceTimeBy(600_000)
         }
         messagesApi.listFailure = ::notFound
 
@@ -565,6 +570,7 @@ class ChannelRemovalRetryTest {
         messageDao.deleteChannelFailure = null
         tokens.save(null)
         tokens.save(Tokens("access-2", "refresh-2"))
+        listing(lost)
         val before = questions()
 
         val next = restarted()
@@ -675,22 +681,24 @@ class ChannelRemovalRetryTest {
         val app = process()
         app.loaded()
 
-        assertFalse(app.sync.removeMembership(lost) { false })
+        assertEquals(RemovalResult.NOTHING_DELETED, app.sync.removeMembership(lost, RemovalCause.CONFIRMED_LEAVE) { false })
         assertNull(app.removals.of(lost))
 
         app.removals.note(tokens.signIns.currentId!!, listOf(lost))
-        assertFalse(app.sync.removeMembership(lost) { false })
+        assertEquals(RemovalResult.NOTHING_DELETED, app.sync.removeMembership(lost, RemovalCause.CONFIRMED_LEAVE) { false })
         assertNotNull(app.removals.of(lost))
         assertEquals(3, stored().size)
     }
 
-    /** The comparison refused, and the disk kept the note: what goes then is what `channel:removed` takes, and only when the user is out. */
+    /** The note was dropped, and the disk kept it: what goes then is what `channel:removed` takes, and only when the user is out. */
     @Test
     fun aRefusedRemovalWhoseNoteStayedOnTheDiskEndsAsTheServerSays() {
         suspend fun ChannelRemovalRetryTest.refused(scope: TestScope): Process = with(scope) {
             val app = process()
             app.loaded()
-            assertFalse(app.sync.removeMembership(lost) { false.also { preferences.fails = true } })
+            val note = app.removals.note(tokens.signIns.currentId!!, listOf(lost)).single()
+            preferences.fails = true
+            app.removals.drop(note)
             assertNull(app.removals.of(lost))
             preferences.fails = false
             restarted().also { assertNotNull(it.removals.of(lost)) }
@@ -1066,6 +1074,14 @@ class ChannelRemovalRetryTest {
         return at.className == PendingRemovals::class.java.name && at.methodName == "hold" && state == Thread.State.BLOCKED
     }
 
+    private fun Thread.awaitHold() {
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (!waitsToHold()) {
+            check(isAlive && System.nanoTime() < deadline) { "the leave never came to the lock: ${stackTrace.firstOrNull()}" }
+            Thread.yield()
+        }
+    }
+
     /** The leave is about to be noted when the user signs out, and the next one leaves the same group. */
     @Test
     fun aLateLeaveDoesNotReplaceTheNoteOfTheNextSignIn() = runRetryTest {
@@ -1076,10 +1092,7 @@ class ChannelRemovalRetryTest {
         }
         val next = synchronized(app.removals) {
             leaving.start()
-            while (!leaving.waitsToHold()) {
-                check(leaving.isAlive)
-                Thread.yield()
-            }
+            leaving.awaitHold()
             tokens.save(null)
             tokens.save(Tokens("access-2", "refresh-2"))
             runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } }
@@ -1088,6 +1101,68 @@ class ChannelRemovalRetryTest {
 
         assertTrue(late!!.isFailure)
         assertSame(next, app.removals.notes.single())
+    }
+
+    /** It never goes back while the sign-in lasts, whatever becomes of the notes. */
+    @Test
+    fun everyLeaveAndRemovalCountsUntilTheSignOut() = runRetryTest {
+        val app = process()
+        val signIn = tokens.signIns.currentId!!
+        val seen = mutableListOf(app.removals.changes(lost))
+        fun counted(name: String) {
+            seen += app.removals.changes(lost.uppercase())
+            assertTrue(name, seen.last() > seen[seen.size - 2])
+        }
+
+        app.removals.note(signIn, listOf(lost.uppercase()))
+        counted("a removal")
+        app.removals.returned(app.removals.notes, listOf(lost))
+        counted("a read that takes it away")
+        val leave = app.removals.hold(lost) { signIn }
+        counted("a leave begins")
+        app.removals.release(leave, open = false)
+        counted("and ends")
+        assertTrue(app.removals.notes.isEmpty())
+        val done = app.removals.note(signIn, listOf(lost)).single()
+        counted("another removal")
+        app.removals.finish(done)
+        counted("that is done")
+        assertTrue(app.removals.notes.isEmpty())
+        app.removals.note(signIn, listOf(lost))
+        assertEquals("of its own channel", 0, app.removals.changes(other))
+
+        app.signOut()
+        assertEquals(0, app.removals.changes(lost))
+    }
+
+    /** A leave begins right when an answer is compared: it waits for the decision, and the note of that is not its own. */
+    @Test
+    fun aLeaveThatBeginsDuringTheComparisonWaitsForTheDecision() {
+        for (left in listOf(true, false)) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.loaded()
+                var held: PendingRemovals.Note? = null
+                val leaving = thread(start = false) { held = runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } } }
+                // The deletion goes on only once the leave is noted.
+                messageDao.afterClear = { leaving.join() }
+                val asNoted = {
+                    leaving.start()
+                    leaving.awaitHold()
+                    true
+                }
+
+                val removed = app.sync.removeMembership(lost, RemovalCause.LOSS, isAsNoted = asNoted) {
+                    assertTrue("not before the decision", leaving.waitsToHold())
+                    left
+                }
+                leaving.join()
+
+                assertEquals(if (left) RemovalResult.CHAT_STAYS else RemovalResult.NOTHING_DELETED, removed)
+                assertSame(held, app.removals.notes.single())
+                assertEquals(if (left) 0 else 3, stored().size)
+            }
+        }
     }
 
     /** Noted after the sign-out had cleared the notes, and before the session was gone. */
@@ -1110,6 +1185,10 @@ class ChannelRemovalRetryTest {
         val app = process()
         app.loaded()
         app.messages.send(other, "there")
+        // What the first list asked for is over.
+        listing(lost, other)
+        app.conversations.refresh("team")
+        runCurrent()
         channelsApi.leave = { throw IOException("offline") }
         channelsApi.byId = { throw IOException("offline") }
         app.membership.leave("team", lost)

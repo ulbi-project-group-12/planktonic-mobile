@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.SessionApi
+import app.mobile.chats.ChannelAccess
 import app.mobile.auth.Tokens
 import app.mobile.data.Clock
 import app.mobile.files.AttachmentUploads
@@ -64,6 +65,7 @@ class AttachmentUploadsTest {
     private val tokens = signedInStore()
     private val api = FakeFilesApi(now = { 0L })
     private val storage = FakeUploadStorage()
+    private val access = ChannelAccess()
     private lateinit var picker: PickedFilesProvider
 
     @Before
@@ -80,7 +82,7 @@ class AttachmentUploadsTest {
             override fun elapsedRealtime() = testScheduler.currentTime
         }
         val files = if (toJpeg == null) UploadFiles(context, io ?: dispatcher) else UploadFiles(context, io ?: dispatcher, toJpeg)
-        block(AttachmentUploads(SessionApi(api), tokens.signIns, files, storage, clock, scope))
+        block(AttachmentUploads(SessionApi(api), tokens.signIns, files, storage, clock, scope, access = access))
         scope.cancel()
         runCurrent()
     }
@@ -119,6 +121,20 @@ class AttachmentUploadsTest {
         val ready = uploads.only().state as UploadState.Ready
         assertEquals(api.fileId(1).toString(), ready.attachment.fileId)
         assertEquals(9L, uploads.only().size)
+    }
+
+    /** What becomes of the bytes says nothing about the channel (UL-889). */
+    @Test
+    fun aLinkForAnUploadIsASignOfMembershipAndARefusalIsNot() = test { uploads ->
+        storage.answer = { _, _ -> throw IOException("connection reset") }
+        uploads.attach(channel, listOf(text()))
+        runCurrent()
+        assertEquals(listOf(1, 0), listOf(access.count(channel), access.count(other)))
+
+        api.createAnswer = { throw httpError(403, """{"code":"channel.forbidden"}""") }
+        uploads.attach(other, listOf(text()))
+        runCurrent()
+        assertEquals(listOf(1, 0), listOf(access.count(channel), access.count(other)))
     }
 
     @Test

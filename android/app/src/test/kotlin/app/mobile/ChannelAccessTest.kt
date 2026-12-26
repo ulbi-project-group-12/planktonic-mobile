@@ -4,6 +4,7 @@ import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelMarkReadRequest
+import app.mobile.api.models.ChannelUpdateRequest
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
@@ -20,6 +21,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -103,6 +106,8 @@ class ChannelAccessTest {
         assertEquals("newer", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, afterSeq = "5") })
         assertEquals("window", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, aroundSeq = "5") })
         assertEquals("details", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) })
+        assertEquals("invitation", 1, noted(channels(session), "POST /api/workspaces/team/channels/$channel/invites/$channel/accept") { channelAcceptInvite("team", channel, channel) })
+        assertEquals("archive state", 1, noted(channels(session), "PATCH /api/workspaces/team/channels/$channel") { channelUpdate("team", channel, ChannelUpdateRequest()) })
         assertEquals("members", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel/members") { channelListMembers("team", channel) })
         assertEquals("read mark", 1, noted(session.create(ReadStateApi::class.java), "POST /api/channels/$channel/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) })
     }
@@ -172,6 +177,31 @@ class ChannelAccessTest {
 
         noted(messages, "GET $path/messages") { messagesList(channel) }
         assertNull(removals.of(channel.toString()))
+    }
+
+    /** What is written or attached after a removal is asked about again once the user could read there, and not sooner (UL-889). */
+    @Test
+    fun onlyAReadAskedForAfterARemovalEndsIt() {
+        val messages = session.create(MessagesApi::class.java)
+        val id = channel.toString()
+        val read: suspend MessagesApi.() -> Unit = { messagesList(channel) }
+        onRequest = { access.noteRemoved(id.uppercase()) }
+        noted(messages, "GET /api/channels/$channel/messages", read)
+        assertTrue("asked before it", access.isRemoved(id))
+
+        onRequest = {}
+        noted(messages, "POST /api/channels/$channel/messages") { messagesCreate(channel, MessagesCreateRequest(clientMsgId = UUID.randomUUID(), body = "hi")) }
+        access.note(id)
+        access.notePush(id)
+        access.noteEverywhere()
+        assertTrue("a write, a link, a push or an invitation", access.isRemoved(id))
+        status = "404 Not Found"
+        noted(messages, "GET /api/channels/$channel/messages", read)
+        assertTrue("refused", access.isRemoved(id))
+
+        status = "200 OK"
+        noted(messages, "GET /api/channels/$channel/messages", read)
+        assertFalse(access.isRemoved(id))
     }
 
     /** By either client: the process may end before the deletion. */

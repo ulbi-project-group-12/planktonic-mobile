@@ -102,6 +102,23 @@ sealed interface ChangeResult {
     data object Unavailable : ChangeResult
 }
 
+/** What the server says of a channel when a read of it is asked for, see `LostChannels`. */
+sealed interface ChannelAnswer {
+    data object Readable : ChannelAnswer
+
+    /** The user is not in it: a member never gets this from a read, of an archived channel either. */
+    data object Lost : ChannelAnswer
+
+    /** The channel refuses the user (a 403 with a code of it). A loss too, but one that repeats no removal: see `RealtimeSync.noteFor`. */
+    data object Refused : ChannelAnswer
+
+    /** No connection, a server that is down, a refusal that does not name the channel, as a proxy's 404. */
+    data object Unclear : ChannelAnswer
+
+    /** Too many requests of this user, whatever the channel. */
+    data class Limited(val retryAfterMs: Long?) : ChannelAnswer
+}
+
 /** Whether a wire message is new or a change to one already shown. */
 enum class LiveMessageKind { NEW, UPDATED, DELETED }
 
@@ -1489,16 +1506,23 @@ class MessageRepository @Inject constructor(
     /**
      * The one gate of a leave (UL-938): deletes the channel and closes its chat. [removeRow] takes the lock of the
      * lists, confirms under it that it is still the membership that was left (false when not: nothing is deleted),
-     * and calls the deletion of messages, history and list row, which is one transaction: when it throws, all of it
+     * and calls the deletion of messages, history and list row, which is one transaction (of the unsent messages, those
+     * it names or, null, all; it is given the ones there are): when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
-     * a Send waits, and is refused when the user is out. [closesChat] false: the user did not ask for it, and the chat
-     * stays with its draft, as after `channel:removed`.
+     * a Send waits, and is refused when the user is out. [closesChat], asked once the rows are gone:
+     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`.
      */
-    suspend fun leaveChannel(channelId: String, closesChat: Boolean = true, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
+    suspend fun leaveChannel(
+        channelId: String,
+        closesChat: () -> Boolean = { true },
+        removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean,
+    ): Boolean =
         runMutex.withLock {
             withContext(NonCancellable) {
-                if (!removeRow { dao.deleteChannelAndRow(channelId) }) return@withContext false
-                if (closesChat) departed.add(channelId)
+                val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
+                val isRemoved = removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }
+                if (!isRemoved) return@withContext false
+                if (closesChat()) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
                 true
@@ -1507,20 +1531,36 @@ class MessageRepository @Inject constructor(
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
 
-    /** Whether the user can read the channel, asked of the server now; null without a clear answer. */
-    suspend fun isReadable(channelId: String): Boolean? = signIns.bound {
+    /** What the server says now of the user's access to the channel, by a read of it. */
+    suspend fun askAccess(channelId: String): ChannelAnswer = signIns.bound {
         try {
             messagesApi { messagesList(UUID.fromString(channelId), limit = "1") }
-            true
+            ChannelAnswer.Readable
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
-            if (error.isChannelNotFound()) false else null
+            // The whole wait: nobody looks at it, and nothing may be asked before.
+            val refusal = UploadApiException.of(error, longestWaitMs = Double.MAX_VALUE)
+            when {
+                refusal.status == 404 && refusal.code == "channel.not_found" -> ChannelAnswer.Lost
+                refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Refused
+                refusal.status == 429 -> ChannelAnswer.Limited(refusal.retryAfterMs)
+                else -> ChannelAnswer.Unclear
+            }
         } catch (_: Exception) {
-            null
+            ChannelAnswer.Unclear
         }
+    }
+
+    /**
+     * The channels with anything of them on the device, those with [attached] files too. Without those where a message
+     * of another sign-in waits to be put aside, since Room failed at that ([onStart]): they can wait for it (UL-876).
+     */
+    suspend fun storedChannels(attached: Set<String> = emptySet()): Set<String> {
+        val signIn = signIns.currentId ?: return emptySet()
+        return (dao.storedChannels() + attached).toSet().without(dao.channelsWithUnsentOfOthers(signIn))
     }
 
     /** Whether any message of the channel is on the device, sent or not. */
@@ -1531,7 +1571,7 @@ class MessageRepository @Inject constructor(
         ids.forEach { id ->
             countRemoval(id)
             try {
-                dao.deleteChannel(id)
+                dao.deleteChannel(id, signIns.currentId, clock.now())
             } finally {
                 // Also of rows that stay: whoever is back finds them stale. At once: the deletion of the next one may throw.
                 forgetState(listOf(id))
@@ -1554,7 +1594,7 @@ class MessageRepository @Inject constructor(
         ownChangesState.update { it.without(ids) }
     }
 
-    private fun Set<String>.without(ids: List<String>): Set<String> =
+    private fun Set<String>.without(ids: Collection<String>): Set<String> =
         filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } }
 
     /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */

@@ -84,6 +84,12 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     /** (afterSeq, beforeSeq, aroundSeq) of every list request. */
     val listArgs = mutableListOf<Triple<String?, String?, String?>>()
 
+    /** The channels of those that only ask whether the channel can be read (`LostChannels`). */
+    val accessQuestions = mutableListOf<String>()
+
+    /** What such a question ends with instead of the messages. */
+    var accessAnswer: suspend (channelId: String) -> Throwable? = { null }
+
     fun seed(count: Int) {
         server += (1L..count).map { serverMessage(it) }
     }
@@ -97,6 +103,10 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         limit: String?,
     ): MessagesList200Response {
         listArgs += Triple(afterSeq, beforeSeq, aroundSeq)
+        if (limit == "1") {
+            accessQuestions += channelId.toString()
+            accessAnswer(channelId.toString())?.let { throw it }
+        }
         beforeList?.invoke(afterSeq, beforeSeq, aroundSeq)
         listFailureFor?.invoke(afterSeq, beforeSeq, aroundSeq)?.let { throw it }
         listFailure?.let { throw it() }
@@ -293,9 +303,9 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     /** Only the deletion of this channel fails with [deleteChannelFailure]; null: of any. */
     var deleteChannelFailureOf: String? = null
 
-    override suspend fun deleteChannel(channelId: String) {
+    override suspend fun deleteChannel(channelId: String, signIn: String?, now: Long, only: Set<String>?) {
         deleteChannelFailure?.takeIf { (deleteChannelFailureOf ?: channelId) == channelId }?.let { throw it }
-        super.deleteChannel(channelId)
+        super.deleteChannel(channelId, signIn, now, only)
         afterClear()
     }
 
@@ -304,14 +314,16 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     }
 
     /** All or nothing, as in Room. */
-    override suspend fun deleteChannelAndRow(channelId: String) {
+    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long, only: Set<String>?) {
         val before = messages.value
         val historyBefore = history.value
+        val keptBefore = kept.value
         try {
-            super.deleteChannelAndRow(channelId)
+            super.deleteChannelAndRow(channelId, signIn, now, only)
         } catch (error: Throwable) {
             messages.value = before
             history.value = historyBefore
+            kept.value = keptBefore
             throw error
         }
     }
@@ -352,6 +364,17 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     override suspend fun history(channelId: String): ChannelHistoryEntity? = history.value[channelId].also { afterHistory() }
 
     override suspend fun loadedChannels(): List<String> = history.value.keys.toList()
+
+    /** Thrown when the channels on the device are asked for. */
+    var storedChannelsFailure: Exception? = null
+
+    override suspend fun storedChannels(): List<String> {
+        storedChannelsFailure?.let { throw it }
+        return (messages.value.map { it.channelId } + history.value.keys).distinct()
+    }
+
+    override suspend fun channelsWithUnsentOfOthers(signIn: String): List<String> =
+        unsent().filter { it.signInId != null && it.signInId != signIn }.map { it.channelId }.distinct()
 
     override suspend fun seqs(channelId: String): List<Long> {
         beforeSeqs(channelId)
