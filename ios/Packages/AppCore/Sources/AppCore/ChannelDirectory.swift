@@ -93,6 +93,9 @@ public final class ChannelDirectory {
     public private(set) var savedMessagesList: SavedMessagesList?
     /// The current workspace's tasks (UL-634), kept as long as `search`.
     public private(set) var tasks: TaskStore?
+    /// What is not saved of each workspace's tasks, by slug, which never changes (UL-636). It outlives the
+    /// workspace's store, for the sign-in only.
+    @ObservationIgnored private var unsavedTasks: [String: UnsavedTasks] = [:]
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -239,7 +242,7 @@ public final class ChannelDirectory {
             search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
             tasks?.retire()
-            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0) }
+            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -926,6 +929,16 @@ public final class ChannelDirectory {
         return RequestTicket(signIn: signIn, scope: scope, slug: workspaceSlug, client: client)
     }
 
+    private func unsavedTasks(for ticket: RequestTicket) -> UnsavedTasks {
+        for (slug, kept) in unsavedTasks where kept.signIn != ticket.signIn {
+            kept.clear()
+            unsavedTasks[slug] = nil
+        }
+        let kept = unsavedTasks[ticket.slug] ?? UnsavedTasks(signIn: ticket.signIn)
+        unsavedTasks[ticket.slug] = kept
+        return kept
+    }
+
     /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
     func isSameSignIn(_ ticket: RequestTicket) -> Bool { sessionClient.signIn == ticket.signIn }
 
@@ -1170,8 +1183,16 @@ public final class ChannelDirectory {
         if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
-    /// Signed out, or no workspace: nothing to list.
+    /// Signed out.
     public func reset() {
+        leaveWorkspace()
+        for kept in unsavedTasks.values { kept.clear() }
+        unsavedTasks = [:]
+    }
+
+    /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the
+    /// workspace can come back.
+    public func leaveWorkspace() {
         generation += 1
         scope += 1
         lostChannels.reset()

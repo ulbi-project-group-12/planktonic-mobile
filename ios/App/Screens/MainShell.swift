@@ -68,7 +68,7 @@ struct MainShell: View {
             if let slug = workspaces.currentSlug {
                 await directory.load(workspace: slug)
             } else {
-                directory.reset()
+                directory.leaveWorkspace()
             }
         }
         // Live updates (UL-506) from the sign-in on; the app's scene phase (MobileApp) closes the
