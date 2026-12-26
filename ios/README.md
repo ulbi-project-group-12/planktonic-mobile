@@ -145,7 +145,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   not readable offline. Reads of one list or card never overlap (one out, one waiting). A failed refresh
   keeps the last rows. A 403 or 404 takes the project (or the task) off the screen until a read succeeds.
 - **Events** are hints: `task:updated` reads the loaded list and the open card again, `project:removed`
-  and `project:added` the project, a reconnect everything on screen. The realtime handler starts these
+  and `project:added` the project and the list of projects, a reconnect every list opened so far and the
+  cards on screen. The realtime handler starts these
   reads and never waits for them. A new task sends no such event, so another device's list shows it at
   its next read.
 - **The card** is read only: title, key, status (the column's name in the colour of its category; an
@@ -153,7 +154,7 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   the source message. "Open in channel" jumps to the message only when the app already holds it: no
   route finds a message by id.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
-  idempotency key and is sent once per press; without a clear answer the list is read for a task by the
+  idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
   reader with the same texts and a higher number, else the sheet says it may have been created.
 
 ## Realtime

@@ -15,6 +15,8 @@ private let web = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
 
 /// The status that makes the transport throw: the answer never comes.
 private let timeout = 599
+/// The request cannot leave the device.
+private let offline = 598
 
 private func taskJSON(
     _ number: Int, title: String = "Fix it", description: String = "", author: String = me, version: Int = 1,
@@ -85,6 +87,7 @@ private struct TimingOut: ClientTransport {
     ) async throws -> (HTTPResponse, HTTPBody?) {
         let (response, answer) = try await base.send(request, body: body, baseURL: baseURL, operationID: operationID)
         if response.status.code == timeout { throw URLError(.timedOut) }
+        if response.status.code == offline { throw URLError(.notConnectedToInternet) }
         return (response, answer)
     }
 }
@@ -98,6 +101,8 @@ private struct TaskWorld {
     let directory: ChannelDirectory
     let navigation = AppNavigation()
     let realtime: RealtimeStore
+    /// Of the sheet's POST only.
+    let clock = ManualClock()
 
     init() {
         let server = server
@@ -138,7 +143,7 @@ private struct TaskWorld {
     }
 
     func sheet(_ store: TaskStore, title: String, details: String = "") -> NewTask {
-        let model = NewTask(store: store, projectKey: "WEB", currentUserID: { me })
+        let model = NewTask(store: store, projectKey: "WEB", currentUserID: { me }, clock: clock)
         model.title = title
         model.details = details
         return model
@@ -413,7 +418,7 @@ struct TasksTests {
         #expect(await world.reads(cardPath("WEB-1")) == 0)
 
         let view = UUID()
-        store.show(web, in: view)
+        store.show(web, in: view, window: view)
         await world.event("task:updated", task: "WEB-9")
         #expect(await world.reads(cardPath("WEB-1")) == 0)
         await world.event("task:updated")
@@ -421,7 +426,7 @@ struct TasksTests {
         #expect(await world.reads(cardPath("WEB-1")) == 1)
 
         #expect(await until { !store.isReading })
-        store.show(nil, in: view)
+        store.show(nil, in: view, window: view)
         await world.event("task:updated")
         await store.readList("WEB").value
         #expect(await world.reads(cardPath("WEB-1")) == 1)
@@ -430,7 +435,7 @@ struct TasksTests {
     @Test func aReconnectReadsTheListsAndTheShownCardsAgain() async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
-        store.show(web, in: UUID())
+        store.show(web, in: UUID(), window: UUID())
         await world.realtime.connect()
         #expect(await until { await world.reads(listPath) == 2 && store.cards["WEB-1"]?.item != nil })
         #expect(await world.reads(cardPath("WEB-1")) == 1)
@@ -439,7 +444,7 @@ struct TasksTests {
     @Test func aRemovalFromTheProjectHidesItUntilTheServerAnswers() async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
-        store.show(web, in: UUID())
+        store.show(web, in: UUID(), window: UUID())
         await store.readCard(web).value
         await world.server.update {
             $0.tasks = refusal(403, "task.read_forbidden")
@@ -461,12 +466,172 @@ struct TasksTests {
         let gate = await world.server.hold(listPath)
         let held = store.readList("WEB")
         await gate.arrived.untilRaised()
-        await world.server.update { $0.card = refusal(403, "task.read_forbidden") }
+        await world.server.update {
+            $0.card = refusal(403, "task.read_forbidden")
+            // What the list says once it is asked again.
+            $0.tasks = refusal(403, "task.read_forbidden")
+        }
         await store.readCard(web).value
         await gate.release.raise()
         await held.value
         #expect(store.lists["WEB"]?.items == nil)
         #expect(store.lists["WEB"]?.failure == .forbidden)
+    }
+
+    @Test func aReaderWhoWentElsewhereIsNotTakenToTheNewTask() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let gate = await world.server.hold("POST")
+        let model = world.sheet(store, title: "New one")
+        let sent = Task { await model.submit(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.navigation.section = .search
+        await gate.release.raise()
+        #expect(await sent.value)
+        #expect(world.navigation.section == .search)
+        #expect(world.navigation.tasksPath.isEmpty)
+    }
+
+    @Test func aTaskMadeAsTheProjectWasLostIsNotKept() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let gate = await world.server.hold("POST")
+        let model = world.sheet(store, title: "New one")
+        let sent = Task { await model.submit(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        await world.server.update { $0.card = refusal(403, "task.read_forbidden") }
+        await store.readCard(web).value
+        await gate.release.raise()
+        #expect(await sent.value)
+        #expect(store.cards["WEB-2"] == nil)
+        #expect(world.navigation.tasksPath.isEmpty)
+    }
+
+    @Test func aListAskedBeforeTheTaskWasMadeIsReadAgain() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one"))) }
+        let gate = await world.server.hold(listPath)
+        let held = store.readList("WEB")
+        await gate.arrived.untilRaised()
+        #expect(await world.sheet(store, title: "New one").submit(opening: world.navigation))
+        await gate.release.raise()
+        await held.value
+        #expect(store.lists["WEB"]?.items?.map(\.key) == ["WEB-1", "WEB-2"])
+    }
+
+    @Test func theLimitsCountUTF16UnitsAsTheServerDoes() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let model = world.sheet(store, title: String(repeating: "\u{1F600}", count: 41))
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.failure == .titleTooLong)
+        model.title = "a"
+        model.details = String(repeating: "\u{1F600}", count: 501)
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.failure == .descriptionTooLong)
+        #expect(await world.posts() == 0)
+    }
+
+    @Test func aRequestThatCouldNotLeaveMayNotHaveMadeATask() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.create = (offline, "") }
+        let before = await world.reads(listPath)
+        let model = world.sheet(store, title: "New one")
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.failure == .offline)
+        #expect(await world.reads(listPath) == before)
+    }
+
+    @Test func aProxyThatGaveUpIsNoRefusal() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.create = refusal(408, "request.timeout") }
+        let before = await world.reads(listPath)
+        let model = world.sheet(store, title: "New one")
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(await world.reads(listPath) == before + 1)
+    }
+
+    @Test func aSilentPostFreesTheSheetBeforeTheListIsRead() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let post = await world.server.hold("POST")
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let sent = Task { await model.submit(opening: world.navigation) }
+        await post.arrived.untilRaised()
+        #expect(await until { world.clock.waiting == 1 })
+        #expect(model.submitting)
+        world.clock.advance(by: .seconds(30))
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting })
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.title == "New one")
+        #expect(await read.release.raised == 0)
+        await read.release.raise()
+        #expect(await sent.value == false)
+        #expect(await world.posts() == 1)
+        await post.release.raise()
+    }
+
+    @Test func anEarlierPressHasNoSayOnceThereIsALaterOne() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (timeout, "")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let first = Task { await model.submit(opening: world.navigation) }
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting })
+        await world.server.update { $0.create = refusal(403, "task.write_forbidden") }
+        #expect(await model.submit(opening: world.navigation) == false)
+        await read.release.raise()
+        #expect(await first.value == false)
+        #expect(model.failure == .forbidden)
+        #expect(world.navigation.tasksPath.isEmpty)
+    }
+
+    @Test func aListDroppedByALaterLossIsAskedAgain() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let gate = await world.server.hold(listPath)
+        let held = store.readList("WEB")
+        await gate.arrived.untilRaised()
+        // The card's refusal is of a membership that the list, asked again, no longer speaks of.
+        await world.server.update { $0.card = refusal(403, "task.read_forbidden") }
+        await store.readCard(web).value
+        await gate.release.raise()
+        await held.value
+        #expect(store.lists["WEB"]?.failure == nil)
+        #expect(store.lists["WEB"]?.items?.map(\.key) == ["WEB-1"])
+    }
+
+    @Test(arguments: ["project:added", "project:removed"])
+    func aProjectEventReadsTheProjectsAgain(event: String) async throws {
+        let world = TaskWorld()
+        _ = try await world.store()
+        let before = await world.reads(projectsPath)
+        await world.event(event, workspace: "other")
+        #expect(await world.reads(projectsPath) == before)
+        await world.event(event)
+        #expect(await world.reads(projectsPath) == before + 1)
+    }
+
+    @Test func aClosedWindowsCardIsNotReadAgain() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let window = UUID()
+        store.show(web, in: UUID(), window: window)
+        world.directory.windowClosed(window)
+        await world.event("task:updated")
+        #expect(await until { !store.isReading })
+        #expect(await world.reads(cardPath("WEB-1")) == 0)
     }
 
     enum End: CaseIterable { case otherWorkspace, signOut, otherSignIn }

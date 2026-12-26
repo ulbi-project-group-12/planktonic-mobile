@@ -39,8 +39,12 @@ struct TasksRootView: View {
                             }
                         }
                 } else {
-                    ContentUnavailableView("No projects yet", systemImage: AppSection.tasks.systemImage)
-                        .navigationTitle(AppSection.tasks.title)
+                    ScrollView {
+                        ContentUnavailableView("No projects yet", systemImage: AppSection.tasks.systemImage)
+                            .containerRelativeFrame([.horizontal, .vertical])
+                    }
+                    .refreshable { await reload() }
+                    .navigationTitle(AppSection.tasks.title)
                 }
             } else {
                 Group {
@@ -274,9 +278,7 @@ private struct TaskFailureView: View {
         } description: {
             Text(hint)
         } actions: {
-            if !failure.isLoss {
-                Button("Try again", action: retry)
-            }
+            Button("Try again", action: retry)
             if let back {
                 Button("Back to tasks", action: back)
             }
@@ -318,8 +320,8 @@ struct TaskCardView: View {
         Group {
             if let store = directory.tasks {
                 content(store)
-                    .onAppear { store.show(route, in: viewID) }
-                    .onDisappear { store.show(nil, in: viewID) }
+                    .onAppear { store.show(route, in: viewID, window: navigation.windowID) }
+                    .onDisappear { store.show(nil, in: viewID, window: navigation.windowID) }
                     .task { store.readCard(route) }
             } else {
                 ProgressView()

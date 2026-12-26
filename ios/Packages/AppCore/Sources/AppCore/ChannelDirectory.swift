@@ -483,6 +483,7 @@ public final class ChannelDirectory {
     public func windowClosed(_ window: UUID) {
         shownThreads[window] = nil
         for feed in feeds.values { feed.windowClosed(window) }
+        tasks?.windowClosed(window)
     }
 
     /// The socket went down. Every feed learns it, also one whose channel is not listed now: it may be

@@ -180,7 +180,7 @@ public final class TaskStore {
     @ObservationIgnored private weak var directory: ChannelDirectory?
     @ObservationIgnored private let ticket: ChannelDirectory.RequestTicket
     /// The cards on screen, by the view that shows them.
-    @ObservationIgnored private var shown: [UUID: TaskRoute] = [:]
+    @ObservationIgnored private var shown: [UUID: (window: UUID, route: TaskRoute)] = [:]
     /// Grows when a project is lost: what was asked before says nothing about it any more.
     @ObservationIgnored private var epochs: [String: Int] = [:]
     @ObservationIgnored private var reading: [Read: Task<Void, Never>] = [:]
@@ -254,14 +254,21 @@ public final class TaskStore {
     }
 
     /// A card appeared in the view [id], or went away (nil). Events and reconnects read the shown ones.
-    public func show(_ route: TaskRoute?, in id: UUID) {
-        shown[id] = route
+    public func show(_ route: TaskRoute?, in id: UUID, window: UUID) {
+        shown[id] = route.map { (window, $0) }
     }
+
+    /// The window is gone, and its screens may not have said so.
+    func windowClosed(_ window: UUID) {
+        shown = shown.filter { $0.value.window != window }
+    }
+
+    private var shownRoutes: Set<TaskRoute> { Set(shown.values.map(\.route)) }
 
     /// After a reconnect: what was missed is unknown.
     func refresh() {
         for key in lists.keys { readList(key) }
-        for route in Set(shown.values) { readCard(route) }
+        for route in shownRoutes { readCard(route) }
     }
 
     /// An event is a hint to read again. It starts the read and never waits for it: the realtime handler
@@ -284,14 +291,14 @@ public final class TaskStore {
         case "task:updated":
             guard let updated = try? event.argument(Updated.self), updated.workspaceSlug == workspaceSlug else { return }
             if lists[updated.task.projectKey] != nil { readList(updated.task.projectKey) }
-            for route in Set(shown.values) where route.taskKey == updated.task.key { readCard(route) }
+            for route in shownRoutes where route.taskKey == updated.task.key { readCard(route) }
         case "project:added", "project:removed":
             guard let changed = try? event.argument(Membership.self), changed.workspaceSlug == workspaceSlug else { return }
             let project = changed.projectKey
             // Out of the project: its tasks show again only if the server still hands them out.
             if event.name == "project:removed" { drop(project, failure: nil) }
             if lists[project] != nil { readList(project) }
-            for route in Set(shown.values) where route.projectKey == project { readCard(route) }
+            for route in shownRoutes where route.projectKey == project { readCard(route) }
         default:
             break
         }
@@ -330,10 +337,10 @@ public final class TaskStore {
         let epoch = epoch(of: projectKey)
         do {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
-            guard isSame(projectKey, epoch) else { return }
+            guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             lists[projectKey] = ProjectList(items: answer.map(TaskItem.init))
         } catch {
-            guard isSame(projectKey, epoch) else { return }
+            guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             let failure = TaskFailure(error)
             if failure.isLoss {
                 drop(projectKey, failure: failure)
@@ -341,6 +348,13 @@ public final class TaskStore {
                 lists[projectKey]?.failure = failure
             }
         }
+    }
+
+    /// A list answer was dropped because its project was lost meanwhile: the list is read once more, as
+    /// the loss may be older than the membership now. Not so for a card, or the two could drop each
+    /// other's answers without end.
+    private func askAgain(_ projectKey: String) {
+        if isLive, lists[projectKey] != nil { wanted.insert(.list(projectKey)) }
     }
 
     private func performCard(_ route: TaskRoute) async {
@@ -409,6 +423,8 @@ public final class NewTask: Identifiable {
     /// UTF-16 units.
     public static let titleMax = 80
     public static let descriptionMax = 1000
+    /// The longest the sheet is held by the POST.
+    private static let deadline: Duration = .seconds(30)
 
     public enum Failure: Equatable, Sendable {
         case titleRequired
@@ -429,9 +445,16 @@ public final class NewTask: Identifiable {
 
     private let store: TaskStore
     private let currentUserID: () -> String?
+    private let clock: any PauseClock
     private var closed = false
+    /// An earlier press has no say once there is a later one.
+    private var presses = 0
 
-    public init(store: TaskStore, projectKey: String, currentUserID: @escaping () -> String?) {
+    public init(
+        store: TaskStore, projectKey: String, currentUserID: @escaping () -> String?,
+        clock: any PauseClock = SystemPauseClock()
+    ) {
+        self.clock = clock
         self.store = store
         self.projectKey = projectKey.uppercased()
         self.currentUserID = currentUserID
@@ -463,15 +486,14 @@ public final class NewTask: Identifiable {
         let highest = rows.map(\.number).max() ?? 0
         let epoch = store.epoch(of: projectKey)
         let moves = navigation.moves
+        presses += 1
+        let press = presses
         submitting = true
-        defer { submitting = false }
+        // Once let go, `submitting` may be of the next press.
+        defer { if press == presses { submitting = false } }
         let made: TaskItem
         do {
-            made = TaskItem(
-                try await store.client.taskCreate(
-                    path: .init(slug: store.workspaceSlug, key: projectKey),
-                    body: .json(.init(description: details, title: title))
-                ).created.body.json)
+            made = try await create(title: title, details: details)
             guard store.isLive else { return false }
             // The project was lost meanwhile: nothing of it is stored or opened.
             guard store.epoch(of: projectKey) == epoch else { return true }
@@ -487,22 +509,49 @@ public final class NewTask: Identifiable {
                 failure = .offline
                 return false
             }
+            // The POST is over: the list's read holds nobody.
+            failure = .mayHaveBeenCreated
+            submitting = false
             await store.readList(projectKey).value
-            guard store.isLive else { return false }
+            guard store.isLive, press == presses else { return false }
             let me = currentUserID()?.lowercased()
             let found = store.lists[projectKey]?.items?.first {
                 $0.number > highest && $0.authorID.lowercased() == me && $0.title == title && $0.description == details
             }
-            guard let found else {
-                failure = .mayHaveBeenCreated
-                return false
-            }
+            guard let found else { return false }
             made = found
         }
         if !closed, navigation.moves == moves {
             navigation.open(task: TaskRoute(projectKey: projectKey, taskKey: made.key))
         }
         return true
+    }
+
+    /// Sent once, and given up after `deadline`: without an answer the task may exist. The request is not
+    /// waited for, as a group's in `NewConversation`: cancelled, it is not sent again after a token refresh.
+    private func create(title: String, details: String) async throws -> TaskItem {
+        let (client, slug, key, clock) = (store.client, store.workspaceSlug, projectKey, clock)
+        let end = clock.now + Self.deadline
+        let post = Task {
+            TaskItem(
+                try await client.taskCreate(
+                    path: .init(slug: slug, key: key), body: .json(.init(description: details, title: title))
+                ).created.body.json)
+        }
+        let timer = Task { await clock.pause(until: end) }
+        defer {
+            post.cancel()
+            timer.cancel()
+        }
+        // The first of the two; the other one's word is dropped.
+        let (answers, answer) = AsyncStream<Result<TaskItem, any Error>>.makeStream()
+        Task { answer.yield(await post.result) }
+        Task {
+            await timer.value
+            answer.yield(.failure(URLError(.timedOut)))
+        }
+        for await first in answers { return try first.get() }
+        throw URLError(.timedOut)
     }
 }
 

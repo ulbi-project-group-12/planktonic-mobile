@@ -199,6 +199,8 @@ private struct TabShell: View {
                     )
                     .navigationDestination(for: TaskRoute.self) { route in
                         TaskCardView(directory: directory, route: route, navigation: navigation)
+                            // Another task in the same place is another card: it is read and shown anew.
+                            .id(route)
                     }
                 }
             }
