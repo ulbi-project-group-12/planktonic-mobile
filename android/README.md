@@ -140,6 +140,27 @@ Versions without a path in their filter leave its links to the browser.
   invitation link (`/invite/<token>`, from an App Link once UL-494 lands, or pasted) waits in memory
   through sign-in and is accepted right after; the token is a secret and is never persisted or
   logged.
+- **Project tasks** (UL-635): the Tasks tab picks a project in its top bar — the in-memory
+  `ProjectRepository` is filled from the same project-list answer as the chats, so projects without
+  channels are there too — and shows that project's tasks by number: key, title, status, assignee and
+  due date. The choice is kept per workspace for the sign-in, in memory. `openTask` is the one way to a
+  task: it switches to Tasks and puts `TaskKey(projectKey, taskKey)` on that tab's own Navigation 3 back
+  stack, which a workspace switch resets to its root. The card is read-only in this ticket: head, plain
+  selectable description and the source message, whose "Open in channel" opens the channel (there is no
+  route by message id). New task takes a title (80 UTF-16 units) and description (1000); the
+  POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
+  without a clear answer the list is read once and searched for the reader's matching task with a number
+  above the pre-POST maximum. Text typed meanwhile is never thrown away.
+  `tasks/TaskRepository.kt` belongs to one sign-in and workspace and keeps tasks in memory only: they are
+  not stored for offline use. What is loaded stays on screen, also when a refresh fails; a 403 or 404
+  takes the project or task off the screen until a later read succeeds. This is the deliberate exception
+  to Room as the source of truth: the API hands out one unpaged project list whose membership and versions
+  only the server knows, there is no offline task write to reconcile, and a stale copied list must never
+  stand in for access the server has since taken away. Reads of one list or card never overlap (one out,
+  one waiting). `task:updated`, `project:added`, `project:removed` and a reconnect start the matching
+  reads without the realtime handler awaiting them; a project missing from a later project list loses its
+  tasks at once, and a lost channel takes the source block off its cards until they are read again. Task
+  links from outside the app are UL-994; assignee, priority and due date at creation are UL-995.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
   `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the
