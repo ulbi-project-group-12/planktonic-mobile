@@ -116,6 +116,13 @@ class TasksViewModelTest {
         assertEquals(TaskRoute("WEB", "WEB-12"), viewModel.openedTask.value)
         viewModel.consumeOpenedTask()
         assertNull(viewModel.openedTask.value)
+
+        fixture.loadProjects("team", listOf("WEB", "CORE"))
+        backgroundScope.launch { viewModel.ui.collect {} }
+        advanceUntilIdle()
+        viewModel.openTask("core", "core-4")
+        advanceUntilIdle()
+        assertEquals("CORE", viewModel.ui.value.selectedProject)
     }
 
     @Test

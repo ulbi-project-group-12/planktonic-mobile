@@ -109,7 +109,10 @@ fun TasksListDetail(
                     connection,
                     selected,
                     title,
-                    onPickProject,
+                    onPickProject = {
+                        backStack.closeTask()
+                        onPickProject(it)
+                    },
                     onRefresh,
                     onNewTask,
                     onOpen = { backStack.openTask(it.projectKey, it.taskKey) },
@@ -192,7 +195,8 @@ private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (
     var open by rememberSaveable { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }, enabled = !projects.isNullOrEmpty()) {
-            Text(selected ?: stringResource(R.string.task_project_picker), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val selectedName = projects?.firstOrNull { it.key == selected }?.name ?: selected
+            Text(selectedName ?: stringResource(R.string.task_project_picker), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             projects.orEmpty().forEach { project ->

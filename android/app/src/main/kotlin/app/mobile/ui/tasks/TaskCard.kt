@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -94,33 +95,39 @@ fun TaskCard(
                 }
             },
         )
-        when {
-            failure?.isLoss == true -> CardFailure(failure, onBack)
-            item == null && failure != null -> CardFailure(failure, onBack, retry = onRetry)
-            item == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator()
-                    Text(stringResource(R.string.task_view_loading), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            else -> LazyColumn(Modifier.fillMaxSize()) {
-                item(key = "head") {
-                    TaskHead(item)
-                }
-                item(key = "description") {
-                    CardSection(stringResource(R.string.task_view_description)) {
-                        SelectionContainer {
-                            Text(
-                                item.description.ifEmpty { stringResource(R.string.task_view_no_description) },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (item.description.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+        PullToRefreshBox(
+            isRefreshing = item == null && failure == null,
+            onRefresh = onRetry,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            when {
+                failure?.isLoss == true -> CardFailure(failure, onBack)
+                item == null && failure != null -> CardFailure(failure, onBack, retry = onRetry)
+                item == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator()
+                        Text(stringResource(R.string.task_view_loading), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (source != null) {
-                    item(key = "source") {
-                        SourceSection(source, onOpenChannel)
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    item(key = "head") {
+                        TaskHead(item)
+                    }
+                    item(key = "description") {
+                        CardSection(stringResource(R.string.task_view_description)) {
+                            SelectionContainer {
+                                Text(
+                                    item.description.ifEmpty { stringResource(R.string.task_view_no_description) },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (item.description.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    if (source != null) {
+                        item(key = "source") {
+                            SourceSection(source, onOpenChannel)
+                        }
                     }
                 }
             }

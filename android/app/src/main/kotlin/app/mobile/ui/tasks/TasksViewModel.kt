@@ -18,6 +18,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +32,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** What the Tasks tab shows. `projects` is null until the first project-list answer. */
@@ -149,7 +149,13 @@ class TasksViewModel @Inject constructor(
 
     /** The one way to a task (UL-635): the shell switches to Tasks and puts its key on that back stack. */
     fun openTask(projectKey: String, taskKey: String) {
-        openedTaskState.value = TaskRoute.of(projectKey, taskKey)
+        val project = projectKey.uppercase()
+        // The list under the card is the task's own project, also when the route came from outside the tab.
+        place.value?.let {
+            pickedProjects[it] = project
+            pickChanges.value += 1
+        }
+        openedTaskState.value = TaskRoute.of(project, taskKey)
     }
 
     fun consumeOpenedTask() {
