@@ -442,6 +442,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
@@ -564,13 +565,33 @@ public final class ChannelDirectory {
         return feed.send(feed.prepareDraftForSend(), evenIfNotStored: reviewed == feed.reviewedDraft)
     }
 
-    /// Saves the open edit of [feed], unless its composer is closed: the text then waits, as the
-    /// draft does.
+    /// Sends the draft of a thread in [feed], unless its composer is closed. Returns the id of its row;
+    /// nil: nothing was sent, and the draft stays.
+    public func sendReply(of thread: ThreadComposer, in feed: MessageFeed) -> String? {
+        composerBlock(for: feed) == nil ? thread.send() : nil
+    }
+
+    /// Retry of a failed message of [feed], or of a [thread] in it. Not in a closed composer: the channel may
+    /// have been archived since it failed. Deleting the row stays possible.
+    public func retry(_ clientMsgId: String, of feed: MessageFeed, thread: ThreadComposer? = nil) {
+        guard composerBlock(for: feed) == nil else { return }
+        if let thread { thread.retry(clientMsgId) } else { feed.retry(clientMsgId) }
+    }
+
+    /// Deletes a stored message of [feed], or of a [thread] in it: the question may have been open while the
+    /// composer closed.
+    public func delete(_ message: FeedMessage, of feed: MessageFeed, thread: ThreadComposer? = nil) async -> Bool {
+        guard composerBlock(for: feed) == nil else { return false }
+        return await (thread?.changes ?? feed.changes).delete(message)
+    }
+
+    /// Saves the open edit of [feed], or of a [thread] in it, unless its composer is closed: the text then
+    /// waits, as the draft does.
     public func saveEdit(
-        of feed: MessageFeed, token: Int, over reviewed: Int? = nil
+        of feed: MessageFeed, thread: ThreadComposer? = nil, token: Int, over reviewed: Int? = nil
     ) async -> MessageChanges.SaveOutcome {
         guard composerBlock(for: feed) == nil else { return .refused }
-        return await feed.changes.save(token: token, over: reviewed)
+        return await (thread?.changes ?? feed.changes).save(token: token, over: reviewed)
     }
 
     /// Every unread badge of the workspace together, for the app icon badge.
@@ -785,7 +806,11 @@ public final class ChannelDirectory {
         var ids = outbox.notes.channels
         // Until the lists of a workspace are there, nothing is missing from them.
         if let workspaceSlug, loadedSlug == workspaceSlug {
-            ids.formUnion(outbox.channels.subtracting(listedIDs))
+            // Once removed, a thread's draft is no more a reason to ask than the channel's own.
+            ids.formUnion(
+                outbox.channels.subtracting(listedIDs).filter {
+                    !removed.contains($0) || !outbox.messages(in: $0).isEmpty
+                })
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
         } else {
             ids.formUnion(outbox.overdueChannels)
@@ -1002,6 +1027,7 @@ public final class ChannelDirectory {
         fileprivate let writings: Int
         fileprivate let editToken: Int?
         fileprivate let editText: String?
+        fileprivate let threads: ThreadWork
         /// As in `ChannelSightings`.
         fileprivate let sightings: Int
 
@@ -1011,7 +1037,8 @@ public final class ChannelDirectory {
         func isOnlyRemoved(since earlier: Membership) -> Bool {
             self == earlier
                 || (removal > earlier.removal && listings == earlier.listings && writings == earlier.writings
-                    && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
+                    && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil
+                    && threads.typed.isEmpty)
         }
     }
 
@@ -1034,6 +1061,7 @@ public final class ChannelDirectory {
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
             draft: draft?.body ?? "", files: draft?.files ?? [],
             writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text,
+            threads: queue?.threadWork(in: id) ?? .init(),
             sightings: sessionClient.sightings.count(in: id))
     }
 
@@ -1041,10 +1069,16 @@ public final class ChannelDirectory {
     func unsent(in channelID: String) -> GroupAbout.Unsent {
         let id = channelID.lowercased()
         let feed = feeds[id]
-        let typed = feed?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let queue = outbox?() ?? feed?.unsent
+        let threads = queue?.threadWork(in: id) ?? .init()
+        var items = threads.items
+        if let feed {
+            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert("draft") }
+            items.formUnion(feed.uploads.items.map { "file \($0.id)" })
+            if let edit = feed.changes.edit { items.insert("edit \(edit.token)") }
+        }
         return GroupAbout.Unsent(
-            ids: Set(((outbox?() ?? feed?.unsent)?.messages(in: id) ?? []).map(\.clientMsgId)),
-            draft: !typed.isEmpty || feed?.uploads.items.isEmpty == false || feed?.changes.edit != nil)
+            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items)
     }
 
     /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.

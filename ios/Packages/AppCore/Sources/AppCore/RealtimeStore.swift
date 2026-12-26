@@ -599,7 +599,7 @@ public final class RealtimeStore {
         case "thread:reply:updated", "thread:reply:deleted":
             guard let changed = try? event.argument(ReplyChangedEvent.self), let reply = changed.reply.threadReply
             else { return }
-            directory.keptFeed(changed.reply.channelId)?.threads[changed.reply.parentId]?.apply(changed: reply)
+            directory.keptFeed(changed.reply.channelId)?.apply(changed: reply, rootID: changed.reply.parentId)
         case "file:ready":
             guard let ready = try? event.argument(FileReadyEventPayload.self), let settlement = ready.settlement,
                 let feed = directory.keptFeed(ready.channelId)

@@ -4662,6 +4662,36 @@
           }
         }
       }
+    },
+    "Reply…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответить…"
+          }
+        }
+      }
+    },
+    "Reply in thread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответить в ветке"
+          }
+        }
+      }
+    },
+    "The files were not added.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы не добавлены."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

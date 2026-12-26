@@ -19,14 +19,17 @@ public final class GroupAbout: Identifiable {
     /// What the reader has not sent in the group. Leaving deletes it, so the question says so (UL-939).
     public struct Unsent: Equatable, Sendable {
         let ids: Set<String>
-        /// Text or files in the composer, or a message being edited.
-        public let draft: Bool
+        /// The draft and each file of the composer, each thread's draft, each open edit: one key for each.
+        /// More text in one of them changes nothing here.
+        let items: Set<String>
+
+        public var draft: Bool { !items.isEmpty }
 
         public var messages: Int { ids.count }
-        public var isEmpty: Bool { ids.isEmpty && !draft }
+        public var isEmpty: Bool { ids.isEmpty && items.isEmpty }
 
         /// Whether [told] named all of it.
-        func isCovered(by told: Unsent) -> Bool { ids.isSubset(of: told.ids) && (!draft || told.draft) }
+        func isCovered(by told: Unsent) -> Bool { ids.isSubset(of: told.ids) && items.isSubset(of: told.items) }
     }
 
     public let channelID: String
@@ -110,6 +113,9 @@ public final class GroupAbout: Identifiable {
     ///
     /// The leave is noted on the device before the POST (UL-945). Unless it ends with the group gone, or with a
     /// "yes" to a question asked meanwhile, the server is asked again later: see `LostChannels`.
+    ///
+    /// A removal heard before the end has taken what was there. Without a 204 the leave only found it, so what
+    /// was written after the removal stays, in the open channel (UL-988, as on Android).
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         // Nothing is asked for: Retry asks the question anew, with what is unsent.
@@ -146,6 +152,10 @@ public final class GroupAbout: Identifiable {
             return
         }
         left = true
+        if !post.accepted, directory.isRemoved(channelID), !unsent().isEmpty {
+            queue?.leaveFoundRemoval(channelID)
+            return await directory.reload()
+        }
         directory.leftConversation(channelID)
         if navigation.channelID?.caseInsensitiveCompare(channelID) == .orderedSame {
             navigation.channelID = nil

@@ -54,6 +54,8 @@ public final class ThreadStore {
     public private(set) var root: FeedMessage?
     /// Oldest first, from the first reply on, without holes: one that does not join them is read.
     public private(set) var replies: [ThreadReply] = []
+    /// The reader's own replies past the last one here, until the pages before them are loaded.
+    public private(set) var ahead: [ThreadReply] = []
     /// Replies follow the last one here.
     public private(set) var hasMore = false
     /// Why nothing is shown.
@@ -83,6 +85,8 @@ public final class ThreadStore {
     private var paused: Bool
     /// Bumped when events may have been missed: a page asked for before proves nothing about them.
     private var misses = 0
+    /// Refused writes that emptied the thread.
+    private var refusals = 0
 
     @ObservationIgnored private var runner: Task<Void, Never>?
     private var reading = false
@@ -117,6 +121,8 @@ public final class ThreadStore {
     /// Not while a catch-up waits to try again: the reader can ask at once.
     public var loadingMore: Bool { pagesWanted > 0 || (catchUpPagesLeft > 0 && !backingOff && !paused) }
 
+    private var composer: ThreadComposer? { feed?.threadComposers[rootID] }
+
     private var loadedThrough: Int { replies.last?.threadSeq ?? 0 }
 
     // MARK: what the reader asks for
@@ -150,15 +156,44 @@ public final class ThreadStore {
 
     // MARK: what the feed tells
 
-    func receive(_ reply: ThreadReply, summary: ThreadSummary) {
+    /// [own]: written here just now. The reader sees it, and the thread is read up to it.
+    func receive(_ reply: ThreadReply, summary: ThreadSummary?, own: Bool = false) {
         guard !retired else { return }
         note(summary)
-        take(reply)
+        if !take(reply), own { showAhead(reply) }
     }
 
-    func apply(changed reply: ThreadReply) {
-        guard !retired else { return }
-        if !take(reply) { hold(reply.message) }
+    func apply(changed reply: ThreadReply, own: Bool = false) {
+        guard !retired, !take(reply) else { return }
+        hold(reply.message)
+        if own { showAhead(reply) }
+    }
+
+    /// The server's copy of a reply changed here.
+    func apply(_ message: FeedMessage) {
+        if !retired, !replace(message) { hold(message) }
+    }
+
+    func reply(_ id: String) -> ThreadReply? { (replies + ahead).first { $0.id == id } }
+
+    /// The server refused to take a reply, an edit or a deletion. When that is about the thread, nothing of
+    /// it shows until a read that is asked for now succeeds; that read also tells the channel. A 403 with a
+    /// `message.` code is about the right to write only. [ofReply]: `message.not_found` is about the reply,
+    /// not about the root.
+    func noteRefusedWrite(_ error: any Error, ofReply: Bool) {
+        guard !retired, let api = error.apiError else { return }
+        switch api.status {
+        case 403 where api.code?.hasPrefix("message.") == true: return
+        case 404 where ofReply && api.code == "message.not_found": return
+        case 403, 404: break
+        default: return
+        }
+        clear()
+        failure = .notAvailable
+        refusals += 1
+        firstWanted = true
+        stopBackingOff()
+        run()
     }
 
     /// An edit or the deletion of the root. Its thread outlives it.
@@ -205,15 +240,37 @@ public final class ThreadStore {
     private func take(_ reply: ThreadReply) -> Bool {
         defer { run() }
         newestKnown = max(newestKnown, reply.threadSeq)
-        if let index = replies.firstIndex(where: { $0.id == reply.id }) {
-            replies[index].message = reply.message.replacing(replies[index].message)
-            return true
-        }
+        if replace(reply.message) { return true }
         // Past the pages loaded it would stand before the ones that are not.
         guard root != nil, !hasMore, reply.threadSeq == loadedThrough + 1 else { return false }
         replies.append(
             ThreadReply(threadSeq: reply.threadSeq, message: reply.message.replacing(heldChanges[reply.id])))
+        joinAhead()
         return true
+    }
+
+    private func replace(_ message: FeedMessage) -> Bool {
+        if let index = replies.firstIndex(where: { $0.id == message.id }) {
+            replies[index].message = message.replacing(replies[index].message)
+        } else if let index = ahead.firstIndex(where: { $0.id == message.id }) {
+            ahead[index].message = message.replacing(ahead[index].message)
+        } else {
+            return false
+        }
+        return true
+    }
+
+    private func showAhead(_ reply: ThreadReply) {
+        ahead = (ahead + [reply]).sorted { $0.threadSeq < $1.threadSeq }
+        loadToEnd()
+    }
+
+    /// Those that the replies have reached stand among them now.
+    private func joinAhead() {
+        while let next = ahead.first, next.threadSeq <= loadedThrough + 1 {
+            ahead.removeFirst()
+            if next.threadSeq > loadedThrough { replies.append(next) }
+        }
     }
 
     private func hold(_ message: FeedMessage) {
@@ -281,12 +338,14 @@ public final class ThreadStore {
             heldChanges = [:]
         }
         let (missesAtRequest, knownAtRequest, grantsAtRequest) = (misses, newestKnown, feed?.grants)
+        let refusalsAtRequest = refusals
         do {
             let page = try await client.threadsList(
                 path: .init(channelId: channelID, messageId: rootID),
                 query: .init(afterThreadSeq: String(read.after), limit: String(read.limit))
             ).ok.body.json
-            guard !retired else { return }
+            // From before a refusal it proves nothing: the next one is asked for already.
+            guard !retired, refusalsAtRequest == refusals else { return }
             guard !changesLost, var root = FeedMessage(page.root) else { return backOff() }
             root.thread = page.root.thread.map {
                 ThreadSummary(
@@ -297,7 +356,7 @@ public final class ThreadStore {
                 root, page.replies.map(ThreadReply.init), more: page.hasMore, of: read,
                 nothingMissed: missesAtRequest == misses, knownAtRequest: knownAtRequest)
         } catch {
-            guard !retired else { return }
+            guard !retired, refusalsAtRequest == refusals else { return }
             fail(error, of: read, missed: missesAtRequest != misses, outdated: grantsAtRequest != feed?.grants)
         }
     }
@@ -314,8 +373,9 @@ public final class ThreadStore {
 
         var byID = Dictionary(replies.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         for reply in page {
-            let message = reply.message.replacing(heldChanges[reply.id]).replacing(byID[reply.id]?.message)
+            let message = reply.message.replacing(heldChanges[reply.id]).replacing(self.reply(reply.id)?.message)
             byID[reply.id] = ThreadReply(threadSeq: reply.threadSeq, message: message)
+            composer?.noteStored(message)
         }
         replies = byID.values.sorted { $0.threadSeq < $1.threadSeq }
 
@@ -327,6 +387,7 @@ public final class ThreadStore {
             // Asked for after the newest reply was known: the thread really ends here.
             if !more, newestKnown == knownAtRequest { newestKnown = loadedThrough }
         }
+        joinAhead()
         switch read.paging {
         case .reader?:
             moreFailed = false
@@ -337,6 +398,8 @@ public final class ThreadStore {
         case nil:
             // The reader had the whole thread: a catch-up goes on, within reason.
             if wasAtEnd, hasMore { catchUpPagesLeft = Self.catchUpPages - 1 }
+            // Written before the thread was opened again.
+            if !ahead.isEmpty { loadToEnd() }
         }
         if !hasMore { (pagesWanted, catchUpPagesLeft) = (0, 0) }
         // A reconnect meanwhile started it over.
@@ -374,6 +437,7 @@ public final class ThreadStore {
     private func clear() {
         root = nil
         replies = []
+        ahead = []
         hasMore = false
         summary = nil
         newestKnown = 0
@@ -407,15 +471,3 @@ extension Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload: RESTMes
 extension Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayloadPayload:
     RESTMessageAttachment
 {}
-
-extension ThreadReply {
-    fileprivate init(_ payload: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RepliesPayloadPayload) {
-        self.init(
-            threadSeq: payload.threadSeq,
-            message: FeedMessage(
-                id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: nil, authorId: payload.authorId,
-                body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
-                deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-                version: payload.version))
-    }
-}

@@ -835,6 +835,28 @@ struct LostChannelsTests {
         #expect(await device.server.posts.count == posts)
     }
 
+    /// Neither the records nor the notes could be read at the start. With the removal the notes can be, and what
+    /// they name goes with the channel, unseen until then; what they name of another channel stays (UL-988: the chaos
+    /// test took it for lost).
+    @Test func aRemovalTakesWhatOnlyTheNotesOnTheDeviceName() async throws {
+        let device = try await world()
+        let waiting = try #require(device.app.feed(group).enqueue("waiting"))
+        try await loseLeave(.neverArrived, on: device)
+        let other = try #require(device.app.feed(general).enqueue("other"))
+        device.app.session.outbox?.leaveBegan(general)
+        try lock("leaves.notes", on: device)
+        device.startFaults.hide = true
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
+        #expect(device.app.session.outbox?.notes.isUnreadable == true)
+        #expect(device.app.unsent(group).isEmpty)
+        try lock("leaves.notes", false, on: device)
+        await remove(group, on: device)
+        #expect(!device.files.contains { $0.clientMsgId == waiting })
+        #expect(device.files.contains { $0.clientMsgId == other })
+        #expect(notes(device) == [general])
+    }
+
     /// Readable again in the same run: their channel is asked about, what they owe goes, and what the author
     /// has retried since stays theirs.
     @Test func notesThatCanBeReadAgain() async throws {

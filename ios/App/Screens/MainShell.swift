@@ -86,6 +86,9 @@ struct MainShell: View {
                 about = nil
             }
         }
+        .alert("The files were not added.", isPresented: Bindable(navigation).filesNotAdded) {
+            Button("OK", role: .cancel) {}
+        }
         // ⌘N and the list's button.
         .onChange(of: navigation.composeRequests) { _, _ in
             guard newMessage == nil, !navigation.feedIsCovered else { return }

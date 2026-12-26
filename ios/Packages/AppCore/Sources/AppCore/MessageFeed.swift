@@ -126,7 +126,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
 /// (`ChannelDirectory` keeps the feeds).
 @MainActor
 @Observable
-public final class MessageFeed {
+public final class MessageFeed: ComposerDraft {
     /// Stored messages, oldest first, by `seq`.
     public private(set) var messages: [FeedMessage] = []
     /// The outbox, in the order written.
@@ -190,6 +190,11 @@ public final class MessageFeed {
     public let uploads: AttachmentUploads
     /// The threads some window shows (UL-599), by root id. They end with the feed.
     public private(set) var threads: [String: ThreadStore] = [:]
+    /// What the reader writes in the threads (UL-988), by root id. The outbox keeps it, also while another
+    /// workspace is open.
+    public var threadComposers: [String: ThreadComposer] { retired ? [:] : unsent.threadComposers[channelID] ?? [:] }
+    /// Set by the directory, which knows it from the lists.
+    @ObservationIgnored var isArchived: @MainActor () -> Bool = { false }
     /// Which thread each window shows.
     @ObservationIgnored private var shownThreads: [UUID: String] = [:]
     /// The unsent messages of the sign-in, this channel's among them.
@@ -322,6 +327,7 @@ public final class MessageFeed {
     private let eventClock: @MainActor () -> Int
     private let onRead: @MainActor (ChannelUnread, _ requestedAt: Int) -> Void
     private let onDoubt: @MainActor (_ newest: Int64?) -> Void
+    private let onChanged: @MainActor (FeedMessage) -> Void
 
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
@@ -345,7 +351,7 @@ public final class MessageFeed {
         self.uploads = AttachmentUploads(client: client, channelID: channelID, support: uploads, clock: clock)
         changes = MessageChanges(
             client: client, workspaceSlug: workspaceSlug, channelID: channelID, authorID: authorID,
-            isConversation: conversationNames != nil, onChanged: onChanged)
+            isConversation: conversationNames != nil)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
@@ -365,9 +371,10 @@ public final class MessageFeed {
         self.eventClock = eventClock
         self.onRead = onRead
         self.onDoubt = onDoubt
+        self.onChanged = onChanged
         readTracker = makeReadTracker()
         unsent.attach(self)
-        changes.feed = self
+        changes.target = self
     }
 
     /// Everything to show, oldest first: the stored messages, with the user's own changes over them,
@@ -384,9 +391,10 @@ public final class MessageFeed {
 
     /// Who the `@` suggestions offer. Mentioning yourself notifies nobody, so the reader is left
     /// out; duplicate names get their numbered labels in roster order.
-    public var mentionCandidates: [MentionCandidate] {
-        withMentionLabels(
-            roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: composerPicks)
+    public var mentionCandidates: [MentionCandidate] { mentionCandidates(keeping: composerPicks) }
+
+    func mentionCandidates(keeping picks: [MentionPick]) -> [MentionCandidate] {
+        withMentionLabels(roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: picks)
     }
 
     /// Everybody whose name is known, the reader and people who left among them, each with a label
@@ -402,26 +410,6 @@ public final class MessageFeed {
         decodeMentions(body, candidates: knownPeople).text
     }
 
-    /// What the composer's field shows: the open edit, else the channel's draft.
-    public var composerText: String { changes.edit?.text ?? draft }
-
-    /// The field's new text. [editing] is the `token` of the edit the field was drawn for, nil for
-    /// the draft: what a field reports late never lands in the other one.
-    public func setComposerText(_ text: String, editing token: Int?) {
-        guard changes.edit?.token == token else { return }
-        if let token { changes.setText(text, token: token) } else { draft = text }
-    }
-
-    /// The body the server would get from the field now, mention tokens included.
-    public var composerBody: String {
-        changes.edit?.body ?? encodeMentions(draft, picks: keepPresentPicks(draft, picks: mentionPicks))
-    }
-
-    private var composerPicks: [MentionPick] {
-        get { changes.edit?.picks ?? mentionPicks }
-        set { if changes.edit != nil { changes.setPicks(newValue) } else { mentionPicks = newValue } }
-    }
-
     /// A reloaded conversation list changed who is in this DM or group: suggestions and names
     /// follow it. The draft and its picks stay; a pick of someone gone still encodes, and the
     /// server decides whether it notifies. Project channels keep the members endpoint's roster.
@@ -429,23 +417,6 @@ public final class MessageFeed {
         guard isConversation else { return }
         roster = members
         names.merge(newNames) { _, new in new }
-    }
-
-    /// Keeps only picks whose exact label is still present, after any change of the field.
-    public func pruneMentionPicks() {
-        composerPicks = keepPresentPicks(composerText, picks: composerPicks)
-    }
-
-    /// Remembers a picked suggestion; picking the same label again replaces the earlier pick.
-    public func recordMentionPick(label: String, userId: String) {
-        composerPicks = composerPicks.filter { $0.label != label } + [MentionPick(label: label, userId: userId)]
-    }
-
-    /// The body this draft sends now: pruned picks encoded as mention tokens. `send` stores this
-    /// body in the outbox, so retrying a failure sends exactly it again.
-    public func prepareDraftForSend() -> String {
-        mentionPicks = keepPresentPicks(draft, picks: mentionPicks)
-        return encodeMentions(draft, picks: mentionPicks)
     }
 
     /// What Send would take now. "Send anyway" holds only for what was asked about: another window on
@@ -1255,6 +1226,7 @@ public final class MessageFeed {
         let thread = ThreadStore(
             client: client, channelID: channelID, rootID: rootID, connected: !verificationPaused, clock: clock)
         thread.feed = self
+        unsent.openComposer(of: rootID, in: self)
         threads[rootID] = thread
         thread.open()
     }
@@ -1263,7 +1235,35 @@ public final class MessageFeed {
     func receive(_ reply: ThreadReply, summary: ThreadSummary, rootID: String) {
         guard !retired else { return }
         noteThread(summary, rootID: rootID)
-        threads[rootID]?.receive(reply, summary: summary)
+        let own = threadComposers[rootID]?.noteStored(reply.message) ?? false
+        threads[rootID]?.receive(reply, summary: summary, own: own)
+    }
+
+    /// `thread:reply:updated`, `thread:reply:deleted`.
+    func apply(changed reply: ThreadReply, rootID: String) {
+        guard !retired else { return }
+        let own = threadComposers[rootID]?.noteStored(reply.message) ?? false
+        threads[rootID]?.apply(changed: reply, own: own)
+    }
+
+    /// The server's answer to a reply written here. The counter has it before the event comes.
+    func showOwn(_ reply: ThreadReply, rootID: String) {
+        guard !retired else { return }
+        let summary = counting(reply, rootID: rootID)
+        noteThread(summary, rootID: rootID)
+        threads[rootID]?.receive(reply, summary: summary, own: true)
+    }
+
+    /// The summary that [reply] proves, until the server's comes. One that counts more stays: see
+    /// `ThreadSummary.newer`. For a root that is not loaded it waits, like a live one.
+    private func counting(_ reply: ThreadReply, rootID: String) -> ThreadSummary {
+        let row = messages.first { $0.id == rootID }?.thread ?? pendingSummaries[rootID]
+        let held = ThreadSummary.newer(row, than: threads[rootID]?.root?.thread)
+        let author = reply.message.authorId
+        let (repliers, isDeleted) = (held?.recentReplierIDs ?? [], reply.message.deletedAt != nil)
+        return ThreadSummary(
+            replyCount: reply.threadSeq, lastReplyAt: reply.message.createdAt,
+            recentReplierIDs: isDeleted ? repliers : Array(([author] + repliers.filter { $0 != author }).prefix(3)))
     }
 
     /// The thread of a message as a read or an event has it.
@@ -1356,6 +1356,7 @@ public final class MessageFeed {
                     path: .init(channelId: channelID), body: .json(.init(seq: String(owed))))
             }
         }
+        for composer in threadComposers.values { composer.detach(from: self) }
         retired = true
         for thread in threads.values { thread.retire() }
         threads = [:]
@@ -2220,8 +2221,9 @@ public final class MessageFeed {
         for var message in incoming {
             rememberSettledImages(of: message)
             message = message.replacing(pendingChanges.removeValue(forKey: message.id))
+            // Of equal ones the page's: the other may be from an own reply, which knows no other repliers.
             message.thread = ThreadSummary.newer(
-                pendingSummaries.removeValue(forKey: message.id), than: message.thread)
+                message.thread, than: pendingSummaries.removeValue(forKey: message.id))
             message = applyingKnownSettlements(to: message)
             byID[message.id] = message.replacing(byID[message.id])
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
@@ -2306,5 +2308,34 @@ public final class MessageFeed {
         if error is CancellationError { return true }
         if let error = error as? ClientError { return isCancellation(error.underlyingError) }
         return (error as? URLError)?.code == .cancelled
+    }
+}
+
+extension MessageFeed: ChangeTarget {
+    func confirmed(_ messageID: String) -> FeedMessage? { messages.first { $0.id == messageID } }
+
+    func position(of message: FeedMessage) -> Int64? { message.seq }
+
+    func update(_ messageID: String, body: String, version: Int) async throws -> (copy: FeedMessage?, version: Int) {
+        let answer = try await client.messagesUpdate(
+            path: .init(channelId: channelID, messageId: messageID), body: .json(.init(body: body, version: version))
+        ).ok.body.json
+        return (FeedMessage(answer), answer.version)
+    }
+
+    func delete(_ messageID: String) async throws -> FeedMessage? {
+        FeedMessage(
+            try await client.messagesDelete(path: .init(channelId: channelID, messageId: messageID)).ok.body.json)
+    }
+
+    /// Also to the pins and the Saved list, where the live event goes.
+    func take(_ message: FeedMessage) {
+        replace(message)
+        if message.deletedAt != nil {
+            pins.applyMessageDeleted(messageID: message.id)
+        } else {
+            pins.applyMessageUpdated(message)
+        }
+        onChanged(message)
     }
 }

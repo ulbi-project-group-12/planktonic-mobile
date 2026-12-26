@@ -455,6 +455,21 @@ struct AttachmentUploadsTests {
         #expect(world.uploads.items.isEmpty)
     }
 
+    /// The picker was open while the channel was lost.
+    @Test func filesForALostChannelAreNotDroppedInSilence() {
+        let (world, navigation) = (World(), AppNavigation())
+        navigation.attach([.bytes("a.txt")], to: world.uploads)
+        #expect(world.uploads.items.count == 1)
+        #expect(!navigation.filesNotAdded)
+        world.uploads.retire()
+        // Nothing was picked.
+        navigation.attach([], to: world.uploads)
+        #expect(!navigation.filesNotAdded)
+        navigation.attach([.bytes("b.txt")], to: world.uploads)
+        #expect(world.uploads.items.isEmpty)
+        #expect(navigation.filesNotAdded)
+    }
+
     // MARK: the real PUT
 
     /// Over HTTP on this machine: the length is known, and nothing but the signed type is added.

@@ -43,16 +43,16 @@ struct AttachButton: View {
             preferredItemEncoding: .compatible)
         .onChange(of: pickedMedia) { _, items in
             guard !items.isEmpty else { return }
-            uploads.attach(items.map(Self.source))
+            navigation.attach(items.map(Self.source), to: uploads)
             pickedMedia = []
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            if case .success(let files) = result { uploads.attach(files.map(UploadSource.file)) }
+            if case .success(let files) = result { navigation.attach(files.map(UploadSource.file), to: uploads) }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraPicker { photo in
                 takingPhoto = false
-                if let photo { uploads.attach([Self.source(photo)]) }
+                if let photo { navigation.attach([Self.source(photo)], to: uploads) }
             }
             .ignoresSafeArea()
             .coversFeed(navigation)

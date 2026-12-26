@@ -253,6 +253,7 @@ private struct FeedContent: View {
         .safeAreaInset(edge: .bottom) {
             Composer(
                 feed: feed, directory: directory, navigation: navigation, focused: $composing,
+                sharesScreen: navigation.thread != nil,
                 onSent: { sentID in withAnimation { anchor = sentID } },
                 // A save goes on when the reader leaves; its result is not for the next screen.
                 announce: { text in if onScreen { announce(text) } })
@@ -416,8 +417,8 @@ private struct FeedContent: View {
                 openImage: { openImage($0, of: message) },
                 download: { download($0) },
                 menuContent: AnyView(messageMenuItems(for: message)),
-                canRetry: feed.canSend,
-                onRetry: { feed.retry(message.clientMsgId) },
+                canRetry: directory.composerBlock(for: feed) == nil,
+                onRetry: { directory.retry(message.clientMsgId, of: feed) },
                 onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
                 .contextMenu { messageMenuItems(for: message) }
         } footer: {
@@ -622,6 +623,12 @@ private struct FeedContent: View {
     }
 
     @ViewBuilder private func messageMenuItems(for message: FeedMessage) -> some View {
+        // The web's rule: an archive takes no replies. A deleted message opens its thread by the line.
+        if message.delivery == .sent, message.deletedAt == nil, !archived {
+            Button { navigation.open(thread: message.id, in: feed.channelID) } label: {
+                Label("Reply in thread", systemImage: "arrowshape.turn.up.left")
+            }
+        }
         pinMenuItems(for: message)
         saveMenuItems(for: message)
         changeMenuItems(for: message)
@@ -645,7 +652,7 @@ private struct FeedContent: View {
     /// The feed owns the request, so it goes on when the reader leaves the channel.
     private func delete(_ message: FeedMessage) {
         Task {
-            if await feed.changes.delete(message), onScreen { announce(String(localized: "Message deleted")) }
+            if await directory.delete(message, of: feed), onScreen { announce(String(localized: "Message deleted")) }
         }
     }
 
@@ -770,7 +777,7 @@ extension AttachmentStore {
 }
 
 /// The question before a deletion, and what became of a change that has no editor to say it in.
-private struct MessageChangeDialogs: ViewModifier {
+struct MessageChangeDialogs: ViewModifier {
     let changes: MessageChanges
     @Binding var deleting: FeedMessage?
     let authorName: (String) -> String
@@ -1131,6 +1138,8 @@ struct MessageRow: View {
     let download: (FeedAttachment) -> Void
     let menuContent: AnyView
     let canRetry: Bool
+    /// False once the server has refused it for good: it can only be deleted.
+    var offersRetry = true
     let onRetry: () -> Void
     let onDiscard: () -> Void
 
@@ -1190,7 +1199,7 @@ struct MessageRow: View {
             }
             if message.delivery == .failed {
                 HStack {
-                    if !message.filesRefused {
+                    if !message.filesRefused, offersRetry {
                         Button("Retry", systemImage: "arrow.clockwise", action: onRetry)
                             .disabled(!canRetry)
                     }
@@ -1305,12 +1314,16 @@ private struct BlockView: View {
     }
 }
 
-private struct Composer: View {
+/// The field of a channel, or of a [thread] in it (UL-988): without files then.
+struct Composer: View {
     let feed: MessageFeed
+    var thread: ThreadComposer?
     let directory: ChannelDirectory
     let navigation: AppNavigation
     let focused: FocusState<Bool>.Binding
-    /// The outbox id of the message just sent, to scroll to it.
+    /// Another composer stands beside this one: ⌘↩ belongs to the one with the focus.
+    let sharesScreen: Bool
+    /// The id of the row of the message just sent, to scroll to it.
     let onSent: (String) -> Void
     /// The result of an action, spoken while this channel is still on screen.
     let announce: (String) -> Void
@@ -1319,40 +1332,43 @@ private struct Composer: View {
     /// The draft that question is about.
     @State private var notStoredDraft: MessageFeed.ReviewedDraft?
 
+    private var field: any ComposerDraft { thread ?? feed }
+
     /// SwiftUI's field does not expose its caret; its composer edits at the end in practice for
     /// the trigger popup, so the mention logic still takes a caret but the view passes the end.
     private var trigger: MentionTrigger? {
-        findMentionTrigger(feed.composerText, caret: feed.composerText.utf16.count)
+        findMentionTrigger(field.composerText, caret: field.composerText.utf16.count)
     }
 
     private var block: ChannelDirectory.ComposerBlock? { directory.composerBlock(for: feed) }
 
     private var suggestions: [MentionCandidate] {
         guard block != .archived, let trigger else { return [] }
-        return filterMentionCandidates(feed.mentionCandidates, query: trigger.query, offerHere: feed.offersHere)
+        return filterMentionCandidates(field.mentionCandidates, query: trigger.query, offerHere: feed.offersHere)
     }
 
-    private var edit: MessageEdit? { feed.changes.edit }
+    private var edit: MessageEdit? { field.changes.edit }
 
     /// The draft, or the open edit. The field writes only into the one it was drawn for.
     private var text: Binding<String> {
         let token = edit?.token
-        return Binding(get: { feed.composerText }, set: { feed.setComposerText($0, editing: token) })
+        return Binding(get: { field.composerText }, set: { field.setComposerText($0, editing: token) })
     }
 
     var body: some View {
         // The body the server would get, including mention tokens; the server limit counts this.
-        let body = feed.composerBody
+        let body = field.composerBody
         // An edit cannot add files: they wait, out of sight, until it ends.
-        let sendWaits = edit == nil ? UploadTexts.sendWaits(feed.uploads) : nil
-        let hasFiles = edit == nil && !feed.uploads.items.isEmpty
+        let takesFiles = edit == nil && thread == nil
+        let sendWaits = takesFiles ? UploadTexts.sendWaits(feed.uploads) : nil
+        let hasFiles = takesFiles && !feed.uploads.items.isEmpty
         VStack(alignment: .leading, spacing: 6) {
             if let edit {
                 EditBar(
                     edit: edit, latestText: edit.latest.map { feed.editorText(of: $0.body) },
                     blocked: block != nil, fits: MessageFeed.fits(body),
-                    onCancel: { feed.changes.cancelEdit() }, onOverwrite: { save(token: edit.token, over: $0) },
-                    onRetryLatest: { Task { await feed.changes.retryLatest() } })
+                    onCancel: { field.changes.cancelEdit() }, onOverwrite: { save(token: edit.token, over: $0) },
+                    onRetryLatest: { Task { await field.changes.retryLatest() } })
             }
             if !suggestions.isEmpty {
                 VStack(spacing: 0) {
@@ -1388,15 +1404,15 @@ private struct Composer: View {
             case nil:
                 EmptyView()
             }
-            if edit == nil, hasFiles || feed.uploads.skipped != nil {
+            if takesFiles, hasFiles || feed.uploads.skipped != nil {
                 UploadStrip(uploads: feed.uploads, announce: announce)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if edit == nil {
+                if takesFiles {
                     AttachButton(uploads: feed.uploads, navigation: navigation)
                         .disabled(block != nil)
                 }
-                TextField("Message", text: text, axis: .vertical)
+                TextField(thread == nil ? "Message" : "Reply…", text: text, axis: .vertical)
                     .lineLimit(1...6)
                     .focused(focused)
                     // As on the web: an archived channel shows the draft but takes no typing.
@@ -1404,7 +1420,7 @@ private struct Composer: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))
-                    .accessibilityLabel(edit == nil ? "Message" : "Edit message")
+                    .accessibilityLabel(edit != nil ? "Edit message" : thread == nil ? "Message" : "Reply…")
                 Button {
                     if let edit { save(token: edit.token) } else { send() }
                 } label: {
@@ -1413,7 +1429,8 @@ private struct Composer: View {
                 .disabled(
                     block != nil || !MessageFeed.fits(body, hasFiles: hasFiles) || sendWaits != nil
                         || edit?.saving == true || edit?.problem == .conflict)
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(
+                    focused.wrappedValue || !sharesScreen ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .accessibilityLabel(edit == nil ? "Send" : "Save")
                 .accessibilityValue(Text(verbatim: sendWaits ?? ""))
             }
@@ -1430,12 +1447,12 @@ private struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
-        .onChange(of: feed.composerText) { _, _ in
-            feed.pruneMentionPicks()
+        .onChange(of: field.composerText) { _, _ in
+            field.pruneMentionPicks()
         }
         // Not in the strip: too many files picked at once are left out before it is there.
         .onChange(of: feed.uploads.skipped) { _, skipped in
-            if let skipped { announce(String(localized: UploadTexts.skipped(skipped))) }
+            if thread == nil, let skipped { announce(String(localized: UploadTexts.skipped(skipped))) }
         }
         .onChange(of: edit?.token) { _, token in
             if token != nil { focused.wrappedValue = true }
@@ -1469,16 +1486,16 @@ private struct Composer: View {
     private func pick(_ option: MentionCandidate) {
         guard let trigger else { return }
         let label = option.userId == mentionHerePickID ? mentionHerePickID : (option.label ?? option.name)
-        let text = feed.composerText
+        let text = field.composerText
         let result = insertMention(text, trigger: trigger, caret: text.utf16.count, label: label)
-        feed.setComposerText(result.value, editing: edit?.token)
-        feed.recordMentionPick(label: label, userId: option.userId)
+        field.setComposerText(result.value, editing: edit?.token)
+        field.recordMentionPick(label: label, userId: option.userId)
         focused.wrappedValue = true
     }
 
     private func save(token: Int, over reviewed: Int? = nil) {
         Task {
-            switch await directory.saveEdit(of: feed, token: token, over: reviewed) {
+            switch await directory.saveEdit(of: feed, thread: thread, token: token, over: reviewed) {
             case .saved: announce(String(localized: "Changes saved."))
             case .outdated: announce(String(localized: EditBar.text(of: .conflict)))
             case .unchanged, .refused, .failed, .superseded: break
@@ -1487,6 +1504,10 @@ private struct Composer: View {
     }
 
     private func send(evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil) {
+        if let thread {
+            if let id = directory.sendReply(of: thread, in: feed) { onSent(id) }
+            return
+        }
         switch directory.sendDraft(of: feed, evenIfNotStored: reviewed) {
         case .queued(let id):
             feed.draft = ""

@@ -96,7 +96,7 @@ public final class Outbox {
     /// The server's answer to files it no longer takes: removed after a week, or attached already.
     private static let filesRefusedCode = "message.attachment_invalid"
     /// Answers about the message itself. After any other failure the next message may still go out.
-    private static let refusals: Set<Int> = [400, 403, 404, 409, 413, 422]
+    static let refusals: Set<Int> = [400, 403, 404, 409, 413, 422]
     /// Attempts before the app gives up and leaves the retry to the user, as on Android (UL-822).
     static let maxAttempts = 8
     /// Doubled after every failed attempt, as on Android: about 20 minutes of trying in all.
@@ -195,6 +195,25 @@ public final class Outbox {
         if !notes.owed.isEmpty { retryNotes() }
     }
 
+    /// What the reader writes in threads (UL-988), by channel and root. In memory only, for this sign-in: it
+    /// outlives the feeds, which end with their workspace.
+    private(set) var threadComposers: [String: [String: ThreadComposer]] = [:]
+
+    func openComposer(of rootID: String, in feed: MessageFeed) {
+        guard !retired, threadComposers[feed.channelID]?[rootID] == nil else { return }
+        threadComposers[feed.channelID, default: [:]][rootID] = ThreadComposer(
+            client: client, rootID: rootID, authorID: accountID, feed: feed)
+    }
+
+    func threadWork(in channelID: String) -> ThreadWork { ThreadWork(threadComposers[channelID] ?? [:]) }
+
+    /// The channel is lost, or the sign-in over: nothing of it shows or goes out.
+    func endThreads(in channelID: String, cancelling: Bool = false) {
+        for composer in (threadComposers.removeValue(forKey: channelID) ?? [:]).values {
+            composer.retire(cancelling: cancelling)
+        }
+    }
+
     /// All of them, in every channel.
     var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
 
@@ -208,10 +227,15 @@ public final class Outbox {
         entries.compactMap { $0.channelID == channelID ? $0.message : nil }
     }
 
-    func attach(_ feed: MessageFeed) { feeds[feed.channelID] = OpenFeed(feed: feed) }
+    func attach(_ feed: MessageFeed) {
+        feeds[feed.channelID] = OpenFeed(feed: feed)
+        for composer in (threadComposers[feed.channelID] ?? [:]).values { composer.attach(to: feed) }
+    }
 
     func detach(_ feed: MessageFeed) {
         if feeds[feed.channelID]?.feed === feed { feeds[feed.channelID] = nil }
+        let kept = threadComposers[feed.channelID]?.filter { !$0.value.isIdle } ?? [:]
+        threadComposers[feed.channelID] = kept.isEmpty ? nil : kept
     }
 
     /// Stores [body] with its uploaded [files] as "sending"; `startSending` then sends it. While its channel is paused and the
@@ -294,6 +318,9 @@ public final class Outbox {
         let left = min(date.timeIntervalSinceNow, savedAt.map(date.timeIntervalSince) ?? .infinity)
         return min(.milliseconds((max(0, left) * 1000).rounded(.up)), atMost)
     }
+
+    /// The user sent or retried a reply in a thread of the channel (UL-988). The reply itself is not here.
+    func noteWriting(in channelID: String) { writings[channelID, default: 0] += 1 }
 
     /// Marks a failed message of [channelID] "sending" again; false when it is not failed (already
     /// on its way), not of that channel or can never go out with its files. The app's own pause ends; the server's time still holds,
@@ -395,6 +422,7 @@ public final class Outbox {
     func forget(channels: Set<String>) {
         retryNotes()
         for channelID in channels {
+            endThreads(in: channelID)
             waits.removeValue(forKey: channelID)?.task.cancel()
             attempts[channelID] = nil
         }
@@ -464,6 +492,9 @@ public final class Outbox {
         notes.leaveBegan(id, unsent: Set(messages(in: id).map(\.clientMsgId)))
     }
 
+    /// The leave only found what a removal has already emptied: nothing is left to ask about.
+    func leaveFoundRemoval(_ channelID: String) { notes.lose([channelID.lowercased()], owing: []) }
+
     /// A leave is over. [readableAt]: when the read was asked for that has the group.
     func leaveEnded(_ channelID: String, readableAt: Int?) {
         let id = channelID.lowercased()
@@ -473,7 +504,9 @@ public final class Outbox {
     }
 
     /// The channels with unsent messages.
-    var channels: Set<String> { Set(entries.map(\.channelID)) }
+    var channels: Set<String> {
+        Set(entries.map(\.channelID)).union(threadComposers.keys.filter { threadWork(in: $0) != ThreadWork() })
+    }
 
     enum Reading: Equatable {
         case readable, lost, unclear, offline
@@ -785,6 +818,7 @@ public final class Outbox {
     /// its way is not cancelled, since its answer says whether the message is still unsent (UL-875).
     func retire(awaitingAnswers: Bool = false) {
         retired = true
+        for channelID in threadComposers.keys { endThreads(in: channelID, cancelling: !awaitingAnswers) }
         notes.retire()
         for open in feeds.values { open.feed?.uploads.retire() }
         entries = []

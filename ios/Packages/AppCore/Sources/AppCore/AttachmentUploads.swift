@@ -178,8 +178,11 @@ public final class AttachmentUploads {
     }
 
     /// Starts uploading [sources]. Those past the limit of a message are left out, and `skipped` says so.
-    public func attach(_ sources: [UploadSource]) {
-        guard !retired, !sources.isEmpty else { return }
+    /// False: the channel or the sign-in was over by the time they were picked, and none was taken.
+    @discardableResult
+    public func attach(_ sources: [UploadSource]) -> Bool {
+        guard !sources.isEmpty else { return true }
+        guard !retired else { return false }
         let added = sources.prefix(free).map { Entry(source: $0, root: support.root) }
         for entry in added {
             entries[entry.id] = entry
@@ -188,6 +191,7 @@ public final class AttachmentUploads {
         }
         skipped = nil
         if added.count < sources.count { noteSkipped(sources.count - added.count) }
+        return true
     }
 
     /// "Attach" was pressed while the message holds all it can.
