@@ -153,7 +153,13 @@ class ChannelInfoViewModel @Inject constructor(
                 if (it.channelId != channelId) {
                     it
                 } else {
-                    it.copy(leaving = false, leaveFailed = result == LeaveResult.FAILED, left = result == LeaveResult.LEFT)
+                    it.copy(
+                        leaving = false,
+                        leaveFailed = result == LeaveResult.FAILED,
+                        left = result == LeaveResult.LEFT,
+                        // The shell closes only what was left; here the chat stays, and this screen has nothing more to do.
+                        closed = it.closed || result == LeaveResult.OUT,
+                    )
                 }
             }
         }

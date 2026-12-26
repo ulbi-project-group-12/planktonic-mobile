@@ -74,6 +74,9 @@ data class Unsent(val messages: Int, val files: Boolean)
 
 enum class LeaveResult {
     LEFT,
+
+    /** Not by this leave, as far as is known: the group went as a lost channel does. Its chat stays, with what came later. */
+    OUT,
     FAILED,
 
     /** The sign-in that asked is over: nothing changes here. */
@@ -140,7 +143,8 @@ class GroupMembership(
      *
      * "Not in the group" is no word about this leave unless the POST said 204: over a note with names
      * ([PendingRemovals.Note.only]) it may be the loss that was noted. The group goes as a lost channel does then, with
-     * no more than was named, and the chat stays with the rest (UL-889).
+     * no more than was named, and the chat stays with the rest: OUT (UL-889). So it does when the group was removed from
+     * the device before the leave, and nothing has had it since: what is there, if anything, was written after that.
      *
      * The last comparison, the deletion and LEFT are one step, see [RealtimeSync.removeMembership]. LEFT closes
      * the chat, and the draft goes with it. [slug] must be the group's own workspace. The group goes from the
@@ -156,14 +160,14 @@ class GroupMembership(
         var open = true
         try {
             withContext(io) { note = sync.holdRemoval(this@boundOr, channelId) }
-            leave(slug, channelId, isNamed = note?.only != null) { open = false }
+            leave(slug, channelId) { open = false }
         } finally {
             withContext(NonCancellable + io) { note?.let { sync.releaseRemoval(it, open) } }
         }
     }
 
-    /** [isNamed]: what may go was named before, see [leave]. [stays]: the server's last word is that the user is in the group. */
-    private suspend fun SignedIn.leave(slug: String, channelId: String, isNamed: Boolean, stays: () -> Unit): LeaveResult {
+    /** [stays]: the server's last word is that the user is in the group. */
+    private suspend fun SignedIn.leave(slug: String, channelId: String, stays: () -> Unit): LeaveResult {
         val before = sync.membership(channelId)
         var asked = before
         var accepted = false
@@ -171,7 +175,6 @@ class GroupMembership(
             leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
             accepted = true
         }
-        val isOwnLeave = accepted || !isNamed
         // After a 204: the membership that is over, as long as nothing shows a return. A change is looked at below.
         var ended = before.takeIf { accepted }
         // Once for an answer that is not clear, and once more for one that a change overtook.
@@ -201,7 +204,10 @@ class GroupMembership(
         // Judged only under the locks: something may come while the deletion waits for them.
         var refused = false
         // Not on the caller's thread, the main one: the removal is noted on the disk while it has the locks.
+        var isOwnLeave = accepted
         suspend fun delete(): Boolean = onDevice {
+            // The names of now: they may have been noted since the leave began. With nothing there, nothing is to be kept.
+            isOwnLeave = accepted || !sync.hasNames(channelId) || sync.isEmptied(channelId)
             withContext(io) { sync.removeMembership(channelId, closesChat = isOwnLeave) { now -> isLeft(now).also { refused = !it } } }
         }
         val wasLeft = isLeft(sync.membership(channelId))
@@ -212,7 +218,7 @@ class GroupMembership(
         }
         if (left && !isOwnLeave) sync.askForList()
         if (!left && inGroup == true) stays()
-        return if (left) LeaveResult.LEFT else LeaveResult.FAILED
+        return if (!left) LeaveResult.FAILED else if (isOwnLeave) LeaveResult.LEFT else LeaveResult.OUT
     }
 
     /** The `channel:removed` of the group as they are counted, the count of now first. */
@@ -221,9 +227,9 @@ class GroupMembership(
     /** Grows with each `channel:removed` of the group. */
     fun removals(channelId: String): Int = messages.removals(channelId)
 
-    /** A `channel:removed` came after the count was [since], and it has emptied the device: its deletion can fail. */
+    /** A removal came after the count was [since], and it is done: its deletion can fail. What was written later may be there. */
     suspend fun isRemoved(channelId: String, since: Int): Boolean =
-        messages.removals(channelId) != since && onDevice { sync.isEmptied(channelId) }
+        messages.removals(channelId) != since && onDevice { sync.isEmptied(channelId) || sync.isDone(channelId) }
 
     /** False when Room fails. */
     private suspend fun onDevice(work: suspend () -> Boolean): Boolean = try {

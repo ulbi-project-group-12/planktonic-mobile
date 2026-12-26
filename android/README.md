@@ -234,10 +234,11 @@ Versions without a path in their filter leave its links to the browser.
   deletion takes no others. That note is on the disk before Room is touched; when it cannot be written nothing is
   deleted, and the channel is asked about again. The note of an event or a leave names none, takes what is there then
   (UL-902, UL-941) and waits for no disk. A leave over a note with names keeps them, on the disk too, until the server
-  confirms it: then everything goes, else no more than was named. What stayed is asked about again once a list has the
-  channel, it is opened as a direct message, a read of it that was sent after the removal succeeds
-  (`ChannelAccess.isRemoved`; no write, tap, push or live event ends that), a leave or a removal of it is noted, or
-  after the next start or sign-in. Only a leave, which closes the chat, takes such a file along.
+  confirms it with a 204: then everything goes. Else no more than was named goes, and the chat stays open with the newer
+  messages. A leave of a channel that is known as lost, with nothing noted, takes nothing newer either. What stayed is
+  asked about again once a list has the channel, it is opened as a direct message, a read of it that was sent after the
+  removal succeeds (`ChannelAccess.isRemoved`; no write, tap, push or live event ends that), a leave or a removal of it
+  is noted, or after the next start or sign-in. Only a leave, which closes the chat, takes such a file along.
   - One question at a time, for these and the noted channels alike: after each stored list, on each connect, when a feed
     is refused, and for the noted ones at the start. An answer that is not clear (no connection, a 5xx, a refusal that
     does not name the channel) ends the round; the next one begins with the channels not asked about for longest. That

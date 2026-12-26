@@ -467,15 +467,22 @@ class RealtimeSync @Inject constructor(
     override suspend fun onStart() = lostChannels.ask()
 
     /** See [PendingRemovals.hold]. Without the sign-in lock, which may be held for long: a note of an ended sign-in does nothing. */
-    fun holdRemoval(work: SignedIn, channelId: String): PendingRemovals.Note = removals.hold(channelId) {
-        val signInId = signIns.currentId.orEmpty()
-        // The id is the one of [work] then.
-        work.ensureCurrent()
-        signInId
-    }
+    fun holdRemoval(work: SignedIn, channelId: String): PendingRemovals.Note =
+        removals.hold(channelId, isDone = { conversations.isRemoved(channelId) }) {
+            val signInId = signIns.currentId.orEmpty()
+            // The id is the one of [work] then.
+            work.ensureCurrent()
+            signInId
+        }
 
     /** See [PendingRemovals.release]. */
     fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) = removals.release(note, open)
+
+    /** Whether the removal that is noted now may take only what it names, see [PendingRemovals.Note.only]. */
+    fun hasNames(channelId: String): Boolean = removals.of(channelId)?.only != null
+
+    /** The channel was removed from the device, all of it, and nothing has had it since: what is there came later. */
+    fun isDone(channelId: String): Boolean = conversations.isRemoved(channelId) && removals.of(channelId) == null
 
     /** Whether nothing of the channel is on the device, once a removal that is being handled is through. */
     suspend fun isEmptied(channelId: String): Boolean = signIns.bound {

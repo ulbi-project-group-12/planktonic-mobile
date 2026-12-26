@@ -90,14 +90,15 @@ class PendingRemovals(private val file: SecretFile? = null) {
      * the leave yet, and still say "in the group".
      *
      * [signInOfLeave] is asked under the lock and throws when that sign-in is over: a later one notes only under the
-     * same lock, so its note of the channel is never replaced by an older leave.
+     * same lock, so its note of the channel is never replaced by an older leave. [isDone]: the channel was removed from the
+     * device before, and what is there came later; without a note the leave names nothing of it then.
      */
     @Synchronized
-    fun hold(channelId: String, signInOfLeave: () -> String): Note {
+    fun hold(channelId: String, isDone: () -> Boolean = { false }, signInOfLeave: () -> String): Note {
         val signInId = signInOfLeave()
         count(channelId)
         val over = of(channelId)?.takeIf { it.signInId == signInId }
-        val note = Note(signInId, channelId, over?.only)
+        val note = Note(signInId, channelId, if (over == null && isDone()) emptySet() else over?.only)
         note.held = true
         note.over = over
         write(notes.filterNot { it.isOf(listOf(channelId)) } + note)

@@ -1,5 +1,6 @@
 package app.mobile
 
+import androidx.lifecycle.viewModelScope
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
@@ -21,22 +22,29 @@ import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.chats.ChannelInfoViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import app.mobile.workspace.WorkspaceResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -1181,7 +1189,7 @@ class LostChannelsTest {
                 runCurrent()
                 val listsBefore = lists
 
-                assertEquals(name, if (roomFails) LeaveResult.FAILED else LeaveResult.LEFT, app.membership.leave("team", lost))
+                assertEquals(name, if (roomFails) LeaveResult.FAILED else LeaveResult.OUT, app.membership.leave("team", lost))
 
                 if (!roomFails) assertEquals(name, listOf("after it"), stored().map { it.body })
                 assertFalse("$name: the chat stays, with what is left in it", lost in app.departed)
@@ -1195,6 +1203,144 @@ class LostChannelsTest {
                 assertTrue(next.removals.notes.isEmpty())
             }
         }
+    }
+
+    /** Still listed: only its feed was refused. A deletion of it is noted, and "after it" is newer. */
+    private suspend fun TestScope.listedWithNames(): Process {
+        val app = loaded()
+        assertNotNull(app.removals.noteOnDisk(tokens.signIns.currentId!!, lost, setOf(stored().single { it.seq == null }.clientMsgId)))
+        app.messages.send(lost, "after it")
+        messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
+        return app
+    }
+
+    /**
+     * "About channel" of the group, and how often it has closed itself. While the server works on the leave the row goes, and
+     * the changed title is read to its end: the leave alone can close the screen then.
+     */
+    private suspend fun TestScope.about(app: Process, test: suspend (ChannelInfoViewModel, closed: () -> Int) -> Unit) {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val viewModel = ChannelInfoViewModel(app.workspaces, app.membership, app.conversations, tokens.signIns)
+            var closed = 0
+            val watching = launch { viewModel.state.map { it.closed }.distinctUntilChanged().collect { if (it) closed++ } }
+            viewModel.load(lost)
+            runCurrent()
+            assertEquals(0, closed)
+            val answer = channelsApi.leave
+            channelsApi.leave = {
+                conversationDao.rows.value = emptyList()
+                viewModel.load(lost)
+                delay(1)
+                assertTrue(viewModel.state.value.leaving)
+                answer(it)
+            }
+            test(viewModel) { closed }
+            watching.cancel()
+            viewModel.viewModelScope.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    /** The chat stays open with what is left in it, so nobody but the screen itself closes it. */
+    @Test
+    fun aboutChannelClosesWhenTheLeaveOnlyFindsTheUserOut() {
+        val answers = mapOf<String, Process.() -> Throwable>(
+            "out already" to { refusal(404, "channel.not_found") },
+            "403, overtaken" to { access.note(lost).let { httpError(403) } },
+            "no answer" to { IOException("offline") },
+        )
+        for ((name, answer) in answers) for (roomFails in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = listedWithNames()
+                channelsApi.byId = { throw refusal(404, "channel.not_found") }
+                channelsApi.leave = { throw app.answer() }
+                about(app) { viewModel, closed ->
+                    if (roomFails) messageDao.deleteChannelFailure = IOException("disk full")
+                    viewModel.leave()
+                    advanceTimeBy(2)
+                    if (roomFails) {
+                        assertTrue(name, viewModel.state.value.leaveFailed)
+                        assertEquals("$name: for another try", 0, closed())
+                        messageDao.deleteChannelFailure = null
+                        listing()
+                        app.conversations.refresh("team")
+                        runCurrent()
+                    }
+
+                    assertEquals("$name, Room fails: $roomFails", 1, closed())
+                    assertFalse(name, viewModel.state.value.left)
+                    assertFalse(name, lost in app.departed)
+                    assertEquals(name, listOf("after it"), stored().map { it.body })
+                    // Opened again from the chat: nothing is left to leave.
+                    viewModel.load(lost)
+                    runCurrent()
+                    assertTrue(name, viewModel.state.value.closed)
+                }
+            }
+        }
+    }
+
+    /** The shell takes the chat away and this screen with it: one that went back by itself too would close one more. */
+    @Test
+    fun aboutChannelLeavesItToTheShellAfterAConfirmedLeave() = runLostTest {
+        val app = listedWithNames()
+        about(app) { viewModel, closed ->
+            viewModel.leave()
+            advanceTimeBy(2)
+
+            assertTrue(viewModel.state.value.left)
+            assertTrue(lost in app.departed)
+            assertEquals(0, closed())
+            assertTrue(stored().isEmpty())
+        }
+    }
+
+    /** What is there was written after the removal, and stays as after any: only a 204 would be about this leave. */
+    @Test
+    fun aLeaveOfAChannelThatIsKnownAsLostTakesNothingNewer() {
+        for (way in listOf("a leave", "the event")) with(LostChannelsTest()) {
+            runLostTest {
+                val app = listedWithNames()
+                channelsApi.leave = { throw refusal(404, "channel.not_found") }
+                if (way == "a leave") app.membership.leave("team", lost)
+                else {
+                    app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+                    app.messages.send(lost, "after it")
+                }
+                assertEquals(way, listOf("after it"), stored().map { it.body })
+
+                assertEquals(way, LeaveResult.OUT, app.membership.leave("team", lost))
+                runCurrent()
+
+                assertEquals(way, listOf("after it"), stored().map { it.body })
+                assertTrue(way, app.removals.notes.isEmpty())
+                // With nothing there the empty chat closes, as after any leave.
+                messageDao.messages.value = emptyList()
+                assertEquals(way, LeaveResult.LEFT, app.membership.leave("team", lost))
+                assertTrue(way, lost in app.departed)
+            }
+        }
+    }
+
+    /** Begun without names; a removal, a return and a new loss with names come before its answer. */
+    @Test
+    fun namesNotedWhileTheLeaveIsOutCount() = runLostTest {
+        val app = loaded()
+        channelsApi.byId = { throw refusal(404, "channel.not_found") }
+        channelsApi.leave = {
+            app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+            app.conversations.refresh("team")
+            assertNotNull(app.removals.noteOnDisk(tokens.signIns.currentId!!, lost, emptySet()))
+            app.messages.send(lost, "after it")
+            throw httpError(403)
+        }
+
+        app.membership.leave("team", lost)
+
+        assertEquals(listOf("after it"), stored().map { it.body })
+        assertFalse(lost in app.departed)
     }
 
     /** The user is out by their own word and the server's: everything goes, now or when Room can. */
