@@ -149,6 +149,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   without polling. Working hours use the web's form (weekdays 09:00–18:00 behind a switch that is off), send
   sorted days and send an explicit JSON `null` when switched off. Malformed times make only that section a
   retryable load failure; an unparseable DnD end reads as off.
+- `WorkHoursFormState` keeps the visible form separate from the stored value: null only turns the switch off,
+  another device's read replaces only a clean form, and a save answer cannot overwrite newer typing.
 - These settings are only stored and shown here. Delivery does not wait for them until UL-724, and the app adds
   no client-side notification mute (D9/D10).
 
