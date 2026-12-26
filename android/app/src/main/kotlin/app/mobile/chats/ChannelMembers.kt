@@ -1,0 +1,169 @@
+package app.mobile.chats
+
+import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.models.ChannelCreateInviteRequest
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignInChangedException
+import app.mobile.auth.SignIns
+import app.mobile.auth.SignedIn
+import app.mobile.config.AppConfiguration
+import app.mobile.files.UploadApiException
+import kotlinx.coroutines.CancellationException
+import retrofit2.HttpException
+import java.time.Instant
+import java.util.UUID
+import javax.inject.Inject
+
+/** Somebody in a project channel. [canRemove] is the server's word about the reader, never worked out from a role. */
+data class ChannelPerson(val userId: String, val name: String, val isAdmin: Boolean, val canRemove: Boolean)
+
+/** Who is in a project channel, and whom the reader may invite. */
+data class Roster(val canInvite: Boolean, val candidates: List<Member>, val people: List<ChannelPerson>) {
+    /** The same people, without anything that only an admin of the channel may do. */
+    fun withoutRights() = Roster(canInvite = false, candidates = emptyList(), people = people.map { it.copy(canRemove = false) })
+}
+
+/** An invitation that waits for its answer, with the [link] to send. */
+data class PendingInvitation(val id: String, val userId: String, val name: String, val expiresAt: Instant, val link: String)
+
+sealed interface MembersRead {
+    /** [invitations] is null when they could not be read; empty for somebody who may not see them. */
+    data class Loaded(val roster: Roster, val invitations: List<PendingInvitation>?) : MembersRead
+
+    /** 403 or 404. [lost]: the server said that the reader is not in the channel. */
+    data class Refused(val lost: Boolean) : MembersRead
+
+    /** [waitMs]: how long the server wants to be left alone after a 429. */
+    data class Failed(val waitMs: Long? = null) : MembersRead
+
+    data object SignInEnded : MembersRead
+}
+
+/** What became of an invitation, a revocation or a removal. */
+sealed interface MemberChange {
+    /** [inviteId] of a new invitation, or of the one there was: asking again gives the same. */
+    data class Done(val inviteId: String? = null) : MemberChange
+
+    /** The person or the invitation is not there any more. */
+    data object Gone : MemberChange
+
+    data object AlreadyMember : MemberChange
+
+    /** Only an admin of the channel may, or it is archived. */
+    data object Forbidden : MemberChange
+
+    /** The reader is not in the channel any more. */
+    data object Lost : MemberChange
+
+    data object Refused : MemberChange
+
+    /** The answer is missing: the server may have done it. */
+    data object Unclear : MemberChange
+
+    data object SignInEnded : MemberChange
+}
+
+/**
+ * The people of a project channel (UL-621). Every request is one the server decides on; the app offers what the
+ * last answer allows. Nothing is stored on the device.
+ */
+class ChannelMembers @Inject constructor(
+    private val channelsApi: SessionApi<ChannelsApi>,
+    private val signIns: SignIns,
+    configuration: AppConfiguration,
+) {
+    /** The api and the web share it. */
+    private val origin = (configuration as? AppConfiguration.Ready)?.apiBaseUrl.orEmpty()
+
+    fun link(slug: String, channelId: String, inviteId: String): String = ChannelInviteLink(slug, channelId, inviteId).url(origin)
+
+    /** The invitations are asked for only when the roster allows it. */
+    suspend fun read(slug: String, channelId: String): MembersRead = signIns.boundOr(MembersRead.SignInEnded) {
+        val id = UUID.fromString(channelId)
+        val roster = try {
+            channelsApi { channelListMembers(slug, id) }.let { answer ->
+                Roster(
+                    canInvite = answer.canInvite,
+                    candidates = answer.inviteCandidates.map { Member(it.userId.toString(), it.name) },
+                    people = answer.members.map { ChannelPerson(it.userId.toString(), it.name, isAdmin = it.role == ADMIN, canRemove = it.canRemove) },
+                )
+            }
+        } catch (error: Exception) {
+            return@boundOr failure(error)
+        }
+        if (!roster.canInvite) return@boundOr MembersRead.Loaded(roster, emptyList())
+        try {
+            val invitations = channelsApi { channelListInvites(slug, id) }.map {
+                val inviteId = it.id.toString()
+                PendingInvitation(inviteId, it.recipientId.toString(), it.recipientName, it.expiresAt.toInstant(), link(slug, channelId, inviteId))
+            }
+            MembersRead.Loaded(roster, invitations)
+        } catch (error: Exception) {
+            when (val failure = failure(error)) {
+                // Not an admin any more since the roster was read.
+                is MembersRead.Refused -> if (error is HttpException && error.code() == 403) MembersRead.Loaded(roster.withoutRights(), emptyList()) else failure
+                else -> MembersRead.Loaded(roster, null)
+            }
+        }
+    }
+
+    suspend fun invite(slug: String, channelId: String, userId: String): MemberChange = change {
+        val invite = channelsApi { channelCreateInvite(slug, UUID.fromString(channelId), ChannelCreateInviteRequest(UUID.fromString(userId))) }
+        MemberChange.Done(invite.id.toString())
+    }
+
+    suspend fun revoke(slug: String, channelId: String, inviteId: String): MemberChange = change {
+        channelsApi { channelRevokeInvite(slug, UUID.fromString(channelId), UUID.fromString(inviteId)) }
+        MemberChange.Done()
+    }
+
+    suspend fun remove(slug: String, channelId: String, userId: String): MemberChange = change {
+        channelsApi { channelRemoveMember(slug, UUID.fromString(channelId), UUID.fromString(userId)) }
+        MemberChange.Done()
+    }
+
+    private suspend fun change(send: suspend SignedIn.() -> MemberChange): MemberChange = signIns.boundOr(MemberChange.SignInEnded) {
+        try {
+            send()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ended: SignInChangedException) {
+            throw ended
+        } catch (error: HttpException) {
+            val refusal = UploadApiException.of(error)
+            when (refusal.status) {
+                403 -> MemberChange.Forbidden
+                404 -> when (refusal.code) {
+                    CHANNEL_NOT_FOUND -> MemberChange.Lost
+                    in GONE -> MemberChange.Gone
+                    // Maybe a proxy's.
+                    else -> MemberChange.Unclear
+                }
+                408 -> MemberChange.Unclear
+                409 -> if (refusal.code == ALREADY_MEMBER) MemberChange.AlreadyMember else MemberChange.Refused
+                in 400..499 -> MemberChange.Refused
+                else -> MemberChange.Unclear
+            }
+        } catch (_: Exception) {
+            MemberChange.Unclear
+        }
+    }
+
+    private fun failure(error: Exception): MembersRead {
+        if (error is CancellationException || error is SignInChangedException) throw error
+        if (error !is HttpException) return MembersRead.Failed()
+        val refusal = UploadApiException.of(error)
+        return when (refusal.status) {
+            403, 404 -> MembersRead.Refused(lost = refusal.code == CHANNEL_NOT_FOUND)
+            429 -> MembersRead.Failed(refusal.retryAfterMs)
+            else -> MembersRead.Failed()
+        }
+    }
+
+    private companion object {
+        const val ADMIN = "ADMIN"
+        const val CHANNEL_NOT_FOUND = "channel.not_found"
+        const val ALREADY_MEMBER = "channel.invite_already_member"
+        val GONE = setOf("invite.not_found", "channel.member_not_found", "channel.invite_recipient_not_found")
+    }
+}

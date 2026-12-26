@@ -2037,6 +2037,51 @@ class GroupConversationsTest {
         assertTrue(viewModel.state.value.left)
     }
 
+    private val secret = idOf("secret").toString()
+
+    /** "About channel" of a private channel that the server still lists for the user (UL-621). */
+    private suspend fun TestScope.privateChannel(): ChannelInfoViewModel {
+        workspaceApi.projects = { slug -> if (slug == "team") listOf(project("WEB")) else emptyList() }
+        channelsApi.channels = { listOf(channel("secret", type = "PRIVATE")) }
+        workspaces.refresh()
+        conversations.refresh("team")
+        return infoScreen().also {
+            it.load(secret)
+            advanceUntilIdle()
+        }
+    }
+
+    /** T40: the group's rules, UL-625 to UL-941, for a private channel. */
+    @Test
+    fun aPrivateChannelLeavesTheDeviceWithTheConfirmedLeave() = runTest {
+        for (answer in listOf<suspend (UUID) -> Unit>({}, { throw httpError(404, """{"code":"channel.not_found"}""") })) {
+            val viewModel = privateChannel()
+            assertEquals(ConversationKind.CHANNEL, viewModel.state.value.kind)
+            assertTrue(viewModel.state.value.isPrivate)
+            assertTrue("its people are not read here", channelsApi.membersRead.isEmpty())
+            channelsApi.leave = answer
+
+            viewModel.leave()
+            advanceUntilIdle()
+
+            assertFalse(secret in listed())
+            assertFalse(viewModel.state.value.leaveFailed)
+        }
+    }
+
+    @Test
+    fun aPrivateChannelStaysWhenItsLeaveFails() = runTest {
+        val viewModel = privateChannel()
+        channelsApi.leave = { throw httpError(500) }
+        channelsApi.byId = { channelDetails("PRIVATE", id = it) }
+
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.leaveFailed)
+        assertTrue(secret in listed())
+    }
+
     /** What the dialog of "Leave group" is told, UL-939. */
     private fun TestScope.shownInfo(files: MutableStateFlow<Map<String, List<UploadItem>>> = MutableStateFlow(emptyMap())): ChannelInfoViewModel {
         val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext, files)

@@ -157,13 +157,16 @@ class GroupConversationUiTest {
     }
 
     @Test
-    fun onlyAGroupHasAboutChannel() {
+    fun everythingButADirectMessageHasAboutChannel() {
         val kind = mutableStateOf(ConversationKind.GROUP)
         var asked = 0
         compose.setContent { ChannelPane(ChannelRow("c", "Name", kind = kind.value), showBack = false, onBack = {}, onInfo = { asked++ }) }
 
         compose.onNodeWithContentDescription("About channel").performClick()
         assertEquals(1, asked)
+        kind.value = ConversationKind.CHANNEL
+        compose.onNodeWithContentDescription("About channel").performClick()
+        assertEquals(2, asked)
 
         kind.value = ConversationKind.DIRECT
         compose.onAllNodesWithContentDescription("About channel").assertCountEquals(0)
