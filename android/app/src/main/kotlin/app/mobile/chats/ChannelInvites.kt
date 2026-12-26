@@ -43,8 +43,15 @@ data class ChannelInviteLink(val slug: String, val channelId: String, val invite
         // A space is `+` only in a query.
         private fun encoded(segment: String) = URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
-        /** Whether [url] is an invitation of this build's origin, well formed or not. */
-        fun isOne(url: String?, host: String?): Boolean = EmailLink.pathOf(url, host)?.startsWith(PATH) == true
+        /**
+         * Whether [url] is an invitation of this build's origin, well formed or not. Compared as text: the system also
+         * brings links that are no valid URI (`%zz`, a space), and their screen must say that they do not work.
+         */
+        fun isOne(url: String?, host: String?): Boolean {
+            val text = url?.trim() ?: return false
+            if (host.isNullOrBlank()) return false
+            return listOf("https://$host", "https://$host:443").any { text.startsWith(it, ignoreCase = true) && text.startsWith(PATH, it.length) }
+        }
 
         /** Null when it cannot be an invitation. */
         fun of(place: AppDestination.ChannelInvite): ChannelInviteLink? =

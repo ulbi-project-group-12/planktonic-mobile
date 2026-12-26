@@ -79,12 +79,13 @@ Versions without a path in their filter leave its links to the browser.
 
 - `PendingChannelInvite` keeps the opened link, `ChannelInviteViewModel` its dialog over the signed-in screens. In memory
   only: after the process ended the link is tapped again. One opened while signed out waits for whoever signs in next;
-  from then on it is that person's, through an ended session too, and goes when somebody else signs in.
+  from then on it is that person's, through an ended session too, and goes when somebody else signs in. The sign-in forms
+  mention it only while it is nobody's. A damaged link, also one that is no valid URI, says "unavailable" without a request.
 - The server tells the invited person nothing before they accept, not even the channel's name. An accepted invitation
   is deleted, so a second try gets the same 404 as a revoked one: after that, and after every answer that is not clear,
   the app asks for the channel itself. If the user is in, it opens.
 - The workspace is found in the stored list, which is read once more when it is not there, and is switched only after
-  the user is in the channel; the dialog names that workspace before the press. The switch costs nothing written: a draft,
+  the user is in the channel; the dialog says so before the press, with the name if the workspace is a stored one. The switch costs nothing written: a draft,
   chosen files and an open edit belong to their channel (`FeedViewModel`, `AttachmentUploads`) and wait there. The channel opens the way a tapped notification does. When the list of chats fails after
   the join, the dialog says that the user is in, and trying again reads only the list.
 

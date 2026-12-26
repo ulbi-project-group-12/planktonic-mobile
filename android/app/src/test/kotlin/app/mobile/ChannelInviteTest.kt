@@ -12,6 +12,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushTarget
 import app.mobile.ui.chats.ChannelInviteViewModel
+import app.mobile.ui.chats.WorkspaceSwitch
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import java.io.IOException
@@ -140,6 +141,24 @@ class ChannelInviteTest {
         assertNull(viewModel.state.value)
     }
 
+    /** T4: neither is a valid URI. */
+    @Test
+    fun aLinkThatIsNoUriSaysSoToo() {
+        val start = "https://app.example.com/channel-invite"
+        for (damaged in listOf("$start/%zz/x/y", "$start/other/a b/c", "https://APP.example.com:443/channel-invite/%zz")) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(damaged))
+            pending.takeFrom(intent)
+            val opened = pending.opened.value
+            assertTrue(damaged, opened != null && opened.link == null)
+            assertNull(intent.data)
+            pending.close(null)
+        }
+        for (foreign in listOf("https://app.example.com.evil.com/channel-invite/%zz", "https://app.example.com@evil.com/channel-invite/%zz", "$start-more/%zz")) {
+            pending.takeFrom(Intent(Intent.ACTION_VIEW, Uri.parse(foreign)))
+            assertNull(foreign, pending.opened.value)
+        }
+    }
+
     // Whose it is.
 
     /** T1 */
@@ -157,6 +176,21 @@ class ChannelInviteTest {
         tokens.signIn(ada)
         assertNull(pending.claim())
         assertNull(pending.opened.value)
+    }
+
+    /** T6: until the profile says who it is, the new sign-in may be anybody's. */
+    @Test
+    fun aSignInOfNobodyKnownIsNotGivenTheLastPersonsInvitation() = runTest {
+        val viewModel = shown()
+        tokens.save(null)
+        tokens.save(Tokens("names nobody", "refresh"))
+        advanceUntilIdle()
+        assertNull(pending.claim())
+        assertNull(viewModel.state.value)
+
+        tokens.noteUser("$ada")
+        advanceUntilIdle()
+        assertEquals("it was the same person", link, viewModel.state.value?.link)
     }
 
     /** T5 */
@@ -241,7 +275,7 @@ class ChannelInviteTest {
     @Test
     fun theSwitchIsNamedBeforeThePressAndOnlyWhenThereIsOne() = runTest {
         val viewModel = shown()
-        assertEquals("Other", viewModel.switchesTo.value)
+        assertEquals(WorkspaceSwitch("Other"), viewModel.switchesTo.value)
         current.set("other")
         advanceUntilIdle()
         assertNull(viewModel.switchesTo.value)
@@ -249,7 +283,7 @@ class ChannelInviteTest {
         current.set("team")
         pending.open(link.copy(slug = "newer"))
         advanceUntilIdle()
-        assertEquals("not in the stored list yet", "newer", viewModel.switchesTo.value)
+        assertEquals("not stored: the link's own text is not shown", WorkspaceSwitch(null), viewModel.switchesTo.value)
     }
 
     /** T3 */

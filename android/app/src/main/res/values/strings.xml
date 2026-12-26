@@ -201,6 +201,7 @@
     <string name="channel_link_not_sent">This did not work on this device.</string>
     <string name="channel_invite_title">Private channel invitation</string>
     <string name="channel_invite_body">Accept the invitation to join the channel.</string>
+    <string name="channel_invite_switches_unknown">The app will switch to another workspace.</string>
     <string name="channel_invite_switches">The app will switch to the workspace %1$s.</string>
     <string name="channel_invite_accept">Accept invitation</string>
     <string name="channel_invite_accepting">Accepting the invitation…</string>

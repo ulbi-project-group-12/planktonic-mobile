@@ -207,6 +207,7 @@
     <string name="channel_link_not_sent">На этом устройстве не получилось.</string>
     <string name="channel_invite_title">Приглашение в закрытый канал</string>
     <string name="channel_invite_body">Примите приглашение, чтобы войти в канал.</string>
+    <string name="channel_invite_switches_unknown">Приложение перейдёт в другое пространство.</string>
     <string name="channel_invite_switches">Приложение перейдёт в пространство «%1$s».</string>
     <string name="channel_invite_accept">Принять приглашение</string>
     <string name="channel_invite_accepting">Принимаем приглашение…</string>

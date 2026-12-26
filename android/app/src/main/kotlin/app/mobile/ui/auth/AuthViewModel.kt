@@ -83,8 +83,12 @@ class AuthViewModel @Inject constructor(
     private val clock: Clock,
     private val pendingChannelInvite: PendingChannelInvite,
 ) : ViewModel() {
-    /** An invitation link waits for the sign-in (UL-515); the forms say so. */
-    val invitePending: StateFlow<Boolean> = combine(pendingInvite.token, pendingChannelInvite.opened) { token, channel -> token != null || channel?.link != null }
+    /**
+     * An invitation link waits for the sign-in (UL-515); the forms say so. One to a channel only while it is nobody's
+     * (UL-621): after a sign-out it waits for the same person, and another one would be promised what never comes.
+     */
+    val invitePending: StateFlow<Boolean> =
+        combine(pendingInvite.token, pendingChannelInvite.opened) { token, channel -> token != null || (channel?.link != null && channel.signIn == null) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** null until the stored session has been read: a blank frame, never a flash of the sign-in form. */

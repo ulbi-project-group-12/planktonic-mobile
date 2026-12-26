@@ -44,6 +44,7 @@ import app.mobile.ui.chats.InviteDraft
 import app.mobile.ui.chats.InviteForm
 import app.mobile.ui.chats.MembersActions
 import app.mobile.ui.chats.MembersNotice
+import app.mobile.ui.chats.WorkspaceSwitch
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -227,8 +228,11 @@ class ChannelMembersUiTest {
     fun anInvitationOffersOnlyWhatCanStillHelp() {
         val link = ChannelInviteLink("team", "c", "i")
         val state = mutableStateOf(ChannelInviteState(link))
-        compose.setContent { ChannelInviteDialog(state.value, onAccept = {}, onDismiss = {}, switchesTo = "Other") }
+        val switch = mutableStateOf(WorkspaceSwitch(null))
+        compose.setContent { ChannelInviteDialog(state.value, onAccept = {}, onDismiss = {}, switchesTo = switch.value) }
         compose.onNodeWithText("Accept invitation").assertIsEnabled()
+        compose.onNodeWithText("The app will switch to another workspace.").assertExists()
+        switch.value = WorkspaceSwitch("Other")
         compose.onNodeWithText("The app will switch to the workspace Other.").assertExists()
         compose.onNodeWithText("Not now").assertIsEnabled()
 

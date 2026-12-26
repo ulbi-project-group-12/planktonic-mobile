@@ -25,6 +25,9 @@ data class ChannelInviteState(val link: ChannelInviteLink?, val busy: Boolean = 
     val canAccept: Boolean get() = !busy && result != AcceptResult.EXPIRED && result != AcceptResult.UNAVAILABLE
 }
 
+/** [name] is null when the stored list has no such workspace: what a link calls it is anybody's text and is not shown. */
+data class WorkspaceSwitch(val name: String?)
+
 /** An opened invitation to a private channel (UL-621), over whatever the signed-in user is looking at. */
 @HiltViewModel
 class ChannelInviteViewModel @Inject constructor(
@@ -42,10 +45,9 @@ class ChannelInviteViewModel @Inject constructor(
      * The workspace the app goes to when the channel opens; null while that is the one shown. Nothing the user has
      * written is lost by that: drafts, chosen files and an open edit belong to their channel and wait there.
      */
-    val switchesTo: StateFlow<String?> = combine(mutableState, workspaces.workspaces, workspaces.current) { shown, all, current ->
+    val switchesTo: StateFlow<WorkspaceSwitch?> = combine(mutableState, workspaces.workspaces, workspaces.current) { shown, all, current ->
         val slug = shown?.link?.slug
-        // The link names a workspace that the stored list may not have yet.
-        if (slug == null || current == null || current.slug == slug) null else all.firstOrNull { it.slug == slug }?.name ?: slug
+        if (slug == null || current == null || current.slug == slug) null else WorkspaceSwitch(all.firstOrNull { it.slug == slug }?.name)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private var acceptJob: Job? = null
 

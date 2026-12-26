@@ -1,5 +1,7 @@
 package app.mobile
 
+import org.junit.Assert.assertNotNull
+import app.mobile.chats.ChannelInviteLink
 import app.mobile.auth.SessionApi
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.models.TokenPair
@@ -14,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -195,7 +196,25 @@ class AuthViewModelTest {
 
         assertEquals(idOf("invite").toString(), pending.opened.value?.link?.inviteId)
         assertNull(viewModel.destination.value)
-        assertTrue(viewModel.invitePending.first { it })
+    }
+
+    /** UL-621: the forms promise an invitation only to whom it will be shown. */
+    @Test
+    fun theFormsPromiseAnInvitationToAChannelOnlyWhileItIsNobodys() = runTest {
+        val pending = pendingChannelInvite(store.signIns)
+        val viewModel = authViewModel(repository, store, appLinks, SavedStateHandle(), channelInvite = pending)
+        store.save(null)
+        pending.open(ChannelInviteLink("team", idOf("secret").toString(), idOf("invite").toString()))
+        advanceUntilIdle()
+        assertTrue(viewModel.invitePending.value)
+
+        store.save(Tokens(token(ME), "refresh"))
+        pending.claim()
+        store.save(null)
+        advanceUntilIdle()
+
+        assertNotNull("it waits for the same person", pending.opened.value)
+        assertFalse(viewModel.invitePending.value)
     }
 
     @Test

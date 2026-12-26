@@ -31,7 +31,7 @@ fun ChannelInviteHost(viewModel: ChannelInviteViewModel = viewModel()) {
 
 /** No name of the channel: the server gives none before the invitation is accepted. */
 @Composable
-fun ChannelInviteDialog(state: ChannelInviteState, onAccept: () -> Unit, onDismiss: () -> Unit, switchesTo: String? = null) {
+fun ChannelInviteDialog(state: ChannelInviteState, onAccept: () -> Unit, onDismiss: () -> Unit, switchesTo: WorkspaceSwitch? = null) {
     val isOver = !state.canAccept && !state.busy
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -49,7 +49,9 @@ fun ChannelInviteDialog(state: ChannelInviteState, onAccept: () -> Unit, onDismi
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 // Before the press, not after it. Nothing is said when pressing can open nothing.
-                if (switchesTo != null && !isOver) Text(stringResource(R.string.channel_invite_switches, switchesTo))
+                if (switchesTo != null && !isOver) {
+                    Text(switchesTo.name?.let { stringResource(R.string.channel_invite_switches, it) } ?: stringResource(R.string.channel_invite_switches_unknown))
+                }
             }
         },
         confirmButton = {
