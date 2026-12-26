@@ -52,6 +52,7 @@ private actor QuietTimeBackend {
     private var hoursWriteFailure: (status: Int, body: String, apply: Bool)?
     private var gates: [String: QuietGate] = [:]
     private var holdNext: Set<String> = []
+    private var cancelNextRequests: Set<String> = []
 
     func setDnd(until: String?) { dndUntil = until }
     func setDndBehindScenes(until: String?) { dndUntil = until }
@@ -82,6 +83,9 @@ private actor QuietTimeBackend {
     }
 
     func hold(_ key: String) { holdNext.insert(key) }
+
+    /// The next request with this key ends as a client cancellation, as leaving a screen does.
+    func cancelNext(_ key: String) { cancelNextRequests.insert(key) }
 
     func isHolding(_ key: String) async -> Bool {
         await gates[key]?.isHolding ?? false
@@ -122,7 +126,10 @@ private actor QuietTimeBackend {
         return .some(QuietHours(days: days, start: start, end: end))
     }
 
-    func answer(method: String, path: String, body: String) async -> (Int, String) {
+    func answer(method: String, path: String, body: String) async throws -> (Int, String) {
+        if let key = Self.requestKey(method: method, path: path), cancelNextRequests.remove(key) != nil {
+            throw CancellationError()
+        }
         switch (method, path) {
         case ("GET", dndPath):
             let answer = dndReadFailure.map { ($0.0, $0.1) } ?? (200, dndBody(dndUntil))
@@ -143,6 +150,11 @@ private actor QuietTimeBackend {
             return (200, dndBody(dndWriteAnswerUntil))
         case ("DELETE", dndPath):
             await waitIfNeeded("dndDelete")
+            if let dndWriteFailure {
+                self.dndWriteFailure = nil
+                if dndWriteFailure.apply { dndUntil = nil }
+                return (dndWriteFailure.status, dndWriteFailure.body)
+            }
             dndUntil = nil
             return (200, #"{"until":null}"#)
         case ("PUT", workHoursPath):
@@ -157,6 +169,17 @@ private actor QuietTimeBackend {
             return (200, #"{"workHours":\#(hoursValue())}"#)
         default:
             return (404, quietErrorJSON(404, code: "resource.not_found"))
+        }
+    }
+
+    private static func requestKey(method: String, path: String) -> String? {
+        switch (method, path) {
+        case ("GET", dndPath): "dndGet"
+        case ("GET", workHoursPath): "hoursGet"
+        case ("PUT", dndPath): "dndPut"
+        case ("DELETE", dndPath): "dndDelete"
+        case ("PUT", workHoursPath): "hoursPut"
+        default: nil
         }
     }
 }
@@ -190,7 +213,7 @@ private actor QuietTimeTransport: ClientTransport {
         let method = request.method.rawValue
         let path = String((request.path ?? "").prefix { $0 != "?" })
         sent.append(Sent(method: method, path: path, body: text))
-        let (status, answer) = await backend.answer(method: method, path: path, body: text)
+        let (status, answer) = try await backend.answer(method: method, path: path, body: text)
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
         return (response, HTTPBody(Data(answer.utf8)))
@@ -226,25 +249,27 @@ struct QuietTimeTests {
         #expect(activeDnd(until: nil, now: now) == nil)
     }
 
-    @Test func pickedWallTimeInProfileZoneCrossingDST() throws {
+    @Test func pickerTimeRoundTripsInTheProfileZoneAcrossAClockChange() throws {
         let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
-        // The spring-forward day is already CEST: the profile-zone wall time, not the device zone,
-        // decides the absolute moment sent to the server.
-        let before = try #require(QuietTimeZone.date(wallTime: "2026-03-28T09:30", in: zone))
-        let after = try #require(QuietTimeZone.date(wallTime: "2026-03-29T09:30", in: zone))
-        #expect(QuietTimeZone.wallTime(before, in: zone) == "2026-03-28T09:30")
-        #expect(QuietTimeZone.wallTime(after, in: zone) == "2026-03-29T09:30")
+        // This is the conversion the working-hours DatePicker really uses: minutes of day to the
+        // picker's carrier date in the profile zone, and the picker's date back to minutes.
+        let before = QuietTimeZone.pickerDate(minutes: 570, in: zone, year: 2026, month: 3, day: 28)
+        let clockChange = QuietTimeZone.pickerDate(minutes: 570, in: zone, year: 2026, month: 3, day: 29)
+
+        #expect(QuietTimeZone.pickerMinutes(of: before, in: zone) == 570)
+        #expect(QuietTimeZone.pickerMinutes(of: clockChange, in: zone) == 570)
         #expect(isoDate("2026-03-28T08:30:00.000Z") == before)
-        #expect(isoDate("2026-03-29T07:30:00.000Z") == after)
-        #expect(!QuietTimeZone.isSameDay(before, after, in: zone))
+        #expect(isoDate("2026-03-29T07:30:00.000Z") == clockChange)
+        #expect(!QuietTimeZone.isSameDay(before, clockChange, in: zone))
         #expect(QuietTimeZone.zone("not/a zone") == .current)
     }
 
     @Test func sameDayEndIsTimeOnlyAndLaterDayHasTheDate() throws {
         let zone = try #require(TimeZone(identifier: "Europe/Berlin"))
-        let now = try #require(QuietTimeZone.date(wallTime: "2026-03-29T12:00", in: zone))
-        let sameDay = try #require(QuietTimeZone.date(wallTime: "2026-03-29T15:30", in: zone))
-        let nextDay = try #require(QuietTimeZone.date(wallTime: "2026-03-30T09:00", in: zone))
+        // March 29 2026 is already on summer time in Berlin (UTC+2).
+        let now = try #require(isoDate("2026-03-29T10:00:00.000Z"))
+        let sameDay = try #require(isoDate("2026-03-29T13:30:00.000Z"))
+        let nextDay = try #require(isoDate("2026-03-30T07:00:00.000Z"))
         let locale = Locale(identifier: "en_US")
 
         let same = QuietTimeEndFormat.text(for: sameDay, now: now, zone: zone, locale: locale)
@@ -366,6 +391,42 @@ struct QuietTimeTests {
         await backend.clearReadFailures()
         #expect(await store.load())
         #expect(store.dndLoaded)
+    }
+
+    @Test func forbiddenHoursReadHidesHoursUntilReadSucceeds() async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T10:30:00.000Z")
+        await backend.setHours(QuietHours(days: [1, 2], start: "10:00", end: "16:00"))
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+
+        await backend.failHoursReads(status: 404)
+        #expect(!(await store.load()))
+        #expect(!store.workHoursLoaded)
+        #expect(store.activeUntil != nil)
+
+        await backend.clearReadFailures()
+        #expect(await store.load())
+        #expect(store.workHours??.days == [1, 2])
+    }
+
+    @Test func cancelledReadIsDroppedWithoutAFailure() async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T10:30:00.000Z")
+        await backend.setHours(QuietHours(days: [1], start: "09:00", end: "18:00"))
+        await backend.cancelNext("dndGet")
+        await backend.cancelNext("hoursGet")
+        let (store, _) = quietTimeStore(backend)
+
+        #expect(!(await store.load()))
+
+        #expect(store.loadFailure == nil)
+        #expect(!store.dndLoaded)
+        #expect(!store.workHoursLoaded)
+
+        #expect(await store.load())
+        #expect(store.activeUntil == isoDate("2027-01-15T10:30:00.000Z"))
+        #expect(store.workHours??.days == [1])
     }
 
     @Test func dndChoicesSendTheRightBodies() async throws {
@@ -568,18 +629,85 @@ struct QuietTimeTests {
     @Test func workHoursSaveSendsSortedDaysAndAnswerReplacesForm() async throws {
         let backend = QuietTimeBackend()
         let (store, transport) = quietTimeStore(backend)
-        let form = WorkHoursForm(enabled: true, days: [7, 1, 3], start: 8 * 60 + 15, end: 17 * 60 + 45)
+        let form = WorkHoursForm(enabled: true, days: [7, 6, 5, 4, 3, 2, 1], start: 8 * 60 + 15, end: 17 * 60 + 45)
 
         let saved = await store.save(form)
 
         #expect(saved == form)
         let object = try await jsonObject(#require(transport.lastBody("PUT", workHoursPath)))
         let value = try #require(object["workHours"] as? [String: Any])
-        #expect(value["days"] as? [Int] == [1, 3, 7])
+        #expect(value["days"] as? [Int] == [1, 2, 3, 4, 5, 6, 7])
         #expect(value["start"] as? String == "08:15")
         #expect(value["end"] as? String == "17:45")
-        #expect(store.workHours??.days == [1, 3, 7])
+        #expect(store.workHours??.days == [1, 2, 3, 4, 5, 6, 7])
         #expect(store.saveFailure == nil)
+    }
+
+    @Test func nullAnswerKeepsHoursTypedBehindTheSwitch() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = quietTimeStore(backend)
+        let form = WorkHoursForm(enabled: false, days: [1, 2], start: 10 * 60, end: 16 * 60)
+
+        let saved = await store.save(form)
+
+        #expect(saved?.enabled == false)
+        #expect(saved?.days == [1, 2])
+        #expect(saved?.start == 10 * 60)
+        #expect(saved?.end == 16 * 60)
+    }
+
+    @Test func storeSaveOfNullKeepsTypedHoursAndSavedVisibleAfterAnEchoRead() async throws {
+        let backend = QuietTimeBackend()
+        await backend.setHours(QuietHours(days: [1, 2], start: "10:00", end: "16:00"))
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+        _ = try #require(store.workHoursFormState)
+        store.editWorkHours { $0.enabled = false }
+
+        #expect(await store.saveWorkHours())
+
+        var state = try #require(store.workHoursFormState)
+        #expect(state.form.enabled == false)
+        #expect(state.form.days == [1, 2])
+        #expect(state.form.start == 600)
+        #expect(state.form.end == 960)
+        #expect(!state.dirty)
+        #expect(state.saved)
+
+        // The same server value read afterwards is only an echo of the save: it must neither
+        // replace the hours hidden behind the switch nor wipe the saved marker.
+        #expect(await store.load())
+        state = try #require(store.workHoursFormState)
+        #expect(state.form.days == [1, 2])
+        #expect(state.form.start == 600)
+        #expect(state.form.end == 960)
+        #expect(!state.dirty)
+        #expect(state.saved)
+    }
+
+    @Test func editsMadeWhileStoreSaveIsOutSurviveTheAnswer() async throws {
+        let backend = QuietTimeBackend()
+        await backend.setHours(QuietHours(days: [1], start: "09:00", end: "18:00"))
+        await backend.hold("hoursPut")
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+        store.editWorkHours { $0.start = 600 }
+
+        let saving = Task { await store.saveWorkHours() }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+        store.editWorkHours { form in
+            form.days.insert(2)
+            form.end = 900
+        }
+        await backend.release("hoursPut")
+        #expect(!(await saving.value))
+
+        let state = try #require(store.workHoursFormState)
+        #expect(state.form.days == [1, 2])
+        #expect(state.form.start == 600)
+        #expect(state.form.end == 900)
+        #expect(state.dirty)
+        #expect(!state.saved)
     }
 
     @Test func workHoursValidationSendsNothing() async {
@@ -604,6 +732,112 @@ struct QuietTimeTests {
         #expect(!store.saving)
     }
 
+    @Test func failedHoursWriteShowsFailureThenReadDecides() async throws {
+        let backend = QuietTimeBackend()
+        await backend.setHours(QuietHours(days: [1], start: "09:00", end: "18:00"))
+        let (store, transport) = quietTimeStore(backend)
+        #expect(await store.load())
+        store.editWorkHours { form in
+            form.days = [2]
+            form.start = 600
+            form.end = 960
+        }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
+
+        #expect(!(await store.saveWorkHours()))
+
+        #expect(await transport.count("GET", workHoursPath) == 2)
+        #expect(store.workHours??.days == [1])
+        #expect(store.workHours??.start == 540)
+        let state = try #require(store.workHoursFormState)
+        #expect(state.form.days == [2])
+        #expect(state.form.start == 600)
+        #expect(state.dirty)
+        #expect(!state.saved)
+        #expect(store.saveFailure == .general)
+    }
+
+    @Test func editingAfterAFailedHoursSaveClearsTheOldFailure() async {
+        let backend = QuietTimeBackend()
+        await backend.setHours(QuietHours(days: [1], start: "09:00", end: "18:00"))
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+        store.editWorkHours { $0.start = 600 }
+        #expect(!(await store.saveWorkHours()))
+        #expect(store.saveFailure == .general)
+
+        store.editWorkHours { $0.end = 900 }
+
+        #expect(store.saveFailure == nil)
+    }
+
+    @Test func forbiddenDndWriteHidesDndWhenTheReadCannotBringItBack() async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T10:30:00.000Z")
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+        #expect(store.activeUntil != nil)
+
+        await backend.failNextDndWrite(status: 404, body: quietErrorJSON(404, code: "users.dnd_not_found"))
+        await backend.failDndReads(status: 503)
+        #expect(!(await store.setDnd(.hour)))
+
+        #expect(!store.dndLoaded)
+        #expect(store.activeUntil == nil)
+    }
+
+    @Test func forbiddenDndClearHidesDndWhenTheReadCannotBringItBack() async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T10:30:00.000Z")
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+        #expect(store.activeUntil != nil)
+
+        await backend.failNextDndWrite(status: 404, body: quietErrorJSON(404, code: "users.dnd_not_found"))
+        await backend.failDndReads(status: 503)
+        #expect(!(await store.clearDnd()))
+
+        #expect(!store.dndLoaded)
+        #expect(store.activeUntil == nil)
+    }
+
+    @Test func forbiddenHoursWriteHidesHoursWhenTheReadCannotBringItBack() async {
+        let backend = QuietTimeBackend()
+        await backend.setHours(QuietHours(days: [1, 2], start: "10:00", end: "16:00"))
+        let (store, _) = quietTimeStore(backend)
+        #expect(await store.load())
+        #expect(store.workHours??.days == [1, 2])
+
+        await backend.failNextHoursWrite(status: 404, body: quietErrorJSON(404, code: "users.work_hours_not_found"))
+        await backend.failHoursReads(status: 503)
+        #expect(await store.save(WorkHoursForm(enabled: false, days: [1, 2], start: 600, end: 960)) == nil)
+
+        #expect(!store.workHoursLoaded)
+    }
+
+    @Test func cancelledDndWriteShowsNoFailureAndIsReadBack() async {
+        let backend = QuietTimeBackend()
+        await backend.cancelNext("dndPut")
+        let (store, transport) = quietTimeStore(backend)
+
+        #expect(!(await store.setDnd(.hour)))
+
+        #expect(store.dndFailure == nil)
+        #expect(await transport.count("GET", dndPath) == 1)
+    }
+
+    @Test func cancelledHoursWriteShowsNoFailureAndIsReadBack() async {
+        let backend = QuietTimeBackend()
+        await backend.cancelNext("hoursPut")
+        let (store, transport) = quietTimeStore(backend)
+
+        #expect(await store.save(WorkHoursForm(enabled: true, days: [1], start: 540, end: 1080)) == nil)
+
+        #expect(store.saveFailure == nil)
+        #expect(await transport.count("GET", workHoursPath) == 1)
+    }
+
     @Test func secondSaveWhileSavingSendsNothing() async {
         let backend = QuietTimeBackend()
         await backend.hold("hoursPut")
@@ -623,7 +857,7 @@ struct QuietTimeTests {
 
     @Test func writeAnswerOverlappingAReadWinsAndFreshReadFollows() async {
         let backend = QuietTimeBackend()
-        await backend.setDnd(until: nil)
+        await backend.setDnd(until: "2027-01-15T09:00:00.000Z")
         await backend.answerDndWrite(until: "2027-01-15T10:30:00.000Z")
         await backend.hold("dndGet")
         await backend.hold("dndPut")
@@ -633,11 +867,15 @@ struct QuietTimeTests {
         while !(await backend.isHolding("dndGet")) { await Task.yield() }
         let writing = Task { await store.setDnd(.hour) }
         while !(await backend.isHolding("dndPut")) { await Task.yield() }
-        #expect(!(await store.load()))
+        // The overlapping read answers while the write is still out. Its older value must not be
+        // applied even for a moment, and no second load is asked for here: the overlap itself must
+        // be enough to schedule the authoritative read after the write.
         await backend.release("dndGet")
+        _ = await loading.value
+        #expect(!store.dndLoaded)
+        #expect(store.activeUntil == nil)
         await backend.release("dndPut")
         #expect(await writing.value)
-        _ = await loading.value
 
         #expect(store.activeUntil == isoDate("2027-01-15T10:30:00.000Z"))
         #expect(await transport.count("GET", dndPath) == 2)

@@ -38,31 +38,25 @@ public enum QuietTimeZone {
         TimeZone(identifier: identifier) ?? .current
     }
 
-    /// `YYYY-MM-DDTHH:mm`, the shape of the web's `datetime-local` field.
-    public static func wallTime(_ date: Date, in zone: TimeZone) -> String {
+    /// The date carried by a time-only picker for [minutes] after midnight in [zone]. Working
+    /// hours have no date; the picker needs one only as a carrier. The default carrier is a plain
+    /// winter day, while tests can pass a clock-change day explicitly.
+    public static func pickerDate(
+        minutes: Int, in zone: TimeZone, year: Int = 2000, month: Int = 1, day: Int = 3
+    ) -> Date {
+        let minutes = min(max(0, minutes), 23 * 60 + 59)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        return String(
-            format: "%04d-%02d-%02dT%02d:%02d",
-            parts.year ?? 0, parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)
+        return calendar.date(
+            from: DateComponents(year: year, month: month, day: day, hour: minutes / 60, minute: minutes % 60))!
     }
 
-    /// The absolute moment of a `YYYY-MM-DDTHH:mm` wall time read in [zone]. Seconds are zero.
-    public static func date(wallTime: String, in zone: TimeZone) -> Date? {
-        guard wallTime.count == 16, wallTime[wallTime.index(wallTime.startIndex, offsetBy: 10)] == "T" else {
-            return nil
-        }
-        let datePart = wallTime.prefix(10).split(separator: "-")
-        let timePart = wallTime.suffix(5).split(separator: ":")
-        guard datePart.count == 3, timePart.count == 2,
-            let year = Int(datePart[0]), let month = Int(datePart[1]), let day = Int(datePart[2]),
-            let hour = Int(timePart[0]), let minute = Int(timePart[1]),
-            (1...12).contains(month), (1...31).contains(day), (0...23).contains(hour), (0...59).contains(minute)
-        else { return nil }
+    /// The wall-clock minutes shown by a time-only picker for [date] in [zone].
+    public static func pickerMinutes(of date: Date, in zone: TimeZone) -> Int {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
-        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
     }
 
     public static func isSameDay(_ left: Date, _ right: Date, in zone: TimeZone) -> Bool {
@@ -176,6 +170,82 @@ public struct WorkHoursForm: Equatable, Sendable {
     }
 }
 
+/// The working-hours editor's state. It is deliberately separate from the server's value: null
+/// stored hours carry no hidden days or times, so a null answer may change only the switch. A read
+/// made by another lifecycle event replaces a clean form, never text being edited; the answer to
+/// our own save settles the form only when nothing newer was typed while that save was out.
+public struct WorkHoursFormState: Equatable, Sendable {
+    public private(set) var form: WorkHoursForm
+    public private(set) var dirty: Bool
+    public private(set) var saved: Bool
+    /// The last settled server state, plus the local hours kept behind an off switch.
+    private var baseline: WorkHoursForm
+    private var saveInFlight = false
+
+    public init(stored: WorkHours?) {
+        let form = WorkHoursForm(stored: stored)
+        self.form = form
+        baseline = form
+        dirty = false
+        saved = false
+    }
+
+    mutating func edit(_ edit: (inout WorkHoursForm) -> Void) {
+        edit(&form)
+        saved = false
+        dirty = form != baseline
+    }
+
+    /// A server value not known to be the answer to this screen's own save. A read that overlaps
+    /// a save may predate that write, so it is ignored; the store reads again after the write.
+    mutating func serverRead(_ stored: WorkHours?) {
+        guard !saveInFlight else { return }
+        let read = Self.form(for: stored, keepingHoursOf: baseline)
+        guard read != baseline else { return }
+        baseline = read
+        if !dirty { form = read }
+        dirty = form != baseline
+        saved = false
+    }
+
+    mutating func saveStarted() {
+        saveInFlight = true
+        saved = false
+    }
+
+    /// The answer to the form sent by this screen. Values replace the sent form. Null means only
+    /// "off": the days and times stay behind the switch, because the server does not store them.
+    /// Anything typed after [sent] left is newer than this answer and is not thrown away.
+    mutating func ownSaveSucceeded(answer: WorkHours?, sent: WorkHoursForm) {
+        saveInFlight = false
+        let replacement: WorkHoursForm
+        if let answer {
+            replacement = WorkHoursForm(stored: answer)
+        } else {
+            replacement = WorkHoursForm(
+                enabled: false, days: sent.days, start: sent.start, end: sent.end)
+        }
+        let nothingNewerWasTyped = form == sent
+        baseline = replacement
+        if nothingNewerWasTyped { form = replacement }
+        dirty = form != baseline
+        saved = !dirty
+    }
+
+    mutating func ownSaveFailed() {
+        saveInFlight = false
+        saved = false
+        dirty = form != baseline
+    }
+
+    private static func form(for stored: WorkHours?, keepingHoursOf current: WorkHoursForm) -> WorkHoursForm {
+        guard let stored else {
+            return WorkHoursForm(enabled: false, days: current.days, start: current.start, end: current.end)
+        }
+        return WorkHoursForm(stored: stored)
+    }
+}
+
 /// Why one section of the quiet-time settings could not be read.
 public enum QuietTimeReadProblem: Error, Equatable, Sendable {
     case offline
@@ -215,12 +285,14 @@ public enum WorkHoursSaveFailure: Error, Equatable, Sendable {
 private enum DndReadOutcome: Sendable {
     case loaded(Date?)
     case problem(QuietTimeReadProblem)
+    case cancelled
 }
 
 private enum WorkHoursReadOutcome: Sendable {
     case loaded(WorkHours?)
     case unreadable
     case problem(QuietTimeReadProblem)
+    case cancelled
 }
 
 /// The signed-in account's "do not disturb" period and working hours (UL-674). Nothing is
@@ -235,6 +307,9 @@ public final class QuietTimeStore {
     public private(set) var dndUntil: Date??
     /// Outer nil means "not read yet"; inner nil means always allowed.
     public private(set) var workHours: WorkHours??
+    /// The editable form and its dirty/saved rules. This is not the server value itself: null
+    /// stored hours do not carry the days and times kept behind an off switch.
+    public private(set) var workHoursFormState: WorkHoursFormState?
     public private(set) var loading = false
     public private(set) var loadFailure: QuietTimeLoadFailure?
     public private(set) var dndFailure: DndFailure?
@@ -330,8 +405,8 @@ public final class QuietTimeStore {
         return failure == nil && !writeFailed
     }
 
-    /// Saves working hours. The returned form is the server's answer; nil means a failure is in
-    /// `saveFailure` and the form on screen must stay as typed.
+    /// Saves working hours. The returned form is what the screen may settle to after the server's
+    /// answer; nil means a failure is in `saveFailure` and the form on screen must stay as typed.
     @discardableResult
     public func save(_ form: WorkHoursForm) async -> WorkHoursForm? {
         if let invalid = form.validate() {
@@ -339,6 +414,12 @@ public final class QuietTimeStore {
             return nil
         }
         guard !retired, !saving else { return nil }
+        if workHoursFormState == nil {
+            var state = WorkHoursFormState(stored: workHours.flatMap { $0 })
+            state.edit { $0 = form }
+            workHoursFormState = state
+        }
+        workHoursFormState?.saveStarted()
         saving = true
         saveFailure = nil
         beginSharedWrite()
@@ -348,22 +429,38 @@ public final class QuietTimeStore {
         do {
             let answer = try await client.workHoursSet(body: .json(form.requestBody())).ok.body.json
             if let parsed = Self.parseWorkHours(answer.workHours) {
-                if !retired { applyWorkHours(parsed) }
-                saved = WorkHoursForm(stored: parsed)
+                if !retired { applyOwnWorkHoursAnswer(parsed, sent: form) }
+                saved = workHoursFormState?.form ?? WorkHoursForm(stored: parsed)
             } else {
                 writeFailed = true
                 failure = .general
+                workHoursFormState?.ownSaveFailed()
             }
         } catch {
             writeFailed = true
-            if hidesAfter(error) { workHours = nil }
+            if hidesAfter(error) { clearWorkHoursState() }
             failure = Self.workHoursFailure(error)
+            workHoursFormState?.ownSaveFailed()
         }
         await finishWrite(failed: writeFailed)
         guard !retired else { return saved }
         saving = false
         saveFailure = failure
         return saved
+    }
+
+    /// Saves the form currently on screen. True means that exact visible form is settled as saved;
+    /// if something newer was typed while the request was out, the answer cannot settle it.
+    @discardableResult
+    public func saveWorkHours() async -> Bool {
+        guard let form = workHoursFormState?.form else { return false }
+        _ = await save(form)
+        return workHoursFormState?.saved == true
+    }
+
+    public func editWorkHours(_ edit: (inout WorkHoursForm) -> Void) {
+        saveFailure = nil
+        workHoursFormState?.edit(edit)
     }
 
     public func dismissDndFailure() {
@@ -395,6 +492,7 @@ public final class QuietTimeStore {
         expiryTask = nil
         dndUntil = nil
         workHours = nil
+        workHoursFormState = nil
         loadFailure = nil
         dndFailure = nil
         saveFailure = nil
@@ -445,12 +543,15 @@ public final class QuietTimeStore {
 
         var dndProblem: QuietTimeReadProblem?
         var hoursProblem: QuietTimeReadProblem?
+        var cancelled = false
         switch dnd {
         case .loaded(let until):
             applyDnd(until)
         case .problem(let problem):
             if problem == .gone { clearDndState() }
             dndProblem = problem
+        case .cancelled:
+            cancelled = true
         }
         switch hours {
         case .loaded(let value):
@@ -458,13 +559,15 @@ public final class QuietTimeStore {
         case .unreadable:
             hoursProblem = .unreadable
         case .problem(let problem):
-            if problem == .gone { workHours = nil }
+            if problem == .gone { clearWorkHoursState() }
             hoursProblem = problem
+        case .cancelled:
+            cancelled = true
         }
         loadFailure = (dndProblem == nil && hoursProblem == nil)
             ? nil
             : QuietTimeLoadFailure(dnd: dndProblem, workHours: hoursProblem)
-        return dndProblem == nil && hoursProblem == nil
+        return !cancelled && dndProblem == nil && hoursProblem == nil
     }
 
     private func applyDnd(_ until: Date?) {
@@ -500,6 +603,24 @@ public final class QuietTimeStore {
 
     private func applyWorkHours(_ value: WorkHours?) {
         workHours = .some(value)
+        if workHoursFormState == nil {
+            workHoursFormState = WorkHoursFormState(stored: value)
+        } else {
+            workHoursFormState?.serverRead(value)
+        }
+    }
+
+    private func applyOwnWorkHoursAnswer(_ value: WorkHours?, sent: WorkHoursForm) {
+        workHours = .some(value)
+        if workHoursFormState == nil {
+            workHoursFormState = WorkHoursFormState(stored: value)
+        }
+        workHoursFormState?.ownSaveSucceeded(answer: value, sent: sent)
+    }
+
+    private func clearWorkHoursState() {
+        workHours = nil
+        workHoursFormState = nil
     }
 
     private func hidesAfter(_ error: any Error) -> Bool {
@@ -528,6 +649,7 @@ public final class QuietTimeStore {
             let answer = try await client.dndGet().ok.body.json
             return .loaded(answer.until)
         } catch {
+            if isCancellation(error) { return .cancelled }
             // An `until` this version cannot parse is off (D8); every other malformed answer is a failure.
             if isUnreadableDate(error) { return .loaded(nil) }
             return .problem(readProblem(error))
@@ -540,6 +662,7 @@ public final class QuietTimeStore {
             guard let parsed = parseWorkHours(answer.workHours) else { return .unreadable }
             return .loaded(parsed ?? nil)
         } catch {
+            if isCancellation(error) { return .cancelled }
             return .problem(readProblem(error))
         }
     }
