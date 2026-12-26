@@ -221,7 +221,7 @@ private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (
         TextButton(
             onClick = { open = true },
             enabled = !projects.isNullOrEmpty(),
-            modifier = Modifier.semantics { contentDescription = pickerLabel },
+            modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = pickerLabel },
         ) {
             Text(pickerLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
