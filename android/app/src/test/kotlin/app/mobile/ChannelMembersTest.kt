@@ -96,6 +96,7 @@ class ChannelMembersTest {
 
     private val state: ChannelMembersState get() = viewModel.state.value
     private val names get() = state.roster?.people?.map { it.name }
+    private val joined get() = state.joinedMeanwhile.map { it.name }
     private val invited get() = state.invitations?.map { it.name }
 
     private fun TestScope.start() {
@@ -388,7 +389,7 @@ class ChannelMembersTest {
             viewModel.revoke(inviteId("Grace").toString())
             runCurrent()
 
-            assertEquals("$failure", "Grace", state.joinedMeanwhile)
+            assertEquals("$failure", listOf("Grace"), joined)
             assertNull(state.notice)
             assertNull(state.busy)
             viewModel.stop()
@@ -401,7 +402,7 @@ class ChannelMembersTest {
         pending.clear()
         viewModel.revoke(inviteId("Grace").toString())
         runCurrent()
-        assertNull(state.joinedMeanwhile)
+        assertEquals(emptyList<String>(), joined)
         viewModel.stop()
     }
 
@@ -418,7 +419,7 @@ class ChannelMembersTest {
         people += "Grace"
         viewModel.revoke(inviteId("Grace").toString())
         runCurrent()
-        assertNull(state.joinedMeanwhile)
+        assertEquals(emptyList<String>(), joined)
         assertNull(state.busy)
     }
 
@@ -435,7 +436,7 @@ class ChannelMembersTest {
         for (failure in listOf(refusal(404, "invite.not_found"), IOException("lost"))) {
             revokeWithoutARead(failure)
             loadAgain()
-            assertEquals("$failure", "Grace", state.joinedMeanwhile)
+            assertEquals("$failure", listOf("Grace"), joined)
             assertNull("$failure", state.notice)
 
             // Once: the next change forgets it, and no later read says it again.
@@ -443,7 +444,7 @@ class ChannelMembersTest {
             viewModel.remove(user("Alan").toString())
             runCurrent()
             loadAgain()
-            assertNull(state.joinedMeanwhile)
+            assertEquals(emptyList<String>(), joined)
             viewModel.stop()
         }
         // The first read that works does not have her: a later one that does is another story.
@@ -454,7 +455,7 @@ class ChannelMembersTest {
         runCurrent()
         people += "Grace"
         loadAgain()
-        assertNull(state.joinedMeanwhile)
+        assertEquals(emptyList<String>(), joined)
         viewModel.stop()
     }
 
@@ -465,9 +466,9 @@ class ChannelMembersTest {
         api.remove = { throw httpError(500) }
         viewModel.remove(user("Alan").toString())
         runCurrent()
-        assertNull(state.joinedMeanwhile)
+        assertEquals(emptyList<String>(), joined)
         loadAgain()
-        assertEquals("Grace", state.joinedMeanwhile)
+        assertEquals(listOf("Grace"), joined)
         viewModel.stop()
     }
 
@@ -482,7 +483,7 @@ class ChannelMembersTest {
             runCurrent()
             assertNothingShown()
             loadAgain()
-            assertNull("$refused", state.joinedMeanwhile)
+            assertEquals("$refused", emptyList<String>(), joined)
             viewModel.stop()
         }
 
@@ -490,33 +491,300 @@ class ChannelMembersTest {
         viewModel.stop()
         api.roster = { answer() }
         start()
-        assertNull("closed", state.joinedMeanwhile)
+        assertEquals("closed", emptyList<String>(), joined)
         viewModel.stop()
     }
 
     /** T45 */
     @Test
     fun aRevocationAnsweredAfterTheScreenIsLeftNamesNobody() = runTest {
-        pending.clear()
-        pending += "Grace"
-        start()
-        val answered = CompletableDeferred<Unit>()
-        api.revoke = {
-            answered.await()
-            throw refusal(404, "invite.not_found")
+        for (failure in listOf(refusal(404, "invite.not_found"), IOException("lost"))) {
+            people.remove("Grace")
+            pending.clear()
+            pending += "Grace"
+            start()
+            val answered = CompletableDeferred<Unit>()
+            api.revoke = {
+                answered.await()
+                throw failure
+            }
+            viewModel.revoke(inviteId("Grace").toString())
+            runCurrent()
+            viewModel.stop()
+            pending.clear()
+            people += "Grace"
+            answered.complete(Unit)
+            runCurrent()
+            start()
+
+            assertTrue("Grace" in names.orEmpty())
+            assertEquals("$failure", emptyList<String>(), joined)
+            assertNull(state.notice)
+            viewModel.stop()
         }
+    }
+
+    /** T46: each of the two is said, once the members can be read. */
+    @Test
+    fun twoWhoAcceptedBeforeTheirRevocationsAreBothNamed() = runTest {
+        pending += "Linus"
+        start()
+        api.revoke = { throw refusal(404, "invite.not_found") }
+        api.roster = { throw IOException("offline") }
+        people += pending
+        pending.clear()
+        for (name in listOf("Grace", "Linus")) {
+            viewModel.revoke(inviteId(name).toString())
+            runCurrent()
+        }
+        loadAgain()
+        assertEquals(listOf("Grace", "Linus"), joined)
+
+        // Removed by somebody else since: not "in the channel" any more.
+        people.remove("Grace")
+        viewModel.load()
+        runCurrent()
+        assertEquals(listOf("Linus"), joined)
+        viewModel.stop()
+    }
+
+    /** T47: the members alone tell that the person is in. */
+    @Test
+    fun whoIsInLeavesNothingUnclearAlsoWithoutTheInvitations() = runTest {
+        val invites = api.invites
+        start()
+        api.revoke = { throw IOException("lost") }
+        api.invites = { throw httpError(500) }
+        pending.clear()
         viewModel.revoke(inviteId("Grace").toString())
         runCurrent()
-        viewModel.stop()
-        pending.clear()
+        assertEquals(MembersNotice.REVOKE_UNCLEAR, state.notice)
+        // The invitation may still be there and be accepted later.
         people += "Grace"
-        answered.complete(Unit)
+        viewModel.load()
         runCurrent()
-        start()
+        assertNull(state.notice)
+        assertEquals(listOf("Grace"), joined)
 
-        assertTrue("Grace" in names.orEmpty())
-        assertNull(state.joinedMeanwhile)
+        api.invites = invites
+        viewModel.load()
+        runCurrent()
+        assertNull(state.notice)
+        assertEquals(listOf("Grace"), joined)
         viewModel.stop()
+    }
+
+    // What ends a notice (table D).
+
+    /** A lost answer and lists that cannot be read; then [then] happens on the server and the lists are read. */
+    private fun TestScope.settledLater(change: () -> Unit, unclear: MembersNotice, then: () -> Unit) {
+        people.clear()
+        people += listOf("Ada", "Alan")
+        pending.clear()
+        pending += "Grace"
+        isAdmin = true
+        api.roster = { answer() }
+        api.invites = { pending.map { invitation(it) } }
+        start()
+        api.invite = { throw IOException("lost") }
+        api.revoke = { throw IOException("lost") }
+        api.remove = { throw IOException("lost") }
+        api.roster = { throw IOException("offline") }
+        change()
+        runCurrent()
+        assertEquals(unclear, state.notice)
+        viewModel.load()
+        runCurrent()
+        assertEquals("a failed read tells nothing", unclear, state.notice)
+
+        then()
+        api.roster = { answer() }
+        if (unclear != MembersNotice.REMOVE_UNCLEAR) {
+            api.invites = { throw httpError(500) }
+            viewModel.load()
+            runCurrent()
+            assertEquals("the members alone do not tell", unclear, state.notice)
+        }
+        api.invites = { pending.map { invitation(it) } }
+        viewModel.load()
+        runCurrent()
+    }
+
+    /** T48 */
+    @Test
+    fun aLaterReadEndsWhatWasUnclear() = runTest {
+        val revoke = { viewModel.revoke(inviteId("Grace").toString()) }
+        val remove = { viewModel.remove(user("Alan").toString()) }
+        val invite = { viewModel.invite(user("Linus").toString(), "Linus") }
+
+        settledLater(revoke, MembersNotice.REVOKE_UNCLEAR) { pending.clear() }
+        assertNull(state.notice)
+        assertEquals(emptyList<String>(), joined)
+        viewModel.stop()
+        settledLater(revoke, MembersNotice.REVOKE_UNCLEAR) {}
+        assertEquals(MembersNotice.REVOKE_FAILED, state.notice)
+        viewModel.stop()
+
+        settledLater(remove, MembersNotice.REMOVE_UNCLEAR) { people.remove("Alan") }
+        assertNull(state.notice)
+        viewModel.stop()
+        settledLater(remove, MembersNotice.REMOVE_UNCLEAR) {}
+        assertEquals(MembersNotice.REMOVE_FAILED, state.notice)
+        viewModel.stop()
+
+        settledLater(invite, MembersNotice.INVITE_UNCLEAR) { pending += "Linus" }
+        assertNull(state.notice)
+        assertEquals(inviteId("Linus").toString(), state.created?.id)
+        viewModel.forgetInvite()
+        viewModel.stop()
+        settledLater(invite, MembersNotice.INVITE_UNCLEAR) {}
+        assertEquals(MembersNotice.INVITE_FAILED, state.notice)
+        viewModel.stop()
+    }
+
+    /** T48: the rights went, or the person got in by another way. */
+    @Test
+    fun aLaterReadEndsWhatWasUnclearAlsoWithoutTheRights() = runTest {
+        start()
+        api.invite = { throw IOException("lost") }
+        api.revoke = { throw IOException("lost") }
+        for ((change, notice) in listOf<Pair<() -> Unit, MembersNotice>>(
+            { viewModel.invite(user("Linus").toString(), "Linus") } to MembersNotice.INVITE_FORBIDDEN,
+            { viewModel.revoke(inviteId("Grace").toString()) } to MembersNotice.FORBIDDEN,
+        )) {
+            isAdmin = true
+            api.roster = { answer() }
+            viewModel.load()
+            runCurrent()
+            api.roster = { throw IOException("offline") }
+            change()
+            runCurrent()
+            isAdmin = false
+            api.roster = { answer() }
+            viewModel.load()
+            runCurrent()
+            assertEquals(notice, state.notice)
+        }
+        isAdmin = true
+        api.roster = { throw IOException("offline") }
+        viewModel.invite(user("Linus").toString(), "Linus")
+        runCurrent()
+        people += "Linus"
+        api.roster = { answer() }
+        viewModel.load()
+        runCurrent()
+        assertEquals(MembersNotice.ALREADY_MEMBER, state.notice)
+        viewModel.stop()
+    }
+
+    /** T48: the form is closed, so nothing of it comes back. */
+    @Test
+    fun aClosedInviteFormIsNotSettledLater() = runTest {
+        start()
+        api.invite = { throw IOException("lost") }
+        api.roster = { throw IOException("offline") }
+        viewModel.invite(user("Linus").toString(), "Linus")
+        runCurrent()
+        viewModel.forgetInvite()
+        assertNull(state.notice)
+        pending += "Linus"
+        api.roster = { answer() }
+        viewModel.load()
+        runCurrent()
+
+        assertNull(state.notice)
+        assertNull(state.created)
+        viewModel.stop()
+    }
+
+    /** T49: every notice, and the name of who accepted, against every end but the read. */
+    @Test
+    fun everyNoticeEndsWithTheVisitTheChannelTheAccountAndTheNextChange() = runTest {
+        val realRemove = api.remove
+        val invite = { viewModel.invite(user("Linus").toString(), "Linus") }
+        val revoke = { viewModel.revoke(inviteId("Grace").toString()) }
+        val remove = { viewModel.remove(user("Alan").toString()) }
+        // Made anew for every answer: the body of one can be read once.
+        fun answers(failure: () -> Exception, change: () -> Unit, isOffline: Boolean = false): () -> Unit = {
+            api.invite = { throw failure() }
+            api.revoke = { throw failure() }
+            api.remove = { throw failure() }
+            if (isOffline) api.roster = { throw IOException("offline") }
+            change()
+        }
+        val lost = { IOException("lost") }
+        val forbidden = { refusal(403, "channel.invite_forbidden") }
+        val starts = mapOf(
+            MembersNotice.ALREADY_MEMBER to answers({ refusal(409, "channel.invite_already_member") }, invite),
+            MembersNotice.NOT_IN_PROJECT to answers({ refusal(404, "channel.invite_recipient_not_found") }, invite),
+            MembersNotice.INVITE_FORBIDDEN to answers(forbidden, invite),
+            MembersNotice.INVITE_FAILED to answers({ httpError(429) }, invite),
+            MembersNotice.INVITE_UNCLEAR to answers(lost, invite, isOffline = true),
+            MembersNotice.REVOKE_FAILED to answers({ httpError(429) }, revoke),
+            MembersNotice.REVOKE_UNCLEAR to answers(lost, revoke, isOffline = true),
+            MembersNotice.REMOVE_FAILED to answers({ httpError(429) }, remove),
+            MembersNotice.REMOVE_UNCLEAR to answers(lost, remove, isOffline = true),
+            MembersNotice.FORBIDDEN to answers(forbidden, revoke),
+            null to {
+                pending.clear()
+                people += "Grace"
+                answers({ refusal(404, "invite.not_found") }, revoke)()
+            },
+        )
+        assertEquals(MembersNotice.entries.toSet(), starts.keys.filterNotNull().toSet())
+        val ends = mapOf<String, () -> Unit>(
+            "visit" to {
+                viewModel.stop()
+                api.roster = { answer() }
+                viewModel.start("team", channelId.toString())
+            },
+            "refusal" to {
+                api.roster = { throw refusal(403, "auth.forbidden") }
+                viewModel.load()
+            },
+            "account" to {
+                tokens.save(null)
+                tokens.save(Tokens("another", "refresh"))
+            },
+            "change" to {
+                api.roster = { answer() }
+                api.remove = realRemove
+                viewModel.remove(user("Alan").toString())
+            },
+        )
+        for ((notice, begin) in starts) {
+            for ((end, finish) in ends) {
+                people.clear()
+                people += listOf("Ada", "Alan")
+                pending.clear()
+                pending += "Grace"
+                api.roster = { answer() }
+                start()
+                begin()
+                runCurrent()
+                assertEquals("$notice", notice, state.notice)
+                assertEquals("$notice", if (notice == null) listOf("Grace") else emptyList(), joined)
+                // A read that works ends only what was unclear (T48).
+                if (notice?.name?.endsWith("UNCLEAR") != true) {
+                    viewModel.load()
+                    runCurrent()
+                    assertEquals("$notice", notice, state.notice)
+                }
+
+                finish()
+                runCurrent()
+
+                assertNull("$notice, $end", state.notice)
+                assertEquals("$notice, $end", emptyList<String>(), joined)
+                // Nor does it come back.
+                api.roster = { answer() }
+                viewModel.load()
+                runCurrent()
+                assertNull("$notice, $end, read again", state.notice)
+                assertEquals("$notice, $end, read again", emptyList<String>(), joined)
+                viewModel.stop()
+            }
+        }
     }
 
     /** T31 */

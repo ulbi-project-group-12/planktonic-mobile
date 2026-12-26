@@ -88,10 +88,10 @@ internal fun LazyListScope.channelMembers(
     state.notice?.takeUnless { it.aboutInvite && isInviting }?.let { notice ->
         item(key = "notice") { ErrorText(stringResource(textOf(notice)), Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
     }
-    state.joinedMeanwhile?.let { name ->
-        item(key = "joined") {
+    state.joinedMeanwhile.forEach { person ->
+        item(key = "joined:${person.id}") {
             Text(
-                stringResource(R.string.channel_joined_meanwhile, name),
+                stringResource(R.string.channel_joined_meanwhile, person.name),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
         }

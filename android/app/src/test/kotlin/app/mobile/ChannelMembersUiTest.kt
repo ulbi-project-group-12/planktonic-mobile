@@ -160,8 +160,10 @@ class ChannelMembersUiTest {
 
     @Test
     fun whatWentWrongIsAnnounced() {
-        show(admin.copy(notice = MembersNotice.REMOVE_UNCLEAR, joinedMeanwhile = "Ken"))
-        compose.onNodeWithText("Ken has already accepted the invitation and is in the channel.").assert(polite)
+        show(admin.copy(notice = MembersNotice.REMOVE_UNCLEAR, joinedMeanwhile = listOf(invitation, invitation.copy(id = "j", userId = "m", name = "Mia"))))
+        for (name in listOf("Ken", "Mia")) {
+            compose.onNodeWithText("$name has already accepted the invitation and is in the channel.").assert(polite)
+        }
 
         compose.onNodeWithText("The server’s answer was lost, so the change may have been made. Read the lists again before another try.").assert(polite)
     }
