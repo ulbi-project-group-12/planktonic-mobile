@@ -367,6 +367,8 @@ private struct FeedContent: View {
     /// The loaded history with its paging controls at both ends.
     private func history(using proxy: ScrollViewProxy) -> some View {
         let viewport = viewport
+        // Once for the whole history: it goes through the lists.
+        let forwardSource = directory.isForwardSource(feed.channelID)
         return LazyVStack(alignment: .leading, spacing: 12) {
             if feed.hasOlder, settled {
                 if feed.olderFailed {
@@ -379,7 +381,7 @@ private struct FeedContent: View {
                 }
             }
             ForEach(feed.timeline) { message in
-                row(for: message, in: viewport)
+                row(for: message, in: viewport, forwardSource: forwardSource)
             }
             if feed.hasNewer, settled {
                 if feed.newerFailed {
@@ -401,7 +403,7 @@ private struct FeedContent: View {
     }
 
     /// One message, with the «New» divider above the first unread one and its menu.
-    private func row(for message: FeedMessage, in viewport: FeedViewport?) -> some View {
+    private func row(for message: FeedMessage, in viewport: FeedViewport?, forwardSource: Bool) -> some View {
         FeedRow(viewport: viewport) { shown in
             feed.noteRow(message, shown: shown, on: screen)
             if shown, message.id == feed.timeline.last?.id, !feed.hasNewer {
@@ -419,14 +421,14 @@ private struct FeedContent: View {
                 attachments: attachments, window: navigation.windowID,
                 openImage: { openImage($0, of: message) },
                 download: { download($0) },
-                menuContent: AnyView(messageMenuItems(for: message)),
+                menuContent: AnyView(messageMenuItems(for: message, forwardSource: forwardSource)),
                 canRetry: directory.composerBlock(for: feed) == nil,
                 onRetry: { directory.retry(message.clientMsgId, of: feed) },
                 onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } },
                 onOpenOriginal: { original in
                     Task { await directory.openOriginal(original, navigation: navigation) }
                 })
-                .contextMenu { messageMenuItems(for: message) }
+                .contextMenu { messageMenuItems(for: message, forwardSource: forwardSource) }
         } footer: {
             let reactions = feed.reactions(of: message)
             if !reactions.isEmpty {
@@ -635,7 +637,7 @@ private struct FeedContent: View {
         }
     }
 
-    @ViewBuilder private func messageMenuItems(for message: FeedMessage) -> some View {
+    @ViewBuilder private func messageMenuItems(for message: FeedMessage, forwardSource: Bool) -> some View {
         if feed.canReact(to: message) {
             Button { reacting = message } label: {
                 Label("Add reaction", systemImage: "face.smiling")
@@ -648,7 +650,7 @@ private struct FeedContent: View {
             }
         }
         // Also in an archived channel: reading is enough to forward from.
-        if directory.canForward(message, from: feed) {
+        if forwardSource, directory.offersForward(message, from: feed) {
             Button { navigation.forwarding = ForwardMessage(directory: directory, feed: feed, message: message) } label: {
                 Label("Forward", systemImage: "arrowshape.turn.up.right")
             }

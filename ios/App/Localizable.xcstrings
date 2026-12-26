@@ -1341,12 +1341,12 @@
         }
       }
     },
-    "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy.": {
+    "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy. Sending elsewhere does not take it back.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Нет ясного ответа: сообщение могло быть переслано. Повторная попытка с тем же получателем и той же заметкой не создаст вторую копию."
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Повторная попытка с тем же получателем и той же заметкой не создаст вторую копию. Отправка в другое место её не отменяет."
           }
         }
       }

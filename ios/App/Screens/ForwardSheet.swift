@@ -215,7 +215,7 @@ struct ForwardSheet: View {
         switch failure {
         case .offline: "No connection. Check the network and try again."
         case .unclear:
-            "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy."
+            "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy. Sending elsewhere does not take it back."
         case .sendForbidden: "You cannot send messages to this channel."
         case .forwardForbidden:
             "A message from a private channel or a conversation cannot be forwarded to a public channel."

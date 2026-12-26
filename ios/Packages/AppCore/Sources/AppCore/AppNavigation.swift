@@ -88,8 +88,15 @@ public final class AppNavigation {
     private(set) var moves = 0
     /// The message being forwarded (UL-607): its sheet stands over the window.
     public var forwarding: ForwardMessage?
-    /// Why "Open original" of a forwarded message opened nothing.
-    public var originalNotOpened: ChannelDirectory.OriginalOutcome?
+    /// Why "Open original" of a forwarded message opened nothing, and whether that is being said. The
+    /// reason stays after it was: the alert's title must not change while it closes.
+    public private(set) var originalOutcome = ChannelDirectory.OriginalOutcome.unavailable
+    public var showsOriginalOutcome = false
+
+    func originalNotOpened(_ outcome: ChannelDirectory.OriginalOutcome) {
+        originalOutcome = outcome
+        showsOriginalOutcome = true
+    }
     /// ⌘K: jump to a channel.
     public var showsChannelSwitcher = false
     /// ⌘N: bumped on each request for a new message; the composer (UL-505) follows it.
@@ -193,7 +200,7 @@ public final class AppNavigation {
         messageTarget = nil
         tasksPath = []
         forwarding = nil
-        originalNotOpened = nil
+        showsOriginalOutcome = false
     }
 
     public func requestCompose() {

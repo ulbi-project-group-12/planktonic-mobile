@@ -336,6 +336,93 @@ struct ForwardRequestTests {
         #expect(!model.canSubmit)
     }
 
+    /// (a) and (b): A got no answer, B was refused or never left, back to A: A's own key, or two copies.
+    @Test(arguments: [refusal(403, "message.send_forbidden").1, ""])
+    func goingBackToAPairInDoubtKeepsItsKeyAndItsWarning(second: String) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(
+            forwards: (timeoutStatus, ""), (second.isEmpty ? offlineStatus : 403, second), (timeoutStatus, ""))
+        await model.submit()
+        model.pick(ops)
+        #expect(model.failure == nil, "B is not in doubt")
+        await model.submit()
+        model.pick(random)
+        #expect(model.failure == .unclear)
+        await model.submit()
+        let keys = await world.keys()
+        #expect(keys.count == 3 && keys[0] == keys[2] && keys[1] != keys[0])
+    }
+
+    /// (c): the same with the note.
+    @Test func goingBackToANoteInDoubtKeepsItsKeyAndItsWarning() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), (429, "{}"), (429, "{}"))
+        model.note = "a"
+        await model.submit()
+        model.note = "b"
+        await model.submit()
+        #expect(model.failure == .rateLimited)
+        model.note = "a"
+        #expect(model.failure == .unclear)
+        await model.submit()
+        #expect(model.failure == .unclear)
+        let keys = await world.keys()
+        #expect(keys.count == 3 && keys[0] == keys[2] && keys[1] != keys[0])
+    }
+
+    /// "No such channel" says nothing about whether a lost copy is stored.
+    @Test func aMissingChannelKeepsThePairsDoubt() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), refusal(404, "channel.not_found"))
+        await world.server.answer(around: (500, ""))
+        await model.submit()
+        await model.submit()
+        #expect(model.failure == .unclear)
+    }
+
+    @Test(arguments: ["message.send_forbidden", "message.forward_forbidden"])
+    func aSendRefusalProvesTheSourceReadable(code: String) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"), refusal(403, code))
+        await world.server.answer(around: (500, ""))
+        await model.submit()
+        #expect(model.hidden == .unconfirmed)
+        await model.submit()
+        #expect(model.hidden == nil && model.preview == "original text")
+    }
+
+    /// The read after "channel not found" has what is left of the POST's 30 seconds.
+    @Test func theSheetGivesUpOnTheSourceReadAtTheSameDeadline() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        let post = await world.server.hold("/forward")
+        let read = await world.server.hold("aroundMessageId")
+        let press = Task { await model.submit() }
+        await post.arrived.untilRaised()
+        while world.clock.waiting == 0 { await Task.yield() }
+        world.clock.advance(by: .seconds(20))
+        await post.release.raise()
+        await read.arrived.untilRaised()
+        while world.clock.waiting == 0 { await Task.yield() }
+        world.clock.advance(by: .seconds(10))
+        // Without a deadline the press would end only with the held read.
+        let finished = Flag()
+        Task {
+            await press.value
+            await finished.raise()
+        }
+        for _ in 0..<400 where await finished.raised == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await finished.raised == 1)
+        #expect(!model.sending && model.hidden == .unconfirmed && model.failure == .failed)
+        await read.release.raise()
+        await press.value
+    }
+
     @Test func retryReusesTheKeyAndAChangedTargetOrNoteMakesANewOne() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
@@ -555,9 +642,9 @@ struct ForwardRequestTests {
     @Test func anotherWorkspaceTakesTheSheetAway() async throws {
         let world = ForwardWorld()
         world.navigation.forwarding = try await world.sheet()
-        world.navigation.originalNotOpened = .failed
+        world.navigation.originalNotOpened(.failed)
         world.navigation.workspaceChanged()
-        #expect(world.navigation.forwarding == nil && world.navigation.originalNotOpened == nil)
+        #expect(world.navigation.forwarding == nil && !world.navigation.showsOriginalOutcome)
     }
 }
 
@@ -679,7 +766,14 @@ struct ForwardedMessageTests {
         #expect(await world.transport.sent.last?.path == "/api/channels/\(random)/messages?aroundMessageId=\(origin)")
         #expect(world.navigation.channelID == random)
         #expect(world.navigation.takeMessageTarget(for: random) == 4)
-        #expect(world.navigation.originalNotOpened == nil)
+        #expect(!world.navigation.showsOriginalOutcome)
+    }
+
+    @Test func theReasonStaysWhileTheAlertCloses() {
+        let navigation = AppNavigation()
+        navigation.originalNotOpened(.failed)
+        navigation.showsOriginalOutcome = false
+        #expect(navigation.originalOutcome == .failed)
     }
 
     @Test(arguments: [
@@ -695,7 +789,7 @@ struct ForwardedMessageTests {
         let source = try #require(world.directory.feed(for: random, authorID: me))
         await world.server.answer(around: refusal(status, code))
         await world.directory.openOriginal(quoted, navigation: world.navigation)
-        #expect(world.navigation.originalNotOpened == outcome)
+        #expect(world.navigation.showsOriginalOutcome && world.navigation.originalOutcome == outcome)
         #expect(world.navigation.channelID == nil)
         #expect(source.accessRefused == (status < 500 && code != "message.not_found"))
     }
@@ -705,7 +799,7 @@ struct ForwardedMessageTests {
         _ = try await forwardedRow(world)
         await world.server.answer(around: page([]))
         await world.directory.openOriginal(quoted, navigation: world.navigation)
-        #expect(world.navigation.originalNotOpened == .unavailable)
+        #expect(world.navigation.showsOriginalOutcome && world.navigation.originalOutcome == .unavailable)
         #expect(world.navigation.channelID == nil)
     }
 
@@ -725,7 +819,7 @@ struct ForwardedMessageTests {
             }
             await gate.release.raise()
             await press.value
-            #expect(world.navigation.originalNotOpened == nil)
+            #expect(!world.navigation.showsOriginalOutcome)
             #expect(world.navigation.channelID == (otherWorkspace ? nil : ops))
         }
     }

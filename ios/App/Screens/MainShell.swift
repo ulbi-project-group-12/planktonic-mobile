@@ -131,11 +131,8 @@ struct MainShell: View {
             ForwardSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
         .alert(
-            navigation.originalNotOpened == .failed
-                ? "Couldn't open the message." : "This message is not available.",
-            isPresented: Binding(
-                get: { navigation.originalNotOpened != nil },
-                set: { if !$0 { navigation.originalNotOpened = nil } })
+            navigation.originalOutcome == .failed ? "Couldn't open the message." : "This message is not available.",
+            isPresented: Bindable(navigation).showsOriginalOutcome
         ) {
             Button("OK", role: .cancel) {}
         }

@@ -170,11 +170,16 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   channel is offered only to a public source of the same project; when the source is not public the sheet
   says why public channels are missing. The list follows the lists while the sheet is open, and a chosen
   target that leaves it is not sent. The server decides about each request.
-- The note goes as typed, 4000 UTF-16 units at most. One `clientMsgId` for each target and note: a retry
-  after a lost answer (30 seconds at most) gets the stored copy. A changed note takes a new key too, which is
-  stricter than the web: the server would answer a repeated key with the old note.
-- A refusal keeps the sheet and the note. After "channel not found" the source is read again to learn which
-  channel is gone; nothing of the source shows while that is unknown. After a sign-out, another account or
+- The note goes as typed, 4000 UTF-16 units at most. One `clientMsgId` for each target and note, kept while
+  the sheet lives: going back to a pair sends its key again, so a retry after a lost answer (30 seconds at
+  most) gets the stored copy. A changed note is another pair with its own key, which is stricter than the web:
+  the server would answer a repeated key with the old note.
+- The warning "may have been forwarded" stands whenever the chosen pair got no answer. With A in doubt, picking
+  B hides it and B is a forward of its own: it neither takes A's copy back nor says anything about it. Back on A
+  with the same note the warning returns. The keys go with the sheet: a new sheet makes new ones.
+- A refusal keeps the sheet and the note. After "channel not found" the source is read again (within the same
+  30 seconds) to learn which channel is gone; nothing of the source shows while that is unknown, until a read,
+  a copy or a send refusal proves it is readable. After a sign-out, another account or
   workspace a late answer changes nothing.
 - The copy is not inserted by hand: the target gets it by `message:new` or its next read. The sheet then
   offers "Open", which jumps to it.
