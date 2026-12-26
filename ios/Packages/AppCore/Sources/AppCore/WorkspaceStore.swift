@@ -38,9 +38,17 @@ public struct PendingChannelInvite: Equatable, Identifiable, Sendable {
     public let workspaceSlug: String
     public let channelID: String
     public let inviteID: String
+    /// The link names no invitation: the sheet says so and asks for nothing.
+    var isDamaged = false
+    /// The sheet of this opening. What was pressed in one that is closed is not taken for a press in the
+    /// next, also when that has the same link.
+    public let id = UUID()
     /// The sign-in it was opened under; nil while nobody was signed in.
     fileprivate(set) var signIn: Int?
-    public var id: String { [workspaceSlug, channelID, inviteID].joined(separator: "/") }
+
+    fileprivate func isSameLink(as other: Self) -> Bool {
+        (workspaceSlug, channelID, inviteID) == (other.workspaceSlug, other.channelID, other.inviteID)
+    }
 }
 
 /// Why a workspace action failed, by status and `code` (packages/contracts/src/workspace.ts, invite.ts).
@@ -176,9 +184,19 @@ public final class WorkspaceStore {
     }
 
     public func open(channelInvite destination: AppDestination) {
-        guard case .channelInvite(let slug, let channelID, let inviteID) = destination else { return }
-        openedChannelInvite = PendingChannelInvite(
-            workspaceSlug: slug, channelID: channelID, inviteID: inviteID, signIn: sessionClient.signIn)
+        var invite = PendingChannelInvite(workspaceSlug: "", channelID: "", inviteID: "", isDamaged: true)
+        switch destination {
+        case .channelInvite(let slug, let channelID, let inviteID):
+            if UUID(uuidString: channelID) != nil, UUID(uuidString: inviteID) != nil {
+                invite = PendingChannelInvite(workspaceSlug: slug, channelID: channelID, inviteID: inviteID)
+            }
+        case .damagedChannelInvite: break
+        default: return
+        }
+        // Tapped again while its sheet is open: that one goes on, with what is on its way.
+        if let shown = channelInvite, shown.isSameLink(as: invite) { return }
+        invite.signIn = sessionClient.signIn
+        openedChannelInvite = invite
     }
 
     /// Somebody is signed in and sees the app: a link opened before that is theirs from now on.

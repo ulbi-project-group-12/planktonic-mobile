@@ -16,7 +16,8 @@ public enum UnsentItem: Hashable, Sendable {
 /// earlier answer was lost or that the link was opened twice: the channel itself says whether the reader is in.
 ///
 /// Another workspace drops what is unsent in the open one. So the sheet names that (`losing`) before the press,
-/// and nothing is asked for or opened while there is more of it than the sheet has named.
+/// and nothing is accepted or opened while there is more of it than the sheet has named. A removal that is
+/// known by then also comes before the switch, since nothing brings those back.
 @MainActor
 @Observable
 public final class ChannelInvitation {
@@ -27,6 +28,14 @@ public final class ChannelInvitation {
         case offline, rateLimited, failed
         /// No answer, also not from the channel: the reader may be in.
         case unclear
+        /// The reader was let in, and now it is not known whether they still are.
+        case notOpened
+    }
+
+    /// Another workspace than the current one. [name] is nil when the list does not have it: what a link calls
+    /// it is anybody's text.
+    public struct Switch: Equatable, Sendable {
+        public let name: String?
     }
 
     public private(set) var accepting = false
@@ -34,6 +43,10 @@ public final class ChannelInvitation {
 
     /// What the switch would delete, as the sheet names it: read by `look` and at each press.
     public private(set) var losing: Set<UnsentItem> = []
+    /// The last press only found more to lose. The sheet says so, since its words may be the same as before.
+    public private(set) var asksAgain = false
+    /// How many presses did.
+    public private(set) var stops = 0
     /// The reader is in the channel, and it is not open: something came to be unsent during the request.
     public private(set) var isIn = false
     /// `ChannelDirectory.removalCount` before the invitation was accepted.
@@ -45,16 +58,16 @@ public final class ChannelInvitation {
 
     public init(invite: PendingChannelInvite, workspaces: WorkspaceStore, directory: ChannelDirectory) {
         (self.invite, self.workspaces, self.directory) = (invite, workspaces, directory)
+        if invite.isDamaged { failure = .unavailable }
     }
 
     /// Another try can change nothing.
     public var isOver: Bool { failure == .expired || failure == .unavailable }
 
-    /// The workspace that the app will switch to; nil when it is the current one. By its address while the
-    /// list does not have it.
-    public var switchesTo: String? {
+    /// Nil when it is the current one.
+    public var switchesTo: Switch? {
         guard let current = workspaces.currentSlug, current != invite.workspaceSlug else { return nil }
-        return workspaces.workspaces.first { $0.slug == invite.workspaceSlug }?.name ?? invite.workspaceSlug
+        return Switch(name: workspaces.workspaces.first { $0.slug == invite.workspaceSlug }?.name)
     }
 
     /// The sheet opened: what would be lost now.
@@ -64,7 +77,10 @@ public final class ChannelInvitation {
     private func hasNamedLosses() -> Bool {
         let named = losing
         look()
-        return losing.isSubset(of: named)
+        guard !losing.isSubset(of: named) else { return true }
+        asksAgain = true
+        stops += 1
+        return false
     }
 
     /// The sheet can be closed at any time: an answer after that opens nothing.
@@ -76,11 +92,11 @@ public final class ChannelInvitation {
         guard !accepting, !isOver, isShown, let signIn = workspaces.sessionClient.signIn else { return }
         accepting = true
         defer { accepting = false }
-        failure = nil
-        guard hasNamedLosses() else { return }
+        (failure, asksAgain) = (nil, false)
         let client = workspaces.sessionClient.current
         let isSameSignIn = { [workspaces] in workspaces.sessionClient.signIn == signIn }
         let slug = invite.workspaceSlug
+        let channelID = invite.channelID.lowercased()
         if !isListed {
             let answered = await workspaces.load()
             guard isSameSignIn(), isShown else { return }
@@ -89,8 +105,9 @@ public final class ChannelInvitation {
                 return
             }
         }
+        // Let in at an earlier press: that may be over by now.
+        var mustAsk = isIn
         if !isIn {
-            // The list may have taken a while.
             guard hasNamedLosses() else { return }
             removals = directory.removalCount
             let refusal = await enter(client)
@@ -103,16 +120,30 @@ public final class ChannelInvitation {
             if directory.workspaceSlug == slug { await directory.reload() }
             return
         }
-        // Written in another window during the request.
+        while mustAsk || directory.lastRemoval(of: channelID) > removals {
+            mustAsk = false
+            let asked = directory.removalCount
+            let answer = await isInChannel(client)
+            guard isSameSignIn(), isShown else { return }
+            guard answer == true else {
+                if answer == false { isIn = false }
+                return failure = answer == false ? .unavailable : .notOpened
+            }
+            removals = asked
+        }
+        // Written in another window during the requests. From here to the switch nothing is awaited.
         guard hasNamedLosses() else { return }
+        guard isListed else { return failure = .notOpened }
         await workspaces.select(slug)
         guard isSameSignIn(), isShown, workspaces.currentSlug == slug else { return }
         navigation.shows(workspace: slug)
         await directory.load(workspace: slug)
         guard isSameSignIn(), isShown, workspaces.currentSlug == slug else { return }
-        let channelID = invite.channelID.lowercased()
         // Removed again before it could open.
-        if directory.isRemoved(channelID, after: removals) { return failure = .unavailable }
+        if directory.isRemoved(channelID, after: removals) {
+            isIn = false
+            return failure = .unavailable
+        }
         close()
         navigation.open(channel: channelID)
     }

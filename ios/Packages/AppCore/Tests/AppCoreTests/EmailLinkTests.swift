@@ -74,8 +74,19 @@ struct AppDestinationTests {
         }
     }
 
+    /// Its sheet says that it does not work.
+    @Test func aDamagedChannelInvitationIsOneAllTheSame() throws {
+        for next in ["/channel-invite", "/channel-invite/", "/channel-invite/team/c1", "/channel-invite/team/c1/i1/x", "/channel-invite//c1/i1", "/channel-invite/team/%ZZ/i1", "/channel-invite/team/c 1/i1"] {
+            #expect(AppDestination(next: next) == .damagedChannelInvite, "\(next)")
+        }
+        for (host, expected) in [("app", AppDestination.damagedChannelInvite), ("evil", .home)] {
+            let url = try #require(URL(string: "https://\(host).example.com/channel-invite/team"))
+            #expect(AppDestination(url: url, host: "app.example.com") == expected)
+        }
+    }
+
     @Test func anythingNotASameSitePathGoesHome() {
-        for next in ["//evil.com/invite/abc", "/\\evil.com", "https://evil.com/invite/abc", "invite/abc", "/invite/a b", "/invite/../x", "/invite//abc", "/invite/abc//", "/invite/%ZZ", "/invite/abc/extra", "/channel-invite/team/c1", "/channel-invite/team/c1/i1/x"] {
+        for next in ["//evil.com/invite/abc", "/\\evil.com", "https://evil.com/invite/abc", "invite/abc", "/invite/a b", "/invite/../x", "/invite//abc", "/invite/abc//", "/invite/%ZZ", "/invite/abc/extra", "/channel-inviter/team/c1/i1"] {
             #expect(AppDestination(next: next) == .home, "\(next)")
         }
     }

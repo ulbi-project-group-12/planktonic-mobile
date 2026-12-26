@@ -109,6 +109,8 @@ public final class ChannelAbout: Identifiable {
         /// `changes` when the answer was lost.
         let since: Int
     }
+    /// An invitation that was gone when it was to be revoked: the next members say whether its person is in.
+    private var gone: (invitation: Invitation, since: Int)?
     /// Counts the changes made here and the refusals: an answer asked for before one is out of date.
     private var changes = 0
     private var reading: Task<Void, Never>?
@@ -171,6 +173,10 @@ public final class ChannelAbout: Identifiable {
             }
         } while readAgain && isLive
         settleDoubt()
+        if let gone, isLive, !isRefused, membersAsOf >= gone.since {
+            self.gone = nil
+            noteJoined(gone.invitation)
+        }
     }
 
     /// True when the invitations were refused after the members had said that they are the reader's to see.
@@ -252,7 +258,7 @@ public final class ChannelAbout: Identifiable {
     private func refuse() {
         let isNews = !isRefused
         dropRights()
-        (members, isRefused, loadFailed) = (nil, true, false)
+        (members, isRefused, loadFailed, joinedMeanwhile) = (nil, true, false, nil)
         // Once, or the lists and this screen would ask for each other without end.
         if isNews { Task { [directory] in await directory.reload() } }
     }
@@ -262,11 +268,13 @@ public final class ChannelAbout: Identifiable {
     /// Asks once. The server gives the invitation that is there already, so another press makes no second one.
     public func invite(_ personID: String) async {
         guard let person = candidates?.first(where: { $0.id == personID }) else { return }
+        let asked = changes
         await perform(Work(action: .invite, id: personID)) { [self] in
             let answer = try await ticket.client.channelCreateInvite(
                 path: .init(slug: ticket.slug, channelId: channelID), body: .json(.init(recipientId: personID))
             ).created.body.json
-            guard isLive else { return }
+            // The rights went meanwhile: the link is shown again only by lists that are read later.
+            guard isUpToDate(asked) else { return }
             created = Invitation(
                 id: answer.id, recipientID: personID, recipientName: person.name, expiresAt: answer.expiresAt)
         }
@@ -297,7 +305,7 @@ public final class ChannelAbout: Identifiable {
         guard isLive, working == nil else { return }
         working = work
         defer { working = nil }
-        (failure, created, joinedMeanwhile, doubt) = (nil, nil, nil, nil)
+        (failure, created, joinedMeanwhile, doubt, gone) = (nil, nil, nil, nil, nil)
         do {
             try await request()
             guard isLive else { return }
@@ -338,8 +346,8 @@ public final class ChannelAbout: Identifiable {
             (404, "channel.member_not_found") where work.action == .remove:
             // Gone already, which is what was asked for.
             done(work)
+            if let invitation { gone = (invitation, changes + 1) }
             await readAfterChange()
-            if isLive { noteJoined(invitation) }
         case (404, "channel.invite_recipient_not_found"):
             fail(.recipientGone)
             await readAfterChange()

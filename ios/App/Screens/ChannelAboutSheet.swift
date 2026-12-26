@@ -307,7 +307,14 @@ struct ChannelInviteSheet: View {
                         Text("You are in the channel now.").multilineTextAlignment(.center)
                     }
                     if !model.isOver, let workspace = model.switchesTo {
-                        Text("The app will switch to the workspace \(workspace).").multilineTextAlignment(.center)
+                        Group {
+                            if let name = workspace.name {
+                                Text("The app will switch to the workspace \(name).")
+                            } else {
+                                Text("The app will switch to another workspace.")
+                            }
+                        }
+                        .multilineTextAlignment(.center)
                     }
                     if !model.isOver, let warning {
                         Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle") }
@@ -349,7 +356,7 @@ struct ChannelInviteSheet: View {
         .presentationDetents([.medium, .large])
         .onAppear { model.look() }
         // A press that found more to lose has asked for nothing: that must not pass unheard.
-        .onChange(of: warning) { _, warning in
+        .onChange(of: model.stops) { _, _ in
             if let warning { AccessibilityNotification.Announcement(warning).post() }
         }
         .onChange(of: failure) { _, failure in
@@ -372,6 +379,8 @@ struct ChannelInviteSheet: View {
             draft ? String(localized: "Your unsent message text will be lost.") : nil,
             file ? String(localized: "Your attached files that are not sent will be lost.") : nil,
             edit ? String(localized: "Your unsaved edit of a message will be lost.") : nil,
+            model.asksAgain
+                ? String(localized: "More that is not sent was found, so nothing was opened. Press again to go on.") : nil,
             String(localized: "To keep it, choose \u{201C}Not now\u{201D} and send or save it first."),
         ].compactMap { $0 }.joined(separator: " ")
     }
@@ -387,6 +396,7 @@ struct ChannelInviteSheet: View {
         case .failed: String(localized: "Couldn\u{2019}t accept the invitation. Try again.")
         case .unclear:
             String(localized: "The server\u{2019}s answer was lost: you may already be in the channel. Try again.")
+        case .notOpened: String(localized: "Couldn\u{2019}t open the channel. Check the connection and try again.")
         }
     }
 }

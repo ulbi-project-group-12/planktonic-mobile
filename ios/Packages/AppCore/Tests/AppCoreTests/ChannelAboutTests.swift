@@ -667,6 +667,47 @@ struct ChannelAboutTests {
         #expect(about.members?.count == 3)
     }
 
+    /// The members could not be read after it: the next ones say it.
+    @Test func anInvitationAcceptedFirstIsSaidOnceTheMembersAreRead() async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        await world.server.set("DELETE \(invitePath)", refusal(404, "invite.not_found"))
+        await world.server.set("GET \(membersPath)", refusal(500))
+        await about.revoke(inviteID)
+        #expect(about.joinedMeanwhile == nil)
+        #expect(about.loadFailed)
+        await world.server.set("GET \(membersPath)", withLinus)
+        await world.server.set("GET \(invitesPath)", nonePending)
+        await about.load()
+        #expect(about.joinedMeanwhile == "Linus")
+        #expect(await world.server.count("DELETE \(invitePath)") == 1)
+        // Nothing of a channel that is refused shows.
+        await world.server.set("GET \(membersPath)", refusal(403))
+        await about.load()
+        #expect(about.isRefused)
+        #expect(about.joinedMeanwhile == nil)
+    }
+
+    /// The list says that the reader is no admin before the answer to the invitation comes.
+    @Test func anInvitationAnsweredAfterTheRightsWentIsNotShown() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("POST \(invitesPath)", made)
+        let gate = await world.server.hold("POST \(invitesPath)")
+        let work = Task { await about.invite(linus) }
+        await gate.arrived.untilRaised()
+        await world.server.set("GET \(invitesPath)", refusal(403))
+        await about.load()
+        #expect(about.candidates == nil)
+        // The lists after it cannot be read, so nothing hides what the answer did.
+        await world.server.set("GET \(membersPath)", refusal(500))
+        await gate.release.raise()
+        await work.value
+        #expect(about.created == nil)
+        #expect(about.working == nil)
+    }
+
     @Test(arguments: [false, true])
     func aRemovedMemberGoesAlsoWithoutTheList(gone: Bool) async throws {
         let world = ChannelWorld()
@@ -932,9 +973,114 @@ struct ChannelInvitationTests {
         #expect(try world.feed().canSend)
     }
 
+    /// The press belongs to the sheet it was made in.
+    @Test func theSameLinkOpenedAgainIsNotAcceptedByTheClosedSheet() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        let feed = try await write(.draft, world)
+        model.look()
+        await world.server.set(sideAccept, accepted)
+        let gate = await world.server.hold(sideAccept)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        let first = try #require(world.workspaces.channelInvite)
+        model.close()
+        world.workspaces.open(
+            channelInvite: .channelInvite(workspaceSlug: "side", channelId: secret, inviteId: inviteID))
+        let second = try #require(world.workspaces.channelInvite)
+        #expect(second.id != first.id)
+        await gate.release.raise()
+        await work.value
+        #expect(world.workspaces.channelInvite?.id == second.id)
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(feed.draft == "half a thought")
+        #expect(world.navigation.channelID == nil)
+        // The sheet that went tells of its closing late.
+        world.workspaces.closeChannelInvite(first.id)
+        #expect(world.workspaces.channelInvite != nil)
+    }
+
+    /// Tapped again while its sheet is open: what is on its way there goes on.
+    @Test func theSameLinkKeepsItsOpenSheet() async throws {
+        let world = ChannelWorld()
+        world.workspaces.open(channelInvite: link)
+        let first = try #require(world.workspaces.channelInvite)
+        world.workspaces.open(channelInvite: link)
+        #expect(world.workspaces.channelInvite?.id == first.id)
+        world.workspaces.open(channelInvite: .damagedChannelInvite)
+        #expect(world.workspaces.channelInvite?.id != first.id)
+    }
+
+    @Test(arguments: [
+        AppDestination.damagedChannelInvite,
+        .channelInvite(workspaceSlug: "side", channelId: "c1", inviteId: inviteID),
+        .channelInvite(workspaceSlug: "side", channelId: secret, inviteId: "i1"),
+    ])
+    func aDamagedLinkSaysSoAndAsksForNothing(destination: AppDestination) async throws {
+        let world = ChannelWorld()
+        world.workspaces.open(channelInvite: destination)
+        let model = try world.invitation()
+        #expect(model.failure == .unavailable)
+        #expect(model.isOver)
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.sent.isEmpty)
+        model.close()
+        #expect(world.workspaces.channelInvite == nil)
+    }
+
     // MARK: What a switch of the workspace deletes
 
     private let sideAccept = "POST /api/workspaces/side/channels/\(secret)/invites/\(inviteID)/accept"
+
+    private let sideBase = "GET /api/workspaces/side/channels/\(secret)"
+
+    /// Removed between the two presses, whether the device has heard of it or not.
+    @Test(arguments: [false, true], [channelGone, refusal(500), (offline, "")])
+    func aRemovalBeforeTheSecondPressDeletesNothing(heard: Bool, answer: (Int, String)) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        await world.server.set(sideAccept, accepted)
+        let gate = await world.server.hold(sideAccept)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        let feed = try await write(.draft, world)
+        await gate.release.raise()
+        await work.value
+        #expect(model.isIn)
+        if heard { world.directory.forget(channels: [secret]) }
+        await world.server.set(sideBase, answer)
+        await model.accept(opening: world.navigation)
+        let isOut = answer.0 == 404
+        #expect(model.failure == (isOut ? .unavailable : .notOpened))
+        #expect(model.isIn == !isOut)
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(feed.draft == "half a thought")
+        guard !isOut else { return }
+        await world.server.set(sideBase, (200, "{\(theChannel),\"canManageChannel\":false}"))
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(sideAccept) == 1)
+        #expect(world.workspaces.currentSlug == "side")
+    }
+
+    /// `channel:removed` came before the answer to the accept: nothing is switched on the strength of that answer.
+    @Test(arguments: [false, true])
+    func aRemovalDuringTheRequestIsAskedAboutBeforeTheSwitch(isBack: Bool) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        let feed = try await write(.draft, world)
+        model.look()
+        await world.server.set(sideAccept, accepted)
+        await world.server.set(sideBase, isBack ? (200, "{\(theChannel),\"canManageChannel\":false}") : channelGone)
+        let gate = await world.server.hold(sideAccept)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [secret])
+        await gate.release.raise()
+        await work.value
+        #expect(world.workspaces.currentSlug == (isBack ? "side" : "team"))
+        #expect(model.failure == (isBack ? nil : .unavailable))
+        if !isBack { #expect(feed.draft == "half a thought") }
+    }
 
     private enum Writing: CaseIterable { case nothing, blank, sending, thread, draft, file, edit }
 
@@ -964,7 +1110,7 @@ struct ChannelInvitationTests {
         let model = try await world.invited(sameWorkspace ? "team" : "side")
         _ = try await write(writing, world)
         model.look()
-        #expect(model.switchesTo == (sameWorkspace ? nil : "Side"))
+        #expect(model.switchesTo == (sameWorkspace ? nil : .init(name: "Side")))
         #expect(model.losing.count == (!sameWorkspace && [.draft, .file, .edit].contains(writing) ? 1 : 0))
         // Named before the press: one press is enough.
         await world.server.set(sideAccept, accepted)
@@ -984,6 +1130,7 @@ struct ChannelInvitationTests {
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 0)
         #expect(model.losing == [.draft(channel: open)])
+        #expect(model.asksAgain)
         #expect(model.failure == nil)
         #expect(!model.accepting)
         // More text in the draft that was named is nothing new; a file is.
@@ -992,9 +1139,17 @@ struct ChannelInvitationTests {
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 0)
         #expect(model.losing.count == 2)
+        // Another draft makes no other words: the sheet has to say that the press did nothing.
+        try #require(world.directory.feed(for: secret, authorID: me)).draft = "another"
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(sideAccept) == 0)
+        #expect(model.losing.count == 3)
+        #expect(model.asksAgain)
+        #expect(model.stops == 3)
         #expect(feed.draft == "half a thought, and more")
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 1)
+        #expect(!model.asksAgain)
         #expect(world.workspaces.currentSlug == "side")
     }
 
@@ -1002,7 +1157,8 @@ struct ChannelInvitationTests {
     @Test func whatIsWrittenDuringTheListIsNamedToo() async throws {
         let world = ChannelWorld()
         let model = try await world.invited("late")
-        #expect(model.switchesTo == "late")
+        // What a link calls a workspace is not shown.
+        #expect(model.switchesTo == .init(name: nil))
         await world.server.set(
             "GET \(workspacesPath)",
             (200, #"[{"id":"1","name":"Team","slug":"team"},{"id":"3","name":"Late","slug":"late"}]"#))
@@ -1032,6 +1188,7 @@ struct ChannelInvitationTests {
         #expect(world.workspaces.currentSlug == "team")
         #expect(feed.draft == "half a thought")
         #expect(world.workspaces.channelInvite != nil)
+        await world.server.set(sideBase, (200, "{\(theChannel),\"canManageChannel\":false}"))
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 1)
         #expect(world.workspaces.currentSlug == "side")

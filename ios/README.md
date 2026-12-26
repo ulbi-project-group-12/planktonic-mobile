@@ -161,8 +161,12 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   can be closed at any time; then a late answer opens nothing, and the list gets the channel.
 - **A switch deletes what is unsent** in the open workspace: drafts, attached files and open edits of its channels, not
   queued messages or what is written in threads. For a link of another workspace the sheet names that workspace, and
-  what would be lost (`ChannelInvitation.losing`). That is read again at the press, before the request and before the
-  switch: with more to lose than was named, nothing is sent or opened until another press. A failed accept loses nothing.
+  what would be lost (`ChannelInvitation.losing`). A workspace that is not in the list gets no name.
+  All of it is read again before the request and before the switch: with more to lose than was named, nothing is accepted or opened until another press, and the sheet says
+  so. A failed accept loses nothing. Neither does a removal known before the switch: at a later press, and after a
+  `channel:removed`, the server is asked whether the reader is still in.
+- A press belongs to the sheet it was made in: once that is closed it opens nothing, also when the same link is
+  opened again. A damaged link opens the sheet too, which says that the invitation is unavailable.
 - A link opened while signed out waits, in memory, for whoever signs in next. From then on, or when it was
   opened signed in, it belongs to that sign-in: after a sign-out or the end of the session nobody sees it, and the link has
   to be opened again. The server lets only the invited account accept.

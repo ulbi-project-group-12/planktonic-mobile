@@ -182,7 +182,7 @@ struct MainShell: View {
             workspaces.pendingInvite = PendingInvite(token: token)
         case .workspace(let slug)?:
             await workspaces.select(slug)
-        case .channelInvite?:
+        case .channelInvite?, .damagedChannelInvite?:
             // Signed out again before it came to this: it is not the next account's.
             if !Task.isCancelled, let destination { workspaces.open(channelInvite: destination) }
         case .home?, nil:

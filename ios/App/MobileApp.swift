@@ -33,9 +33,9 @@ struct MobileApp: App {
                         return
                     }
                     // To a private channel (UL-620).
-                    if case .channelInvite = destination {
-                        workspaces.open(channelInvite: destination)
-                        return
+                    switch destination {
+                    case .channelInvite, .damagedChannelInvite: return workspaces.open(channelInvite: destination)
+                    default: break
                     }
                     // The association file (UL-494) also sends confirmation and invite links here.
                     // Confirm the address in place; anything else the app has no screen for yet
