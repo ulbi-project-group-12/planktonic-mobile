@@ -2,6 +2,7 @@ src/main/kotlin/app/mobile/api/apis/AdminImpersonationsApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminModeApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminOverviewApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminSettingsApi.kt
+src/main/kotlin/app/mobile/api/apis/AdminWorkspacesApi.kt
 src/main/kotlin/app/mobile/api/apis/AiRequestsApi.kt
 src/main/kotlin/app/mobile/api/apis/AppleApi.kt
 src/main/kotlin/app/mobile/api/apis/AuditLogApi.kt
@@ -13,6 +14,7 @@ src/main/kotlin/app/mobile/api/apis/EmailLinkApi.kt
 src/main/kotlin/app/mobile/api/apis/EmailVerificationApi.kt
 src/main/kotlin/app/mobile/api/apis/FilesApi.kt
 src/main/kotlin/app/mobile/api/apis/GithubApi.kt
+src/main/kotlin/app/mobile/api/apis/GithubConnectApi.kt
 src/main/kotlin/app/mobile/api/apis/GoogleApi.kt
 src/main/kotlin/app/mobile/api/apis/HealthApi.kt
 src/main/kotlin/app/mobile/api/apis/ImpersonationApi.kt
@@ -30,6 +32,7 @@ src/main/kotlin/app/mobile/api/apis/PasskeyApi.kt
 src/main/kotlin/app/mobile/api/apis/PasswordResetApi.kt
 src/main/kotlin/app/mobile/api/apis/PinsApi.kt
 src/main/kotlin/app/mobile/api/apis/ProjectNotificationLevelApi.kt
+src/main/kotlin/app/mobile/api/apis/ProjectReposApi.kt
 src/main/kotlin/app/mobile/api/apis/PushApi.kt
 src/main/kotlin/app/mobile/api/apis/PushDevicesApi.kt
 src/main/kotlin/app/mobile/api/apis/ReactionsApi.kt
@@ -102,6 +105,10 @@ src/main/kotlin/app/mobile/api/models/AdminUser200ResponseSignInProvidersInner.k
 src/main/kotlin/app/mobile/api/models/AdminUser200ResponseWorkspacesInner.kt
 src/main/kotlin/app/mobile/api/models/AdminUsers200Response.kt
 src/main/kotlin/app/mobile/api/models/AdminUsers200ResponseItemsInner.kt
+src/main/kotlin/app/mobile/api/models/AdminWorkspace200Response.kt
+src/main/kotlin/app/mobile/api/models/AdminWorkspace200ResponseOwnersInner.kt
+src/main/kotlin/app/mobile/api/models/AdminWorkspaces200Response.kt
+src/main/kotlin/app/mobile/api/models/AdminWorkspaces200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/AiCitation.kt
 src/main/kotlin/app/mobile/api/models/AiCitationOneOf.kt
 src/main/kotlin/app/mobile/api/models/AiCitationOneOf1.kt
@@ -242,6 +249,16 @@ src/main/kotlin/app/mobile/api/models/FilesSign200ResponseFilesInner.kt
 src/main/kotlin/app/mobile/api/models/FilesSign200ResponseFilesInnerOneOf.kt
 src/main/kotlin/app/mobile/api/models/FilesSign200ResponseFilesInnerOneOf1.kt
 src/main/kotlin/app/mobile/api/models/FilesSignRequest.kt
+src/main/kotlin/app/mobile/api/models/GithubCompleteConnect200Response.kt
+src/main/kotlin/app/mobile/api/models/GithubCompleteConnectRequest.kt
+src/main/kotlin/app/mobile/api/models/GithubConnectRepositoryRequest.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200Response.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseCandidatesInner.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseNotifyChannel.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseRepository.kt
+src/main/kotlin/app/mobile/api/models/GithubStartConnect200Response.kt
+src/main/kotlin/app/mobile/api/models/GithubStartConnectRequest.kt
+src/main/kotlin/app/mobile/api/models/GithubUpdateConnectionRequest.kt
 src/main/kotlin/app/mobile/api/models/HealthLive200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200ResponseDetailsValue.kt

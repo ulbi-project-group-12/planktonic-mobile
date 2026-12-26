@@ -74,6 +74,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/admin/users/{userId}`.
     /// - Remark: Generated from `#/paths//api/admin/users/{userId}/get(Admin_user)`.
     func adminUser(_ input: Operations.AdminUser.Input) async throws -> Operations.AdminUser.Output
+    /// List and search workspaces (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/workspaces`.
+    /// - Remark: Generated from `#/paths//api/admin/workspaces/get(Admin_workspaces)`.
+    func adminWorkspaces(_ input: Operations.AdminWorkspaces.Input) async throws -> Operations.AdminWorkspaces.Output
+    /// One workspace's card (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/workspaces/{workspaceId}`.
+    /// - Remark: Generated from `#/paths//api/admin/workspaces/{workspaceId}/get(Admin_workspace)`.
+    func adminWorkspace(_ input: Operations.AdminWorkspace.Input) async throws -> Operations.AdminWorkspace.Output
     /// Ask the AI assistant: queue a request over a scope the caller may read
     ///
     /// - Remark: HTTP `POST /api/ai/requests`.
@@ -852,6 +862,44 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/post(Decision_supersede)`.
     func decisionSupersede(_ input: Operations.DecisionSupersede.Input) async throws -> Operations.DecisionSupersede.Output
+    /// Get the GitHub connection of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/github`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/get(Github_getConnection)`.
+    func githubGetConnection(_ input: Operations.GithubGetConnection.Input) async throws -> Operations.GithubGetConnection.Output
+    /// Change the notification channel of the connected repository
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/github`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/patch(Github_updateConnection)`.
+    func githubUpdateConnection(_ input: Operations.GithubUpdateConnection.Input) async throws -> Operations.GithubUpdateConnection.Output
+    /// Start connecting GitHub to a project
+    ///
+    /// Send the browser to `url`. GitHub returns it to the project page with `#github_ticket=…` or `#github_error=<code>`.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/github/connect`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/connect/post(Github_startConnect)`.
+    func githubStartConnect(_ input: Operations.GithubStartConnect.Input) async throws -> Operations.GithubStartConnect.Output
+    /// Finish connecting GitHub after the return
+    ///
+    /// Spends the one-time ticket of the return address. `choosing`: read the repositories from the connection. `install`: send the browser to `url` to install the App first.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/github/connect/complete`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/connect/complete/post(Github_completeConnect)`.
+    func githubCompleteConnect(_ input: Operations.GithubCompleteConnect.Input) async throws -> Operations.GithubCompleteConnect.Output
+    /// Connect a repository to a project
+    ///
+    /// One of the `candidates` of the connection. A project has one repository, and a repository one project: disconnect first to choose another.
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/github/repository`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/repository/put(Github_connectRepository)`.
+    func githubConnectRepository(_ input: Operations.GithubConnectRepository.Input) async throws -> Operations.GithubConnectRepository.Output
+    /// Disconnect the repository of a project
+    ///
+    /// Does nothing when no repository is connected.
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/github/repository`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/repository/delete(Github_disconnectRepository)`.
+    func githubDisconnectRepository(_ input: Operations.GithubDisconnectRepository.Input) async throws -> Operations.GithubDisconnectRepository.Output
     /// Leave a workspace project
     ///
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/leave`.
@@ -1158,6 +1206,32 @@ extension APIProtocol {
         headers: Operations.AdminUser.Input.Headers = .init()
     ) async throws -> Operations.AdminUser.Output {
         try await adminUser(Operations.AdminUser.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// List and search workspaces (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/workspaces`.
+    /// - Remark: Generated from `#/paths//api/admin/workspaces/get(Admin_workspaces)`.
+    public func adminWorkspaces(
+        query: Operations.AdminWorkspaces.Input.Query = .init(),
+        headers: Operations.AdminWorkspaces.Input.Headers = .init()
+    ) async throws -> Operations.AdminWorkspaces.Output {
+        try await adminWorkspaces(Operations.AdminWorkspaces.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// One workspace's card (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/workspaces/{workspaceId}`.
+    /// - Remark: Generated from `#/paths//api/admin/workspaces/{workspaceId}/get(Admin_workspace)`.
+    public func adminWorkspace(
+        path: Operations.AdminWorkspace.Input.Path,
+        headers: Operations.AdminWorkspace.Input.Headers = .init()
+    ) async throws -> Operations.AdminWorkspace.Output {
+        try await adminWorkspace(Operations.AdminWorkspace.Input(
             path: path,
             headers: headers
         ))
@@ -2986,6 +3060,100 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Get the GitHub connection of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/github`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/get(Github_getConnection)`.
+    public func githubGetConnection(
+        path: Operations.GithubGetConnection.Input.Path,
+        headers: Operations.GithubGetConnection.Input.Headers = .init()
+    ) async throws -> Operations.GithubGetConnection.Output {
+        try await githubGetConnection(Operations.GithubGetConnection.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Change the notification channel of the connected repository
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/github`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/patch(Github_updateConnection)`.
+    public func githubUpdateConnection(
+        path: Operations.GithubUpdateConnection.Input.Path,
+        headers: Operations.GithubUpdateConnection.Input.Headers = .init(),
+        body: Operations.GithubUpdateConnection.Input.Body
+    ) async throws -> Operations.GithubUpdateConnection.Output {
+        try await githubUpdateConnection(Operations.GithubUpdateConnection.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Start connecting GitHub to a project
+    ///
+    /// Send the browser to `url`. GitHub returns it to the project page with `#github_ticket=…` or `#github_error=<code>`.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/github/connect`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/connect/post(Github_startConnect)`.
+    public func githubStartConnect(
+        path: Operations.GithubStartConnect.Input.Path,
+        headers: Operations.GithubStartConnect.Input.Headers = .init(),
+        body: Operations.GithubStartConnect.Input.Body
+    ) async throws -> Operations.GithubStartConnect.Output {
+        try await githubStartConnect(Operations.GithubStartConnect.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish connecting GitHub after the return
+    ///
+    /// Spends the one-time ticket of the return address. `choosing`: read the repositories from the connection. `install`: send the browser to `url` to install the App first.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/github/connect/complete`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/connect/complete/post(Github_completeConnect)`.
+    public func githubCompleteConnect(
+        path: Operations.GithubCompleteConnect.Input.Path,
+        headers: Operations.GithubCompleteConnect.Input.Headers = .init(),
+        body: Operations.GithubCompleteConnect.Input.Body
+    ) async throws -> Operations.GithubCompleteConnect.Output {
+        try await githubCompleteConnect(Operations.GithubCompleteConnect.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Connect a repository to a project
+    ///
+    /// One of the `candidates` of the connection. A project has one repository, and a repository one project: disconnect first to choose another.
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/github/repository`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/repository/put(Github_connectRepository)`.
+    public func githubConnectRepository(
+        path: Operations.GithubConnectRepository.Input.Path,
+        headers: Operations.GithubConnectRepository.Input.Headers = .init(),
+        body: Operations.GithubConnectRepository.Input.Body
+    ) async throws -> Operations.GithubConnectRepository.Output {
+        try await githubConnectRepository(Operations.GithubConnectRepository.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Disconnect the repository of a project
+    ///
+    /// Does nothing when no repository is connected.
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/github/repository`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/repository/delete(Github_disconnectRepository)`.
+    public func githubDisconnectRepository(
+        path: Operations.GithubDisconnectRepository.Input.Path,
+        headers: Operations.GithubDisconnectRepository.Input.Headers = .init()
+    ) async throws -> Operations.GithubDisconnectRepository.Output {
+        try await githubDisconnectRepository(Operations.GithubDisconnectRepository.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Leave a workspace project
