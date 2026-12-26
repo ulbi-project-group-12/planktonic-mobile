@@ -391,6 +391,19 @@ class ReactionRepositoryTest {
         }
     }
 
+    /** The feed is not on screen, so nobody else asks: the refusal is known, and what watches refused channels takes over. */
+    @Test
+    fun aRefusedTapAsksForTheChannelOnce() = reactionWorld {
+        val gate = hold(this)
+        server.failures += refusal(403, "channel.forbidden")
+        tap("👍", 3)
+        feed.noteHidden()
+        api.listFailure = { refusal(403, "channel.forbidden") }
+        gate.complete(Unit)
+        testAdvance(1)
+        assertEquals(setOf(channel), messages.refused.value)
+    }
+
     /** The newest page lets the reader in again, but does not have this row. */
     @Test
     fun aRowNotReadSinceTheRefusalShowsNothing() = reactionWorld(count = 9, before = { react(ME, "👍", 4) }) {

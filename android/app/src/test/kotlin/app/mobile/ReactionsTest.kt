@@ -6,7 +6,6 @@ import app.mobile.data.local.Reaction
 import app.mobile.data.local.encodeReactions
 import app.mobile.data.local.reactions
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** The web's `toggle-reaction.test.ts`, and the columns of a row. */
@@ -50,7 +49,7 @@ class ReactionsTest {
     fun theColumnGivesBackWhatItGotAndADamagedOneHasNone() {
         val row = reactionRow()
         assertEquals(chips, row.copy(reactionsJson = encodeReactions(chips)).reactions())
-        assertNull(encodeReactions(emptyList()))
+        assertEquals("known, and none", "[]", encodeReactions(emptyList()))
         for (damaged in listOf(null, "", "{", "[{\"emoji\":1}]")) assertEquals(emptyList<Reaction>(), row.copy(reactionsJson = damaged).reactions())
     }
 }

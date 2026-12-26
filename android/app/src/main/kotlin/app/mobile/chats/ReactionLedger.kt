@@ -68,7 +68,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
         var lost: String? = null
         var lostAt = 0L
 
-        /** Counts were heard after [lost], so which of them has the reader in it is not known. */
+        /** Which counts have the reader in them is not known: they were heard after [lost], or no copy told it. */
         var isUnknown = false
 
         fun found() {
@@ -134,6 +134,8 @@ class ReactionLedger(private val limit: Int = 1_000) {
         val json = when {
             row.deleted || isHidden(row.channelId, id) || entry?.isUnknown == true -> null
             entry == null -> row.reactionsJson
+            // Counts alone do not say which are the reader's.
+            entry.mineAt == null && row.reactionsJson == null -> null
             else -> encodeReactions(entry.over(row::reactions))
         }
         if (json == row.reactionsJson) row else row.copy(reactionsJson = json)
@@ -156,10 +158,11 @@ class ReactionLedger(private val limit: Int = 1_000) {
 
     // The reader's taps.
 
-    /** Puts [emoji] on the message, or takes it back if the reader has it. [shown] are its chips on screen. */
-    fun tap(channelId: String, messageId: String, seq: Long, shown: List<Reaction>, emoji: String, signIn: Int) = change {
-        val entry = known.getOrPut(messageId) { Known(channelId, at = 0, chips = shown, mineAt = 0) }
-        entry.chips = entry.over { shown }
+    /** Puts [emoji] on the message, or takes it back if the reader has it. [shown] are its chips on screen, null if not known. */
+    fun tap(channelId: String, messageId: String, seq: Long, shown: List<Reaction>?, emoji: String, signIn: Int) = change {
+        val entry = known.getOrPut(messageId) { Known(channelId, at = 0, chips = shown.orEmpty(), mineAt = 0) }
+        if (shown == null) entry.isUnknown = true
+        entry.chips = entry.over { shown.orEmpty() }
         entry.mineAt = entry.mineAt ?: 0
         val queue = queues.getOrPut(channelId) { mutableListOf() }
         // What is not shown is not taken back.

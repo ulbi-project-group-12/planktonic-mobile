@@ -29,6 +29,7 @@ import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.MessageActions
 import app.mobile.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,10 +49,11 @@ class ReactionsUiTest {
     )
     private var ui by mutableStateOf(FeedUi(listOf(item)))
     private val tapped = mutableListOf<String>()
+    private var covered = false
 
     private fun feed(dark: Boolean = false) = compose.setContent {
         AppTheme(darkTheme = dark) {
-            ChannelFeed(ui, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}, actions = MessageActions(onReact = { on, emoji -> tapped += "${on.clientMsgId} $emoji" }))
+            ChannelFeed(ui, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}, onFeedCovered = { covered = it }, actions = MessageActions(onReact = { on, emoji -> tapped += "${on.clientMsgId} $emoji" }))
         }
     }
 
@@ -108,6 +110,7 @@ class ReactionsUiTest {
         compose.onNodeWithText("hello").performTouchInput { longClick() }
         compose.onNodeWithText("Add reaction").performClick()
         compose.onNodeWithText("Reactions").assertIsDisplayed()
+        assertTrue("nothing is read behind it", covered)
         for (emoji in REACTION_EMOJIS) described("React with $emoji").assertExists()
         described("React with 👍").assertIsSelected()
         described("React with 🚀").assertIsNotSelected().performClick()

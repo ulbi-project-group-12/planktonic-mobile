@@ -147,7 +147,8 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
             lostResponse = false
             throw java.io.IOException("connection reset after the server stored it")
         }
-        return stored
+        // As the server answers: only the history has them.
+        return stored.copy(reactions = null, thread = null, tasks = null)
     }
 
     /** Whether the server lets the user delete other people's messages. */

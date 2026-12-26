@@ -19,10 +19,10 @@ data class Reaction(
 private val reactionListSerializer = ListSerializer(Reaction.serializer())
 private val chipsJson = Json { ignoreUnknownKeys = true }
 
-fun encodeReactions(reactions: List<Reaction>): String? =
-    reactions.takeIf { it.isNotEmpty() }?.let { chipsJson.encodeToString(reactionListSerializer, it) }
+/** An empty list says that there are none, which is not the same as null: nobody has told. */
+fun encodeReactions(reactions: List<Reaction>): String = chipsJson.encodeToString(reactionListSerializer, reactions)
 
-/** The chips serialized on the row; an absent or malformed value is simply none. */
+/** The chips serialized on the row; an unknown or malformed value shows none. */
 fun MessageEntity.reactions(): List<Reaction> {
     val encoded = reactionsJson ?: return emptyList()
     return try {

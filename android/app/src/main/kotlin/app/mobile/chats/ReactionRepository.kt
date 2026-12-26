@@ -56,8 +56,8 @@ class ReactionRepository @Inject constructor(
     private val senders = mutableMapOf<String, Job>()
     private val readers = mutableMapOf<String, Job>()
 
-    /** Puts [emoji] on a message, or takes it back if the reader has it; [shown] are the chips that were tapped. */
-    fun toggle(channelId: String, messageId: String, seq: Long, shown: List<Reaction>, emoji: String) {
+    /** Puts [emoji] on a message, or takes it back if the reader has it; [shown] are its chips on screen, null if not known. */
+    fun toggle(channelId: String, messageId: String, seq: Long, shown: List<Reaction>?, emoji: String) {
         ledger.tap(channelId, messageId, seq, shown, emoji, signIns.current ?: return)
         runWhile(senders, channelId, next = { ledger.next(channelId) }) { perform(it) }
     }

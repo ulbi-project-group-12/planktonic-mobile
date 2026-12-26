@@ -431,7 +431,8 @@ Versions without a path in their filter leave its links to the browser.
   without an answer lie over that: a refused one leaves nothing to undo. `ReactionRepository` sends them one at a time
   per channel in the order tapped, only in the sign-in they were made in, and reads a message again when an answer
   leaves open what is stored (a lost answer, a change during a tap). A 403 or 404 of the channel hides its chips until
-  a later read has the message. In an archived channel, or a direct message whose person left, chips are only labels.
+  a later read has the message. `reactionsJson` is null while the reader's own marks are not known (then no chips
+  show, or a tap could do the opposite of what its chip says) and `[]` for none. In an archived channel, or a direct message whose person left, chips are only labels.
   Room 10 has columns for reactions, the thread line, a forwarded message's source and tasks; all but the forwarded
   one come only with history reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
   the server's copies, which are read again, and keeps every unsent and kept message.

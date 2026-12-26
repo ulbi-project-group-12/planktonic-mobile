@@ -318,6 +318,9 @@ class MessageRepository @Inject constructor(
     /** What is known of reactions beside the rows; it lies over every row a screen gets. */
     val reactions = ReactionLedger()
 
+    /** Written in this process and never asked to be sent: the server cannot have them yet. */
+    private val neverSent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     /**
      * Settlements whose message rows have not arrived yet (`file:ready` is at most once), bounded like
      * the other waiting realtime state. Keys are lowercase file ids; no link or file byte is kept here.
@@ -746,7 +749,8 @@ class MessageRepository @Inject constructor(
                 if (error.code() in REFUSALS) hideReactions(channelId, askedAt)
                 throw error
             }
-            val rows = page.messages.map(::entityFromWire)
+            // Here no reactions means that there are none.
+            val rows = page.messages.map(::entityFromWire).map { row -> if (row.deleted) row else row.copy(reactionsJson = row.reactionsJson ?: NO_REACTIONS) }
             reactions.take(channelId.lowercase(), rows, askedAt)
             return History(rows, page.hasMore, page.hasMoreAfter)
         } finally {
@@ -1142,6 +1146,7 @@ class MessageRepository @Inject constructor(
             if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
+                neverSent += message.clientMsgId
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
                 try {
                     scheduler.schedule(channelId)
@@ -1297,9 +1302,11 @@ class MessageRepository @Inject constructor(
                 // On disk before the request, or nothing would tell the next process that one went out.
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
+            var isFirst = false
             try {
                 val askedAt = verified.now
                 val saved = leaving({ mayLeave(message) }) {
+                    isFirst = neverSent.remove(message.clientMsgId)
                     messagesApi {
                         messagesCreate(
                             UUID.fromString(channelId),
@@ -1314,8 +1321,14 @@ class MessageRepository @Inject constructor(
                 // Not once the session is over, not even to delete it: its author may be back, with the message as
                 // unsent and nothing to put in its place. [settleKept] finds it on the server.
                 val row = entityFromWire(saved)
-                row.id?.let { reactions.noteNew(row.channelId, it) }
-                write { storeAnswer(row, askedAt = askedAt) }
+                if (isFirst) {
+                    row.id?.let { reactions.noteNew(row.channelId, it) }
+                    write { storeAnswer(row.copy(reactionsJson = NO_REACTIONS), askedAt = askedAt) }
+                } else {
+                    // An earlier request may have stored it: somebody may have reacted since.
+                    write { storeAnswer(row, askedAt = askedAt) }
+                    doubt(channelId)
+                }
             } catch (_: NotSentException) {
                 continue
             } catch (error: HttpException) {
@@ -1463,7 +1476,8 @@ class MessageRepository @Inject constructor(
      * the next events of the connection wait for this one.
      */
     suspend fun applyLive(message: MessagesList200ResponseMessagesInner): Unit = signIns.bound {
-        val row = entityFromWire(message)
+        // A message that comes now has none yet; any other copy keeps what the stored one has.
+        val row = entityFromWire(message).let { if (it.version == 1 && !it.deleted) it.copy(reactionsJson = NO_REACTIONS) else it }
         val channelId = row.channelId
         val seq = message.seq.toLong()
         val heardAt = verified.now
@@ -1818,6 +1832,7 @@ class MessageRepository @Inject constructor(
                 signOuts += 1
                 verified.clear()
                 reactions.clear()
+                neverSent.clear()
                 stored()
                 newestLive.clear()
                 failedCatchUps.clear()
@@ -1851,6 +1866,9 @@ class MessageRepository @Inject constructor(
 
         /** The channel cannot be read now, and asking again will not change that. */
         private val REFUSALS = setOf(403, 404)
+
+        /** Known, and none. */
+        private val NO_REACTIONS = encodeReactions(emptyList())
 
         private val PERMANENT_FAILURES = setOf(400, 403, 404, 409, 413, 422)
 
@@ -1909,7 +1927,7 @@ class MessageRepository @Inject constructor(
             version = version,
             status = MessageStatus.SENT,
             attachmentsJson = encodeAttachments(attachments.orEmpty().map { it.toLocal() }),
-            reactionsJson = encodeReactions(reactions.orEmpty().filter { it.count > 0 }.map { Reaction(it.emoji, it.count, it.mine) }),
+            reactionsJson = reactions?.filter { it.count > 0 }?.map { Reaction(it.emoji, it.count, it.mine) }?.let(::encodeReactions),
             threadJson = encodeWire(MessagesList200ResponseMessagesInnerThread.serializer(), thread),
             threadReplyCount = thread?.replyCount ?: 0,
             forwardedJson = encodeWire(MessagesList200ResponseMessagesInnerForwarded.serializer(), forwarded),

@@ -68,7 +68,7 @@ data class MessageEntity(
      * the person signs out of that one, it goes. Null in a row from before version 8.
      */
     val signInId: String? = null,
-    /** Serialized [Reaction]s, null for none. `version` says nothing of them, see `ReactionLedger`. */
+    /** Serialized [Reaction]s; null while they, or which of them are the reader's, are not known. `version` says nothing of them, see `ReactionLedger`. */
     val reactionsJson: String? = null,
     /** The thread, the forwarded message and the tasks as the api sent them (UL-602); no screen reads them yet. */
     val threadJson: String? = null,

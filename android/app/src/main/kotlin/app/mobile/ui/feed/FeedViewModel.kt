@@ -116,6 +116,8 @@ data class FeedItem(
     val archived: Boolean = false,
     /** The chips with the reader's own taps (UL-602). */
     val reactions: List<Reaction> = emptyList(),
+    /** False while it is not known which of the message's reactions are the reader's: none show then. */
+    val knowsReactions: Boolean = true,
     /** The reader may put and take back reactions here. */
     val canReact: Boolean = false,
 ) {
@@ -365,7 +367,9 @@ class FeedViewModel @Inject constructor(
                     val tracker = ensureReadTracker()
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
                     val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
-                    val feedItems = shown.map { it.toItem(authors, reader, messages.reactions.shown(it), reacts) }
+                    val feedItems = shown.map {
+                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null)
+                    }
                     loadedItems = id to feedItems
                     if (id == channel.value) {
                         noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
@@ -2281,7 +2285,7 @@ class FeedViewModel @Inject constructor(
     fun react(item: FeedItem, emoji: String) {
         // The item may be older than what the channel takes now.
         if (!item.canReact || !takesReactionsState.value || item.id == null || item.seq == null) return
-        reactions?.toggle((channel.value ?: return).lowercase(), item.id, item.seq, item.reactions, emoji)
+        reactions?.toggle((channel.value ?: return).lowercase(), item.id, item.seq, item.reactions.takeIf { item.knowsReactions }, emoji)
     }
 
     /** Not while another edit is open: its text would be lost. */
@@ -2695,7 +2699,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2714,6 +2718,7 @@ class FeedViewModel @Inject constructor(
             canModerate = reader.moderates && reader.id != null && authorId != reader.id,
             archived = reader.archived,
             reactions = reactions,
+            knowsReactions = knowsReactions,
             canReact = reacts && status == MessageStatus.SENT && !deleted && seq != null,
         )
     }

@@ -210,6 +210,56 @@ class ReactionReadsTest {
     }
 
     @Test
+    fun aMessageThatComesNowStartsWithNone() = reactionWorld {
+        api.server += serverMessage(4)
+        messages.receiveLive(LiveMessageKind.NEW, api.server.last())
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        assertEquals(listOf("[]", "[]"), listOf(row(4).reactionsJson, row(5).reactionsJson))
+        hear(server.react(BOB, "👍", 4), server.react(BOB, "🎉", 5))
+        assertEquals(listOf("👍1", "🎉1"), listOf(chips(4), chips(5)))
+    }
+
+    /** The first request was stored, and the reader reacted on another device before the second. */
+    @Test
+    fun aMessageSentAgainShowsNoChipsUntilItIsRead() = reactionWorld {
+        api.lostResponse = true
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        server.react(ME, "👍", 4)
+        messages.drain(channel)
+        assertNull(row(4).reactionsJson)
+        hear(server.react(BOB, "👍", 4))
+        assertEquals("", chips(4))
+        feed.noteVisibleSeqs(setOf(4L))
+        settle()
+        assertEquals("👍2*", chips(4))
+    }
+
+    /** The edit was no event of the server, so only the stored row is newer than the page. */
+    @Test
+    fun aPageOfBeforeAnOwnEditStillBringsWhatOnlyAPageHas() = reactionWorld {
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        server.react(BOB, "👍", 4)
+        withThread(4)
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        messages.edit("$ME", row(4).clientMsgId, "changed")
+        page.complete(Unit)
+        reading.await()
+        assertEquals(listOf("changed", "👍1", 3), listOf(row(4).body, stored(4), row(4).threadReplyCount))
+    }
+
+    @Test
+    fun aCountOfZeroIsNoChip() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        api.server[2] = api.server[2].copy(reactions = api.server[2].reactions!!.map { it.copy(count = 0) })
+        messages.refreshLatest(channel)
+        testAdvance(1)
+        assertEquals("", chips(3))
+    }
+
+    @Test
     fun aForwardedMessageKeepsItsQuoteWithEveryCopy() = reactionWorld {
         val live = serverMessage(4).copy(forwarded = FORWARDED)
         api.server += live
@@ -267,6 +317,16 @@ class ReactionReadsTest {
         dao.reactionsFailure = null
         messages.saveReactions()
         assertEquals("👍1", stored(3))
+    }
+
+    /** Also with a page that does not have the message. */
+    @Test
+    fun anEventThatRoomDidNotTakeIsStoredWithTheNextPage() = reactionWorld(count = 9) {
+        dao.reactionsFailure = IOException("disk full")
+        hear(server.react(BOB, "👍", 9))
+        dao.reactionsFailure = null
+        messages.loadOlder(channel)
+        assertEquals("👍1", stored(9))
     }
 
     // The bound of the ledger.
@@ -360,6 +420,54 @@ class ReactionReadsTest {
         ledger.apply(event(BOB, "🔥", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
         ledger.take(row.channelId, listOf(ledgerRow("m", Reaction("👍", 2, mine = true))), askedAt)
         assertEquals("👍2* 🔥1", ledger.shown(row).text())
+    }
+
+    /** The page may be of before the tap. */
+    @Test
+    fun aPageAskedForBeforeTheDoubtDoesNotSettleIt() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        val old = ledger.asking()
+        ledger.fail(ledger.sent(row, "👍"), unclear = true)
+        ledger.take(row.channelId, listOf(row), old)
+        assertNotNull(ledger.nextDoubt(row.channelId))
+        ledger.take(row.channelId, listOf(row), ledger.asking())
+        assertNull(ledger.nextDoubt(row.channelId))
+    }
+
+    /** The answer of the next tap may tell enough. */
+    @Test
+    fun nothingIsReadAgainWhileATapOfTheMessageWaits() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        val lost = ledger.sent(row, "👍")
+        ledger.tap(row.channelId, "m", 1, ledger.shown(row), "🎉", signIn = 1)
+        ledger.fail(lost, unclear = true)
+        assertNull(ledger.nextDoubt(row.channelId))
+        val next = ledger.next(row.channelId)!!
+        ledger.sending(next)
+        ledger.land(next, listOf(Reaction("👍", 2, mine = true), Reaction("🎉", 1, mine = true)))
+        assertNull(ledger.nextDoubt(row.channelId))
+        assertEquals("👍2* 🎉1*", ledger.shown(row).text())
+    }
+
+    /** A cleared column says nothing, also after a restart: counts alone would show the reader's chip without the mark. */
+    @Test
+    fun anEventForARowWithoutKnownChipsShowsNoneUntilARead() {
+        val ledger = ReactionLedger()
+        val unknown = reactionRow()
+        ledger.apply(event(BOB, "👍", true, ReactionCount("👍", 2)), "$ME")
+        assertNull(ledger.over(unknown).reactionsJson)
+        assertEquals("👍2", ledger.over(ledgerRow("m")).reactions().text())
+        // What a tap adds is known, and nothing else.
+        assertTrue(ledger.run { tap(unknown.channelId, "m", 1, null, "👍", signIn = 1); next(unknown.channelId)!! }.on)
+        assertEquals("👍1*", ledger.shown(unknown).text())
+        val toggle = ledger.next(unknown.channelId)!!
+        ledger.sending(toggle)
+        ledger.fail(toggle, unclear = false)
+        assertEquals("", ledger.shown(unknown).text())
+        ledger.take(unknown.channelId, listOf(ledgerRow("m", Reaction("👍", 2, mine = true))), ledger.asking())
+        assertEquals("👍2*", ledger.shown(unknown).text())
     }
 
     /** Whether the reader is in the new counts is not known: a chip without the mark would put what is there already. */
