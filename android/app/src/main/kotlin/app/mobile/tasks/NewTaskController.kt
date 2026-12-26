@@ -149,7 +149,10 @@ class NewTaskController(
                 mutableState.update { it.copy(failure = NewTaskFailure.MAY_HAVE_BEEN_CREATED) }
                 return false
             }
-            if (!unclear) tasks.add(signIn, slug, created, projectKey)
+            if (!unclear && !tasks.add(signIn, slug, created, projectKey, epoch)) {
+                mutableState.update { it.copy(failure = NewTaskFailure.MAY_HAVE_BEEN_CREATED) }
+                return false
+            }
             if (!holdsOnly(title, details)) return false
             if (!closed) open(TaskRoute(projectKey, created.key))
             return true

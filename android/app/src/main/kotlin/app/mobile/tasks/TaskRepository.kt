@@ -210,12 +210,11 @@ class TaskRepository @Inject constructor(
 
     /** Which sign-in and workspace the screens show now; stores of other workspaces of it go. */
     fun activate(signIn: Int, slug: String) {
-        val gone = synchronized(placesLock) {
-            val old = places.keys.filter { it.signIn == signIn && it.slug != slug }
-            old.forEach { places.remove(it)?.retire() }
-            old.isNotEmpty()
+        synchronized(placesLock) {
+            places.values.filter { it.place.signIn == signIn && it.place.slug != slug }.forEach { it.retire() }
+            val place = Place(signIn, slug)
+            if (places[place]?.isLive != true) places[place] = newStore(place)
         }
-        if (gone) store(signIn, slug)
     }
 
     /** Reads a project's list. The job ends when an answer that began after this call is in. */
@@ -291,11 +290,17 @@ class TaskRepository @Inject constructor(
         places[Place(signIn, slug)]
     }?.epoch(projectKey.uppercase()) ?: -1
 
-    /** A task the server has just made, put into its list, which is by number. */
-    fun add(signIn: Int, slug: String, item: TaskItem, projectKey: String) {
-        synchronized(placesLock) {
-            places[Place(signIn, slug)]
-        }?.add(item, projectKey.uppercase())
+    /** A task the server has just made, put into its list only while [epoch] is still the project's. */
+    suspend fun add(signIn: Int, slug: String, item: TaskItem, projectKey: String, epoch: Int? = null): Boolean = try {
+        signIns.bound(signIn) {
+            write {
+                synchronized(placesLock) {
+                    places[Place(signIn, slug)]
+                }?.add(item, projectKey.uppercase(), epoch) ?: false
+            }
+        }
+    } catch (_: SignInChangedException) {
+        false
     }
 
     /** One create POST through the single-shot client: it is never repeated by the network stack. */
@@ -309,10 +314,10 @@ class TaskRepository @Inject constructor(
 
     /** Asks the store itself; used by tests and by the sheet. */
     fun store(signIn: Int, slug: String): WorkspaceTaskStore = synchronized(placesLock) {
-        places.getOrPut(Place(signIn, slug)) {
-            WorkspaceTaskStore(Place(signIn, slug), tasksApi, signIns, scope) { reloads.trySend(Unit) }
-        }
+        places.getOrPut(Place(signIn, slug)) { newStore(Place(signIn, slug)) }
     }
+
+    private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope) { reloads.trySend(Unit) }
 
     override suspend fun onSignOut() {
         synchronized(placesLock) {
@@ -357,9 +362,7 @@ class WorkspaceTaskStore internal constructor(
 
     fun epoch(projectKey: String): Int = synchronized(lock) { epochs[projectKey] ?: 0 }
 
-    private fun isSame(projectKey: String, epoch: Int): Boolean = synchronized(lock) {
-        !retired && (epochs[projectKey] ?: 0) == epoch
-    }
+    private fun isSameLocked(projectKey: String, epoch: Int): Boolean = !retired && (epochs[projectKey] ?: 0) == epoch
 
     fun readList(projectKey: String): Job? {
         val key = projectKey.uppercase()
@@ -509,49 +512,54 @@ class WorkspaceTaskStore internal constructor(
             val answer = signIns.bound(place.signIn) {
                 tasksApi { taskList(place.slug, projectKey) }
             }
-            signIns.bound(place.signIn) {
-                if (!isSame(projectKey, epoch)) {
-                    askAgain(projectKey)
-                    return@bound
-                }
+            val stored = signIns.bound(place.signIn) {
                 write {
-                    synchronized(lock) {
-                        val known = (mutableState.value.lists[projectKey]?.items.orEmpty()).associateBy { it.id }
-                        val items = answer.map(::TaskItem).map { item ->
-                            known[item.id]?.takeIf { it.version > item.version } ?: item
+                    val same = synchronized(lock) {
+                        if (!isSameLocked(projectKey, epoch)) {
+                            false
+                        } else {
+                            val known = (mutableState.value.lists[projectKey]?.items.orEmpty()).associateBy { it.id }
+                            val items = answer.map(::TaskItem).map { item ->
+                                known[item.id]?.takeIf { it.version > item.version } ?: item
+                            }
+                            mutableState.value = mutableState.value.copy(
+                                lists = mutableState.value.lists + (projectKey to ProjectTasks(items = items)),
+                            )
+                            true
                         }
-                        mutableState.value = mutableState.value.copy(
-                            lists = mutableState.value.lists + (projectKey to ProjectTasks(items = items)),
-                        )
                     }
-                    forgetRefusals(projectKey)
+                    if (same) forgetRefusals(projectKey)
+                    same
                 }
             }
+            if (!stored) askAgain(projectKey)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SignInChangedException) {
         } catch (error: Exception) {
             try {
-                signIns.bound(place.signIn) {
-                    if (!isSame(projectKey, epoch)) {
-                        askAgain(projectKey)
-                        return@bound
-                    }
+                val stored = signIns.bound(place.signIn) {
                     write {
-                        val failure = TaskFailure.of(error)
                         synchronized(lock) {
-                            if (failure.isLoss) {
-                                dropLocked(projectKey, failure)
-                                if (failure == TaskFailure.PROJECT_GONE) projectsReload()
-                            } else if (mutableState.value.lists[projectKey]?.failure?.isLoss != true) {
-                                val list = mutableState.value.lists[projectKey] ?: ProjectTasks()
-                                mutableState.value = mutableState.value.copy(
-                                    lists = mutableState.value.lists + (projectKey to list.copy(failure = failure)),
-                                )
+                            if (!isSameLocked(projectKey, epoch)) {
+                                false
+                            } else {
+                                val failure = TaskFailure.of(error)
+                                if (failure.isLoss) {
+                                    dropLocked(projectKey, failure)
+                                    if (failure == TaskFailure.PROJECT_GONE) projectsReload()
+                                } else if (mutableState.value.lists[projectKey]?.failure?.isLoss != true) {
+                                    val list = mutableState.value.lists[projectKey] ?: ProjectTasks()
+                                    mutableState.value = mutableState.value.copy(
+                                        lists = mutableState.value.lists + (projectKey to list.copy(failure = failure)),
+                                    )
+                                }
+                                true
                             }
                         }
                     }
                 }
+                if (!stored) askAgain(projectKey)
             } catch (_: SignInChangedException) {
             }
         }
@@ -588,34 +596,37 @@ class WorkspaceTaskStore internal constructor(
                 tasksApi { taskGetByKey(place.slug, route.projectKey, route.taskKey) }
             }
             signIns.bound(place.signIn) {
-                if (!isSame(route.projectKey, epoch)) return@bound
                 write {
-                    val item = TaskItem(answer)
-                    val source = answer.sourceMessage?.let {
-                        TaskSource(
-                            channelId = it.channelId.toString(),
-                            messageId = it.messageId.toString(),
-                            readable = it.channelReadable,
-                            deleted = it.deleted,
-                            authorName = it.authorName,
-                            preview = it.preview,
-                        )
-                    }
                     val reread = synchronized(lock) {
-                        val lostAfter = source?.let { (channelLosses[it.channelId.lowercase()] ?: 0) > losses } == true
-                        val card = TaskCardState(item = item, source = if (lostAfter) null else source)
-                        var value = mutableState.value.copy(cards = mutableState.value.cards + (route.taskKey to card))
-                        val rows = value.lists[route.projectKey]?.items
-                        if (rows != null) {
-                            val index = rows.indexOfFirst { it.id == item.id }
-                            if (index >= 0 && rows[index].version <= item.version) {
-                                val changed = rows.toMutableList()
-                                changed[index] = item
-                                value = value.copy(lists = value.lists + (route.projectKey to ProjectTasks(changed, value.lists[route.projectKey]?.failure)))
+                        if (!isSameLocked(route.projectKey, epoch)) {
+                            false
+                        } else {
+                            val item = TaskItem(answer)
+                            val source = answer.sourceMessage?.let {
+                                TaskSource(
+                                    channelId = it.channelId.toString(),
+                                    messageId = it.messageId.toString(),
+                                    readable = it.channelReadable,
+                                    deleted = it.deleted,
+                                    authorName = it.authorName,
+                                    preview = it.preview,
+                                )
                             }
+                            val lostAfter = source?.let { (channelLosses[it.channelId.lowercase()] ?: 0) > losses } == true
+                            val card = TaskCardState(item = item, source = if (lostAfter) null else source)
+                            var value = mutableState.value.copy(cards = mutableState.value.cards + (route.taskKey to card))
+                            val rows = value.lists[route.projectKey]?.items
+                            if (rows != null) {
+                                val index = rows.indexOfFirst { it.id == item.id }
+                                if (index >= 0 && rows[index].version <= item.version) {
+                                    val changed = rows.toMutableList()
+                                    changed[index] = item
+                                    value = value.copy(lists = value.lists + (route.projectKey to ProjectTasks(changed, value.lists[route.projectKey]?.failure)))
+                                }
+                            }
+                            mutableState.value = value
+                            lostAfter
                         }
-                        mutableState.value = value
-                        lostAfter
                     }
                     if (reread) synchronized(lock) { wanted += TaskRead.CardRead(route) }
                 }
@@ -626,40 +637,41 @@ class WorkspaceTaskStore internal constructor(
         } catch (error: Exception) {
             try {
                 signIns.bound(place.signIn) {
-                    if (!isSame(route.projectKey, epoch)) return@bound
                     write {
-                        val failure = TaskFailure.of(error)
                         synchronized(lock) {
-                            var value = mutableState.value
-                            when {
-                                failure == TaskFailure.TASK_GONE -> {
-                                    value = value.copy(cards = value.cards + (route.taskKey to TaskCardState(failure = failure)))
-                                    value.lists[route.projectKey]?.items?.let { rows ->
-                                        value = value.copy(
-                                            lists = value.lists + (route.projectKey to ProjectTasks(
-                                                rows.filterNot { it.key == route.taskKey },
-                                                value.lists[route.projectKey]?.failure,
-                                            )),
-                                        )
+                            if (isSameLocked(route.projectKey, epoch)) {
+                                val failure = TaskFailure.of(error)
+                                var value = mutableState.value
+                                when {
+                                    failure == TaskFailure.TASK_GONE -> {
+                                        value = value.copy(cards = value.cards + (route.taskKey to TaskCardState(failure = failure)))
+                                        value.lists[route.projectKey]?.items?.let { rows ->
+                                            value = value.copy(
+                                                lists = value.lists + (route.projectKey to ProjectTasks(
+                                                    rows.filterNot { it.key == route.taskKey },
+                                                    value.lists[route.projectKey]?.failure,
+                                                )),
+                                            )
+                                        }
+                                    }
+                                    failure.isLoss -> {
+                                        epochs[route.projectKey] = (epochs[route.projectKey] ?: 0) + 1
+                                        if (value.lists.containsKey(route.projectKey)) {
+                                            value = value.copy(lists = value.lists + (route.projectKey to ProjectTasks(failure = failure)))
+                                        }
+                                        value.cards.keys.filter { it.startsWith("${route.projectKey}-") }.forEach { key ->
+                                            value = value.copy(cards = value.cards + (key to TaskCardState(failure = failure)))
+                                        }
+                                        value = value.copy(cards = value.cards + (route.taskKey to TaskCardState(failure = failure)))
+                                        if (failure == TaskFailure.PROJECT_GONE) projectsReload()
+                                    }
+                                    value.cards[route.taskKey]?.failure?.isLoss != true -> {
+                                        val card = value.cards[route.taskKey] ?: TaskCardState()
+                                        value = value.copy(cards = value.cards + (route.taskKey to card.copy(failure = failure)))
                                     }
                                 }
-                                failure.isLoss -> {
-                                    epochs[route.projectKey] = (epochs[route.projectKey] ?: 0) + 1
-                                    if (value.lists.containsKey(route.projectKey)) {
-                                        value = value.copy(lists = value.lists + (route.projectKey to ProjectTasks(failure = failure)))
-                                    }
-                                    value.cards.keys.filter { it.startsWith("${route.projectKey}-") }.forEach { key ->
-                                        value = value.copy(cards = value.cards + (key to TaskCardState(failure = failure)))
-                                    }
-                                    value = value.copy(cards = value.cards + (route.taskKey to TaskCardState(failure = failure)))
-                                    if (failure == TaskFailure.PROJECT_GONE) projectsReload()
-                                }
-                                value.cards[route.taskKey]?.failure?.isLoss != true -> {
-                                    val card = value.cards[route.taskKey] ?: TaskCardState()
-                                    value = value.copy(cards = value.cards + (route.taskKey to card.copy(failure = failure)))
-                                }
+                                mutableState.value = value
                             }
-                            mutableState.value = value
                         }
                     }
                 }
@@ -691,8 +703,9 @@ class WorkspaceTaskStore internal constructor(
     }
 
     /** A task the server has just made, put into its list, which is by number. */
-    fun add(item: TaskItem, projectKey: String) {
+    fun add(item: TaskItem, projectKey: String, epoch: Int? = null): Boolean {
         val reread = synchronized(lock) {
+            if (retired || (epoch != null && (epochs[projectKey] ?: 0) != epoch)) return false
             var value = mutableState.value.copy(cards = mutableState.value.cards + (item.key to TaskCardState(item = item)))
             val rows = value.lists[projectKey]?.items
             if (rows != null && rows.none { it.id == item.id }) {
@@ -705,5 +718,6 @@ class WorkspaceTaskStore internal constructor(
         }
         // A read that is out may have been asked before the task existed.
         if (reread) readList(projectKey)
+        return true
     }
 }
