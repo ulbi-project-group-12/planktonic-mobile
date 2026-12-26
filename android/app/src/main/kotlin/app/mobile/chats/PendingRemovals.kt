@@ -39,6 +39,11 @@ class PendingRemovals(private val file: SecretFile? = null) {
 
         /** The removal whose place it took, as long as that one is not done. For this process only. */
         internal var over: Note? = null
+
+        /** The same removal, noted anew. */
+        internal fun again() = Note(signInId, channelId, only).also { it.over = over }
+
+        internal fun isOver(note: Note): Boolean = generateSequence(over) { it.over }.any { it === note }
     }
 
     /** Replaced as a whole, under the lock of this object. */
@@ -118,20 +123,21 @@ class PendingRemovals(private val file: SecretFile? = null) {
     fun release(note: Note, open: Boolean) {
         count(note.channelId)
         if (note !in notes) return
-        val again = if (open || note.over != null) listOf(Note(note.signInId, note.channelId, note.only)) else emptyList()
+        val again = if (open || note.over != null) listOf(note.again()) else emptyList()
         write(notes - note + again)
     }
 
     /**
      * The removal of [note] is done. A later note of the channel stays: a leave may have begun meanwhile. What is there from
-     * now on came after the removal, so a leave over it names nothing of that, as one that begins now (see [hold]).
+     * now on came after the removal, so a leave over it, also one that has ended, names nothing of that, as one that begins
+     * now (see [hold]).
      */
     @Synchronized
     fun finish(note: Note) {
         count(note.channelId)
-        val over = notes.filter { it.over === note }
+        val over = notes.filter { it.isOver(note) }
         over.forEach {
-            it.over = null
+            if (it.over === note) it.over = null
             it.only = it.only ?: emptySet()
         }
         if (note in notes || over.isNotEmpty()) write(notes - note)

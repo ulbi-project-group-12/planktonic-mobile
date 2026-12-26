@@ -36,6 +36,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -1430,6 +1431,42 @@ class LostChannelsTest {
 
                 assertEquals(case, listOf("newer"), stored().map { it.body })
                 assertTrue(case, next.removals.notes.isEmpty())
+            }
+        }
+    }
+
+    private suspend fun Process.held() = tokens.signIns.bound { sync.holdRemoval(this, lost) }
+
+    private suspend fun TestScope.endsALeave(way: String, app: Process) = when (way) {
+        "its screen goes" -> {
+            channelsApi.leave = { awaitCancellation() }
+            val leaving = launch(start = CoroutineStart.UNDISPATCHED) { app.membership.leave("team", lost) }
+            assertTrue(app.removals.of(lost)!!.held)
+            leaving.cancelAndJoin()
+        }
+        "refused" -> app.sync.releaseRemoval(app.held(), open = false)
+        "not known, then another" -> repeat(2) { app.sync.releaseRemoval(app.held(), open = true) }
+        else -> listOf(app.held(), app.held()).forEach { app.sync.releaseRemoval(it, open = true) }
+    }
+
+    /** The leave is over before the removal is: what it leaves noted allows nothing that came after the removal either. */
+    @Test
+    fun aLeaveThatEndsWhileTheEventIsHandledLeavesNothingNewerToTake() {
+        for (way in listOf("its screen goes", "refused", "not known, then another", "two at once")) for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                messageDao.afterClear = { endsALeave(way, app) }
+                app.removedByEvent()
+                messageDao.afterClear = {}
+                assertNotNull(way, app.removals.of(lost))
+                app.messages.send(lost, "newer")
+
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+
+                assertEquals("$way, restarts: $restarts", listOf("newer"), stored().map { it.body })
+                assertTrue(way, next.removals.notes.isEmpty())
             }
         }
     }

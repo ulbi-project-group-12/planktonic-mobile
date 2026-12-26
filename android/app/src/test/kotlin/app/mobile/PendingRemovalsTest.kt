@@ -116,6 +116,11 @@ class PendingRemovalsTest {
         // What is there after that came later.
         check("an event is done under a leave", null, holdOver, "", "all") { finish(over!!) }
         check("names are done under a leave", names, holdOver, "one", "one") { finish(over!!) }
+        for (open in listOf(true, false)) {
+            check("done after the leave has ended, open: $open", null, { holdOver(); release(held!!, open) }, "", "all") { finish(over!!) }
+            check("done under a leave after that one", null, { holdOver(); release(held!!, open); hold() }, "", "all") { finish(over!!) }
+        }
+        check("done under the second of two leaves", null, { holdOver(); hold() }, "", "all") { finish(over!!) }
         // Only one of them is noted: the later one, whichever ends first.
         check("a second leave over names", names, hold, "one", "one") { hold("a") { "s" } }
         check("the first of two leaves ends", names, { hold(); over = held; hold() }, "one", "one") { release(over!!, open = false) }
