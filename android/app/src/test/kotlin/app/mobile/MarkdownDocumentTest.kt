@@ -1,9 +1,14 @@
 package app.mobile
 
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
 import app.mobile.ui.markdown.Block
 import app.mobile.ui.markdown.Inline
 import app.mobile.ui.markdown.ListItem
 import app.mobile.ui.markdown.MarkdownDocument
+import app.mobile.ui.markdown.MentionNames
+import app.mobile.ui.markdown.MentionStyles
+import app.mobile.ui.markdown.annotated
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -140,5 +145,54 @@ class MarkdownDocumentTest {
 
         fun depth(block: Block): Int = if (block is Block.Quote) 1 + (block.blocks.maxOfOrNull(::depth) ?: 0) else 0
         assertTrue(depth(blocks.single()) < MarkdownDocument.MAX_DEPTH)
+    }
+
+    private val ann = "0190a6f2-7c4e-7a10-8b2a-0123456789ab"
+
+    @Test
+    fun aMentionIsANodeOutsideCodeOnly() {
+        assertEquals(listOf(text("hi "), Inline.Mention(ann), text(" and "), Inline.Mention(ann), text("!")), paragraph("hi <@$ann> and <@${ann.uppercase()}>!"))
+        assertEquals(listOf(Inline.Code("<@$ann> <!here>")), paragraph("`<@$ann> <!here>`"))
+        assertEquals(listOf(Block.CodeBlock("<@$ann>\n<!here>")), MarkdownDocument.parse("```\n<@$ann>\n<!here>\n```"))
+        assertEquals(listOf(Block.CodeBlock("<!here>")), MarkdownDocument.parse("    <!here>"))
+        assertEquals(
+            listOf(Inline.Strong(listOf(Inline.Mention(ann))), text(" "), Inline.Link("https://example.com", listOf(Inline.Mention(ann)))),
+            paragraph("**<@$ann>** [<@$ann>](https://example.com)"),
+        )
+    }
+
+    @Test
+    fun hereTokenIsNotHtml() {
+        assertEquals(
+            listOf(Inline.Here, text(" look at "), Inline.Strong(listOf(text("this"))), Inline.LineBreak, text("and "), Inline.Here, text(" again")),
+            paragraph("<!here> look at **this**\nand <!here> again"),
+        )
+        assertEquals("a real declaration is still dropped", emptyList<Block>(), MarkdownDocument.parse("<!DOCTYPE html>"))
+    }
+
+    @Test
+    fun anEscapedHereStaysText() {
+        assertEquals(listOf(text("b <!here> c")), paragraph("b \\<!here> c"))
+        assertEquals(listOf(text("b \\"), Inline.Here), paragraph("b \\\\<!here>"))
+    }
+
+    @Test
+    fun nothingElseTurnsIntoHere() {
+        assertEquals(listOf(text("a <@here> \uFFFDhere\uFFFD")), paragraph("a <@here> \uE000here\uE000"))
+        assertEquals(Inline.Link("!here", listOf(text("x"))), paragraph("[x](<!here>)").single())
+    }
+
+    @Test
+    fun anUnknownIdShowsThePlaceholder() {
+        val others = SpanStyle(fontWeight = FontWeight.Medium)
+        val reader = SpanStyle(fontWeight = FontWeight.Bold)
+        val me = "0190a6f2-7c4e-7a10-8b2a-ba9876543210"
+        val shown = annotated(
+            paragraph("<@$ann> <@$me> <@0190a6f2-7c4e-7a10-8b2a-aaaaaaaaaaaa> <!here>"), null, SpanStyle(),
+            MentionNames(mapOf(ann to "Ann Lee", me to "Me"), me.uppercase(), "Former member"), MentionStyles(others, reader),
+        )
+
+        assertEquals("@Ann Lee @Me @Former member @here", shown.text)
+        assertEquals(listOf(others, reader, others, reader), shown.spanStyles.map { it.item })
     }
 }

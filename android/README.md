@@ -191,9 +191,9 @@ Versions without a path in their filter leave its links to the browser.
   messages are the rows of the channel that are not `SENT` (queued, failed, being sent), as `MessageRepository` lets the
   signed-in user read them (`GroupMembership.observeUnsent`). The draft is the text in the composer, an open edit or a
   chosen file. It is followed only while "About channel" is shown, and a failed read is tried again after a growing
-  pause. Until the first answer the usual text shows. Android keeps no draft beyond the screen's saved state, so the composer notes in the saved state of the
-  shell that it holds text (`ui/feed/ComposerDrafts.kt`), and that an edit was open: after the process ended the edit
-  counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
+  pause. Until the first answer the usual text shows. The draft is the feed model's (see Mentions), so it is known while
+  another screen or tab is shown. The shell notes in its saved state only that an edit was open (`ui/feed/ComposerDrafts.kt`):
+  after the process ended the edit counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
   cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
   Only groups can be left in the app.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
@@ -419,7 +419,7 @@ Versions without a path in their filter leave its links to the browser.
   go back to Room only once they are read again, since a text may have been deleted meanwhile. An event lost
   on a live connection is noticed only by a later sign of it: the next message, the unread count or a reconnect.
 - **Edit and delete** (UL-519): a long press on one's own sent message opens a menu (TalkBack gets
-  the same as custom actions). Edit puts the text in the composer; delete asks first. Both apply
+  the same as custom actions). Edit opens the text beside the composer's draft; delete asks first. Both apply
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it
   was made on, so one made elsewhere meanwhile is a conflict and the newer text is read. A message
   that never went out is only removed from the device. Edited messages carry an "edited" mark.
@@ -437,6 +437,19 @@ Versions without a path in their filter leave its links to the browser.
   sent as a new one. After a lost answer the same text again is no conflict; another one
   waits for a press. The edit lives in the channel's view model and, for a process that ends, in the saved
   state, for the same sign-in only (the stored token pair carries its id).
+- **Mentions** (UL-596, `chats/MentionInput.kt`, a port of the web's `mention-input.ts`): a body has `<@userId>` and
+  `<!here>`; the composer shows `@Name` and remembers which names were picked from the list, and only those become
+  tokens on send. A name typed by hand and a name in code stay text. An edit opens with names and gives the stored
+  body back letter for letter: a token that could not come back stays a token. The length limit counts the body, as
+  the server does. The `@` list (`ui/feed/MentionSuggestions.kt`) lies over the end of the feed and is no popup, so
+  the keyboard stays and reading goes on; Back or a touch of the feed closes it. Whom it offers is read when an `@`
+  is typed, at most once a minute (`ConversationRepository.mentionable`); while that is not known, or refused, there
+  is no list. A loss of the channel (it leaves the list, `channel:removed`, or a 403/404 to any request of the
+  channel, `ChannelAccess.observeLosses`) empties it until a new read succeeds. In the feed the names are those of now, and a mention of the reader and `@here` stand out more.
+  The draft with its picks and caret (`ui/feed/ComposerState.kt`) lives in the channel's view model and, for a process
+  that ends, in the saved state, for the same sign-in only. All channels share a bounded room there
+  (`ui/feed/SavedTexts.kt`): the texts changed last are saved, the others stay in memory only. It outlives the screen and other tabs, stays in a channel
+  that was archived or lost, and goes with a sign-out or when the chat is left.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:
   `firebaseApiKey`, `firebaseProjectId`, `firebaseSenderId` and one Android app id per package,

@@ -13,6 +13,8 @@ import app.mobile.chats.HistoryWindow
 import app.mobile.chats.LiveMessage
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
+import app.mobile.chats.MentionCandidate
+import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SendResult
 import app.mobile.chats.SeqRange
@@ -21,7 +23,10 @@ import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.Uuid7
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
+import app.mobile.chats.decodeMentions
 import app.mobile.chats.hasInvalidFiles
+import app.mobile.chats.mentionedUserIds
+import app.mobile.chats.withMentionLabels
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
@@ -65,10 +70,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.retryWhen
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -225,6 +231,7 @@ class FeedViewModel @Inject constructor(
     private val attachmentDownloader: AttachmentDownloader? = null,
     private val attachmentUploads: AttachmentUploads? = null,
     private val savedState: SavedStateHandle = SavedStateHandle(),
+    private val savedTexts: SavedTexts = SavedTexts(),
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -268,7 +275,33 @@ class FeedViewModel @Inject constructor(
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
 
+    /** The names of now by user id in lower case; the last ones when Room fails. */
+    val memberNames: StateFlow<Map<String, String>> = names
+        .map { all -> all.mapKeys { it.key.lowercase() } }
+        .retryWhen { failure, _ ->
+            if (failure !is CancellationException) delay(NAMES_PAUSE_MS)
+            failure !is CancellationException
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     private val moderation = ModerationRight(viewModelScope, ::readModeration)
+
+    private val roster = MentionRoster(viewModelScope, clock::elapsedRealtime) {
+        channel.value?.let { conversations.mentionable(slug.filterNotNull().first(), it) }
+    }
+
+    /** Who reads; null until it is known. */
+    val readerId: StateFlow<String?> = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Whom an `@` offers here (UL-596), never the reader themself; null while it is not known. */
+    val mentionable: StateFlow<MentionPeople?> = combine(roster.people, readerId) { found, me ->
+        if (found == null || me == null) null else found.copy(people = found.people.filterNot { it.userId.equals(me, ignoreCase = true) })
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** An `@` is being typed. */
+    fun askMentionable() {
+        if (!archivedState.value) roster.ask()
+    }
 
     private val archivedState = MutableStateFlow(false)
 
@@ -456,10 +489,15 @@ class FeedViewModel @Inject constructor(
     /** Changes whenever [jumpSeq] is a new navigation instruction, even to the same seq. */
     val jumpToken: StateFlow<Int> = jumpTokenState.asStateFlow()
 
-    private val unsentTextState = MutableStateFlow<String?>(null)
+    /** The drafts by channel id in lower case (UL-596), those of the last process included. */
+    private val composers = mutableMapOf<String, ComposerState>()
 
-    /** Text that left the composer but could not be stored, for the composer to take back. */
-    val unsentText: StateFlow<String?> = unsentTextState.asStateFlow()
+    /** How often each channel was left, by its id in lower case. */
+    private val leaves = mutableMapOf<String, Int>()
+
+    /** The draft of [channelId], also before [open]: whether it holds text is asked from other screens. */
+    fun composer(channelId: String): ComposerState =
+        composers.getOrPut(channelId.lowercase()) { ComposerState(onChange = ::saveDrafts) }
 
     private val ownSendTokenState = MutableStateFlow(0)
 
@@ -582,6 +620,15 @@ class FeedViewModel @Inject constructor(
     private var watchedSignIn: Int? = null
 
     init {
+        restoreDrafts()
+        viewModelScope.launch {
+            // Deleted with the chat, as the question before leaving says (UL-939).
+            messages.left.collect { left ->
+                left.forEach { leaves.merge(it.lowercase(), 1, Int::plus) }
+                left.forEach { composers[it.lowercase()]?.set(ComposerText()) }
+                if (left.any { it.equals(editState.value?.channelId, ignoreCase = true) }) setEdit(null)
+            }
+        }
         viewModelScope.launch {
             visits.flatMapLatest { visit ->
                 visit?.let { (id) -> conversations.observeListed(id).map { id to it } } ?: flowOf(null)
@@ -594,10 +641,16 @@ class FeedViewModel @Inject constructor(
                 } else if (conversationSeen) {
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
+                    roster.forget()
                 }
                 if (read != null) markedChannel.value = read.first
                 updateReadState(listed?.unread)
             }
+        }
+        viewModelScope.launch {
+            // Also a channel that no list has had yet. Whoever was read before is not offered until a new read succeeds.
+            channel.filterNotNull().flatMapLatest { id -> merge(conversations.observeLosses(id), messages.observeRemovals(id)) }
+                .collect { roster.forget() }
         }
         viewModelScope.launch {
             messages.observeCurrentUserId().collect { userId ->
@@ -687,7 +740,8 @@ class FeedViewModel @Inject constructor(
                     noticeState.value = null
                     noteSync(failed = false)
                     // Typed by the user who left: not for the next one.
-                    unsentTextState.value = null
+                    composers.values.forEach { it.set(ComposerText()) }
+                    roster.forget()
                     skippedUploadsState.value = null
                     setEdit(null)
                     unanswered.clear()
@@ -829,7 +883,10 @@ class FeedViewModel @Inject constructor(
         newerFailedState.value = false
         noteSync(failed = false)
         conversationSeen = false
-        if (switching) archivedState.value = false
+        if (switching) {
+            archivedState.value = false
+            roster.forget()
+        }
         visitSignIn = tokens.session.value?.signIn
         channel.value = channelId
         visits.value = channelId to Any()
@@ -2020,20 +2077,23 @@ class FeedViewModel @Inject constructor(
         }
     }
 
-    /** False when [text] cannot be sent (blank or too long), so the composer keeps it. */
-    fun send(text: String): Boolean {
+    /** False when [field] cannot be sent (blank or too long), so the composer keeps it. */
+    fun send(field: ComposerText): Boolean {
         val id = channel.value ?: return false
+        val body = field.body
         if (archivedState.value) return false
-        if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
+        if (body.length > MESSAGE_BODY_MAX_LENGTH || (body.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
         // Before the files are taken: a removal from here on stops the message.
         val pressed = messages.press(id)
         val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
+        val hasLeft = messages.left.value.any { it.equals(id, ignoreCase = true) }
+        val left = leaves[id.lowercase()]
         writing {
             var queued = false
             try {
-                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, pressed) == SendResult.Queued
+                queued = messages.send(id, body, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, pressed) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2043,7 +2103,9 @@ class FeedViewModel @Inject constructor(
             }
             if (queued) skippedUploadsState.value = null
             // Only back to the user who typed it: the refusal may come after a sign-out or the next sign-in.
-            if (!queued && text.isNotBlank() && tokens.session.value?.signIn == signIn) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
+            // And not after a leave, which took the draft: it would wait for whoever comes back.
+            val isTheirs = tokens.session.value?.signIn == signIn && !hasLeft && leaves[id.lowercase()] == left
+            if (!queued && body.isNotBlank() && isTheirs) composer(id).giveBack(field)
             // A jump or another channel opened meanwhile keeps the feed.
             if (queued && isCurrent(id, navigation)) returnToEnd()
         }
@@ -2107,15 +2169,44 @@ class FeedViewModel @Inject constructor(
         skippedUploadsState.value = null
     }
 
-    /** The user typed in the composer, whose text only the screen has, or is about to pick a file for it: a leave asked for before is not about it (UL-938). */
+    /** The user typed in the composer, or is about to pick a file for it: a leave asked for before is not about it (UL-938). */
     fun noteDraft() {
         if (archivedState.value) return
         channel.value?.let(messages::noteWriting)
     }
 
-    /** The composer has taken [unsentText] back. */
-    fun consumeUnsentText() {
-        unsentTextState.value = null
+    /** The saved copy of the drafts goes along with every change, as that of the edit does. */
+    private fun saveDrafts() {
+        val signIn = tokens.session.value?.signInId
+        val written = composers.filterValues { it.draft.text.isNotEmpty() }.mapValues { SavedText(it.value.draft) }
+        saveText(SAVED_DRAFTS, if (signIn == null || written.isEmpty()) null else Json.encodeToString(SavedDrafts.serializer(), SavedDrafts(signIn, written)))
+    }
+
+    /** [text] stays in memory only when there is no room for it, see [SavedTexts]. */
+    private fun saveText(key: String, text: String?) {
+        if (text == null) {
+            savedTexts.remove(this to key)
+            savedState.remove<String>(key)
+        } else {
+            savedTexts.put(this to key, text.length) { fits -> if (fits) savedState[key] = text else savedState.remove<String>(key) }
+        }
+    }
+
+    /** Only to the sign-in that wrote them: the saved state may outlive a sign-out. */
+    private fun restoreDrafts() {
+        val saved = savedState.get<String>(SAVED_DRAFTS)?.let {
+            try {
+                Json.decodeFromString(SavedDrafts.serializer(), it)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        if (saved == null || saved.signIn != tokens.session.value?.signInId) {
+            savedState.remove<String>(SAVED_DRAFTS)
+            return
+        }
+        saved.drafts.forEach { (id, text) -> composers[id] = ComposerState(text.restored(), ::saveDrafts) }
+        saveDrafts()
     }
 
     /** What the user sent must be stored even when the screen goes; in the order of the taps, as on the main thread. */
@@ -2155,17 +2246,26 @@ class FeedViewModel @Inject constructor(
         val edit = MessageEdit(
             token = ++editTokens, channelId = channel.value ?: return, authorId = item.authorId, clientMsgId = item.clientMsgId,
             id = item.id, seq = item.seq, original = item.body, version = item.version, text = item.body,
-        )
+        ).withNames()
         messages.noteWriting(edit.channelId)
         setEdit(edit.copy(sent = unanswered[edit.key]?.takeIf { it.version >= edit.version }?.sent.orEmpty()))
         heardOfEdited = null
     }
 
-    fun setEditText(text: String) {
+    /** The stored text with the names of now in place of the mentions. */
+    private fun MessageEdit.withNames(): MessageEdit {
+        val people = mentionedUserIds(text).mapNotNull { id -> memberNames.value[id]?.let { MentionCandidate(id, it) } }
+        val (shown, picks) = decodeMentions(text, withMentionLabels(people))
+        return with(ComposerText(shown, picks))
+    }
+
+    fun setEditText(field: ComposerText) {
         val edit = editState.value ?: return
-        if (edit.text == text) return
-        messages.noteWriting(edit.channelId)
-        setEdit(edit.copy(text = text))
+        val changed = edit.with(field)
+        if (changed == edit) return
+        // A caret that only moved writes nothing.
+        if (changed.text != edit.text || changed.picks != edit.picks) messages.noteWriting(edit.channelId)
+        setEdit(changed)
     }
 
     /** Not while a save is out: it can no longer be taken back. */
@@ -2178,10 +2278,10 @@ class FeedViewModel @Inject constructor(
     }
 
     /**
-     * Saves [text] over the version the edit was opened on, or over the newer one [reviewed] that a
+     * Saves [field] over the version the edit was opened on, or over the newer one [reviewed] that a
      * conflict shows. The edit stays open until the server has the text. False when nothing can be saved now.
      */
-    fun saveEdit(text: String, reviewed: Int? = null): Boolean {
+    fun saveEdit(field: ComposerText, reviewed: Int? = null): Boolean {
         var edit = editState.value ?: return false
         if (archivedState.value || !edit.canSave(reviewed)) return false
         if (reviewed != null) {
@@ -2190,14 +2290,14 @@ class FeedViewModel @Inject constructor(
             edit = edit.copy(original = latest.body, version = latest.version)
         }
         // Before the check of the text: a message with files only has none.
-        if (edit.isUnchanged(text)) {
+        if (edit.isUnchanged(field.body)) {
             messages.noteWriting(edit.channelId)
             setEdit(null)
             return true
         }
-        if (!canSend(text)) return false
+        if (!canSend(field.body)) return false
         messages.noteWriting(edit.channelId)
-        save(edit.copy(text = text), text)
+        save(edit.with(field), field.body)
         return true
     }
 
@@ -2250,7 +2350,7 @@ class FeedViewModel @Inject constructor(
             ChangeResult.Unavailable -> EditProblem.UNAVAILABLE
         }
         // The server had the text, and what came after it is in the feed, as after an answer that arrived.
-        if (heardSaved && edit.text == body && problem != EditProblem.GONE) return closeSaved(edit)
+        if (heardSaved && edit.body == body && problem != EditProblem.GONE) return closeSaved(edit)
         setEdit(
             edit.copy(
                 saving = false,
@@ -2265,7 +2365,7 @@ class FeedViewModel @Inject constructor(
 
     /** The server has [body] as [version]; what was typed since is a further edit of it. */
     private fun editSaved(edit: MessageEdit, body: String, version: Int) {
-        if (edit.text == body) return closeSaved(edit)
+        if (edit.body == body) return closeSaved(edit)
         unanswered -= edit.key
         setEdit(edit.copy(original = body, version = version, saving = false, sent = emptyList(), problem = null, retryAt = null, latest = null))
     }
@@ -2287,7 +2387,7 @@ class FeedViewModel @Inject constructor(
             return
         }
         when {
-            copy.deleted -> if (edit.problem == null && edit.isUnchanged(edit.text)) {
+            copy.deleted -> if (edit.problem == null && edit.isUnchanged(edit.body)) {
                 setEdit(null)
                 noticeState.value = FeedNotice.GONE
             } else {
@@ -2296,7 +2396,7 @@ class FeedViewModel @Inject constructor(
             // Also a late event of a text that the one on screen has replaced.
             copy.version <= maxOf(edit.version, edit.latest?.version ?: 0) -> Unit
             // Save was pressed and the server has that very text: nothing is left to do.
-            edit.problem != null && copy.body == edit.text -> closeSaved(edit)
+            edit.problem != null && copy.body == edit.body -> closeSaved(edit)
             // A refusal keeps its reason and its wait: the next Save meets the newer text.
             edit.problem?.unsure == true -> {
                 val latest = LatestText(copy.version, copy.body, sentEarlier = copy.body in edit.sent)
@@ -2334,21 +2434,22 @@ class FeedViewModel @Inject constructor(
     }
 
     /**
-     * The edited message is gone: [text] becomes a message of its own, without the files of the draft.
+     * The edited message is gone: [field] becomes a message of its own, without the files of the draft.
      * The edit keeps the text until the send queue has stored it.
      */
-    fun sendEditAsNew(text: String): Boolean {
+    fun sendEditAsNew(field: ComposerText): Boolean {
+        val body = field.body
         val edit = editState.value ?: return false
-        if (archivedState.value || edit.problem != EditProblem.GONE || !canSend(text)) return false
+        if (archivedState.value || edit.problem != EditProblem.GONE || !canSend(body)) return false
         if (edit.sendingNew) return false
         // The same text again is the same message, should the one before be stored after all.
-        val new = edit.newMessage?.takeIf { it.text == text } ?: NewMessage(Uuid7.generate(clock.now()).toString(), text)
-        setEdit(edit.copy(text = text, newMessage = new, sendingNew = true))
+        val new = edit.newMessage?.takeIf { it.text == body } ?: NewMessage(Uuid7.generate(clock.now()).toString(), body)
+        setEdit(edit.with(field).copy(newMessage = new, sendingNew = true))
         val pressed = messages.press(edit.channelId)
         val navigation = navigationGeneration
         writing {
             val queued = try {
-                messages.send(edit.channelId, text, pressed = pressed, clientMsgId = new.clientMsgId) == SendResult.Queued
+                messages.send(edit.channelId, body, pressed = pressed, clientMsgId = new.clientMsgId) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2370,11 +2471,7 @@ class FeedViewModel @Inject constructor(
     private fun setEdit(edit: MessageEdit?) {
         editState.value = edit
         val signIn = tokens.session.value?.signInId
-        if (edit == null || signIn == null) {
-            savedState.remove<String>(SAVED_EDIT)
-        } else {
-            savedState[SAVED_EDIT] = Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit))
-        }
+        saveText(SAVED_EDIT, if (edit == null || signIn == null) null else Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit)))
     }
 
     /**
@@ -2509,6 +2606,7 @@ class FeedViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        for (key in listOf(SAVED_DRAFTS, SAVED_EDIT)) savedTexts.remove(this to key)
         readTracker?.dispose(sending = true)
         readTracker = null
         super.onCleared()
@@ -2519,6 +2617,10 @@ class FeedViewModel @Inject constructor(
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
         internal const val SAVED_EDIT = "edit"
+        internal const val SAVED_DRAFTS = "drafts"
+
+        /** Between two tries to read the names after Room failed. */
+        internal const val NAMES_PAUSE_MS = 5_000L
 
         /** Between two tries to observe the edited message after Room failed. */
         internal const val EDITED_COPY_PAUSE_MS = 5_000L
@@ -2541,7 +2643,7 @@ class FeedViewModel @Inject constructor(
             else -> error is IOException
         }
 
-        /** With files the text may be empty, but Send waits until every one of them is uploaded. */
+        /** [text] is the body the server gets. With files it may be empty, but Send waits until every one of them is uploaded. */
         fun canSend(text: String, uploads: List<UploadItem> = emptyList()) =
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }

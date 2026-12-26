@@ -101,7 +101,7 @@ class ComposerUploadsUiTest {
                     ui,
                     onLoadOlder = {},
                     onRefresh = {},
-                    onSend = { sent += it; true },
+                    onSend = { sent += it.text; true },
                     onRetry = { resent += it },
                     actions = MessageActions(onDelete = { deleted += it }, onDraft = { typed += 1 }),
                     attachmentActions = AttachmentActions(requestLink = { links += it }),

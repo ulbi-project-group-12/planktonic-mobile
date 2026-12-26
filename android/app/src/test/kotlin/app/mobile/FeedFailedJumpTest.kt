@@ -148,7 +148,7 @@ class FeedFailedJumpTest {
         advanceUntilIdle()
         dao.upsertFailure = null
 
-        assertEquals("hello", viewModel.unsentText.value)
+        assertEquals("hello", viewModel.draftOf(channel))
         assertTrue(viewModel.syncFailed.value)
         assertComingBackJumpsTo(viewModel, 195)
     }

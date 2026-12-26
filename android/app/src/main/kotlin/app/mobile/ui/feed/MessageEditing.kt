@@ -22,10 +22,15 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import app.mobile.R
+import app.mobile.chats.MentionPick
+import app.mobile.chats.encodeMentions
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.ui.markdown.MentionNames
 import kotlinx.serialization.Serializable
 
 /** Why the text of an edit is not saved. */
@@ -73,7 +78,7 @@ data class MessageEdit(
      */
     val original: String,
     val version: Int,
-    /** What is in the field. */
+    /** What is in the field, with the names of who is mentioned. */
     val text: String,
     val saving: Boolean = false,
     /** The texts of saves that are out, or that ended without a clear answer, the last one last: the server may have one. */
@@ -86,10 +91,24 @@ data class MessageEdit(
     /** The text of a deleted message on its way into the send queue, or the last try of that. */
     val newMessage: NewMessage? = null,
     val sendingNew: Boolean = false,
+    /** Whom the names in [text] mean (UL-596). The other texts here are bodies, as the server has them. */
+    val picks: List<MentionPick> = emptyList(),
+    val selectionStart: Int = text.length,
+    val selectionEnd: Int = text.length,
 ) {
+    /** [text] as the server gets it. */
+    val body: String get() = encodeMentions(text, picks)
+
+    fun with(field: ComposerText): MessageEdit = copy(
+        text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,
+    )
+
+    fun field(): ComposerText =
+        ComposerText(TextFieldValue(text, TextRange(selectionStart.coerceIn(0, text.length), selectionEnd.coerceIn(0, text.length))), picks)
+
     /** The send queue has [newMessage]: null, or what was typed after the press. */
     fun afterNewMessage(): MessageEdit? =
-        if (text == newMessage?.text) null else copy(newMessage = null, sendingNew = false)
+        if (body == newMessage?.text) null else copy(newMessage = null, sendingNew = false)
 
     /** The same as [FeedItem.key]. */
     val key: String get() = "$authorId:$clientMsgId"
@@ -102,7 +121,7 @@ data class MessageEdit(
         )
 
     /** Nothing to save. The old text typed back is a change when an earlier save may have reached the server. */
-    fun isUnchanged(text: String): Boolean = sent.isEmpty() && text == original
+    fun isUnchanged(body: String): Boolean = sent.isEmpty() && body == original
 
     /** The newer text of a conflict could not be read: it can be asked for again. */
     val latestFailed: Boolean get() = problem == EditProblem.CONFLICT && latest == null && !readingLatest
@@ -116,10 +135,10 @@ data class MessageEdit(
 @Serializable
 internal data class SavedEdit(val signIn: String, val edit: MessageEdit)
 
-/** Over the field while a message is edited: the way out, and what went wrong. [text] is what the field has. */
+/** Over the field while a message is edited: the way out, and what went wrong. [field] is what the field has. */
 @Composable
-internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageActions, archived: Boolean = false) {
-    val fits = FeedViewModel.canSend(text)
+internal fun MessageEditBar(edit: MessageEdit, field: ComposerText, actions: MessageActions, mentions: MentionNames, archived: Boolean = false) {
+    val fits = FeedViewModel.canSend(field.body)
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -149,11 +168,11 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
             )
             // Scrolls, so that the field and Save stay on a small screen with the keyboard.
             Text(
-                latest.body,
+                mentions.plain(latest.body),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
             )
-            TextButton(onClick = { actions.onSaveEditOver(text, latest.version) }, enabled = !archived && (fits || text == latest.body)) {
+            TextButton(onClick = { actions.onSaveEditOver(field, latest.version) }, enabled = !archived && (fits || field.body == latest.body)) {
                 Text(stringResource(R.string.feed_edit_overwrite))
             }
         }
@@ -169,7 +188,7 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
             }
         }
         if (edit.problem == EditProblem.GONE) {
-            TextButton(onClick = { actions.onSendEditAsNew(text) }, enabled = !archived && fits && !edit.sendingNew) { Text(stringResource(R.string.feed_edit_send_as_new)) }
+            TextButton(onClick = { actions.onSendEditAsNew(field) }, enabled = !archived && fits && !edit.sendingNew) { Text(stringResource(R.string.feed_edit_send_as_new)) }
         }
     }
 }
