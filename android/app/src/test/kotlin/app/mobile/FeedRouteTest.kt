@@ -5,12 +5,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.HasDefaultViewModelProviderFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -212,13 +216,13 @@ class FeedRouteTest {
 
         compose.runOnUiThread { assertTrue(feed().send("not stored")) }
 
-        compose.waitUntil { feed().unsentText.value != null }
+        compose.waitUntil { feed().draftOf(channel) == "not stored" }
         compose.onNodeWithText("draft: true").assertExists()
     }
 
-    /** The text does not outlive the chats screens, so neither does the note of it. */
+    /** The view model holds the text (UL-596), so another tab no longer costs it, and the question names it. */
     @Test
-    fun aDraftLostWithAnotherTabIsNotNamed() {
+    fun aDraftOutlivesAnotherTabAndIsNamed() {
         showShell()
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         about()
@@ -226,21 +230,37 @@ class FeedRouteTest {
         tap("Profile")
         tap("Chats")
 
-        compose.onNodeWithText("draft: false").assertExists()
-        tap("draft: false")
-        compose.onNodeWithText("half a thought").assertDoesNotExist()
+        compose.onNodeWithText("draft: true").assertExists()
+        tap("draft: true")
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
     }
 
     @Test
-    fun theNoteOfADraftIsSavedState() {
+    fun theDraftAndItsCaretOutliveTheChatAndTheActivity() {
         val restoration = StateRestorationTester(compose)
-        lateinit var drafts: ComposerDrafts
-        restoration.setContent { drafts = rememberComposerDrafts() }
-        compose.runOnIdle { drafts.note(channel, true) }
+        showShell(restoration)
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+        compose.onNode(hasSetTextAction()).performTextInputSelection(TextRange(4))
+        about()
+        tap("draft: true")
+        assertEquals(TextRange(4), compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
 
         restoration.emulateSavedInstanceStateRestore()
 
-        compose.runOnIdle { assertTrue(channel in drafts) }
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
+        assertEquals(TextRange(4), compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+    }
+
+    @Test
+    fun theNoteOfAnOpenEditIsSavedState() {
+        val restoration = StateRestorationTester(compose)
+        lateinit var drafts: ComposerDrafts
+        restoration.setContent { drafts = rememberComposerDrafts() }
+        compose.runOnIdle { drafts.noteEdit(channel, true, "model") }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.runOnIdle { assertTrue(drafts.editedBefore(channel, "another model")) }
     }
 
     /** A leave that was asked for before must not take the draft (UL-938). */

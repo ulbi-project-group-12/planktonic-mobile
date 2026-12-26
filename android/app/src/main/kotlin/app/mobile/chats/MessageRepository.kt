@@ -347,6 +347,9 @@ class MessageRepository @Inject constructor(
     fun observeRemovals(channelId: String): Flow<Int> = channelRemovals.map { it[channelId.lowercase()] ?: 0 }.distinctUntilChanged()
 
     /** Grows with everything the user does in the channel's composer: they are in it, maybe again. */
+    /** The conversations the user has just left, until the shell has closed them. */
+    val left: StateFlow<Set<String>> get() = departed.ids
+
     fun writings(channelId: String): Int = written[channelId.lowercase()] ?: 0
 
     fun noteWriting(channelId: String) {

@@ -14,6 +14,7 @@ import app.mobile.api.models.ChannelListDirectMessages200ResponseInner
 import app.mobile.api.models.ChannelListGroupConversations200ResponseInner
 import app.mobile.api.models.ChannelListInvites200ResponseInner
 import app.mobile.api.models.ChannelListMembers200Response
+import app.mobile.api.models.ChannelListMembers200ResponseMembersInner
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.ChannelOpenDirectMessageRequest
 import app.mobile.api.models.ChannelList200ResponseInner
@@ -237,7 +238,16 @@ class FakeChannelsApi : ChannelsApi {
 
     override suspend fun channelListInvites(slug: String, channelId: UUID): List<ChannelListInvites200ResponseInner> = unused()
 
-    override suspend fun channelListMembers(slug: String, channelId: UUID): ChannelListMembers200Response = unused()
+    var members: suspend (UUID) -> List<String> = { unused() }
+    val membersRead = mutableListOf<Pair<String, UUID>>()
+
+    override suspend fun channelListMembers(slug: String, channelId: UUID): ChannelListMembers200Response {
+        membersRead += slug to channelId
+        return ChannelListMembers200Response(
+            canInvite = false, inviteCandidates = emptyList(),
+            members = members(channelId).map { ChannelListMembers200ResponseMembersInner(canRemove = false, name = it, role = "MEMBER", userId = idOf("user:$it")) },
+        )
+    }
 
     override suspend fun channelRemoveMember(slug: String, channelId: UUID, userId: UUID): Unit = unused()
 

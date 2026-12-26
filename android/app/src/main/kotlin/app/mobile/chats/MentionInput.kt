@@ -209,3 +209,6 @@ fun decodeMentions(body: String, candidates: List<MentionCandidate>): Pair<Strin
     }
     return best
 }
+
+/** The people mentioned in [body], each once and in lower case, in the order they first appear. */
+fun mentionedUserIds(body: String): List<String> = USER_MENTION.findAll(body).map { it.groupValues[1].lowercase() }.distinct().toList()

@@ -40,6 +40,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.mobile.chats.HERE_MENTION
+import app.mobile.chats.HERE_PICK_ID
+import app.mobile.chats.USER_MENTION
 
 /**
  * What a mention is shown with (UL-596): [names] of now by the id in lower case, [me] who reads, and [unknown] for
@@ -48,6 +51,9 @@ import androidx.compose.ui.unit.dp
 @Immutable
 data class MentionNames(val names: Map<String, String> = emptyMap(), val me: String? = null, val unknown: String = "") {
     fun nameOf(userId: String): String = names[userId] ?: unknown
+
+    /** [body] without Markdown: as it was written, only its mentions as names. */
+    fun plain(body: String): String = USER_MENTION.replace(body) { "@" + nameOf(it.groupValues[1].lowercase()) }.replace(HERE_MENTION, "@$HERE_PICK_ID")
 
     fun isReader(userId: String): Boolean = userId.equals(me, ignoreCase = true)
 }
@@ -167,7 +173,7 @@ fun annotated(
                 is Inline.Text -> append(inline.text)
                 Inline.LineBreak -> append('\n')
                 is Inline.Code -> withStyle(codeStyle) { append(inline.text) }
-                Inline.Here -> withStyle(mentionStyles.reader) { append("@here") }
+                Inline.Here -> withStyle(mentionStyles.reader) { append("@$HERE_PICK_ID") }
                 is Inline.Mention -> withStyle(if (mentions.isReader(inline.userId)) mentionStyles.reader else mentionStyles.others) {
                     append('@')
                     append(mentions.nameOf(inline.userId))

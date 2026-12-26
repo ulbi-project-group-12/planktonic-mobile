@@ -590,7 +590,7 @@ class MessageEditingTest {
             val model = editing("first")
             val answer = holdAnswer(IOException("timeout"))
             saveNow(model)
-            typed?.let(model::setEditText)
+            typed?.let { model.setEditText(it) }
             live(changeElsewhere("first"))
             val later = changeElsewhere("from the web")
             live(later)
@@ -886,7 +886,7 @@ class MessageEditingTest {
         assertEquals(EditProblem.GONE, model.edit.problem)
         assertFalse(model.edit.sendingNew)
         assertEquals(FeedNotice.NOT_STORED, model.notice.value)
-        assertNull("not into the draft", model.unsentText.value)
+        assertEquals("not into the draft", "", model.draftOf(CHANNEL.toString()))
 
         dao.upsertFailure = null
         assertTrue(model.sendEditAsNew("my text"))

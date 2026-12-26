@@ -215,7 +215,7 @@ class MessageFilesTest {
         advanceUntilIdle()
 
         assertEquals(MessageStatus.PENDING, dao.messages.value.single().status)
-        assertNull("not to be sent twice", composer.viewModel.unsentText.value)
+        assertEquals("not to be sent twice", "", composer.viewModel.draftOf(channel))
         assertTrue(composer.viewModel.uploads.value.isEmpty())
         composer.messages.resumeSending()
         assertEquals(listOf(channel), scheduler.resumed)
@@ -301,14 +301,14 @@ class MessageFilesTest {
         advanceUntilIdle()
 
         assertTrue("nothing is queued as well", dao.messages.value.isEmpty())
-        assertEquals("look", composer.viewModel.unsentText.value)
+        assertEquals("look", composer.viewModel.draftOf(channel))
         val kept = composer.viewModel.uploads.value.single()
         assertTrue(kept.state is UploadState.Ready && !kept.sending)
 
-        composer.viewModel.consumeUnsentText()
+        composer.viewModel.composer(channel).take()
         composer.viewModel.send("")
         advanceUntilIdle()
-        assertNull("no empty line for the composer", composer.viewModel.unsentText.value)
+        assertEquals("no empty line for the composer", "", composer.viewModel.draftOf(channel))
 
         dao.upsertFailure = null
         assertTrue(composer.viewModel.send(""))
@@ -495,7 +495,7 @@ class MessageFilesTest {
         runCurrent()
 
         assertTrue(app.dao.messages.value.isEmpty())
-        assertEquals("written", app.composer.viewModel.unsentText.value)
+        assertEquals("written", app.composer.viewModel.draftOf(channel))
         // Sent once more from the open chat: it stays there as not sent.
         app.rows.beforeDelete = {}
         app.composer.messages.send(channel, "again")
@@ -606,7 +606,7 @@ class MessageFilesTest {
         composer.viewModel.send("too late")
         advanceUntilIdle()
         assertTrue(sync.isEmptied(channel))
-        assertEquals("too late", composer.viewModel.unsentText.value)
+        assertEquals("too late", composer.viewModel.draftOf(channel))
 
         departed.closed(setOf(channel))
         composer.viewModel.attach(listOf(picked("3.txt")))

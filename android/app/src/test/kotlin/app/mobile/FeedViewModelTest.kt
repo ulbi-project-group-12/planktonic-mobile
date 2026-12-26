@@ -1437,10 +1437,8 @@ class FeedViewModelTest {
         tokens.noteSignOut()
         assertTrue(viewModel.send("second"))
         advanceUntilIdle()
-        assertEquals("first\nsecond", viewModel.unsentText.value)
+        assertEquals("first\nsecond", viewModel.draftOf(channel))
         assertTrue(scheduler.scheduled.isEmpty())
-        viewModel.consumeUnsentText()
-        assertNull(viewModel.unsentText.value)
     }
 
     @Test
@@ -1456,7 +1454,7 @@ class FeedViewModelTest {
         dao.upsertFailure = IOException("disk")
         assertTrue(viewModel.send("returned before"))
         advanceUntilIdle()
-        assertEquals("returned before", viewModel.unsentText.value)
+        assertEquals("returned before", viewModel.draftOf(channel))
         assertEquals("stored", viewModel.editing.value?.text)
 
         // The refusal of this one comes only after the next user has signed in.
@@ -1466,11 +1464,11 @@ class FeedViewModelTest {
         tokens.noteUser("next")
         advanceUntilIdle()
 
-        assertNull(viewModel.unsentText.value)
+        assertEquals("", viewModel.draftOf(channel))
         assertNull(viewModel.editing.value)
         assertTrue(viewModel.send("the next user's own"))
         advanceUntilIdle()
-        assertEquals("the next user's own", viewModel.unsentText.value)
+        assertEquals("the next user's own", viewModel.draftOf(channel))
     }
 
     /** The refusal is there only after the view model has seen the next user. */
@@ -1497,7 +1495,7 @@ class FeedViewModelTest {
         advanceUntilIdle()
         answer.complete(Unit)
         advanceUntilIdle()
-        assertNull(viewModel.unsentText.value)
+        assertEquals("", viewModel.draftOf(channel))
         assertTrue("nor sent as the next user", messages.observe(channel).first().isEmpty())
     }
 
