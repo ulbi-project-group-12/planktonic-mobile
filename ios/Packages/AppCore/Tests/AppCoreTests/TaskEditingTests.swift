@@ -815,8 +815,12 @@ struct TaskEditingTests {
         #expect(world.shown?.title == "A")
         try world.save(.title("C"))
         #expect(await world.patches().count == 1)
+        await world.server.update { $0.card = (500, "{}") }
         await gate.release.raise()
         await world.settled()
+        // Asked before the loss: what the task is now is for a read to say.
+        #expect(world.shown?.title == "A")
+        #expect(world.store.edit(of: .title, web) == nil)
     }
 
     /// Not sent again for a task that was taken away since.

@@ -169,8 +169,10 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - **What is not saved stays in memory** until it is saved, dismissed or found on the server: a refused value and
   a title or description still being typed outlive the closed card (its row says "Not saved") and the
   background, and are the same in both windows. When the task is refused, picked values go; typed text is kept
-  unseen, the screen says so, and it is back in its editor once the task can be read. Signing out, another
-  workspace and the end of the app drop everything: nothing is written to disk and there is no offline queue.
+  unseen, the screen says so, and it is back in its editor once the task can be read. It outlives a visit to
+  another workspace too (`UnsavedTasks`, one per workspace and sign-in, kept by `ChannelDirectory`): a save
+  that was out ends there with its answer, and the next visit shows the outcome once the task is read. Signing
+  out and the end of the app drop everything: nothing is written to disk and there is no offline queue.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
   idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
   reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
