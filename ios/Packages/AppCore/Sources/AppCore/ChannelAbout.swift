@@ -67,6 +67,8 @@ public final class ChannelAbout: Identifiable {
         case recipientGone
         /// No answer, and the lists do not tell either: it may have been done.
         case unclear
+        /// The same, and the reader may not see the invitations any more. Should the right come back, they tell.
+        case hidden
     }
 
     public struct Failure: Equatable, Sendable {
@@ -273,7 +275,7 @@ public final class ChannelAbout: Identifiable {
                 path: .init(slug: ticket.slug, channelId: channelID), body: .json(.init(recipientId: personID))
             ).created.body.json
             // The rights went meanwhile: the link is shown again only by lists that are read later.
-            guard isUpToDate(asked) else { return }
+            guard isUpToDate(asked), candidates != nil else { return }
             created = Invitation(
                 id: answer.id, recipientID: personID, recipientName: person.name, expiresAt: answer.expiresAt)
         }
@@ -392,7 +394,7 @@ public final class ChannelAbout: Identifiable {
     private func isMember(_ id: String) -> Bool { members?.contains { $0.id == id } == true }
 
     /// Whether a change without an answer was made, by lists that were asked for after it. The members alone tell
-    /// it of an invitation when its person is in, or when the reader has no right to the invitations any more.
+    /// it of an invitation only when its person is in.
     private func settle(_ doubt: Doubt, joined: [Invitation]) {
         let work = doubt.work
         let list = invitationsAsOf >= doubt.since ? invitations : nil
@@ -403,27 +405,28 @@ public final class ChannelAbout: Identifiable {
                 created = made
             } else if isMember(work.id) {
                 reason = .alreadyMember
-            } else if candidates == nil {
-                reason = .notAllowed
             } else if list == nil {
-                return
+                return keep(work)
             } else {
                 reason = .failed
             }
         case .revoke:
             if joined.contains(where: { $0.id == work.id }) {
                 break
-            } else if candidates == nil {
-                reason = .notAllowed
             } else if let list {
                 if list.contains(where: { $0.id == work.id }) { reason = .failed }
             } else {
-                return
+                return keep(work)
             }
         case .remove:
             if isMember(work.id) { reason = .failed }
         }
         self.doubt = nil
         failure = reason.map { Failure(action: work.action, reason: $0) }
+    }
+
+    /// It stays unknown: the lists that would tell were not read, or are not the reader's to read.
+    private func keep(_ work: Work) {
+        failure = Failure(action: work.action, reason: candidates == nil ? .hidden : .unclear)
     }
 }

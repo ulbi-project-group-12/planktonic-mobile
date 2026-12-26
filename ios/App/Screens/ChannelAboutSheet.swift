@@ -55,8 +55,10 @@ struct ChannelAboutSheet: View {
         .onChange(of: model.candidates == nil) { _, none in
             if none { choosing = false }
         }
-        .onChange(of: announcement) { _, text in
-            if let text { AccessibilityNotification.Announcement(text).post() }
+        // Only what is new: when one line goes, the others are not read again.
+        .onChange(of: said) { old, new in
+            let news = new.filter { !old.contains($0) }
+            if !news.isEmpty { AccessibilityNotification.Announcement(news.joined(separator: " ")).post() }
         }
         .confirmationDialog(
             removing.map { String(localized: "Remove \($0.name) from the channel?") } ?? "",
@@ -97,7 +99,7 @@ struct ChannelAboutSheet: View {
 
     /// What became of the last change, and who had accepted before a revoke.
     @ViewBuilder private var outcome: some View {
-        if announcement != nil {
+        if !said.isEmpty {
             Section {
                 if let result {
                     Text(verbatim: result)
@@ -207,10 +209,8 @@ struct ChannelAboutSheet: View {
         }
     }
 
-    private var announcement: String? {
-        let said = [result].compactMap { $0 } + model.joinedMeanwhile.map(joined)
-        return said.isEmpty ? nil : said.joined(separator: " ")
-    }
+    /// The lines of `outcome`.
+    private var said: [String] { [result].compactMap { $0 } + model.joinedMeanwhile.map(joined) }
 
     private var result: String? {
         if let failure = model.failure { return text(of: failure) }
@@ -239,9 +239,11 @@ struct ChannelAboutSheet: View {
             case .recipientGone: String(localized: "This person is no longer in the project.")
             case .unclear:
                 String(localized: "The server\u{2019}s answer was lost, so the change may have been made. Read the lists again before another try.")
+            case .hidden:
+                String(localized: "The server\u{2019}s answer was lost, so the change may have been made. You can\u{2019}t see the invitations of this channel any more.")
             }
         // What is not known to have failed is not called a failure.
-        return failure.reason == .unclear ? reason : "\(failed). \(reason)"
+        return [.unclear, .hidden].contains(failure.reason) ? reason : "\(failed). \(reason)"
     }
 }
 

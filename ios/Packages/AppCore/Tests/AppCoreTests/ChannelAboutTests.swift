@@ -708,6 +708,24 @@ struct ChannelAboutTests {
         #expect(about.working == nil)
     }
 
+    /// The members alone say so, in a good answer, which drops no other answer on its way.
+    @Test func anInvitationAnsweredAfterTheMembersTookTheRightIsNotShown() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        await world.server.set("POST \(invitesPath)", made)
+        let gate = await world.server.hold("POST \(invitesPath)")
+        let work = Task { await about.invite(linus) }
+        await gate.arrived.untilRaised()
+        await world.server.set("GET \(membersPath)", asMember)
+        await about.load()
+        #expect(about.candidates == nil)
+        await world.server.set("GET \(membersPath)", refusal(500))
+        await gate.release.raise()
+        await work.value
+        #expect(about.created == nil)
+        #expect(about.failure == nil)
+    }
+
     @Test(arguments: [false, true])
     func aRemovedMemberGoesAlsoWithoutTheList(gone: Bool) async throws {
         let world = ChannelWorld()
@@ -843,7 +861,7 @@ struct ChannelAboutTests {
             switch (notice, later) {
             case (.inviteUnclear, .rowThere), (.revokeUnclear, .rowGone), (.revokeUnclear, .personIn): nil
             case (.inviteUnclear, .personIn): .alreadyMember
-            case (.inviteUnclear, .noRights), (.revokeUnclear, .noRights): .notAllowed
+            case (.inviteUnclear, .noRights), (.revokeUnclear, .noRights): .hidden
             case (.inviteUnclear, .onlyMembers), (.revokeUnclear, .onlyMembers): .unclear
             case (.removeUnclear, .rowGone): nil
             default: .failed
@@ -851,7 +869,7 @@ struct ChannelAboutTests {
         #expect(about.failure?.reason == expected)
         #expect(about.created?.id == (notice == .inviteUnclear && later == .rowThere ? inviteID : nil))
         #expect(about.joinedMeanwhile.count == (notice == .revokeUnclear && later == .personIn ? 1 : 0))
-        guard expected == .unclear else { return }
+        guard expected == .unclear || expected == .hidden else { return }
         // The person comes in later: the wait was not over.
         await world.server.set("GET \(membersPath)", withLinus)
         await about.load()
@@ -1034,6 +1052,34 @@ struct ChannelInvitationTests {
         // A link that is no good leaves the reader where they are.
         #expect(world.workspaces.currentSlug == (channel == .readable ? "side" : "team"))
         #expect(await world.server.count("POST \(base)/invites/\(inviteID)/accept") == 1)
+    }
+
+    private enum Press: CaseIterable { case used, unanswered, second }
+
+    /// Everybody in the project reads a public channel: that is no word of an invitation.
+    @Test(arguments: ["PUBLIC", "DM", "GROUP"], Press.allCases)
+    private func onlyAPrivateChannelMeansIn(type: String, press: Press) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("side")
+        await world.server.set(
+            sideAccept, press == .used ? refusal(404, "invite.not_found") : press == .second ? accepted : (timeout, ""))
+        await world.server.set(
+            sideBase,
+            (200, "{\(theChannel.replacingOccurrences(of: "PRIVATE", with: type)),\"canManageChannel\":false}"))
+        if press == .second {
+            let gate = await world.server.hold(sideAccept)
+            let work = Task { await model.accept(opening: world.navigation) }
+            await gate.arrived.untilRaised()
+            _ = try await write(.draft, world)
+            await gate.release.raise()
+            await work.value
+            #expect(model.isIn)
+        }
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == .unavailable)
+        #expect(!model.isIn)
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(world.navigation.channelID == nil)
     }
 
     @Test(arguments: [
@@ -1387,6 +1433,54 @@ struct ChannelInvitationTests {
         #expect(world.workspaces.currentSlug == "team")
     }
 
+    private enum Written: CaseIterable { case beforeThePress, duringTheList }
+
+    /// The new list has the link's workspace but no longer the open one, which `load` would leave for another.
+    @Test(arguments: Written.allCases)
+    private func aListWithoutTheOpenWorkspaceDeletesNothing(written: Written) async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("late")
+        model.look()
+        await world.server.set("GET \(workspacesPath)", (200, #"[{"id":"3","name":"Late","slug":"late"}]"#))
+        let lateAccept = "POST /api/workspaces/late/channels/\(secret)/invites/\(inviteID)/accept"
+        await world.server.set(lateAccept, accepted)
+        var feed = written == .beforeThePress ? try await write(.draft, world) : nil
+        let gate = await world.server.hold("GET \(workspacesPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        if written == .duringTheList { feed = try await write(.draft, world) }
+        await gate.release.raise()
+        await work.value
+        #expect(world.workspaces.currentSlug == "team")
+        #expect(world.workspaces.workspaces.map(\.slug) == ["team", "side", "late"])
+        #expect(world.directory.keptFeed(open) === feed)
+        #expect(feed?.draft == "half a thought")
+        #expect(model.losing == [.draft(channel: open)])
+        #expect(model.asksAgain)
+        #expect(await world.server.count(lateAccept) == 0)
+        // Named now, so the next press may.
+        await model.accept(opening: world.navigation)
+        #expect(await world.server.count(lateAccept) == 1)
+        #expect(world.workspaces.currentSlug == "late")
+        #expect(world.navigation.channelID == secret)
+    }
+
+    @Test func aSignOutDuringTheListAddsNothingToIt() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("late")
+        await world.server.set("GET \(workspacesPath)", (200, #"[{"id":"3","name":"Late","slug":"late"}]"#))
+        let gate = await world.server.hold("GET \(workspacesPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.signOut()
+        world.signIn()
+        await gate.release.raise()
+        await work.value
+        #expect(world.workspaces.workspaces.isEmpty)
+        #expect(model.failure == nil)
+        #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
+    }
+
     @Test func whatIsWrittenDuringTheRequestKeepsTheWorkspaceUntilAnotherPress() async throws {
         let world = ChannelWorld()
         let model = try await world.invited("side")
@@ -1445,6 +1539,37 @@ struct ChannelInvitationTests {
         // Seen by this account, not answered.
         world.signOut()
         world.signIn()
+        #expect(world.workspaces.channelInvite == nil)
+    }
+
+    private enum Early: CaseIterable { case failed, over, reopened }
+
+    /// The new-password or the update screen stands where the app's screens would claim it.
+    @Test(arguments: Early.allCases)
+    private func aSignInOwnsTheLinkBeforeAnyScreenShows(early: Early) async throws {
+        let world = ChannelWorld(signedIn: false)
+        let api: SessionClient = client(MethodTransport(server: world.server), world.tokens)
+        let session = SessionStore(client: api, tokens: world.tokens, clock: ManualClock())
+        session.onSignIn = { world.workspaces.claimChannelInvite() }
+        let login = "POST /api/auth/login"
+        let pair = (200, #"{"accessToken":"a1","refreshToken":"r1"}"#)
+        world.workspaces.open(channelInvite: link)
+        let first = try #require(world.workspaces.channelInvite)
+        if early == .failed {
+            await world.server.set(login, refusal(401))
+            #expect(await session.signIn(email: "ada@example.com", password: "pw") != nil)
+        }
+        await world.server.set(login, pair)
+        _ = await session.signIn(email: "ada@example.com", password: "pw")
+        // The sheet is the same one, also when the link is tapped again.
+        if early == .reopened { world.workspaces.open(channelInvite: link) }
+        #expect(world.workspaces.channelInvite?.id == first.id)
+        world.tokens.save(nil)
+        session.sessionEnded()
+        world.workspaces.reset()
+        #expect(world.workspaces.channelInvite == nil)
+        _ = await session.signIn(email: "grace@example.com", password: "pw")
+        #expect(world.tokens.tokens != nil)
         #expect(world.workspaces.channelInvite == nil)
     }
 

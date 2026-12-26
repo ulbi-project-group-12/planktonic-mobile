@@ -147,7 +147,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   of the channel everything; only an answer asked for later brings them back. After "not found" the lists are
   read once, and "Lost channels" decides what leaves the device.
 - One change at a time, each sent once. When its answer is lost, the lists say whether it was made; if they cannot
-  be read, the screen says that it may have been, until a later read knows. An invitation that turns out to be
+  be read, the screen says that it may have been, until a later read knows, also when the right to see the invitations went
+  meanwhile. An invitation that turns out to be
   accepted instead of revoked is said, for as long as that person is in the channel. The next change and a refusal
   of the channel end every such notice; a good read ends only what it answers.
 - **An invitation is a link** (`https://<host>/channel-invite/<workspace>/<channel>/<invitation>`), and the server
@@ -158,17 +159,21 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - **Accepting** (`ChannelInvitation`). The link opens a sheet, which names no channel: the api has no preview. The
   workspace changes only once the reader is in the channel, so a dead link leaves them where they are, and one to
   a workspace that is not theirs sends no request. The server deletes an invitation when it is accepted, so after a
-  404 or a lost answer the channel itself is asked for: readable means in, and it opens. The sheet
+  404 or a lost answer the channel itself is asked for: a private one that is readable means in, and it opens; a
+  public one says nothing, since the whole project reads it. The sheet
   can be closed at any time; then a late answer opens nothing, and the list gets the channel.
 - **A switch deletes what is unsent** in the open workspace: drafts, attached files and open edits of its channels, not
   queued messages or what is written in threads. For a link of another workspace the sheet names that workspace, and
-  what would be lost (`ChannelInvitation.losing`). A workspace that is not in the list gets no name.
-  All of it is read again before the request and before the switch: with more to lose than was named, nothing is accepted or opened until another press, and the sheet says
-  so. A failed accept loses nothing. Neither does a removal known before the switch: at a later press, and after a
+  what would be lost (`ChannelInvitation.losing`). A workspace that is not in the list gets no name;
+  the press looks for it in a new list and takes only that one from it, since a list without the open workspace would
+  make the app leave it.
+  All of it is read again at the press and before the switch. More to lose than was named stops the press, and the
+  sheet says so: at first nothing is accepted yet; what was written during the request finds the invitation accepted
+  already, and then only the switch and the opening wait for another press. A failed accept loses nothing. Neither does a removal known before the switch: at a later press, and after a
   `channel:removed`, the server is asked whether the reader is still in.
 - A press belongs to the sheet it was made in: once that is closed it opens nothing, also when the same link is
   opened again. A damaged link opens the sheet too, which says that the invitation is unavailable.
-- A link opened while signed out waits, in memory, for whoever signs in next. From then on, or when it was
+- A link opened while signed out waits, in memory, for whoever signs in next. From the sign-in on, whatever screen follows it, or when it was
   opened signed in, it belongs to that sign-in: after a sign-out or the end of the session nobody sees it, and the link has
   to be opened again. The server lets only the invited account accept.
 

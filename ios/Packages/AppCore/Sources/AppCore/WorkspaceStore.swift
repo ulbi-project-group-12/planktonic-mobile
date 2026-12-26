@@ -199,7 +199,8 @@ public final class WorkspaceStore {
         openedChannelInvite = invite
     }
 
-    /// Somebody is signed in and sees the app: a link opened before that is theirs from now on.
+    /// Somebody has signed in: a link opened before that is theirs from now on, also when their session ends
+    /// before the app's screens show.
     public func claimChannelInvite() {
         if openedChannelInvite?.signIn == nil { openedChannelInvite?.signIn = sessionClient.signIn }
     }
@@ -208,24 +209,38 @@ public final class WorkspaceStore {
         if openedChannelInvite?.id == id { openedChannelInvite = nil }
     }
 
-    /// Loads the list and settles the current workspace. False without an answer of its own: it failed, or
-    /// a newer load or a sign-out took its place.
-    @discardableResult
-    public func load() async -> Bool {
+    /// Loads the list and settles the current workspace.
+    public func load() async {
         generation += 1
         let started = generation
         do {
             let list = try await client.workspaceList().ok.body.json
-            guard started == generation else { return false }
+            guard started == generation else { return }
             workspaces = list.map { Workspace(id: $0.id, name: $0.name, slug: $0.slug) }
             loaded = true
             loadFailure = nil
             settleCurrent()
-            return true
         } catch {
-            guard started == generation else { return false }
+            guard started == generation else { return }
             loadFailure = WorkspaceFailure(error)
-            return false
+        }
+    }
+
+    /// Looks for [slug] in a new list and adds only that workspace, joined since the last one. The rest waits
+    /// for the next `load`: without the current workspace the list would choose another one, which deletes
+    /// what is unsent, and nobody asked for that. `workspaceNotFound`: the reader is not in it.
+    func find(_ slug: String) async -> WorkspaceFailure? {
+        let started = scope
+        do {
+            let list = try await client.workspaceList().ok.body.json
+            guard started == scope else { return .unavailable }
+            guard let found = list.first(where: { $0.slug == slug }) else { return .workspaceNotFound }
+            if !workspaces.contains(where: { $0.slug == slug }) {
+                workspaces.append(Workspace(id: found.id, name: found.name, slug: found.slug))
+            }
+            return nil
+        } catch {
+            return error.isOffline ? .offline : .unavailable
         }
     }
 

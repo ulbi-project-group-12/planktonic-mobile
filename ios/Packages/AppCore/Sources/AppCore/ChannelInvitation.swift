@@ -14,6 +14,7 @@ public enum UnsentItem: Hashable, Sendable {
 /// The workspace changes only once the reader is in the channel: a link that is no good leaves them where
 /// they are. The server takes an invitation once, and deletes it then. So "not found" may mean that an
 /// earlier answer was lost or that the link was opened twice: the channel itself says whether the reader is in.
+/// Only a private one can: everybody in the project reads a public one.
 ///
 /// Another workspace drops what is unsent in the open one. So the sheet names that (`losing`) before the press,
 /// and nothing is accepted or opened while there is more of it than the sheet has named. A removal that is
@@ -98,10 +99,10 @@ public final class ChannelInvitation {
         let slug = invite.workspaceSlug
         let channelID = invite.channelID.lowercased()
         if !isListed {
-            let answered = await workspaces.load()
+            let missing = await workspaces.find(slug)
             guard isSameSignIn(), isShown else { return }
-            guard isListed else {
-                failure = answered ? .unavailable : workspaces.loadFailure == .offline ? .offline : .failed
+            if let missing {
+                failure = missing == .workspaceNotFound ? .unavailable : missing == .offline ? .offline : .failed
                 return
             }
         }
@@ -123,11 +124,11 @@ public final class ChannelInvitation {
         while mustAsk || directory.lastRemoval(of: channelID) > removals {
             mustAsk = false
             let asked = directory.removalCount
-            let answer = await isInChannel(client)
+            let place = await place(client)
             guard isSameSignIn(), isShown else { return }
-            guard answer == true else {
-                if answer == false { isIn = false }
-                return failure = answer == false ? .unavailable : .notOpened
+            guard place == .inside else {
+                if place != .unclear { isIn = false }
+                return failure = place == .unclear ? .notOpened : .unavailable
             }
             removals = asked
         }
@@ -164,33 +165,40 @@ public final class ChannelInvitation {
             case 400: return .unavailable
             case 429: return .rateLimited
             case 404:
-                switch await isInChannel(client) {
-                case true?: return nil
-                case false?: return .unavailable
-                case nil: return .failed
+                switch await place(client) {
+                case .inside: return nil
+                case .outside, .notPrivate: return .unavailable
+                case .unclear: return .failed
                 }
             // 408 is a proxy giving up on the answer, not a refusal.
             case let status? where (400..<500).contains(status) && status != 408: return .failed
             default:
                 if error.neverLeft { return .offline }
-                switch await isInChannel(client) {
-                case true?: return nil
-                case false?: return .failed
-                case nil: return .unclear
+                switch await place(client) {
+                case .inside: return nil
+                case .outside: return .failed
+                case .notPrivate: return .unavailable
+                case .unclear: return .unclear
                 }
             }
         }
     }
 
-    /// Nil without a clear answer.
-    private func isInChannel(_ client: Client) async -> Bool? {
+    /// Where the reader is, as the server says of the channel itself.
+    private enum Place {
+        case inside, outside, unclear
+        /// No channel that anybody is invited to: reading it says nothing.
+        case notPrivate
+    }
+
+    private func place(_ client: Client) async -> Place {
         do {
-            _ = try await client.channelGetById(
+            let channel = try await client.channelGetById(
                 path: .init(slug: invite.workspaceSlug, channelId: invite.channelID)
-            ).ok
-            return true
+            ).ok.body.json
+            return channel._type == "PRIVATE" ? .inside : .notPrivate
         } catch {
-            return error.apiError?.code == "channel.not_found" ? false : nil
+            return error.apiError?.code == "channel.not_found" ? .outside : .unclear
         }
     }
 }

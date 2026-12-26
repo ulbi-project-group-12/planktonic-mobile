@@ -491,6 +491,16 @@
         }
       }
     },
+    "The server’s answer was lost, so the change may have been made. You can’t see the invitations of this channel any more.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ сервера потерян: изменение могло пройти. Приглашения этого канала вам больше не видны."
+          }
+        }
+      }
+    },
     "Share invitation link": {
       "localizations": {
         "ru": {
