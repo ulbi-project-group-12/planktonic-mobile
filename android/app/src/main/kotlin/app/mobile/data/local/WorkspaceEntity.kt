@@ -38,6 +38,9 @@ abstract class WorkspaceDao {
     @Query("SELECT slug FROM workspaces WHERE id = :id")
     abstract suspend fun slugOf(id: String): String?
 
+    @Query("SELECT id FROM workspaces WHERE slug = :slug")
+    abstract suspend fun idOf(slug: String): String?
+
     @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM workspaces")
     abstract suspend fun nextPosition(): Int
 }

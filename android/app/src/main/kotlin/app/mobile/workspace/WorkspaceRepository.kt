@@ -131,6 +131,9 @@ class WorkspaceRepository @Inject constructor(
     /** The stored workspace with server id [id] (a push names it so, UL-520). */
     suspend fun slugOf(id: String): String? = dao.slugOf(id.lowercase())
 
+    /** The server id of a stored workspace; null when the stored list lacks it. */
+    suspend fun idOf(slug: String): String? = dao.idOf(slug)
+
     /** Switches to a workspace from the stored list, without asking the server. */
     suspend fun switchTo(slug: String) = signIns.bound { write { currentStore.set(slug) } }
 

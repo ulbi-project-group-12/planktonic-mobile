@@ -85,7 +85,7 @@ enum class LeaveResult {
     ABANDONED,
 }
 
-/** Who is in a group conversation, and leaving it (UL-625). */
+/** Who is in a group conversation, and leaving it (UL-625) or a private channel (UL-621): the same route and the same rules. */
 class GroupMembership(
     private val channelsApi: SessionApi<ChannelsApi>,
     private val leaveApi: SessionApi<ChannelsApi>,
@@ -187,7 +187,7 @@ class GroupMembership(
         fun isStillOver(now: RealtimeSync.Membership) = ended?.let { now.counted().hasNoSignOfReturnSince(it.counted()) } == true
         suspend fun ask() {
             asked = sync.membership(channelId)
-            inGroup = isInGroup(slug, channelId)
+            inGroup = isInChannel(channelsApi, slug, channelId)
             if (accepted && inGroup == false) eventsCount = false
             val now = sync.membership(channelId)
             if (accepted && inGroup == false && isAsAsked(now)) ended = asked
@@ -262,19 +262,20 @@ class GroupMembership(
         null
     }
 
-    /** What the server says of the group itself; null without a clear answer. */
-    private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? = try {
-        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
-        true
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (ended: SignInChangedException) {
-        throw ended
-    } catch (error: HttpException) {
-        if (error.isChannelNotFound()) false else null
-    } catch (_: Exception) {
-        null
-    }
+}
+
+/** What the server says of the channel itself; null without a clear answer. */
+internal suspend fun SignedIn.isInChannel(channelsApi: SessionApi<ChannelsApi>, slug: String, channelId: String): Boolean? = try {
+    channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+    true
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (ended: SignInChangedException) {
+    throw ended
+} catch (error: HttpException) {
+    if (error.isChannelNotFound()) false else null
+} catch (_: Exception) {
+    null
 }
 
 /** The server's word that the user is not in the channel; another 404 may be a proxy's. Reads the body: ask once. */

@@ -64,6 +64,8 @@ class RealtimeSyncTest {
 
         override suspend fun slugOf(id: String) = stored.slugOf(id)
 
+        override suspend fun idOf(slug: String) = stored.idOf(slug)
+
         override suspend fun nextPosition() = stored.nextPosition()
     }
     private val tokens = signedInStore()
