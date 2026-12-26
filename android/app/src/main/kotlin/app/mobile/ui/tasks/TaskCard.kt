@@ -1,0 +1,231 @@
+package app.mobile.ui.tasks
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mobile.R
+import app.mobile.tasks.TaskFailure
+import app.mobile.tasks.TaskItem
+import app.mobile.tasks.TaskPriorityKind
+import app.mobile.tasks.TaskRoute
+import app.mobile.tasks.TaskSource
+import java.time.OffsetDateTime
+
+/** The read-only card of this ticket, built as sections so checklist, files and history slot in later. */
+@Composable
+fun TaskCardRoute(
+    route: TaskRoute,
+    viewModel: TasksViewModel,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    onOpenChannel: (String) -> Unit,
+) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    LaunchedEffect(route) { viewModel.showCard(route) }
+    DisposableEffect(route) {
+        onDispose { viewModel.hideCard(route) }
+    }
+    val item = ui.tasks.item(route)
+    val card = ui.tasks.cards[route.taskKey]
+    TaskCard(
+        route = route,
+        item = item,
+        source = card?.source,
+        failure = card?.failure,
+        showBack = showBack,
+        onBack = onBack,
+        onRetry = { viewModel.showCard(route) },
+        onOpenChannel = onOpenChannel,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TaskCard(
+    route: TaskRoute,
+    item: TaskItem?,
+    source: TaskSource?,
+    failure: TaskFailure?,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenChannel: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        TopAppBar(
+            title = { Text(item?.title ?: route.taskKey, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            navigationIcon = {
+                if (showBack) {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back))
+                    }
+                }
+            },
+        )
+        when {
+            failure?.isLoss == true -> CardFailure(failure, onBack)
+            item == null && failure != null -> CardFailure(failure, onBack, retry = onRetry)
+            item == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator()
+                    Text(stringResource(R.string.task_view_loading), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            else -> LazyColumn(Modifier.fillMaxSize()) {
+                item(key = "head") {
+                    TaskHead(item)
+                }
+                item(key = "description") {
+                    CardSection(stringResource(R.string.task_view_description)) {
+                        SelectionContainer {
+                            Text(
+                                item.description.ifEmpty { stringResource(R.string.task_view_no_description) },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (item.description.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+                if (source != null) {
+                    item(key = "source") {
+                        SourceSection(source, onOpenChannel)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskHead(item: TaskItem) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(item.key, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            TaskStatusChip(item)
+        }
+        Text(item.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        HorizontalDivider()
+        FactRow(stringResource(R.string.task_view_assignee), item.assigneeName ?: stringResource(R.string.task_assignee_none))
+        FactRow(stringResource(R.string.task_view_priority), priorityLabel(item))
+        val overdue = item.isOverdue(OffsetDateTime.now())
+        FactRow(
+            stringResource(R.string.task_view_due),
+            item.dueAt?.let { formatTaskInstant(it) } ?: stringResource(R.string.task_due_none),
+            annotation = if (overdue) stringResource(R.string.task_due_overdue) else null,
+        )
+        FactRow(stringResource(R.string.task_view_author), item.authorName)
+        FactRow(stringResource(R.string.task_view_created), formatTaskInstant(item.createdAt))
+    }
+}
+
+@Composable
+private fun FactRow(label: String, value: String, annotation: String? = null) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.36f))
+        Row(Modifier.weight(0.64f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+            if (annotation != null) Text(annotation, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun priorityLabel(item: TaskItem): String = when (item.priorityKind) {
+    TaskPriorityKind.LOW -> stringResource(R.string.task_priority_low)
+    TaskPriorityKind.MEDIUM -> stringResource(R.string.task_priority_medium)
+    TaskPriorityKind.HIGH -> stringResource(R.string.task_priority_high)
+    TaskPriorityKind.URGENT -> stringResource(R.string.task_priority_urgent)
+    TaskPriorityKind.UNKNOWN -> item.priority
+}
+
+@Composable
+private fun CardSection(title: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
+        content()
+    }
+}
+
+@Composable
+private fun SourceSection(source: TaskSource, onOpenChannel: (String) -> Unit) {
+    CardSection(stringResource(R.string.task_source_title)) {
+        Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    source.deleted -> Text(stringResource(R.string.task_source_deleted), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    !source.readable -> Text(stringResource(R.string.task_source_no_access), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> {
+                        source.authorName?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                        source.preview?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+                if (source.readable) {
+                    TextButton(onClick = { onOpenChannel(source.channelId) }) {
+                        Text(stringResource(R.string.task_source_open))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, retry: (() -> Unit)? = null) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            when (failure) {
+                TaskFailure.TASK_GONE -> stringResource(R.string.task_view_not_found)
+                TaskFailure.FORBIDDEN -> stringResource(R.string.task_view_forbidden)
+                TaskFailure.PROJECT_GONE -> stringResource(R.string.task_project_not_found)
+                else -> stringResource(R.string.task_view_load_failed)
+            },
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        when (failure) {
+            TaskFailure.TASK_GONE -> Text(stringResource(R.string.task_view_not_found_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TaskFailure.FORBIDDEN -> Text(stringResource(R.string.task_view_forbidden_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> Unit
+        }
+        if (retry != null) {
+            TextButton(onClick = retry) { Text(stringResource(R.string.action_retry)) }
+        }
+        OutlinedButton(onClick = onBack) { Text(stringResource(R.string.task_view_back)) }
+    }
+}

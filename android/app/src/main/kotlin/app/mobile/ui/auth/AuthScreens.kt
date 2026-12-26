@@ -68,6 +68,10 @@ import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.hasComposerDraft
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
+import app.mobile.ui.tasks.NewTaskSheet
+import app.mobile.ui.tasks.TaskCardRoute
+import app.mobile.ui.tasks.TasksListDetail
+import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.ui.push.NotificationPrompt
 import app.mobile.ui.workspace.WorkspaceGate
 import kotlin.math.min
@@ -84,9 +88,14 @@ fun SessionRoot(
     signedIn: @Composable (user: User?, onSignOut: () -> Unit) -> Unit = { user, onSignOut ->
         // The chats tab lists the workspace's conversations (UL-516) and opens their feeds
         // (UL-517); the profile tab holds the account (UL-511/UL-512).
-        WorkspaceGate { _, switcher ->
+        WorkspaceGate { workspaces, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
+            val tasksViewModel: TasksViewModel = viewModel()
             val host = rememberChatsHost(chatsViewModel)
+            val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
+            val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
+            val openedTask by tasksViewModel.openedTask.collectAsStateWithLifecycle()
+            val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
             MainScaffold(
                 chats = host.chats,
                 profile = { ProfileHome(user, viewModel, onSignOut) },
@@ -101,8 +110,35 @@ fun SessionRoot(
                 channelInfo = { channelId, title, onBack ->
                     ChannelInfoRoute(channelId, title, onBack, draft = hasComposerDraft(channelId))
                 },
+                workspaceSlug = workspaces.current?.slug,
+                tasks = { backStack, adaptiveInfo, openChannel ->
+                    TasksListDetail(
+                        backStack,
+                        tasksUi,
+                        tasksConnection,
+                        adaptiveInfo,
+                        title = switcher,
+                        onPickProject = tasksViewModel::pickProject,
+                        onRefresh = tasksViewModel::refresh,
+                        onNewTask = tasksViewModel::startNewTask,
+                        card = { route, showBack, onBack ->
+                            TaskCardRoute(route, tasksViewModel, showBack, onBack, openChannel)
+                        },
+                    )
+                },
+                openedTask = openedTask,
+                onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
             )
             NewMessageHost(chatsViewModel)
+            newTask?.let { state ->
+                NewTaskSheet(
+                    state,
+                    onTitle = tasksViewModel::updateNewTaskTitle,
+                    onDetails = tasksViewModel::updateNewTaskDetails,
+                    onSubmit = tasksViewModel::submitNewTask,
+                    onDismiss = tasksViewModel::dismissNewTask,
+                )
+            }
         }
     },
 ) {

@@ -19,6 +19,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +31,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.mobile.R
 import app.mobile.ui.chats.ChannelListKey
@@ -40,6 +43,9 @@ import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.removeChannel
 import app.mobile.ui.feed.LocalComposerDrafts
 import app.mobile.ui.feed.rememberComposerDrafts
+import app.mobile.tasks.TaskRoute
+import app.mobile.ui.tasks.TaskListKey
+import app.mobile.ui.tasks.openTask
 
 /** The four top-level destinations (UL-536). */
 enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
@@ -77,9 +83,15 @@ fun MainScaffold(
     conversation: (@Composable (channelId: String) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
     channelInfo: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
+    workspaceSlug: String? = null,
+    tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, openChannel: (String) -> Unit) -> Unit)? = null,
+    openedTask: TaskRoute? = null,
+    onOpenedTaskHandled: () -> Unit = {},
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
+    // A workspace switch returns this tab to its root: keys of the old workspace are not asked in the new one.
+    val tasksBackStack = key(workspaceSlug) { rememberNavBackStack(TaskListKey) }
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
     LaunchedEffect(openedChannel) {
@@ -92,6 +104,12 @@ fun MainScaffold(
         if (departed.isEmpty()) return@LaunchedEffect
         departed.forEach(chatsBackStack::removeChannel)
         onDepartedClosed(departed)
+    }
+    LaunchedEffect(openedTask) {
+        val route = openedTask ?: return@LaunchedEffect
+        destination = Destination.TASKS
+        tasksBackStack.openTask(route.projectKey, route.taskKey)
+        onOpenedTaskHandled()
     }
     val suiteType: NavigationSuiteType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
     NavigationSuiteScaffold(
@@ -136,7 +154,14 @@ fun MainScaffold(
                 } else {
                     ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo)
                 }
-                Destination.TASKS -> ComingSoon(Destination.TASKS)
+                Destination.TASKS -> if (tasks != null) {
+                    tasks(tasksBackStack, adaptiveInfo) { channelId ->
+                        destination = Destination.CHATS
+                        chatsBackStack.openChannel(channelId)
+                    }
+                } else {
+                    ComingSoon(Destination.TASKS)
+                }
                 Destination.SEARCH -> ComingSoon(Destination.SEARCH)
                 Destination.PROFILE -> profile()
             }
