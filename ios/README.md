@@ -276,7 +276,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
 `ThreadStore` (AppCore) owns one open thread: the root and its replies, oldest first (UL-599). `ThreadView` draws it, pushed over the feed on iPhone and in a column beside it on iPad. A message without replies opens its thread with "Reply in thread" in its menu.
 
 - **The line under a message** shows up to three repliers, the number of replies and the time of the last one. `FeedMessage.thread` holds it. A history page, a thread read and `thread:reply:new` bring it; an edit event or the answer to a write does not have it, and keeps the one held. The greater `replyCount` wins, whatever the version of the message. A deleted message keeps its line and its thread.
-  - It stands outside what `FeedRow` measures, so seeing it never counts the message above it as read. A reader at the very end of the feed stays there when a line comes under a row (`ThreadLines`).
+  - It stands outside what `FeedRow` measures, so seeing it never counts the message above it as read. A reader at the very end of the feed stays there when a line comes under a row (`FeedRowLines`).
   - Pins and the Saved list have their own copies of messages and show no line.
 - **A reply is no channel message.** It has no `seq`, so it is not in the rows, the unread count or the read mark.
 - **Lifetime.** `AppNavigation.thread` says what the window shows, `ChannelDirectory.showThread` starts and ends the store in the channel's feed. Windows on the same thread share one. It ends when no window shows it, with `channel:removed`, another workspace or a sign-out, and late answers change nothing then. Nothing is kept on the device. What the reader writes there has its own owner, see "Writing".
@@ -293,6 +293,18 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - Unsent replies, drafts and edits count when the reader leaves a group and when the app asks whether a channel is lost (`Outbox.threadWork`, `Outbox.noteWriting`), also while another workspace is open, and go with a lost channel. The question before a leave covers the drafts, files, edits and unsent messages it was opened with; a new one asks again, more text in a covered one does not (`GroupAbout.Unsent`). In another workspace replies already sent still go out; one that fails there waits as failed.
 - **Reading pauses** under a pushed thread, not beside the column. The way back leaves the feed as it was (`returnToVisit`) and makes up for what the lists brought meanwhile. Another tab, another channel or the list leaves the channel, with or without a thread over it (`AppNavigation.keepsOpen`, `leftUnderThread`): an owed read mark gets its extra try, and coming back begins a new visit.
 - **Following** (`ThreadFollow`). At the end the thread follows new replies; elsewhere a button counts them, without the reader's own among the loaded ones (whose a reply not loaded yet is, is not known). A page the reader asked for never moves them.
+
+## Reactions
+
+`ChannelReactions` (AppCore) holds the reactions of one channel's messages (UL-601); `ReactionChips` draws them under a message, outside what `FeedRow` measures. The menu of a message has "Add reaction" with the web's 16 emoji (`Reaction.offered`); any other emoji that the server sends is shown and can be tapped too.
+
+- **Kept apart from the messages.** Only a history read brings reactions, and a message without the field has none. Events about a message and answers to a write do not have it, so what is held stays. A reaction does not change the message's `version`.
+- **A tap** shows at once and lies over the confirmed chips until its answer, so a refused one leaves nothing to take back. The taps of a channel go out one at a time, in order. They go on when the reader leaves the channel, and what is not sent yet is dropped with the feed.
+- **`reaction:changed`** has every count but not whose they are: the reader's own marks stay, except for the emoji that the event says the reader changed. The chip whose request is out keeps its state.
+- **Order.** An answer to a request sent before a change was heard takes that change over its own counts, on every way in that brings a page (the web's rule of UL-903). When a change comes while a tap is out, or the tap's answer is lost, the order is not known: the message is read again after its last tap, as the rows after a reconnect are.
+- **Nobody can react** in an archived channel or in a direct message whose other person has left: the chips stay but are no buttons, and `message.react_forbidden` drops the taps that wait. A deleted message shows none.
+- **Refusals.** Any other 403, or a 404 of the channel, to a tap or a page hides the reactions of the whole channel until a later read succeeds.
+- **Replies in a thread take none**: the server answers 404. The thread, pins, Saved and search show none.
 
 ## Message search
 
