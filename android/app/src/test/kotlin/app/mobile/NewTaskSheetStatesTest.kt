@@ -1,6 +1,7 @@
 package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -56,9 +58,8 @@ class TasksProcess(
     val workspaces = WorkspaceRepository(
         FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
     )
-    val tasks = TaskRepository(
-        SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler)),
-    )
+    private val appScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+    val tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, appScope)
     val projects = ProjectRepository()
     val conversations = ConversationRepository(
         FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(),
@@ -83,6 +84,12 @@ class TasksProcess(
     fun savedNow() = SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) })
 
     fun savedText() = saved.get<String>(NewTaskDrafts.SAVED).orEmpty()
+
+    /** Nothing of this process runs any more. */
+    fun end() {
+        viewModel.viewModelScope.cancel()
+        appScope.cancel()
+    }
 
     /** The process ended; the account, the chosen workspace and the saved state are still on the device. */
     fun reborn() = TasksProcess(scheduler, tokens, savedNow(), currentWorkspace)

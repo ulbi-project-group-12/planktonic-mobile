@@ -3,6 +3,9 @@ package app.mobile
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.auth.SessionApi
+import org.junit.Assert.assertNotNull
+import app.mobile.tasks.ProjectTasks
+import app.mobile.tasks.TaskCardState
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.TaskFailure
@@ -1019,4 +1022,66 @@ class TaskRepositoryTest {
         assertTrue(secondOpened)
     }
 
+    /** A read was asked, the project was lost, and only then the read failed: the failure is about nothing any more. */
+    private suspend fun TestScope.aFailureComesAfterTheLoss(card: Boolean) {
+        for (error in listOf(httpError(500), httpError(403), httpError(404), UnknownHostException())) {
+            val tasks = repository()
+            api.list = { _, _ -> listOf(task()) }
+            api.byKey = { _, _, _ -> task() }
+            readList(tasks)
+            tasks.show(slug, TaskRoute("WEB", "WEB-1"))
+            readCard(tasks)
+            val answer = CompletableDeferred<Unit>()
+            val later = CompletableDeferred<Unit>()
+            var asked = 0
+            suspend fun <T> late(value: T): T {
+                if (++asked > 1) later.await() else { answer.await(); throw error }
+                return value
+            }
+            if (card) {
+                api.list = { _, _ -> later.await(); listOf(task()) }
+                api.byKey = { _, _, _ -> late(task()) }
+                tasks.readCard(slug, TaskRoute("WEB", "WEB-1"))
+            } else {
+                api.byKey = { _, _, _ -> later.await(); task() }
+                api.list = { _, _ -> late(listOf(task())) }
+                tasks.readList(slug, "WEB")
+            }
+            runCurrent()
+            tasks.projectRemoved(slug, "WEB")
+            val epoch = tasks.epoch(signIn, slug, "WEB")
+            answer.complete(Unit)
+            runCurrent()
+
+            // Asked again: nothing is shown, and nothing is said to have failed.
+            assertEquals(epoch, tasks.epoch(signIn, slug, "WEB"))
+            assertEquals(ProjectTasks(), state(tasks).lists["WEB"])
+            assertEquals(TaskCardState(), state(tasks).cards["WEB-1"])
+            later.complete(Unit)
+            runCurrent()
+            assertEquals(1, state(tasks).lists["WEB"]?.items?.size)
+            assertNotNull(state(tasks).cards["WEB-1"]?.item)
+        }
+    }
+
+    @Test
+    fun aListFailureAfterTheLossSaysNothing() = runTest { aFailureComesAfterTheLoss(card = false) }
+
+    @Test
+    fun aCardFailureAfterTheLossSaysNothing() = runTest { aFailureComesAfterTheLoss(card = true) }
+
+    @Test
+    fun aMadeTaskIsNotStoredAfterTheLoss() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> emptyList() }
+        readList(tasks)
+        val epoch = tasks.epoch(signIn, slug, "WEB")
+        assertTrue(tasks.add(signIn, slug, TaskItem(task(number = 1)), "WEB", epoch))
+        api.list = { _, _ -> throw httpError(403) }
+        tasks.projectRemoved(slug, "WEB")
+        runCurrent()
+
+        assertFalse(tasks.add(signIn, slug, TaskItem(task(number = 2)), "WEB", epoch))
+        assertNull(state(tasks).item(TaskRoute("WEB", "WEB-2")))
+    }
 }
