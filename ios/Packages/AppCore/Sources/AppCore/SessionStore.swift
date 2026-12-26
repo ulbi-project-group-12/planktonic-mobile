@@ -140,6 +140,8 @@ public final class SessionStore {
     /// The signed-in account's linked external accounts (UL-720), with the same lifetime as its
     /// devices: one store per sign-in, retired before another account can use this client.
     public private(set) var linkedAccounts: LinkedAccounts?
+    /// The signed-in account's "do not disturb" period and working hours (UL-674), with the same lifetime.
+    public private(set) var quietTime: QuietTimeStore?
     /// The signed-in account's unsent messages (UL-809), with the same lifetime. Made together with the
     /// first `user` of a sign-in, so there is never a user without it.
     public private(set) var outbox: Outbox?
@@ -571,6 +573,10 @@ public final class SessionStore {
             linkedAccounts?.retire()
             linkedAccounts = LinkedAccounts(client: client, accountID: me.id)
         }
+        if quietTime?.accountID != me.id {
+            quietTime?.retire()
+            quietTime = QuietTimeStore(client: client, accountID: me.id, clock: clock)
+        }
         if let locale = me.locale {
             // A language this version does not know stays as it is, here and on the server: the
             // user chose it in a newer app or on the web.
@@ -701,6 +707,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        quietTime?.retire()
+        quietTime = nil
         twoFactorRecovery = nil
         tokens.save(nil)
         endOutbox()
@@ -751,6 +759,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        quietTime?.retire()
+        quietTime = nil
         twoFactorRecovery = nil
         endOutbox()
         endAttachments()
@@ -776,6 +786,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        quietTime?.retire()
+        quietTime = nil
         // Before the new pair: the app may have ended between the last sign-out and its wipe.
         endOutbox()
         endAttachments()

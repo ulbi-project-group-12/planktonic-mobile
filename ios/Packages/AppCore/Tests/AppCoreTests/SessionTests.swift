@@ -516,7 +516,7 @@ struct SessionStoreTests {
         #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
     }
 
-    @Test func deviceSessionsFollowTheSignedInAccountAndRetireOnSignOut() async throws {
+    @Test func quietTimeFollowsTheSignedInAccountAndRetires() async throws {
         let firstID = "000000000001"
         let secondID = "000000000002"
         let transport = ScriptedTransport { path, authorization, _ in
@@ -539,6 +539,8 @@ struct SessionStoreTests {
         #expect(first.accountID == "00000000-0000-4000-8000-\(firstID)")
         let firstLinked = try #require(store.linkedAccounts)
         #expect(firstLinked.accountID == "00000000-0000-4000-8000-\(firstID)")
+        let firstQuietTime = try #require(store.quietTime)
+        #expect(firstQuietTime.accountID == "00000000-0000-4000-8000-\(firstID)")
         let firstAttachments = try #require(store.attachments)
         #expect(firstAttachments.accountID == "00000000-0000-4000-8000-\(firstID)")
 
@@ -546,8 +548,10 @@ struct SessionStoreTests {
 
         #expect(first.retired)
         #expect(firstLinked.retired)
+        #expect(firstQuietTime.retired)
         #expect(store.deviceSessions == nil)
         #expect(store.linkedAccounts == nil)
+        #expect(store.quietTime == nil)
         #expect(store.attachments == nil)
 
         #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
@@ -560,9 +564,57 @@ struct SessionStoreTests {
         #expect(secondLinked.accountID == "00000000-0000-4000-8000-\(secondID)")
         #expect(secondLinked !== firstLinked)
         #expect(!secondLinked.retired)
+        let secondQuietTime = try #require(store.quietTime)
+        #expect(secondQuietTime.accountID == "00000000-0000-4000-8000-\(secondID)")
+        #expect(secondQuietTime !== firstQuietTime)
+        #expect(!secondQuietTime.retired)
         let secondAttachments = try #require(store.attachments)
         #expect(secondAttachments.accountID == "00000000-0000-4000-8000-\(secondID)")
         #expect(secondAttachments !== firstAttachments)
+    }
+
+    @Test func quietTimeAnswerOfPreviousAccountCannotEnterNewStore() async throws {
+        let firstID = "000000000001"
+        let secondID = "000000000002"
+        let dndPath = "/api/users/me/dnd"
+        let gate = AnswerGate()
+        let transport = ScriptedTransport { path, authorization, body in
+            switch path {
+            case dndPath:
+                if !body.isEmpty { await gate.wait() }
+                return (200, #"{"until":"2027-01-15T10:30:00.000Z"}"#)
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                return authorization == "Bearer a2"
+                    ? (200, profileBody(idSuffix: secondID, email: "grace@example.com", name: "Grace"))
+                    : (200, profileBody(idSuffix: firstID, email: "ada@example.com", name: "Ada"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        await store.refreshProfile()
+        let first = try #require(store.quietTime)
+
+        let writing = Task { await first.setDnd(.hour) }
+        while await transport.count(dndPath) == 0 { await Task.yield() }
+        await store.signOut()
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+        let second = try #require(store.quietTime)
+
+        await gate.release()
+        _ = await writing.value
+
+        #expect(first.retired)
+        #expect(!first.dndLoaded)
+        #expect(first.activeUntil == nil)
+        #expect(first.dndFailure == nil)
+        #expect(second !== first)
+        #expect(!second.dndLoaded)
+        #expect(second.activeUntil == nil)
+        #expect(await transport.count(dndPath) == 1)
     }
 
     /// Downloads an earlier run left: signed out offline before any profile was loaded, and at a
