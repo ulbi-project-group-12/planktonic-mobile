@@ -27,6 +27,10 @@
 //   added to the API later (UL-782). A variant told apart by a boolean refuses the other value
 //   (markBooleanTags, checkBooleanTag, UL-799). An answer that is an empty object is not read at all
 //   (dropEmptyAnswers), and a method with `kotlin.Any` fails the run (checkNoAny, UL-815).
+// - A field of a request body that may be null has the type `Nullable` in both clients (UL-879): absent
+//   and null are different requests, and both serializers leave a plain null out. The type is
+//   hand-written beside the generated code (Nullable.swift, Nullable.kt); nullableRequestFields finds
+//   the fields, patchSwiftNullable and patchKotlinNullable change them and fail when they miss one.
 // - `--check` (CI jobs ios and android): after generating, fail when the generated directories
 //   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
 //   It compares the working tree with the index, so commit or stage the generated code first.
@@ -688,27 +692,170 @@ export function checkUnionsPatched(spec, sources) {
 }
 
 /**
+ * @typedef {{ operationId: string, method: string, path: string, property: string, required: boolean }}
+ *   NullableField a field of a request body that may be null
+ */
+
+/**
+ * The fields of request bodies that may be null (UL-879). In a request null and absent differ: null
+ * clears a task's assignee, an absent field leaves it, and a required field must be there even when
+ * it is null. Both clients leave a plain null out, so these fields get the type `Nullable`.
+ *
+ * Only a direct field of an inline JSON body can be patched. Null allowed anywhere else (a nested
+ * object, a list, a union, a component, the body itself, another content type) throws: the API has
+ * none today, and the clients would leave it out unnoticed.
+ *
+ * @param {any} spec the normalized document @returns {NullableField[]}
+ */
+export function nullableRequestFields(spec) {
+  /** @type {NullableField[]} */
+  const fields = [];
+  for (const [path, item] of Object.entries(spec.paths ?? {})) {
+    for (const [method, operation] of Object.entries(/** @type {any} */ (item) ?? {})) {
+      const body = operation?.requestBody;
+      if (!body) continue;
+      const operationId = operation.operationId ?? `${method.toUpperCase()} ${path}`;
+      const schema = body.content?.['application/json']?.schema;
+      const patched = new Set();
+      for (const [property, value] of Object.entries(schema?.properties ?? {})) {
+        if (/** @type {any} */ (value).nullable !== true) continue;
+        const required = schema.required?.includes(property) ?? false;
+        fields.push({ operationId, method, path, property, required });
+        patched.add(value);
+      }
+      const missed = reachableNodes(spec, body).find(
+        (node) => node.nullable === true && !patched.has(node),
+      );
+      if (missed) {
+        throw new Error(
+          `${operationId}: ${pathOf(spec, missed)} may be null, but the clients can send null only in a direct field of an inline JSON body (nullableRequestFields)`,
+        );
+      }
+    }
+  }
+  return fields;
+}
+
+/**
+ * @param {any} spec @param {any} root @param {Set<any>} [seen]
+ * @returns {any[]} every schema of the node, also through `$ref`s, each once
+ */
+function reachableNodes(spec, root, seen = new Set()) {
+  for (const node of schemaNodes(root)) {
+    if (seen.has(node)) continue;
+    seen.add(node);
+    if (typeof node.$ref !== 'string') continue;
+    const target = node.$ref
+      .split('/')
+      .slice(1)
+      .reduce((/** @type {any} */ at, /** @type {string} */ key) => at?.[key], spec);
+    if (target && !seen.has(target)) reachableNodes(spec, target, seen);
+  }
+  return [...seen];
+}
+
+/** @param {NullableField} field @param {string} what @returns {Error} */
+const notPatched = ({ operationId, property }, what) =>
+  new Error(`${operationId}: the field ${property} may be null, but ${what}`);
+
+/** @param {string} text @returns {string} the text as a regular expression */
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Gives the fields of nullableRequestFields the type `Nullable` in the generated Kotlin models
+ * (android/api/src/main/kotlin/app/mobile/json/Nullable.kt). kotlinx leaves out a property that is
+ * null (`explicitNulls = false`); the wrapper itself is not null, so it is written:
+ *
+ *     val afterId: java.util.UUID?,            // required
+ *     val assigneeId: java.util.UUID? = null,  // optional
+ *
+ * become `Nullable<…>` and `Nullable<…>? = null`. `@Contextual` moves to the type it is about.
+ * Idempotent. Throws when a field is not where the generator puts it, and for a model that something
+ * besides a request body uses: the generator makes one class of equal schemas, and an answer has plain
+ * nulls.
+ *
+ * @param {NullableField[]} fields
+ * @param {Record<string, string>} apis the generated APIs by file name
+ * @param {Record<string, string>} models the generated models by file name
+ * @returns {Record<string, string>} the models, patched
+ */
+export function patchKotlinNullable(fields, apis, models) {
+  const out = { ...models };
+  const methods = Object.values(apis).join('\n');
+  for (const field of fields) {
+    const { method, path, property, required } = field;
+    const route = `@${method.toUpperCase()}("${path.replace(/^\//, '')}")`;
+    const body = new RegExp(`^ *${literal(route)}\\n(?: *@.*\\n)* *suspend fun .*@Body \\w+: (\\w+)`, 'm');
+    const type = body.exec(methods)?.[1];
+    const file = `${type}.kt`;
+    if (type === undefined || out[file] === undefined) {
+      throw notPatched(field, `no generated Kotlin method sends it: ${route}`);
+    }
+    const name = new RegExp(`\\b${type}\\b`);
+    const elsewhere =
+      Object.entries(models).some(([other, source]) => other !== file && name.test(source)) ||
+      methods
+        .split('\n')
+        .some((line) => / fun /.test(line) && name.test(line.replace(/@Body \w+: \w+/, '')));
+    if (elsewhere) throw notPatched(field, `the Kotlin class ${type} is not only a request body`);
+    const declaration = new RegExp(
+      `^( *)(@Contextual )?(@SerialName\\(value = "${literal(property)}"\\))\\n( *val \\S+: )(.+?)(,?)$`,
+      'm',
+    );
+    const [found, indent, contextual = '', serialName, val, declared, comma] =
+      declaration.exec(out[file]) ?? [];
+    const end = required ? '' : '? = null';
+    if (found === undefined) throw notPatched(field, `${file} does not declare it as expected`);
+    if (declared.startsWith(KOTLIN_NULLABLE) && declared.endsWith(`>${end}`)) continue;
+    const plain = required ? '?' : '? = null';
+    if (declared.startsWith(KOTLIN_NULLABLE) || !declared.endsWith(plain)) {
+      throw notPatched(field, `${file} does not declare it as expected: ${declared}`);
+    }
+    const inner = declared.slice(0, -plain.length);
+    out[file] = out[file].replace(
+      found,
+      () =>
+        `${indent}${serialName}\n${val}${KOTLIN_NULLABLE}${contextual}${inner}>${end}${comma}`,
+    );
+  }
+  return out;
+}
+
+const KOTLIN_NULLABLE = 'app.mobile.json.Nullable<';
+
+/**
  * Applies dropEnumValuesLine, addUnknownVariant and checkBooleanTag to every generated Kotlin model,
- * and checkNoAny to every API.
+ * patchKotlinNullable to all of them together, and checkNoAny to every API.
  * @param {any} spec the Kotlin generator's input
  */
 function postProcessKotlin(spec) {
   const packageDir = join(root, KOTLIN_MODULE, 'src/main/kotlin', ...KOTLIN_PACKAGE.split('.'));
   const models = join(packageDir, 'models');
-  /** @type {string[]} */
-  const sources = [];
-  for (const name of readdirSync(models)) {
-    if (!name.endsWith('.kt')) continue;
-    const path = join(models, name);
-    const source = readFileSync(path, 'utf8');
-    const out = checkBooleanTag(addUnknownVariant(dropEnumValuesLine(source)));
-    if (out !== source) writeFileSync(path, out);
-    sources.push(out);
+  const generated = readSources(models, '.kt');
+  const apis = readSources(join(packageDir, 'apis'), '.kt');
+  const patched = patchKotlinNullable(
+    nullableRequestFields(spec),
+    apis,
+    Object.fromEntries(
+      Object.entries(generated).map(([name, source]) => [
+        name,
+        checkBooleanTag(addUnknownVariant(dropEnumValuesLine(source))),
+      ]),
+    ),
+  );
+  for (const [name, source] of Object.entries(patched)) {
+    if (source !== generated[name]) writeFileSync(join(models, name), source);
   }
+  const sources = Object.values(patched);
   checkUnionsPatched(spec, sources);
   checkBooleanTagsPatched(spec, sources);
-  const apis = join(packageDir, 'apis');
-  for (const name of readdirSync(apis)) checkNoAny(name, readFileSync(join(apis, name), 'utf8'));
+  for (const [name, source] of Object.entries(apis)) checkNoAny(name, source);
+}
+
+/** @param {string} dir @param {string} extension @returns {Record<string, string>} its files by name */
+function readSources(dir, extension) {
+  const names = readdirSync(dir).filter((name) => name.endsWith(extension));
+  return Object.fromEntries(names.map((name) => [name, readFileSync(join(dir, name), 'utf8')]));
 }
 
 /**
@@ -904,22 +1051,87 @@ export function checkSwiftBooleanTagsPatched(spec, sources) {
 }
 
 /**
- * Applies addSwiftUnknownVariant and checkSwiftBooleanTags to every generated Swift file, then
- * checks that no union and no boolean tag was missed.
+ * The Swift twin of patchKotlinNullable (UL-879): the fields get the type `Nullable`
+ * (ios/Packages/APIClient/Sources/APIClient/Nullable.swift), in the property and in the initializer
+ * of its struct. The compiler's encoder leaves out an Optional that is nil, and the generated
+ * initializer gives even a required field the default nil:
+ *
+ *     afterId: Swift.String? = nil     // required: becomes Nullable<Swift.String>, without a default
+ *     assigneeId: Swift.String? = nil  // optional: becomes Nullable<Swift.String>? = nil
+ *
+ * Idempotent. Throws when a field is not where the generator puts it.
+ *
+ * @param {NullableField[]} fields @param {Record<string, string>} files the generated files by name
+ * @returns {Record<string, string>} the files, patched
+ */
+export function patchSwiftNullable(fields, files) {
+  const out = { ...files };
+  for (const field of fields) {
+    const { method, path, property, required } = field;
+    const pointer = `${path.replace(/^\//, '')}/${method.toUpperCase()}/requestBody/json/${property}`;
+    // An object's own struct has the same comment as the property.
+    const comment = `/// - Remark: Generated from \`#/paths/${pointer}\`.\n`;
+    const declaration = new RegExp(`${literal(comment)}( *)public var (\\S+): (.+)$`, 'm');
+    const file = Object.keys(out).find((name) => declaration.test(out[name]));
+    if (file === undefined) throw notPatched(field, 'the generated Swift client has no such property');
+    const source = out[file];
+    const match = /** @type {RegExpExecArray} */ (declaration.exec(source));
+    const [found, indent, name, declared] = match;
+    const from = source.indexOf(`\n${indent}public init(`, match.index);
+    const to = source.indexOf(') {\n', from);
+    // The struct ends at the first line that is indented less.
+    const outside = source.slice(match.index, from).search(new RegExp(`\\n {0,${indent.length - 1}}\\S`));
+    if (from === -1 || to === -1 || outside !== -1) {
+      throw notPatched(field, 'its Swift struct has no initializer after it');
+    }
+    const optional = required ? '' : '?';
+    const nil = required ? '' : ' = nil';
+    const parameters = source.slice(from, to);
+    const parameter = (/** @type {string} */ text) =>
+      new RegExp(`(?<=[ (])${literal(`${name}: ${text}`)}(?=,?$)`, 'gm');
+    if (declared.startsWith('Nullable<') && declared.endsWith(`>${optional}`)) {
+      if (parameters.match(parameter(`${declared}${nil}`))?.length === 1) continue;
+    }
+    if (
+      declared.startsWith('Nullable<') ||
+      !declared.endsWith('?') ||
+      parameters.match(parameter(`${declared} = nil`))?.length !== 1
+    ) {
+      throw notPatched(field, `its Swift property has an unexpected shape: ${name}: ${declared}`);
+    }
+    const type = `Nullable<${declared.slice(0, -1)}>${optional}`;
+    out[file] =
+      source.slice(0, match.index) +
+      found.slice(0, -declared.length) +
+      type +
+      source.slice(match.index + found.length, from) +
+      parameters.replace(parameter(`${declared} = nil`), () => `${name}: ${type}${nil}`) +
+      source.slice(to);
+  }
+  return out;
+}
+
+/**
+ * Applies addSwiftUnknownVariant, checkSwiftBooleanTags and patchSwiftNullable to the generated Swift
+ * files, then checks that no union and no boolean tag was missed.
  * @param {any} spec the Swift generator's input
  */
 function postProcessSwift(spec) {
   const dir = join(root, SWIFT_OUTPUT);
-  /** @type {string[]} */
-  const sources = [];
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith('.swift')) continue;
-    const path = join(dir, name);
-    const source = readFileSync(path, 'utf8');
-    const out = checkSwiftBooleanTags(addSwiftUnknownVariant(source));
-    if (out !== source) writeFileSync(path, out);
-    sources.push(out);
+  const generated = readSources(dir, '.swift');
+  const patched = patchSwiftNullable(
+    nullableRequestFields(spec),
+    Object.fromEntries(
+      Object.entries(generated).map(([name, source]) => [
+        name,
+        checkSwiftBooleanTags(addSwiftUnknownVariant(source)),
+      ]),
+    ),
+  );
+  for (const [name, source] of Object.entries(patched)) {
+    if (source !== generated[name]) writeFileSync(join(dir, name), source);
   }
+  const sources = Object.values(patched);
   checkSwiftUnionsPatched(spec, sources);
   checkSwiftBooleanTagsPatched(spec, sources);
 }
