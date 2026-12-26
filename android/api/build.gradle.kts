@@ -1,6 +1,6 @@
-// Generated-only API module: src/main/kotlin is produced by `npm run gen:mobile` (openapi-generator,
-// scripts/gen-mobile.mjs). Only this build file and src/test are hand-written. Never hand-edit the
-// generated sources.
+// The API module: src/main/kotlin/app/mobile/api is produced by `npm run gen:mobile` (openapi-generator,
+// scripts/gen-mobile.mjs). Never hand-edit it. Only this build file, src/main/kotlin/app/mobile/json
+// (the type of a request field that may be null) and src/test are hand-written.
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)

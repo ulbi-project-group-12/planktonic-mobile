@@ -114,8 +114,9 @@ annotation class OAuthRedirectScheme
 
 /**
  * The generated client's JSON, without null fields: the api's optional fields may be absent but not
- * null, so a PATCH leaves out what it does not change (the Swift client does the same). A request
- * where null means something (a task's `assigneeId`, `TaskMoveRequest`) must put it in by itself.
+ * null, so a PATCH leaves out what it does not change (the Swift client does the same). Where null means
+ * something (a task's `assigneeId`, `TaskMoveRequest`) the field is a [app.mobile.json.Nullable], which
+ * is written also when it holds null (UL-879).
  */
 val apiJson = Json(Serializer.kotlinxSerializationJson) { explicitNulls = false }
 
