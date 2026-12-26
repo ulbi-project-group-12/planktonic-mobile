@@ -226,7 +226,6 @@
     <string name="feed_change_forbidden">Это сообщение нельзя изменить.</string>
     <string name="feed_change_gone">Этого сообщения больше нет.</string>
     <string name="feed_add_reaction">Добавить реакцию</string>
-    <string name="feed_reactions">Реакции</string>
     <string name="feed_react_with">Реакция %1$s</string>
     <plurals name="feed_reaction_count">
         <item quantity="one">%d реакция</item>

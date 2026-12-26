@@ -216,7 +216,6 @@
     <string name="feed_change_forbidden">You cannot change this message.</string>
     <string name="feed_change_gone">This message no longer exists.</string>
     <string name="feed_add_reaction">Add reaction</string>
-    <string name="feed_reactions">Reactions</string>
     <string name="feed_react_with">React with %1$s</string>
     <plurals name="feed_reaction_count">
         <item quantity="one">%d reaction</item>

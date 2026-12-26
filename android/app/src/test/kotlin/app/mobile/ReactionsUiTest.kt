@@ -109,13 +109,13 @@ class ReactionsUiTest {
         feed()
         compose.onNodeWithText("hello").performTouchInput { longClick() }
         compose.onNodeWithText("Add reaction").performClick()
-        compose.onNodeWithText("Reactions").assertIsDisplayed()
+        compose.onNodeWithText("Add reaction").assertIsDisplayed()
         assertTrue("nothing is read behind it", covered)
         for (emoji in REACTION_EMOJIS) described("React with $emoji").assertExists()
         described("React with 👍").assertIsSelected()
         described("React with 🚀").assertIsNotSelected().performClick()
         assertEquals(listOf("k 🚀"), tapped)
-        compose.onNodeWithText("Reactions").assertDoesNotExist()
+        compose.onNodeWithText("Add reaction").assertDoesNotExist()
     }
 
     @Test
@@ -134,12 +134,12 @@ class ReactionsUiTest {
     fun thePickerGoesWithTheRightToReact() {
         feed()
         described("Add reaction").performClick()
-        compose.onNodeWithText("Reactions").assertIsDisplayed()
+        compose.onNodeWithText("Add reaction").assertIsDisplayed()
         ui = FeedUi(listOf(item.copy(canReact = false)))
-        compose.onNodeWithText("Reactions").assertDoesNotExist()
+        compose.onNodeWithText("Add reaction").assertDoesNotExist()
         ui = FeedUi(listOf(item))
         compose.waitForIdle()
-        compose.onNodeWithText("Reactions").assertDoesNotExist()
+        compose.onNodeWithText("Add reaction").assertDoesNotExist()
     }
 
     /** The list is laid out from its end: chips anywhere, also as many gone as come, leave the last message in view. */

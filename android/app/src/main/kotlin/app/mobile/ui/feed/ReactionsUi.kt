@@ -96,7 +96,7 @@ internal fun ReactionPickerSheet(item: FeedItem, onPick: (String) -> Unit, onDis
 internal fun ReactionPicker(chips: List<Reaction>, onPick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
         Text(
-            stringResource(R.string.feed_reactions),
+            stringResource(R.string.feed_add_reaction),
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp).semantics { heading() },
         )
