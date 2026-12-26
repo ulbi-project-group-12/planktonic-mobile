@@ -16,6 +16,7 @@ import app.mobile.settings.ThemeStore
 import app.mobile.ui.auth.ResetLinkInBrowser
 import app.mobile.ui.theme.AppTheme
 import app.mobile.ui.theme.paintWindow
+import app.mobile.chats.PendingChannelInvite
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushExtras
 import app.mobile.workspace.InviteLink
@@ -33,6 +34,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var pendingInvite: PendingInvite
+
+    @Inject
+    lateinit var pendingChannelInvite: PendingChannelInvite
 
     @Inject
     lateinit var pendingPushOpen: PendingPushOpen
@@ -70,6 +74,7 @@ class MainActivity : ComponentActivity() {
 
     private fun takeIntent(intent: Intent?) {
         appLinks.takeFrom(intent)
+        pendingChannelInvite.takeFrom(intent)
         takeInvite(intent)
         takePushOpen(intent)
     }

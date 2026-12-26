@@ -61,6 +61,7 @@ import app.mobile.auth.PasskeyPrompts
 import app.mobile.auth.Session
 import app.mobile.auth.User
 import app.mobile.ui.chats.ChannelInfoRoute
+import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
@@ -104,6 +105,8 @@ fun SessionRoot(
             )
             NewMessageHost(chatsViewModel)
         }
+        // Also without a workspace on screen: the link may be of one that was joined since.
+        ChannelInviteHost()
     },
 ) {
     val session by viewModel.session.collectAsStateWithLifecycle()

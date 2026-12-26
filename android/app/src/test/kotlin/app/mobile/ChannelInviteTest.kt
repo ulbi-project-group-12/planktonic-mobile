@@ -1,0 +1,411 @@
+package app.mobile
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
+import app.mobile.chats.AcceptResult
+import app.mobile.chats.ChannelInviteLink
+import app.mobile.chats.ChannelInvites
+import app.mobile.chats.ConversationRepository
+import app.mobile.push.PendingPushOpen
+import app.mobile.push.PushTarget
+import app.mobile.ui.chats.ChannelInviteViewModel
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** An opened invitation to a private channel, from the link to the open channel (UL-621). */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class ChannelInviteTest {
+    private val ada: UUID = idOf("user:Ada")
+    private val alan: UUID = idOf("user:Alan")
+    private val tokens = MemoryTokenStore().apply { signIn(ada) }
+    private var joined = listOf("team", "other")
+    private val workspaceApi = FakeWorkspaceApi().apply {
+        list = { joined.map { workspace(it) } }
+        projects = { listOf(project("WEB")) }
+    }
+    private var listed = emptyList<String>()
+    private val channelsApi = FakeChannelsApi().apply {
+        channels = { listed.map { channel(it, type = "PRIVATE") } }
+        accept = { listed = listOf("secret") }
+        byId = { if ("secret" in listed) channelDetails("PRIVATE", id = it) else throw notFound("channel.not_found") }
+    }
+    private val current = MemoryCurrentWorkspaceStore()
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), current, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+    private val conversations = ConversationRepository(
+        FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns,
+    )
+    private val open = PendingPushOpen()
+    private val pending = pendingChannelInvite(tokens.signIns)
+    private val link = ChannelInviteLink("other", idOf("secret").toString(), idOf("invite").toString())
+    private val target = PushTarget(workspace("other").id.toString(), link.channelId)
+
+    @Before
+    fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
+
+    private fun MemoryTokenStore.signIn(who: UUID) = save(Tokens(token(who), "refresh"))
+
+    private fun notFound(code: String) = httpError(404, """{"code":"$code"}""")
+
+    private suspend fun TestScope.shown(link: ChannelInviteLink? = this@ChannelInviteTest.link): ChannelInviteViewModel {
+        workspaces.refresh()
+        current.set("team")
+        pending.open(link)
+        return ChannelInviteViewModel(pending, ChannelInvites(SessionApi(channelsApi), conversations, workspaces, open, tokens.signIns), tokens.signIns).also { advanceUntilIdle() }
+    }
+
+    private suspend fun TestScope.accepted(): ChannelInviteViewModel = shown().also {
+        it.accept()
+        advanceUntilIdle()
+    }
+
+    private val ChannelInviteViewModel.result get() = state.value?.result
+
+    // The link.
+
+    @Test
+    fun aLinkIsReadAsTheWebWritesIt() {
+        val host = "app.example.com"
+        val url = link.url("https://$host")
+
+        assertEquals("https://$host/channel-invite/other/${link.channelId}/${link.inviteId}", url)
+        assertEquals(link, ChannelInviteLink.parse(url, host))
+        assertEquals(link, ChannelInviteLink.parse(url.replace(link.inviteId, link.inviteId.uppercase()), host))
+        for (bad in listOf("$url/more", url.replace(link.inviteId, "1"), url.replace("https", "http"), url.replace(host, "evil.example.com"), "https://$host/chat")) {
+            assertNull(bad, ChannelInviteLink.parse(bad, host))
+        }
+        assertFalse(ChannelInviteLink.isOne("https://evil.example.com/channel-invite/a/b/c", host))
+        assertTrue(ChannelInviteLink.isOne("https://$host/channel-invite/a", host))
+    }
+
+    @Test
+    fun anIntentIsTakenUnlessItComesFromRecents() {
+        fun intent(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        val recents = intent(link.url("https://app.example.com")).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        pending.takeFrom(recents)
+        val foreign = intent("https://app.example.com/reset-password#x")
+        pending.takeFrom(foreign)
+        assertNull(pending.opened.value)
+        assertTrue(foreign.data != null)
+
+        val fresh = intent(link.url("https://app.example.com"))
+        pending.takeFrom(fresh)
+        assertEquals(link, pending.opened.value?.link)
+        assertNull(fresh.data)
+    }
+
+    /** T4 */
+    @Test
+    fun aDamagedLinkSaysSoWithoutARequest() = runTest {
+        pending.takeFrom(Intent(Intent.ACTION_VIEW, Uri.parse("https://app.example.com/channel-invite/other/1/2")))
+        val opened = pending.opened.value
+        assertTrue(opened != null && opened.link == null)
+
+        val viewModel = shown(null)
+        assertEquals(AcceptResult.UNAVAILABLE, viewModel.result)
+        viewModel.accept()
+        advanceUntilIdle()
+        assertTrue(channelsApi.accepted.isEmpty())
+        viewModel.dismiss()
+        assertNull(viewModel.state.value)
+    }
+
+    // Whose it is.
+
+    /** T1 */
+    @Test
+    fun oneOpenedWhileSignedOutWaitsForWhoSignsIn() = runTest {
+        tokens.save(null)
+        pending.open(link)
+        assertNull(pending.claim())
+
+        tokens.signIn(alan)
+
+        assertEquals(link, pending.claim()?.link)
+        // From here it is Alan's.
+        tokens.save(null)
+        tokens.signIn(ada)
+        assertNull(pending.claim())
+        assertNull(pending.opened.value)
+    }
+
+    /** T5 */
+    @Test
+    fun itWaitsForTheSamePersonThroughAnEndedSession() = runTest {
+        val viewModel = shown()
+        tokens.save(null)
+        advanceUntilIdle()
+        assertNull(viewModel.state.value)
+
+        tokens.signIn(ada)
+        advanceUntilIdle()
+
+        assertEquals(link, viewModel.state.value?.link)
+    }
+
+    /** T6 */
+    @Test
+    fun itIsNeverShownToAnotherPerson() = runTest {
+        val viewModel = shown()
+        tokens.save(null)
+        tokens.signIn(alan)
+        advanceUntilIdle()
+
+        assertNull(viewModel.state.value)
+        assertNull(pending.opened.value)
+    }
+
+    /** T7 */
+    @Test
+    fun anAnswerAfterAnAccountChangeOpensNothing() = runTest {
+        val answer = CompletableDeferred<Unit>()
+        channelsApi.accept = { answer.await() }
+        val viewModel = shown()
+        viewModel.accept()
+        runCurrent()
+        tokens.save(null)
+        tokens.signIn(alan)
+
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(open.target.value)
+        assertNull(viewModel.state.value)
+        assertEquals("team", current.slug.value)
+    }
+
+    /** T2 */
+    @Test
+    fun theSameLinkAgainKeepsWhatIsShownAndANewerOneReplacesIt() = runTest {
+        channelsApi.accept = { throw httpError(410) }
+        val viewModel = accepted()
+        pending.open(link)
+        advanceUntilIdle()
+        assertEquals(AcceptResult.EXPIRED, viewModel.result)
+
+        val newer = link.copy(inviteId = idOf("newer").toString())
+        pending.open(newer)
+        advanceUntilIdle()
+
+        assertEquals(newer, viewModel.state.value?.link)
+        assertNull(viewModel.result)
+    }
+
+    /** T3 */
+    @Test
+    fun aNewerLinkEndsTheWorkOfTheOlder() = runTest {
+        channelsApi.accept = { awaitCancellation() }
+        val viewModel = shown()
+        viewModel.accept()
+        runCurrent()
+        val newer = link.copy(inviteId = idOf("newer").toString())
+
+        pending.open(newer)
+        runCurrent()
+
+        assertEquals(newer, viewModel.state.value?.link)
+        assertTrue(viewModel.state.value?.canAccept == true)
+        assertNull(open.target.value)
+    }
+
+    @Test
+    fun itCannotBeClosedOrPressedTwiceWhileTheAnswerIsOut() = runTest {
+        channelsApi.accept = { awaitCancellation() }
+        val viewModel = shown()
+        viewModel.accept()
+        runCurrent()
+
+        viewModel.accept()
+        viewModel.dismiss()
+        runCurrent()
+
+        assertEquals(1, channelsApi.accepted.size)
+        assertTrue(viewModel.state.value?.busy == true)
+    }
+
+    // Accepting.
+
+    /** T8 */
+    @Test
+    fun anAcceptedInvitationOpensItsChannelInItsWorkspace() = runTest {
+        val viewModel = accepted()
+
+        assertEquals(listOf(Triple("other", idOf("secret"), idOf("invite"))), channelsApi.accepted)
+        assertEquals(target, open.target.value)
+        assertNull(viewModel.state.value)
+        assertNull(pending.opened.value)
+    }
+
+    /** T9: used on another device, or before an answer that was lost. */
+    @Test
+    fun anInvitationUsedBeforeOpensTheChannel() = runTest {
+        listed = listOf("secret")
+        channelsApi.accept = { throw notFound("invite.not_found") }
+
+        accepted()
+
+        assertEquals(target, open.target.value)
+    }
+
+    /** T10 */
+    @Test
+    fun aRevokedOneLeavesTheUserWhereTheyAre() = runTest {
+        channelsApi.accept = { throw notFound("invite.not_found") }
+
+        val viewModel = accepted()
+
+        assertEquals(AcceptResult.UNAVAILABLE, viewModel.result)
+        assertFalse(viewModel.state.value!!.canAccept)
+        assertNull(open.target.value)
+        assertEquals("team", current.slug.value)
+    }
+
+    /** T11, T13, T14 */
+    @Test
+    fun aLostAnswerIsSettledByTheChannel() = runTest {
+        channelsApi.accept = { throw IOException("lost") }
+        val viewModel = accepted()
+        assertEquals(AcceptResult.FAILED, viewModel.result)
+
+        channelsApi.byId = { throw IOException("offline") }
+        for (failure in listOf(IOException("lost"), httpError(502), httpError(408), httpError(404), notFound("invite.not_found"))) {
+            channelsApi.accept = { throw failure }
+            viewModel.accept()
+            advanceUntilIdle()
+            assertEquals("$failure", AcceptResult.UNCLEAR, viewModel.result)
+        }
+
+        channelsApi.byId = { channelDetails("PRIVATE", id = it) }
+        channelsApi.accept = {
+            listed = listOf("secret")
+            throw IOException("lost")
+        }
+        viewModel.accept()
+        advanceUntilIdle()
+        assertEquals(target, open.target.value)
+    }
+
+    @Test
+    fun anAnswerThatNeverComesIsALostOne() = runTest {
+        channelsApi.accept = { awaitCancellation() }
+
+        assertEquals(AcceptResult.FAILED, accepted().result)
+    }
+
+    /** T12 */
+    @Test
+    fun anExpiredOneCannotBePressedAgain() = runTest {
+        channelsApi.accept = { throw httpError(410, """{"code":"invite.expired"}""") }
+
+        val viewModel = accepted()
+        viewModel.accept()
+        advanceUntilIdle()
+
+        assertEquals(AcceptResult.EXPIRED, viewModel.result)
+        assertEquals(1, channelsApi.accepted.size)
+        assertTrue(channelsApi.read.isEmpty())
+    }
+
+    @Test
+    fun aRefusalForAnotherReasonAsksNothingMore() = runTest {
+        channelsApi.accept = { throw httpError(429) }
+
+        assertEquals(AcceptResult.FAILED, accepted().result)
+        assertTrue(channelsApi.read.isEmpty())
+    }
+
+    /** T15 */
+    @Test
+    fun aWorkspaceJoinedSinceIsReadFirst() = runTest {
+        joined = listOf("team")
+        val viewModel = shown()
+        joined = listOf("team", "other")
+
+        viewModel.accept()
+        advanceUntilIdle()
+
+        assertEquals(target, open.target.value)
+    }
+
+    /** T16 */
+    @Test
+    fun aWorkspaceTheUserIsNotInAsksForNothing() = runTest {
+        joined = listOf("team")
+
+        val viewModel = accepted()
+
+        assertEquals(AcceptResult.UNAVAILABLE, viewModel.result)
+        assertTrue(channelsApi.accepted.isEmpty())
+        assertEquals("team", current.slug.value)
+    }
+
+    @Test
+    fun aWorkspaceListThatFailsCanBeTriedAgain() = runTest {
+        joined = listOf("team")
+        val viewModel = shown()
+        workspaceApi.list = { throw IOException("offline") }
+
+        viewModel.accept()
+        advanceUntilIdle()
+
+        assertEquals(AcceptResult.FAILED, viewModel.result)
+        assertTrue(channelsApi.accepted.isEmpty())
+    }
+
+    /** T17 */
+    @Test
+    fun aListThatFailsAfterTheJoinIsReadAgainWithoutASecondAccept() = runTest {
+        val viewModel = shown()
+        workspaceApi.projects = { throw IOException("offline") }
+        viewModel.accept()
+        advanceUntilIdle()
+        assertEquals(AcceptResult.JOINED, viewModel.result)
+        assertNull(open.target.value)
+
+        workspaceApi.projects = { listOf(project("WEB")) }
+        viewModel.accept()
+        advanceUntilIdle()
+
+        assertEquals(1, channelsApi.accepted.size)
+        assertEquals(target, open.target.value)
+    }
+
+    /** T18 */
+    @Test
+    fun aChannelInNoListIsNotOpened() = runTest {
+        channelsApi.accept = {}
+
+        assertEquals(AcceptResult.UNAVAILABLE, accepted().result)
+        assertNull(open.target.value)
+    }
+}

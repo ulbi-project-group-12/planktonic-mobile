@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -178,6 +179,23 @@ class AuthViewModelTest {
         assertEquals(AppDestination.Invite("abc"), viewModel.destination.value)
         viewModel.consumeDestination()
         assertNull(viewModel.destination.value)
+    }
+
+    /** UL-621: the letter was asked for on the page of an invitation. */
+    @Test
+    fun anInvitationToAChannelBehindALetterWaitsWhereAnOpenedOneDoes() = runTest {
+        val place = "/channel-invite/team/${idOf("secret")}/${idOf("invite")}"
+        emailLinkSignIn.answer = { TokenPair(accessToken = "alink", next = place, refreshToken = "rlink") }
+        val pending = pendingChannelInvite(store.signIns)
+        val viewModel = authViewModel(repository, store, appLinks, SavedStateHandle(), channelInvite = pending)
+        viewModel.requestEmailLink("ada@example.com")
+        advanceUntilIdle()
+        viewModel.signInWithEmailCode("012345")
+        advanceUntilIdle()
+
+        assertEquals(idOf("invite").toString(), pending.opened.value?.link?.inviteId)
+        assertNull(viewModel.destination.value)
+        assertTrue(viewModel.invitePending.first { it })
     }
 
     @Test
