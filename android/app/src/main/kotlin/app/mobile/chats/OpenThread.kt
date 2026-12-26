@@ -248,7 +248,7 @@ class OpenThread internal constructor(
         if (refusedAt in 1..landedAt) return@change
         if (removed || refusedAt > 0) {
             clear()
-            waitsForChannel = !removed
+            waitsForChannel = true
         } else if (waitsForChannel) {
             waitsForChannel = false
             firstWanted = true

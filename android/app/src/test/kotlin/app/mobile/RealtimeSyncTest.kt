@@ -80,12 +80,13 @@ class RealtimeSyncTest {
     private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
     private val channel = CHANNEL.toString()
 
+    private val threadsApi = FakeThreadsApi(api)
     private lateinit var threads: ThreadRepository
 
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
-        threads = ThreadRepository(messages, conversations, SessionApi(FakeThreadsApi(api)), tokens.signIns, scope)
+        threads = ThreadRepository(messages, conversations, SessionApi(threadsApi), tokens.signIns, scope)
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, threads = threads)
         // An event comes on a live connection only.
         sync.onState(ConnectionState.CONNECTED)
@@ -278,6 +279,12 @@ class RealtimeSyncTest {
         sync.onEvent("thread:reply:deleted", changed(serverReply(2, version = 2, deleted = true)))
         assertEquals(listOf("edited", "–"), thread.state.value.bodies())
         assertEquals("a deletion lowers nothing", 2, replies())
+        // Its read brings what the lost connection did not.
+        sync.onState(ConnectionState.RECONNECTING)
+        assertEquals(1, threadsApi.asked.size)
+        sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        assertEquals(2, threadsApi.asked.size)
         threads.close(thread)
     }
 

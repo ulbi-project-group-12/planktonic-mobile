@@ -88,6 +88,11 @@ class ThreadViewModelTest {
         settle()
         assertTrue(model.ui.value.following)
         val other = shown()
+        // On the way to the end a page failed.
+        api.failures += httpError(500)
+        other.goToEnd()
+        settle()
+        assertEquals(listOf(50, true), listOf(other.ui.value.replies.size, other.ui.value.moreFailed))
         other.loadMore()
         settle()
         assertEquals(listOf(60, false), listOf(other.ui.value.replies.size, other.ui.value.following))
@@ -156,6 +161,22 @@ class ThreadViewModelTest {
         base.hearEdit(1, deleted = true)
         assertEquals(listOf(true, 3), listOf(model.ui.value.root?.deleted, model.bodies().size))
         assertEquals(3, LiveMessageKind.entries.size)
+    }
+
+    /** Before the server has answered. */
+    @Test
+    fun theReadersOwnEditOfTheRootShowsAtOnce() = threadWorld {
+        base.api.server[0] = base.api.server[0].copy(authorId = ME)
+        base.messages.refreshLatest(base.channel)
+        val model = shown()
+        val answer = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+        base.api.changeFailure = { answer.await() }
+        val edit = base.begin { base.messages.edit("$ME", base.api.server[0].clientMsgId.toString(), "mine") }
+        assertEquals("mine", model.ui.value.root?.body)
+        answer.complete(httpError(403))
+        edit.await()
+        now()
+        assertEquals("m1", model.ui.value.root?.body)
     }
 
     /** Asked for in the workspace that was left: it begins anew. */

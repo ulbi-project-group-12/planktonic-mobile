@@ -63,8 +63,10 @@ class ThreadSummaries(private val limit: Int = 1_000, private val isHidden: (cha
 
     /** A read asked for at [askedAt] has these messages. */
     fun read(messageIds: List<String>, askedAt: Long) {
-        synchronized(lock) { if (messageIds.none { id -> refused[id]?.let { it.second < askedAt } == true }) return }
-        change { messageIds.forEach { id -> if ((refused[id]?.second ?: askedAt) < askedAt) refused -= id } }
+        synchronized(lock) {
+            val readable = messageIds.filter { id -> refused[id]?.let { (_, at) -> at < askedAt } == true }
+            if (readable.isNotEmpty()) change { refused -= readable.toSet() }
+        }
     }
 
     /** The channels left the device. */

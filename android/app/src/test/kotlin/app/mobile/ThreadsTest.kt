@@ -253,6 +253,8 @@ class ThreadsTest {
         settle()
         assertEquals("nothing is asked without a connection", 1, api.asked.size)
         connection(ConnectionState.SYNCING)
+        settle()
+        assertEquals("events come from here on", 3, api.asked.size)
         connection(ConnectionState.CONNECTED)
         settle()
         assertEquals(listOf("edited") + replyBodies(2..130), thread.now.bodies())
@@ -349,7 +351,7 @@ class ThreadsTest {
         api.failure = { IOException("offline") }
         reconnect()
         base.testAdvance(600_000)
-        assertTrue(api.asked.size.toString(), api.asked.size in 8..18)
+        assertTrue(api.asked.size.toString(), api.asked.size in 15..17)
     }
 
     @Test
@@ -443,14 +445,51 @@ class ThreadsTest {
 
     @Test
     fun aRefusalOlderThanAnAccessIsAskedForAgain() = threadWorld {
-        val gate = hold()
-        api.failures += noChannel()
-        val thread = open(settles = false)
-        base.comeBack()
-        release(gate)
+        for (refusal in listOf(::noChannel, ::noMessage)) {
+            api.asked.clear()
+            val gate = hold()
+            api.failures += refusal()
+            val thread = open(settles = false)
+            base.comeBack()
+            release(gate)
+            settle()
+            assertEquals(replyBodies(1..3), thread.now.bodies())
+            assertEquals(2, api.asked.size)
+            assertEquals(3, counter())
+            threads.close(thread)
+        }
+    }
+
+    /** Nothing else asked, so only the thread can tell the feed. */
+    @Test
+    fun aRefusalOfTheChannelThatOnlyTheThreadHearsReachesTheFeed() = threadWorld {
+        base.api.listFailure = ::noChannel
+        api.failure = ::noChannel
+        val thread = open()
+        assertEquals(ThreadFailure.NOT_AVAILABLE, thread.now.failure)
+        assertTrue(base.messages.reactions.isRefused(base.channel))
+        assertNull(counter())
+
+        // Opened while the channel is refused already.
+        val other = open()
+        assertEquals(ThreadFailure.NOT_AVAILABLE, other.now.failure)
+        base.api.listFailure = null
+        api.failure = null
+        base.messages.refreshLatest(base.channel)
         settle()
-        assertEquals(replyBodies(1..3), thread.now.bodies())
-        assertEquals(2, api.asked.size)
+        assertEquals(listOf(3, 3), listOf(thread.now.replies.size, other.now.replies.size))
+        assertEquals(3, counter())
+    }
+
+    /** The line goes at once, and the rows are read again, which tells what is there. */
+    @Test
+    fun aMissingMessageIsLookedForInTheFeed() = threadWorld {
+        base.feed.noteVisibleSeqs(setOf(1L, 2L, 3L))
+        settle()
+        api.failures += noMessage()
+        val reads = base.reads
+        open()
+        assertTrue(base.reads > reads)
         assertEquals(3, counter())
     }
 
@@ -471,12 +510,16 @@ class ThreadsTest {
     @Test
     fun aRefusalInABusyChannelIsNoLoop() = threadWorld {
         api.failure = ::noMessage
+        var gate = hold()
         val thread = open(settles = false)
         repeat(20) {
-            val gate = hold()
+            val next = hold()
             base.comeBack()
-            release(gate)
+            gate.complete(Unit)
+            now()
+            gate = next
         }
+        release(gate)
         settle()
         assertEquals(ThreadFailure.NOT_AVAILABLE, thread.now.failure)
         assertTrue(api.asked.size.toString(), api.asked.size <= OpenThread.OUTDATED_TRIES + 1)

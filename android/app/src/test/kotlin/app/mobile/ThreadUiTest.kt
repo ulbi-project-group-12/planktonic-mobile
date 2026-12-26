@@ -36,6 +36,8 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavKey
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
@@ -47,10 +49,16 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
+import app.mobile.ui.chats.ChannelKey
+import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChannelRow
 import app.mobile.ui.chats.ChannelSection
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.SectionTitle
+import app.mobile.ui.chats.ThreadKey
+import app.mobile.ui.chats.openChannel
+import app.mobile.ui.chats.openThread
+import app.mobile.ui.chats.removeChannel
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedThread
@@ -187,8 +195,8 @@ class ThreadUiTest {
         while (compose.onAllNodes(hasContentDescription("Open thread", substring = true)).fetchSemanticsNodes().isEmpty()) up(40 * dp)
         // `boundsInRoot` is cut off at the edge, so first the line has to be whole.
         up(48 * dp)
-        up(top + 10 * dp - line())
-        assertEquals(10f, (line() - top) / dp, 2f)
+        up(top + 20 * dp - line())
+        assertEquals(20f, (line() - top) / dp, 2f)
         assertTrue("$seen", 21L in seen && 20L !in seen)
         up(40 * dp)
         assertTrue("$seen", 20L in seen)
@@ -387,6 +395,23 @@ class ThreadUiTest {
         lacks("elsewhere")
         has("feed of general")
         has("mobile")
+    }
+
+    /** From a notification or a new conversation, with a thread open. */
+    @Test
+    fun anotherConversationClosesTheThread() {
+        val stack = NavBackStack<NavKey>(ChannelListKey)
+        stack.openChannel("a")
+        stack.openThread("a", "m")
+        stack.openThread("a", "n")
+        assertEquals(listOf(ChannelListKey, ChannelKey("a"), ThreadKey("a", "n")), stack.toList())
+        stack.openThread("b", "m")
+        assertEquals("its conversation is not open", 3, stack.size)
+        stack.openChannel("b")
+        assertEquals(listOf(ChannelListKey, ChannelKey("b")), stack.toList())
+        stack.openThread("b", "m")
+        stack.removeChannel("b")
+        assertEquals(listOf<NavKey>(ChannelListKey), stack.toList())
     }
 
     /** What a rotation, a fold or the end of the process does: save, recreate, restore. */

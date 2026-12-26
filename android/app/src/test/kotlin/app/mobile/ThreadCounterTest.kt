@@ -215,6 +215,13 @@ class ThreadCounterTest {
     }
 
     @Test
+    fun theGreatestSummaryIsRememberedInAnyOrder() {
+        val summaries = ThreadSummaries { _, _ -> false }
+        for (count in listOf(5, 4)) summaries.note(known(count))
+        assertEquals(5, summaries.over(known(3)).threadReplyCount)
+    }
+
+    @Test
     fun aRefusedThreadShowsAfterAReadAskedForLater() {
         val summaries = ThreadSummaries { _, _ -> false }
         summaries.refuse("${CHANNEL}", "m", at = 5)

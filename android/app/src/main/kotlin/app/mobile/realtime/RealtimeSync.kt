@@ -867,7 +867,7 @@ class RealtimeSync @Inject constructor(
                     json.decodeFromJsonElement(ThreadsList200ResponseRepliesInner.serializer(), reply),
                     data["thread"]?.takeIf { isNew }?.let { json.decodeFromJsonElement(MessagesList200ResponseMessagesInnerThread.serializer(), it) },
                 )
-            }?.takeIf { !isNew || it.thread != null }
+            }
         } catch (_: IllegalArgumentException) {
             null
         }
