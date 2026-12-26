@@ -43,6 +43,7 @@ interface AiRequestsApi {
      *  - 403: The assistant is not available to this session, or the caller sees the project but may not read its content
      *  - 404: Scope not found, or not visible to the caller
      *  - 429: Over the per-user limit (`request.rate_limited`) or the shared daily quota (`ai.quota_exhausted`); `Retry-After` and `retryAfterMs` say when to retry
+     *  - 503: The platform admin has switched the assistant off (`ai.disabled`), or its queue is unavailable (`service.unavailable`); nothing says when to retry
      *
      * @param aiRequestCreateRequest 
      * @return [AiRequest]
