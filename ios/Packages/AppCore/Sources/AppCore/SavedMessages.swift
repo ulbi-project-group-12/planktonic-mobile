@@ -641,7 +641,7 @@ public final class SavedMessagesList {
                 id: message.id, clientMsgId: message.clientMsgId.lowercased(), seq: seq, authorId: message.authorId,
                 body: message.body, createdAt: message.createdAt, editedAt: message.editedAt,
                 deletedAt: message.deletedAt, deletedByModerator: message.deletedByModerator,
-                version: message.version))
+                version: message.version, forwarded: ForwardedOriginal(message.forwarded)))
     }
 }
 
