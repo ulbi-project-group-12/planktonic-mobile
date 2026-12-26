@@ -5,9 +5,12 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.Tokens
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.ThreadRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationEntity
@@ -77,12 +80,13 @@ class RealtimeSyncTest {
     private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
     private val channel = CHANNEL.toString()
 
+    private lateinit var threads: ThreadRepository
+
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
         val job = SupervisorJob()
-        val sync = RealtimeSync(
-            messages, conversations, workspaces, tokens.signIns,
-            CoroutineScope(job + StandardTestDispatcher(testScheduler)),
-        )
+        val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
+        threads = ThreadRepository(messages, conversations, SessionApi(FakeThreadsApi(api)), tokens.signIns, scope)
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, threads = threads)
         // An event comes on a live connection only.
         sync.onState(ConnectionState.CONNECTED)
         try {
@@ -220,6 +224,74 @@ class RealtimeSyncTest {
         sync.onEvent("reaction:changed", text)
         assertEquals("", chips(1))
         assertEquals(1, messageDao.messages.value.size)
+    }
+
+    private fun replyEvent(n: Int, vararg changed: Pair<String, JsonElement?>): JsonElement = buildJsonObject {
+        val json = Serializer.kotlinxSerializationJson
+        put("reply", json.encodeToJsonElement(ThreadsList200ResponseRepliesInner.serializer(), serverReply(n)))
+        put("thread", json.encodeToJsonElement(MessagesList200ResponseMessagesInnerThread.serializer(), summaryOf(n)))
+        for ((key, value) in changed) if (value == null) put(key, kotlinx.serialization.json.JsonNull) else put(key, value)
+    }
+
+    private fun replies(seq: Long = 1) = messageDao.messages.value.first { it.seq == seq }.threadReplyCount
+
+    /** Also of a conversation whose unread messages wait: a reply is none of them. */
+    @Test
+    fun aThreadReplyNeverTouchesTheUnreadCount() = runSyncTest { sync ->
+        listed(lastReadSeq = "0", unreadCount = 2)
+        loaded(2)
+        val before = conversationDao.rows.value
+        sync.onEvent("thread:reply:new", replyEvent(1))
+        sync.onEvent("thread:reply:new", replyEvent(2))
+        runCurrent()
+        assertEquals(2, replies())
+        assertEquals(before, conversationDao.rows.value)
+        assertEquals(listOf("m1", "m2"), bodies())
+    }
+
+    /** The profile is not known yet, which holds up messages. */
+    @Test
+    fun aThreadReplyDoesNotWaitBehindChannelMessages() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(1)
+        users.user.value = null
+        val live = serverMessage(2)
+        api.server += live
+        val waiting = async { sync.onEvent("message:new", json(live)) }
+        runCurrent()
+        sync.onEvent("thread:reply:new", replyEvent(1))
+        assertEquals(1, replies())
+        waiting.cancel()
+    }
+
+    @Test
+    fun threadEventsReachTheOpenThread() = runSyncTest { sync ->
+        loaded(1)
+        val thread = threads.open(channel, "${idOf("message:1")}")!!
+        runCurrent()
+        val changed = { reply: ThreadsList200ResponseRepliesInner ->
+            buildJsonObject { put("reply", Serializer.kotlinxSerializationJson.encodeToJsonElement(ThreadsList200ResponseRepliesInner.serializer(), reply)) }
+        }
+        sync.onEvent("thread:reply:new", replyEvent(1))
+        sync.onEvent("thread:reply:new", replyEvent(2))
+        sync.onEvent("thread:reply:updated", changed(serverReply(1, body = "edited", version = 2)))
+        sync.onEvent("thread:reply:deleted", changed(serverReply(2, version = 2, deleted = true)))
+        assertEquals(listOf("edited", "–"), thread.state.value.bodies())
+        assertEquals("a deletion lowers nothing", 2, replies())
+        threads.close(thread)
+    }
+
+    @Test
+    fun anUnknownThreadPayloadIsSkipped() = runSyncTest { sync ->
+        loaded(1)
+        val text = kotlinx.serialization.json.JsonPrimitive("no")
+        for (key in listOf("reply", "thread")) for (value in listOf(null, text, buildJsonObject { put("replyCount", 4) })) {
+            sync.onEvent("thread:reply:new", replyEvent(1, key to value))
+        }
+        for (name in listOf("thread:reply:updated", "thread:reply:deleted")) sync.onEvent(name, replyEvent(1, "reply" to text))
+        sync.onEvent("thread:reply:new", text)
+        sync.onEvent("thread:reply:pinned", replyEvent(1))
+        assertEquals(0, replies())
     }
 
     @Test
