@@ -81,6 +81,520 @@
         }
       }
     },
+    "Leave channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выйти из канала"
+          }
+        }
+      }
+    },
+    "Are you sure you want to leave this channel?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы уверены, что хотите выйти из канала?"
+          }
+        }
+      }
+    },
+    "You’ll lose access to the channel and its message history.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После выхода вы потеряете доступ к каналу и его истории."
+          }
+        }
+      }
+    },
+    "Couldn’t leave the channel. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось выйти из канала. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Your unsent draft in this channel will be deleted.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неотправленный черновик в этом канале будет удалён."
+          }
+        }
+      }
+    },
+    "Members": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Участники"
+          }
+        }
+      }
+    },
+    "Remove %@ from the channel?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить %@ из канала?"
+          }
+        }
+      }
+    },
+    "Remove %@ from the channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить %@ из канала"
+          }
+        }
+      }
+    },
+    "Remove from channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить из канала"
+          }
+        }
+      }
+    },
+    "They will lose access to this private channel and its history. To come back, they will need a new invitation.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Участник потеряет доступ к закрытому каналу и его истории. Чтобы вернуться, ему понадобится новое приглашение."
+          }
+        }
+      }
+    },
+    "Revoke the invitation for %@? The link will stop working.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отозвать приглашение для %@? Ссылка перестанет действовать."
+          }
+        }
+      }
+    },
+    "Revoke": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отозвать"
+          }
+        }
+      }
+    },
+    "Everyone in the project is already in this channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Все участники проекта уже в канале."
+          }
+        }
+      }
+    },
+    "Invite someone": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пригласить в канал"
+          }
+        }
+      }
+    },
+    "Pending invitations": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ожидающие приглашения"
+          }
+        }
+      }
+    },
+    "Could not load invitations": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить приглашения"
+          }
+        }
+      }
+    },
+    "No pending invitations.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ожидающих приглашений нет."
+          }
+        }
+      }
+    },
+    "Expires %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Истекает %@"
+          }
+        }
+      }
+    },
+    "Actions for the invitation of %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Действия с приглашением для %@"
+          }
+        }
+      }
+    },
+    "Channel admin": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Админ канала"
+          }
+        }
+      }
+    },
+    "Couldn’t load channel members": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить участников"
+          }
+        }
+      }
+    },
+    "Invitation created. The recipient can join by accepting it.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приглашение создано. Доступ появится после принятия."
+          }
+        }
+      }
+    },
+    "%@ has already accepted the invitation and is in the channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ уже в канале: приглашение было принято раньше."
+          }
+        }
+      }
+    },
+    "Couldn’t create the invitation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось создать приглашение"
+          }
+        }
+      }
+    },
+    "Could not revoke the invitation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось отозвать приглашение"
+          }
+        }
+      }
+    },
+    "Couldn’t remove the member": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось удалить участника"
+          }
+        }
+      }
+    },
+    "Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Only an admin of the channel can do this.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это может сделать только админ канала."
+          }
+        }
+      }
+    },
+    "This person is already in the channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот человек уже в канале."
+          }
+        }
+      }
+    },
+    "This person is no longer in the project.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этого человека больше нет в проекте."
+          }
+        }
+      }
+    },
+    "The server’s answer was lost, so the change may have been made. Read the lists again before another try.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ сервера потерян: изменение могло пройти. Обновите списки, прежде чем пробовать снова."
+          }
+        }
+      }
+    },
+    "Share invitation link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поделиться ссылкой-приглашением"
+          }
+        }
+      }
+    },
+    "Link copied.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылка скопирована."
+          }
+        }
+      }
+    },
+    "Copy link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать ссылку"
+          }
+        }
+      }
+    },
+    "Invited": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приглашение отправлено"
+          }
+        }
+      }
+    },
+    "Choose a project member": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите участника проекта"
+          }
+        }
+      }
+    },
+    "Private channel invitation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приглашение в закрытый канал"
+          }
+        }
+      }
+    },
+    "Accept invitation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Принять приглашение"
+          }
+        }
+      }
+    },
+    "This invitation is unavailable. It may have been revoked, or it is for another account.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приглашение недоступно. Возможно, его отозвали или оно для другого аккаунта."
+          }
+        }
+      }
+    },
+    "Couldn’t accept the invitation. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось принять приглашение. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "The server’s answer was lost: you may already be in the channel. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ сервера потерян: возможно, вы уже в канале. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "%lld unsent messages in this channel will be deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsent message in this channel will be deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsent messages in this channel will be deleted."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленное сообщение в этом канале."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены %lld неотправленных сообщения в этом канале."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленных сообщений в этом канале."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленного сообщения в этом канале."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Your draft and %lld unsent messages in this channel will be deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Your draft and %lld unsent message in this channel will be deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Your draft and %lld unsent messages in this channel will be deleted."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленное сообщение в этом канале."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленных сообщения в этом канале."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленных сообщений в этом канале."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленного сообщения в этом канале."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Add a note (optional)": {
       "localizations": {
         "ru": {
@@ -5681,520 +6195,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "В этом канале нельзя ставить реакции."
-          }
-        }
-      }
-    },
-    "Leave channel": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выйти из канала"
-          }
-        }
-      }
-    },
-    "Are you sure you want to leave this channel?": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Вы уверены, что хотите выйти из канала?"
-          }
-        }
-      }
-    },
-    "You’ll lose access to the channel and its message history.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "После выхода вы потеряете доступ к каналу и его истории."
-          }
-        }
-      }
-    },
-    "Couldn’t leave the channel. Try again.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось выйти из канала. Попробуйте ещё раз."
-          }
-        }
-      }
-    },
-    "Your unsent draft in this channel will be deleted.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Неотправленный черновик в этом канале будет удалён."
-          }
-        }
-      }
-    },
-    "Members": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Участники"
-          }
-        }
-      }
-    },
-    "Remove %@ from the channel?": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Удалить %@ из канала?"
-          }
-        }
-      }
-    },
-    "Remove %@ from the channel": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Удалить %@ из канала"
-          }
-        }
-      }
-    },
-    "Remove from channel": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Удалить из канала"
-          }
-        }
-      }
-    },
-    "They will lose access to this private channel and its history. To come back, they will need a new invitation.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Участник потеряет доступ к закрытому каналу и его истории. Чтобы вернуться, ему понадобится новое приглашение."
-          }
-        }
-      }
-    },
-    "Revoke the invitation for %@? The link will stop working.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отозвать приглашение для %@? Ссылка перестанет действовать."
-          }
-        }
-      }
-    },
-    "Revoke": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отозвать"
-          }
-        }
-      }
-    },
-    "Everyone in the project is already in this channel.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Все участники проекта уже в канале."
-          }
-        }
-      }
-    },
-    "Invite someone": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Пригласить в канал"
-          }
-        }
-      }
-    },
-    "Pending invitations": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ожидающие приглашения"
-          }
-        }
-      }
-    },
-    "Could not load invitations": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось загрузить приглашения"
-          }
-        }
-      }
-    },
-    "No pending invitations.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ожидающих приглашений нет."
-          }
-        }
-      }
-    },
-    "Expires %@": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Истекает %@"
-          }
-        }
-      }
-    },
-    "Actions for the invitation of %@": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Действия с приглашением для %@"
-          }
-        }
-      }
-    },
-    "Channel admin": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Админ канала"
-          }
-        }
-      }
-    },
-    "Couldn’t load channel members": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось загрузить участников"
-          }
-        }
-      }
-    },
-    "Invitation created. The recipient can join by accepting it.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Приглашение создано. Доступ появится после принятия."
-          }
-        }
-      }
-    },
-    "%@ has already accepted the invitation and is in the channel.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ уже в канале: приглашение было принято раньше."
-          }
-        }
-      }
-    },
-    "Couldn’t create the invitation": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось создать приглашение"
-          }
-        }
-      }
-    },
-    "Could not revoke the invitation": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось отозвать приглашение"
-          }
-        }
-      }
-    },
-    "Couldn’t remove the member": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось удалить участника"
-          }
-        }
-      }
-    },
-    "Try again.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Попробуйте ещё раз."
-          }
-        }
-      }
-    },
-    "Only an admin of the channel can do this.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Это может сделать только админ канала."
-          }
-        }
-      }
-    },
-    "This person is already in the channel.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Этот человек уже в канале."
-          }
-        }
-      }
-    },
-    "This person is no longer in the project.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Этого человека больше нет в проекте."
-          }
-        }
-      }
-    },
-    "The server’s answer was lost, so the change may have been made. Read the lists again before another try.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ответ сервера потерян: изменение могло пройти. Обновите списки, прежде чем пробовать снова."
-          }
-        }
-      }
-    },
-    "Share invitation link": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Поделиться ссылкой-приглашением"
-          }
-        }
-      }
-    },
-    "Link copied.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ссылка скопирована."
-          }
-        }
-      }
-    },
-    "Copy link": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Скопировать ссылку"
-          }
-        }
-      }
-    },
-    "Invited": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Приглашение отправлено"
-          }
-        }
-      }
-    },
-    "Choose a project member": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выберите участника проекта"
-          }
-        }
-      }
-    },
-    "Private channel invitation": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Приглашение в закрытый канал"
-          }
-        }
-      }
-    },
-    "Accept invitation": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Принять приглашение"
-          }
-        }
-      }
-    },
-    "This invitation is unavailable. It may have been revoked, or it is for another account.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Приглашение недоступно. Возможно, его отозвали или оно для другого аккаунта."
-          }
-        }
-      }
-    },
-    "Couldn’t accept the invitation. Try again.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось принять приглашение. Попробуйте ещё раз."
-          }
-        }
-      }
-    },
-    "The server’s answer was lost: you may already be in the channel. Try again.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ответ сервера потерян: возможно, вы уже в канале. Попробуйте ещё раз."
-          }
-        }
-      }
-    },
-    "%lld unsent messages in this channel will be deleted.": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld unsent message in this channel will be deleted."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld unsent messages in this channel will be deleted."
-                }
-              }
-            }
-          }
-        },
-        "ru": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будет удалено %lld неотправленное сообщение в этом канале."
-                }
-              },
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будут удалены %lld неотправленных сообщения в этом канале."
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будет удалено %lld неотправленных сообщений в этом канале."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будет удалено %lld неотправленного сообщения в этом канале."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "Your draft and %lld unsent messages in this channel will be deleted.": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Your draft and %lld unsent message in this channel will be deleted."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Your draft and %lld unsent messages in this channel will be deleted."
-                }
-              }
-            }
-          }
-        },
-        "ru": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будут удалены черновик и %lld неотправленное сообщение в этом канале."
-                }
-              },
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будут удалены черновик и %lld неотправленных сообщения в этом канале."
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будут удалены черновик и %lld неотправленных сообщений в этом канале."
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Будут удалены черновик и %lld неотправленного сообщения в этом канале."
-                }
-              }
-            }
           }
         }
       }
