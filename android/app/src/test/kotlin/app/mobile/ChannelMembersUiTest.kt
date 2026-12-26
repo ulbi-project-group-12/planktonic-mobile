@@ -210,7 +210,7 @@ class ChannelMembersUiTest {
 
     @Test
     fun aRightLostWhileTheFormIsOpenIsSaidOnce() {
-        val text = "Only an admin of the channel can do this."
+        val text = "Only an admin can do this, and only while the channel is not archived."
         val state = mutableStateOf(ChannelMembersState(roster = roster.withoutRights(), invitations = emptyList()))
         form({ state.value })
         compose.onAllNodesWithText(text).assertCountEquals(1)
@@ -227,8 +227,10 @@ class ChannelMembersUiTest {
     fun anInvitationOffersOnlyWhatCanStillHelp() {
         val link = ChannelInviteLink("team", "c", "i")
         val state = mutableStateOf(ChannelInviteState(link))
-        compose.setContent { ChannelInviteDialog(state.value, onAccept = {}, onDismiss = {}) }
+        compose.setContent { ChannelInviteDialog(state.value, onAccept = {}, onDismiss = {}, switchesTo = "Other") }
         compose.onNodeWithText("Accept invitation").assertIsEnabled()
+        compose.onNodeWithText("The app will switch to the workspace Other.").assertExists()
+        compose.onNodeWithText("Not now").assertIsEnabled()
 
         state.value = ChannelInviteState(link, busy = true)
         compose.onNodeWithText("Accept invitation").assertIsNotEnabled()
@@ -241,6 +243,7 @@ class ChannelMembersUiTest {
             state.value = ChannelInviteState(link, result = over)
             compose.onNodeWithText("Accept invitation").assertDoesNotExist()
             compose.onNodeWithText("Close").assertIsEnabled()
+            compose.onNodeWithText("The app will switch to the workspace Other.").assertDoesNotExist()
         }
     }
 }

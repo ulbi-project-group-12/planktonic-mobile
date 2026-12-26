@@ -170,7 +170,7 @@
     <string name="channel_public">Открытый канал</string>
     <string name="channel_members">Участники</string>
     <string name="channel_members_failed">Не удалось загрузить участников</string>
-    <string name="channel_members_forbidden">Это может сделать только админ канала.</string>
+    <string name="channel_members_forbidden">Это может сделать только админ и только пока канал не в архиве.</string>
     <string name="channel_role_admin">Админ канала</string>
     <string name="channel_role_member">Участник</string>
     <string name="channel_remove">Удалить</string>
@@ -207,6 +207,7 @@
     <string name="channel_link_not_sent">На этом устройстве не получилось.</string>
     <string name="channel_invite_title">Приглашение в закрытый канал</string>
     <string name="channel_invite_body">Примите приглашение, чтобы войти в канал.</string>
+    <string name="channel_invite_switches">Приложение перейдёт в пространство «%1$s».</string>
     <string name="channel_invite_accept">Принять приглашение</string>
     <string name="channel_invite_accepting">Принимаем приглашение…</string>
     <string name="channel_invite_open">Открыть канал</string>

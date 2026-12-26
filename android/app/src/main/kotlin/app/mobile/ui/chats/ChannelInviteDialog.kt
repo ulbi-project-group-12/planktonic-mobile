@@ -1,5 +1,7 @@
 package app.mobile.ui.chats
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -13,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
@@ -22,27 +25,32 @@ import app.mobile.chats.AcceptResult
 @Composable
 fun ChannelInviteHost(viewModel: ChannelInviteViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    state?.let { ChannelInviteDialog(it, onAccept = viewModel::accept, onDismiss = viewModel::dismiss) }
+    val switchesTo by viewModel.switchesTo.collectAsStateWithLifecycle()
+    state?.let { ChannelInviteDialog(it, onAccept = viewModel::accept, onDismiss = viewModel::dismiss, switchesTo = switchesTo) }
 }
 
 /** No name of the channel: the server gives none before the invitation is accepted. */
 @Composable
-fun ChannelInviteDialog(state: ChannelInviteState, onAccept: () -> Unit, onDismiss: () -> Unit) {
+fun ChannelInviteDialog(state: ChannelInviteState, onAccept: () -> Unit, onDismiss: () -> Unit, switchesTo: String? = null) {
     val isOver = !state.canAccept && !state.busy
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.channel_invite_title)) },
         text = {
-            Text(
-                stringResource(
-                    when {
-                        state.busy -> R.string.channel_invite_accepting
-                        else -> textOf(state.result)
-                    },
-                ),
-                color = if (state.result == null || state.result == AcceptResult.JOINED) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-                modifier = Modifier.verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
-            )
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(
+                        when {
+                            state.busy -> R.string.channel_invite_accepting
+                            else -> textOf(state.result)
+                        },
+                    ),
+                    color = if (state.result == null || state.result == AcceptResult.JOINED) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                // Before the press, not after it. Nothing is said when pressing can open nothing.
+                if (switchesTo != null && !isOver) Text(stringResource(R.string.channel_invite_switches, switchesTo))
+            }
         },
         confirmButton = {
             if (isOver) {

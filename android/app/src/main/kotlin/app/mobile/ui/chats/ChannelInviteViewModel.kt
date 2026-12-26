@@ -7,13 +7,16 @@ import app.mobile.chats.AcceptResult
 import app.mobile.chats.ChannelInviteLink
 import app.mobile.chats.ChannelInvites
 import app.mobile.chats.PendingChannelInvite
+import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** The invitation on screen. [link] is null for a damaged one, whose [result] is [AcceptResult.UNAVAILABLE] from the start. */
@@ -28,11 +31,22 @@ class ChannelInviteViewModel @Inject constructor(
     private val pending: PendingChannelInvite,
     private val invites: ChannelInvites,
     signIns: SignIns,
+    workspaces: WorkspaceRepository,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow<ChannelInviteState?>(null)
 
     /** Null when there is none for this user. */
     val state: StateFlow<ChannelInviteState?> = mutableState.asStateFlow()
+
+    /**
+     * The workspace the app goes to when the channel opens; null while that is the one shown. Nothing the user has
+     * written is lost by that: drafts, chosen files and an open edit belong to their channel and wait there.
+     */
+    val switchesTo: StateFlow<String?> = combine(mutableState, workspaces.workspaces, workspaces.current) { shown, all, current ->
+        val slug = shown?.link?.slug
+        // The link names a workspace that the stored list may not have yet.
+        if (slug == null || current == null || current.slug == slug) null else all.firstOrNull { it.slug == slug }?.name ?: slug
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private var acceptJob: Job? = null
 
     init {

@@ -164,7 +164,7 @@
     <string name="channel_public">Public channel</string>
     <string name="channel_members">Members</string>
     <string name="channel_members_failed">Couldn’t load channel members</string>
-    <string name="channel_members_forbidden">Only an admin of the channel can do this.</string>
+    <string name="channel_members_forbidden">Only an admin can do this, and only while the channel is not archived.</string>
     <string name="channel_role_admin">Channel admin</string>
     <string name="channel_role_member">Member</string>
     <string name="channel_remove">Remove</string>
@@ -201,6 +201,7 @@
     <string name="channel_link_not_sent">This did not work on this device.</string>
     <string name="channel_invite_title">Private channel invitation</string>
     <string name="channel_invite_body">Accept the invitation to join the channel.</string>
+    <string name="channel_invite_switches">The app will switch to the workspace %1$s.</string>
     <string name="channel_invite_accept">Accept invitation</string>
     <string name="channel_invite_accepting">Accepting the invitation…</string>
     <string name="channel_invite_open">Open channel</string>

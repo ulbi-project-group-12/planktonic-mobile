@@ -507,10 +507,11 @@ class ChannelMembersTest {
         assertEquals(1, listReads)
 
         advanceTimeBy(60_000)
+        // First, or two that do go round would never let the test end.
+        viewModel.stop()
 
         assertEquals(1, listReads)
         assertEquals(2, api.membersRead.size)
-        viewModel.stop()
     }
 
     /** T34 */

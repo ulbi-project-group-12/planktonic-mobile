@@ -81,7 +81,7 @@ class ChannelInviteTest {
         workspaces.refresh()
         current.set("team")
         pending.open(link)
-        return ChannelInviteViewModel(pending, ChannelInvites(SessionApi(channelsApi), conversations, workspaces, open, tokens.signIns), tokens.signIns).also { advanceUntilIdle() }
+        return ChannelInviteViewModel(pending, ChannelInvites(SessionApi(channelsApi), conversations, workspaces, open, tokens.signIns), tokens.signIns, workspaces).also { advanceUntilIdle() }
     }
 
     private suspend fun TestScope.accepted(): ChannelInviteViewModel = shown().also {
@@ -212,10 +212,6 @@ class ChannelInviteTest {
         pending.open(link)
         advanceUntilIdle()
         assertEquals(AcceptResult.EXPIRED, viewModel.result)
-        // Nor does what the device learns of the user meanwhile.
-        tokens.noteUser("$ada".uppercase())
-        advanceUntilIdle()
-        assertEquals(AcceptResult.EXPIRED, viewModel.result)
 
         val newer = link.copy(inviteId = idOf("newer").toString())
         pending.open(newer)
@@ -223,6 +219,37 @@ class ChannelInviteTest {
 
         assertEquals(newer, viewModel.state.value?.link)
         assertNull(viewModel.result)
+    }
+
+    /** The token names nobody, so the device learns whose the sign-in is with the profile, maybe after the answer. */
+    @Test
+    fun learningWhoTheUserIsKeepsWhatIsShown() = runTest {
+        tokens.save(null)
+        tokens.save(Tokens("names nobody", "refresh"))
+        channelsApi.accept = { throw httpError(410) }
+        val viewModel = accepted()
+        assertNull(pending.opened.value?.user)
+
+        tokens.noteUser("$ada")
+        advanceUntilIdle()
+
+        assertEquals("$ada", pending.opened.value?.user)
+        assertEquals(AcceptResult.EXPIRED, viewModel.result)
+    }
+
+    /** T19 */
+    @Test
+    fun theSwitchIsNamedBeforeThePressAndOnlyWhenThereIsOne() = runTest {
+        val viewModel = shown()
+        assertEquals("Other", viewModel.switchesTo.value)
+        current.set("other")
+        advanceUntilIdle()
+        assertNull(viewModel.switchesTo.value)
+
+        current.set("team")
+        pending.open(link.copy(slug = "newer"))
+        advanceUntilIdle()
+        assertEquals("not in the stored list yet", "newer", viewModel.switchesTo.value)
     }
 
     /** T3 */
