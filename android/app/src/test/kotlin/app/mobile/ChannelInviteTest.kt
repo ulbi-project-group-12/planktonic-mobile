@@ -469,6 +469,47 @@ class ChannelInviteTest {
         assertNull(open.target.value)
     }
 
+    /** T51: the switch opens the workspace by the stored list. */
+    @Test
+    fun aWorkspaceFoundForAnInvitationIsStoredBesideTheOthers() = runTest {
+        joined = listOf("team")
+        val viewModel = shown()
+        joined = listOf("team", "other")
+
+        viewModel.accept()
+        advanceUntilIdle()
+
+        assertEquals("other", workspaces.slugOf(checkNotNull(open.target.value).workspaceId))
+        assertEquals(listOf("team", "other"), workspaces.workspaces.first().map { it.slug })
+    }
+
+    /** T54: the first list had failed. No workspace is open, and nothing else would read the others. */
+    @Test
+    fun withoutAStoredListTheWholeListIsRead() = runTest {
+        val answers = listOf<Pair<() -> Unit, AcceptResult?>>(
+            { throw notFound("invite.not_found") } to AcceptResult.UNAVAILABLE,
+            { throw IOException("lost") } to AcceptResult.FAILED,
+            { listed = listOf("secret") } to null,
+        )
+        for ((answer, result) in answers) {
+            workspaces.onSignOut()
+            listed = emptyList()
+            channelsApi.accept = { answer() }
+            pending.open(link)
+            val viewModel = ChannelInviteViewModel(pending, ChannelInvites(SessionApi(channelsApi), conversations, workspaces, open, tokens.signIns), tokens.signIns, workspaces)
+            advanceUntilIdle()
+
+            viewModel.accept()
+            advanceUntilIdle()
+
+            assertEquals(result, viewModel.result)
+            assertEquals("$result", listOf("team", "other"), workspaces.workspaces.first().map { it.slug })
+            // As after a plain first load; only the opened channel switches.
+            assertEquals("$result", "team", current.slug.value)
+            assertEquals(if (result == null) target else null, open.target.value)
+        }
+    }
+
     /** T16 */
     @Test
     fun aWorkspaceTheUserIsNotInAsksForNothing() = runTest {
