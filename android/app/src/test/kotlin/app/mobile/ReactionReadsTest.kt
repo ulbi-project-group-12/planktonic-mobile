@@ -456,6 +456,9 @@ class ReactionReadsTest {
 
         val kept = after(shown)
         assertEquals(listOf("new", 2, "👍1*", 2, "[1]"), listOf(kept.body, kept.version, kept.reactions().text(), kept.threadReplyCount, kept.tasksJson))
+        // Any other copy brings a text and nothing else.
+        val edited = HistoryWindow(1, listOf(read), hasMoreBefore = false, hasMoreAfter = false).replaceChanged(reactionRow().copy(body = "new", version = 2)).messages.single()
+        assertEquals(listOf("new", "👍1*", 2, "[1]"), listOf(edited.body, edited.reactions().text(), edited.threadReplyCount, edited.tasksJson))
         val deleted = after(shown.copy(body = "", deleted = true, reactionsJson = null))
         assertEquals(listOf("", true, null, 2), listOf(deleted.body, deleted.deleted, deleted.reactionsJson, deleted.threadReplyCount))
     }
