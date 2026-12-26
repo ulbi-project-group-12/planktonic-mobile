@@ -3,8 +3,10 @@ package app.mobile
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
@@ -19,8 +21,10 @@ import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.EditProblem
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.ui.feed.MentionRoster
+import app.mobile.ui.feed.SavedTexts
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +45,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 /** Mentions in the composer and the edit, and what becomes of the draft that the view model holds (UL-596). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -74,21 +77,23 @@ class MentionComposerTest {
         members = { listOf("Ann", "Bob") }
     }
     private val conversationDao = FakeConversationDao()
+    private val access = ChannelAccess()
     private val conversations = ConversationRepository(
-        conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+        conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access,
     )
     private val savedState = SavedStateHandle()
+    private val savedTexts = SavedTexts()
 
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    private suspend fun TestScope.opened(saved: SavedStateHandle = savedState): FeedViewModel {
+    private suspend fun TestScope.opened(saved: SavedStateHandle = savedState, savedTexts: SavedTexts = this@MentionComposerTest.savedTexts): FeedViewModel {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         workspaces.refresh()
         val model = FeedViewModel(
             messages, workspaces, FakeRealtime(), conversations, tokens, clock,
             // Not the default one: its threads would outlive the test.
-            applicationScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)), savedState = saved,
+            applicationScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)), savedState = saved, savedTexts = savedTexts,
         )
         model.open(channel)
         backgroundScope.launch { model.items.collect {} }
@@ -131,6 +136,43 @@ class MentionComposerTest {
         assertTrue(model.send(ComposerText("@Ann " + "x".repeat(MESSAGE_BODY_MAX_LENGTH - token - 1), ann)))
         advanceUntilIdle()
         assertEquals(MESSAGE_BODY_MAX_LENGTH, bodies().single().length)
+    }
+
+    /** A leave takes everything; what was written there does not wait for whoever comes back. */
+    @Test
+    fun aRefusedMessageDoesNotComeBackAfterALeave() = runTest {
+        val model = opened()
+        val stored = CompletableDeferred<Unit>()
+        dao.afterUpsert = { stored.await(); throw IOException("disk") }
+        assertTrue(model.send(ComposerText("before")))
+        advanceUntilIdle()
+        departed.add(channel)
+        advanceUntilIdle()
+        stored.complete(Unit)
+        advanceUntilIdle()
+        dao.afterUpsert = {}
+        assertEquals("left while it was on its way", "", model.draftOf(channel))
+
+        assertTrue(model.send(ComposerText("after")))
+        advanceUntilIdle()
+        assertEquals("the chat was not closed yet", "", model.draftOf(channel))
+
+        departed.closed(setOf(channel))
+        advanceUntilIdle()
+        dao.upsertFailure = IOException("disk")
+        assertTrue(model.send(ComposerText("back again")))
+        advanceUntilIdle()
+        assertEquals("back again", model.draftOf(channel))
+    }
+
+    @Test
+    fun aRefusedMessageComesBackAfterARemovalThatIsNoLeave() = runTest {
+        val model = opened()
+        assertTrue(model.send(ComposerText("@Ann hello", ann)))
+        messages.removeChannels(listOf(channel))
+        advanceUntilIdle()
+
+        assertTrue((bodies() + model.composer(channel).draft.body).contains("<@$annId> hello"))
     }
 
     @Test
@@ -301,6 +343,9 @@ class MentionComposerTest {
         val typed = messages.writings(channel)
         model.setEditText(field.typed(field.value.copy(selection = TextRange(5))))
         assertEquals("a caret that moved writes nothing", typed, messages.writings(channel))
+        model.setEditText(model.editing.value!!.field().copy(picks = emptyList()))
+        assertEquals("who is meant does", typed + 1, messages.writings(channel))
+        model.setEditText(field.typed(field.value.copy(selection = TextRange(5))))
 
         val restored = opened().editing.value!!
         assertEquals("<@$annId>, more", restored.body)
@@ -420,5 +465,154 @@ class MentionComposerTest {
 
         advanceUntilIdle()
         assertNull(model.mentionable.value)
+    }
+
+    // A lost channel: nobody of it is offered until a new read succeeds.
+
+    /** Each way a loss is heard of, alone. */
+    private val losses: Map<String, suspend () -> Unit> = mapOf(
+        "it left the list" to { conversationDao.rows.value = emptyList() },
+        "its messages were removed" to { messages.removeChannels(listOf(channel)) },
+        "it was removed" to { access.noteRemoved(channel.uppercase()) },
+        "a request was refused" to { access.noteRefused(channel.uppercase()) },
+    )
+
+    @Test
+    fun aLossTakesTheListAwayUntilAReadSucceeds() = runTest {
+        for ((loss, happen) in losses) {
+            conversationDao.rows.value = emptyList()
+            row(ConversationKind.CHANNEL)
+            channelsApi.members = { listOf("Ann", "Bob") }
+            val model = opened()
+            assertNotNull(loss, asked(model))
+
+            happen()
+            advanceUntilIdle()
+            assertNull(loss, model.mentionable.value)
+            channelsApi.members = { throw IOException("offline") }
+            channelsApi.byId = { throw IOException("offline") }
+            assertNull("$loss, the read fails", asked(model))
+            channelsApi.byId = { channelDetails() }
+            channelsApi.members = { throw httpError(404) }
+            assertNull("$loss, refused", asked(model))
+
+            // Back at once: no minute to wait for.
+            channelsApi.members = { listOf("Ann") }
+            assertEquals(loss, listOf("Ann"), asked(model)?.people?.map { it.name })
+        }
+    }
+
+    /** Opened from a notification: no list has had it. */
+    @Test
+    fun aLossOfAChannelThatWasNeverListedTakesTheListAway() = runTest {
+        for ((loss, happen) in losses - "it left the list") {
+            val model = opened()
+            assertNotNull(loss, asked(model))
+            happen()
+            advanceUntilIdle()
+            assertNull(loss, model.mentionable.value)
+        }
+    }
+
+    @Test
+    fun anAnswerAskedForBeforeALossDoesNotFillTheList() = runTest {
+        for ((loss, happen) in losses) {
+            conversationDao.rows.value = emptyList()
+            row(ConversationKind.CHANNEL)
+            val model = opened()
+            val answer = CompletableDeferred<Unit>()
+            channelsApi.members = { answer.await(); listOf("Ann") }
+            asked(model)
+
+            happen()
+            advanceUntilIdle()
+            answer.complete(Unit)
+            advanceUntilIdle()
+
+            assertNull(loss, model.mentionable.value)
+        }
+    }
+
+    @Test
+    fun theLossOfAnotherChannelChangesNothing() = runTest {
+        row(ConversationKind.CHANNEL)
+        val model = opened()
+        assertNotNull(asked(model))
+
+        access.noteRefused(idOf("another").toString())
+        messages.removeChannels(listOf(idOf("another").toString()))
+        advanceUntilIdle()
+
+        assertNotNull(model.mentionable.value)
+    }
+
+    // The size of the saved state.
+
+    @Test
+    fun aHugeDraftStaysInMemoryOnlyAndIsSavedOnceItFits() = runTest {
+        val model = opened()
+        val huge = "x".repeat(SavedTexts.MAX_LENGTH)
+        model.composer(channel).set(ComposerText("short"))
+        assertNotNull(savedState.get<String>(FeedViewModel.SAVED_DRAFTS))
+
+        model.composer(channel).set(ComposerText(huge))
+        assertNull(savedState.get<String>(FeedViewModel.SAVED_DRAFTS))
+        assertEquals(huge, model.draftOf(channel))
+
+        model.composer(channel).set(ComposerText("short"))
+        assertNotNull(savedState.get<String>(FeedViewModel.SAVED_DRAFTS))
+
+        model.startEdit(model.items.value!!.single())
+        assertNotNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+        model.setEditText(huge)
+        assertNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+        assertEquals(huge, model.editing.value?.text)
+    }
+
+    /** Each channel has a view model of its own, and one saved state is made of all. */
+    @Test
+    fun theDraftsOfAllChannelsShareTheRoomAndTheNewestComeFirst() = runTest {
+        val large = "x".repeat(SavedTexts.MAX_LENGTH / 2)
+        val states = List(3) { SavedStateHandle() }
+        val models = states.map { opened(it) }
+        fun saved() = states.map { it.get<String>(FeedViewModel.SAVED_DRAFTS) != null }
+
+        models[0].composer(channel).set(ComposerText(large))
+        models[1].composer(channel).set(ComposerText(large))
+        assertEquals("the newest", listOf(false, true, false), saved())
+        models[2].composer(channel).set(ComposerText("short"))
+        assertEquals(listOf(false, true, true), saved())
+        assertEquals(large, models[0].draftOf(channel))
+
+        models[0].composer(channel).set(ComposerText(large))
+        assertEquals("changed last", listOf(true, false, true), saved())
+        models[1].composer(channel).set(ComposerText(large))
+        assertEquals(listOf(false, true, true), saved())
+
+        models[1].composer(channel).set(ComposerText())
+        assertEquals("room again", listOf(true, false, true), saved())
+
+        // After the process: a restored draft takes its room too.
+        val next = SavedTexts()
+        val restored = opened(states[0], next)
+        val other = SavedStateHandle()
+        opened(other, next).composer(channel).set(ComposerText(large))
+        assertNull(states[0].get<String>(FeedViewModel.SAVED_DRAFTS))
+        assertEquals(large, restored.draftOf(channel))
+    }
+
+    @Test
+    fun aClearedFeedGivesItsRoomBack() = runTest {
+        val large = "x".repeat(SavedTexts.MAX_LENGTH / 2)
+        val other = SavedStateHandle()
+        opened(other).composer(channel).set(ComposerText(large))
+        val store = ViewModelStore()
+        val model = opened().also { store.put("feed", it) }
+        model.composer(channel).set(ComposerText(large))
+        assertNull(other.get<String>(FeedViewModel.SAVED_DRAFTS))
+
+        store.clear()
+
+        assertNotNull(other.get<String>(FeedViewModel.SAVED_DRAFTS))
     }
 }

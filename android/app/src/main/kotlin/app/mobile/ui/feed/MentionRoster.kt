@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 /**
  * Whom the `@` list of the open channel offers (UL-596), in memory. Read when an `@` is typed, at most every
  * [FRESH_MS]; a failure keeps what is known, and the next `@` asks again. [read] gives null when the server refuses:
- * nobody is offered then, and nothing is said. All of it runs on the main thread.
+ * nobody is offered then, nothing is said, and the next `@` asks again too, since access may be back. All of it runs on the main thread.
  */
 internal class MentionRoster(private val scope: CoroutineScope, private val elapsed: () -> Long, private val read: suspend () -> MentionPeople?) {
     private val state = MutableStateFlow<MentionPeople?>(null)
@@ -35,12 +35,12 @@ internal class MentionRoster(private val scope: CoroutineScope, private val elap
                 return@launch
             }
             ensureActive()
-            answeredAt = elapsed()
+            answeredAt = if (answer == null) null else elapsed()
             state.value = answer
         }
     }
 
-    /** Another channel or person: an answer that is still out is about the past. */
+    /** Another channel or person, or the channel is lost: an answer that is still out is about the past. */
     fun forget() {
         reading?.cancel()
         reading = null

@@ -1,0 +1,48 @@
+package app.mobile.ui.feed
+
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * The room that unsent texts have in the saved state (UL-596), shared by the feeds of all channels: the system ends an
+ * app whose saved state is too large (about 1 MB for everything), and one paste may be of any length. The texts changed
+ * last come first; the others stay in memory only, and are saved again when there is room. The texts of a former
+ * process count from when their channel is opened. On the main thread only.
+ */
+@Singleton
+class SavedTexts @Inject constructor() {
+    private class Text(val length: Int, val save: (fits: Boolean) -> Unit) {
+        var saved: Boolean? = null
+    }
+
+    /** The oldest change first. */
+    private val texts = LinkedHashMap<Any, Text>()
+
+    /** [save] is called at once, and again whenever its answer changes. */
+    fun put(slot: Any, length: Int, save: (fits: Boolean) -> Unit) {
+        texts.remove(slot)
+        texts[slot] = Text(length, save)
+        share()
+    }
+
+    fun remove(slot: Any) {
+        if (texts.remove(slot) != null) share()
+    }
+
+    private fun share() {
+        var left = MAX_LENGTH
+        for (text in texts.values.toList().asReversed()) {
+            val fits = text.length <= left
+            if (fits) left -= text.length
+            if (text.saved != fits) {
+                text.saved = fits
+                text.save(fits)
+            }
+        }
+    }
+
+    companion object {
+        /** In characters of two bytes: some fifteen messages of the greatest length. */
+        const val MAX_LENGTH = 60_000
+    }
+}

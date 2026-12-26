@@ -444,9 +444,11 @@ Versions without a path in their filter leave its links to the browser.
   the server does. The `@` list (`ui/feed/MentionSuggestions.kt`) lies over the end of the feed and is no popup, so
   the keyboard stays and reading goes on; Back or a touch of the feed closes it. Whom it offers is read when an `@`
   is typed, at most once a minute (`ConversationRepository.mentionable`); while that is not known, or refused, there
-  is no list. In the feed the names are those of now, and a mention of the reader and `@here` stand out more.
+  is no list. A loss of the channel (it leaves the list, `channel:removed`, or a 403/404 to any request of the
+  channel, `ChannelAccess.observeLosses`) empties it until a new read succeeds. In the feed the names are those of now, and a mention of the reader and `@here` stand out more.
   The draft with its picks and caret (`ui/feed/ComposerState.kt`) lives in the channel's view model and, for a process
-  that ends, in the saved state, for the same sign-in only. It outlives the screen and other tabs, stays in a channel
+  that ends, in the saved state, for the same sign-in only. All channels share a bounded room there
+  (`ui/feed/SavedTexts.kt`): the texts changed last are saved, the others stay in memory only. It outlives the screen and other tabs, stays in a channel
   that was archived or lost, and goes with a sign-out or when the chat is left.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:

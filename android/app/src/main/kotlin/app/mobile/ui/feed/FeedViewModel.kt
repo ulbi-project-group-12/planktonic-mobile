@@ -70,6 +70,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
@@ -230,6 +231,7 @@ class FeedViewModel @Inject constructor(
     private val attachmentDownloader: AttachmentDownloader? = null,
     private val attachmentUploads: AttachmentUploads? = null,
     private val savedState: SavedStateHandle = SavedStateHandle(),
+    private val savedTexts: SavedTexts = SavedTexts(),
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -490,6 +492,9 @@ class FeedViewModel @Inject constructor(
     /** The drafts by channel id in lower case (UL-596), those of the last process included. */
     private val composers = mutableMapOf<String, ComposerState>()
 
+    /** How often each channel was left, by its id in lower case. */
+    private val leaves = mutableMapOf<String, Int>()
+
     /** The draft of [channelId], also before [open]: whether it holds text is asked from other screens. */
     fun composer(channelId: String): ComposerState =
         composers.getOrPut(channelId.lowercase()) { ComposerState(onChange = ::saveDrafts) }
@@ -619,6 +624,7 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             // Deleted with the chat, as the question before leaving says (UL-939).
             messages.left.collect { left ->
+                left.forEach { leaves.merge(it.lowercase(), 1, Int::plus) }
                 left.forEach { composers[it.lowercase()]?.set(ComposerText()) }
                 if (left.any { it.equals(editState.value?.channelId, ignoreCase = true) }) setEdit(null)
             }
@@ -635,10 +641,16 @@ class FeedViewModel @Inject constructor(
                 } else if (conversationSeen) {
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
+                    roster.forget()
                 }
                 if (read != null) markedChannel.value = read.first
                 updateReadState(listed?.unread)
             }
+        }
+        viewModelScope.launch {
+            // Also a channel that no list has had yet. Whoever was read before is not offered until a new read succeeds.
+            channel.filterNotNull().flatMapLatest { id -> merge(conversations.observeLosses(id), messages.observeRemovals(id)) }
+                .collect { roster.forget() }
         }
         viewModelScope.launch {
             messages.observeCurrentUserId().collect { userId ->
@@ -2076,6 +2088,8 @@ class FeedViewModel @Inject constructor(
         val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
+        val hasLeft = messages.left.value.any { it.equals(id, ignoreCase = true) }
+        val left = leaves[id.lowercase()]
         writing {
             var queued = false
             try {
@@ -2089,7 +2103,9 @@ class FeedViewModel @Inject constructor(
             }
             if (queued) skippedUploadsState.value = null
             // Only back to the user who typed it: the refusal may come after a sign-out or the next sign-in.
-            if (!queued && body.isNotBlank() && tokens.session.value?.signIn == signIn) composer(id).giveBack(field)
+            // And not after a leave, which took the draft: it would wait for whoever comes back.
+            val isTheirs = tokens.session.value?.signIn == signIn && !hasLeft && leaves[id.lowercase()] == left
+            if (!queued && body.isNotBlank() && isTheirs) composer(id).giveBack(field)
             // A jump or another channel opened meanwhile keeps the feed.
             if (queued && isCurrent(id, navigation)) returnToEnd()
         }
@@ -2163,10 +2179,16 @@ class FeedViewModel @Inject constructor(
     private fun saveDrafts() {
         val signIn = tokens.session.value?.signInId
         val written = composers.filterValues { it.draft.text.isNotEmpty() }.mapValues { SavedText(it.value.draft) }
-        if (signIn == null || written.isEmpty()) {
-            savedState.remove<String>(SAVED_DRAFTS)
+        saveText(SAVED_DRAFTS, if (signIn == null || written.isEmpty()) null else Json.encodeToString(SavedDrafts.serializer(), SavedDrafts(signIn, written)))
+    }
+
+    /** [text] stays in memory only when there is no room for it, see [SavedTexts]. */
+    private fun saveText(key: String, text: String?) {
+        if (text == null) {
+            savedTexts.remove(this to key)
+            savedState.remove<String>(key)
         } else {
-            savedState[SAVED_DRAFTS] = Json.encodeToString(SavedDrafts.serializer(), SavedDrafts(signIn, written))
+            savedTexts.put(this to key, text.length) { fits -> if (fits) savedState[key] = text else savedState.remove<String>(key) }
         }
     }
 
@@ -2184,6 +2206,7 @@ class FeedViewModel @Inject constructor(
             return
         }
         saved.drafts.forEach { (id, text) -> composers[id] = ComposerState(text.restored(), ::saveDrafts) }
+        saveDrafts()
     }
 
     /** What the user sent must be stored even when the screen goes; in the order of the taps, as on the main thread. */
@@ -2241,7 +2264,7 @@ class FeedViewModel @Inject constructor(
         val changed = edit.with(field)
         if (changed == edit) return
         // A caret that only moved writes nothing.
-        if (changed.text != edit.text) messages.noteWriting(edit.channelId)
+        if (changed.text != edit.text || changed.picks != edit.picks) messages.noteWriting(edit.channelId)
         setEdit(changed)
     }
 
@@ -2448,11 +2471,7 @@ class FeedViewModel @Inject constructor(
     private fun setEdit(edit: MessageEdit?) {
         editState.value = edit
         val signIn = tokens.session.value?.signInId
-        if (edit == null || signIn == null) {
-            savedState.remove<String>(SAVED_EDIT)
-        } else {
-            savedState[SAVED_EDIT] = Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit))
-        }
+        saveText(SAVED_EDIT, if (edit == null || signIn == null) null else Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit)))
     }
 
     /**
@@ -2587,6 +2606,7 @@ class FeedViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        for (key in listOf(SAVED_DRAFTS, SAVED_EDIT)) savedTexts.remove(this to key)
         readTracker?.dispose(sending = true)
         readTracker = null
         super.onCleared()
