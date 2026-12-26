@@ -204,6 +204,7 @@ private struct ChannelEvent: Decodable {
     let workspaceSlug: String
     let channelId: String
 }
+private struct ProjectEvent: Decodable { let workspaceSlug: String }
 private struct FileReadyEventPayload: Decodable {
     let channelId: String
     let messageId: String
@@ -639,6 +640,15 @@ public final class RealtimeStore {
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()
+        // Not awaited: a slow task read must not hold up the messages behind it.
+        case "task:updated":
+            directory.tasks?.handle(event)
+        case "project:added", "project:removed":
+            directory.tasks?.handle(event)
+            // The list of projects follows too, also for a project without channels.
+            guard let changed = try? event.argument(ProjectEvent.self), changed.workspaceSlug == directory.workspaceSlug
+            else { return }
+            directory.noteProjectsChanged()
         default:
             break
         }

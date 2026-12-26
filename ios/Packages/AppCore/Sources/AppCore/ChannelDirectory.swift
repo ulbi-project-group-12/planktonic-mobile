@@ -88,6 +88,8 @@ public final class ChannelDirectory {
     /// The current workspace's "Saved" list, once the screen has asked for it. Kept so live
     /// events reach it and so its write path shares the channels' queues.
     public private(set) var savedMessagesList: SavedMessagesList?
+    /// The current workspace's tasks (UL-634), kept as long as `search`.
+    public private(set) var tasks: TaskStore?
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -225,6 +227,8 @@ public final class ChannelDirectory {
             search?.retire()
             search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
+            tasks?.retire()
+            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0) }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -361,6 +365,8 @@ public final class ChannelDirectory {
             let listedIDs = Set(listedNow.map { $0.lowercased() })
             outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
             lostChannels.noteMissing(lost.map { $0.lowercased() })
+            tasks?.channelsLost(Set(lost.map { $0.lowercased() }))
+            tasks?.keepProjects(Set(listed.map(\.key)))
             savedMessagesList?.forget(
                 channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
                     switch source {
@@ -480,6 +486,7 @@ public final class ChannelDirectory {
     public func windowClosed(_ window: UUID) {
         shownThreads[window] = nil
         for feed in feeds.values { feed.windowClosed(window) }
+        tasks?.windowClosed(window)
     }
 
     /// The socket went down. Every feed learns it, also one whose channel is not listed now: it may be
@@ -494,6 +501,7 @@ public final class ChannelDirectory {
         disconnected = false
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
+        tasks?.refresh()
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -721,6 +729,13 @@ public final class ChannelDirectory {
         wantedReload = (generation, clock.now + settlePause, true)
     }
 
+    /// The reader's projects changed (`project:added`, `project:removed`). Events are not held up by the
+    /// read, and several make one.
+    func noteProjectsChanged() { requestReload() }
+
+    /// For tests.
+    var wantsReload: Bool { wantedReload != nil }
+
     /// Asks for one list reload and returns at once. It belongs to this workspace and session, and
     /// never overtakes a load in flight: that answer is for somebody who is waiting.
     private func requestReload(after pause: Duration = .zero) {
@@ -787,6 +802,7 @@ public final class ChannelDirectory {
     public func forget(channels: [String]) {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
+        tasks?.channelsLost(lost)
         outbox?()?.forget(channels: lost)
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
@@ -1117,6 +1133,8 @@ public final class ChannelDirectory {
         filterChannels = [:]
         search?.retire()
         search = nil
+        tasks?.retire()
+        tasks = nil
         projects = []
         conversations = []
         workspaceSlug = nil

@@ -62,8 +62,29 @@ public final class AppNavigation {
     public private(set) var thread: ThreadTarget? {
         didSet { if thread != oldValue { moves += 1 } }
     }
-    /// Counts the changes of the three above and every channel or message opened, also in the channel on
-    /// screen: a late answer can tell that the reader went elsewhere.
+    /// The open task of the Tasks section (UL-634): pushed on iPhone, the third column on iPad.
+    public var tasksPath: [TaskRoute] = [] {
+        didSet { if tasksPath != oldValue { moves += 1 } }
+    }
+    /// The project picked in the Tasks section, by workspace slug.
+    public var taskProjects: [String: String] = [:]
+
+    /// The picked project of [slug] while it is one of [keys], else the first one.
+    public func taskProject(in slug: String, of keys: [String]) -> String? {
+        if let picked = taskProjects[slug], keys.contains(picked) { return picked }
+        return keys.first
+    }
+
+    /// The one way to a task from anywhere in the app.
+    public func open(task route: TaskRoute) {
+        moves += 1
+        section = .tasks
+        tasksPath = [route]
+        showsChannelSwitcher = false
+    }
+
+    /// Counts the changes of the section, channel, thread and task, and every channel or message opened,
+    /// also in the channel on screen: a late answer can tell that the reader went elsewhere.
     private(set) var moves = 0
     /// ⌘K: jump to a channel.
     public var showsChannelSwitcher = false
@@ -166,6 +187,7 @@ public final class AppNavigation {
     public func workspaceChanged() {
         channelID = nil
         messageTarget = nil
+        tasksPath = []
     }
 
     public func requestCompose() {
