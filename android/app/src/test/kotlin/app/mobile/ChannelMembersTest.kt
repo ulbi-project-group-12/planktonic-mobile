@@ -405,6 +405,120 @@ class ChannelMembersTest {
         viewModel.stop()
     }
 
+    /** Grace accepted, her invitation is revoked with [failure], and the members cannot be read after it. */
+    private fun TestScope.revokeWithoutARead(failure: Exception) {
+        api.roster = { answer() }
+        people.remove("Grace")
+        pending.clear()
+        pending += "Grace"
+        start()
+        api.revoke = { throw failure }
+        api.roster = { throw IOException("offline") }
+        pending.clear()
+        people += "Grace"
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        assertNull(state.joinedMeanwhile)
+        assertNull(state.busy)
+    }
+
+    private fun TestScope.loadAgain() {
+        api.roster = { answer() }
+        viewModel.load()
+        runCurrent()
+        assertTrue("Grace" in names.orEmpty())
+    }
+
+    /** T43 */
+    @Test
+    fun whoAcceptedBeforeTheRevocationIsNamedByTheFirstReadThatWorks() = runTest {
+        for (failure in listOf(refusal(404, "invite.not_found"), IOException("lost"))) {
+            revokeWithoutARead(failure)
+            loadAgain()
+            assertEquals("$failure", "Grace", state.joinedMeanwhile)
+            assertNull("$failure", state.notice)
+
+            // Once: the next change forgets it, and no later read says it again.
+            api.remove = { throw httpError(500) }
+            viewModel.remove(user("Alan").toString())
+            runCurrent()
+            loadAgain()
+            assertNull(state.joinedMeanwhile)
+            viewModel.stop()
+        }
+        // The first read that works does not have her: a later one that does is another story.
+        revokeWithoutARead(refusal(404, "invite.not_found"))
+        people.remove("Grace")
+        api.roster = { answer() }
+        viewModel.load()
+        runCurrent()
+        people += "Grace"
+        loadAgain()
+        assertNull(state.joinedMeanwhile)
+        viewModel.stop()
+    }
+
+    /** T43 */
+    @Test
+    fun anotherChangeInBetweenDoesNotLoseWhoAccepted() = runTest {
+        revokeWithoutARead(refusal(404, "invite.not_found"))
+        api.remove = { throw httpError(500) }
+        viewModel.remove(user("Alan").toString())
+        runCurrent()
+        assertNull(state.joinedMeanwhile)
+        loadAgain()
+        assertEquals("Grace", state.joinedMeanwhile)
+        viewModel.stop()
+    }
+
+    /** T44 */
+    @Test
+    fun whoAcceptedBeforeTheRevocationIsForgottenWithTheChannelOrTheVisit() = runTest {
+        val gone = refusal(404, "invite.not_found")
+        for (refused in listOf(refusal(403, "auth.forbidden"), refusal(404, "channel.not_found"))) {
+            revokeWithoutARead(gone)
+            api.roster = { throw refused }
+            viewModel.load()
+            runCurrent()
+            assertNothingShown()
+            loadAgain()
+            assertNull("$refused", state.joinedMeanwhile)
+            viewModel.stop()
+        }
+
+        revokeWithoutARead(gone)
+        viewModel.stop()
+        api.roster = { answer() }
+        start()
+        assertNull("closed", state.joinedMeanwhile)
+        viewModel.stop()
+    }
+
+    /** T45 */
+    @Test
+    fun aRevocationAnsweredAfterTheScreenIsLeftNamesNobody() = runTest {
+        pending.clear()
+        pending += "Grace"
+        start()
+        val answered = CompletableDeferred<Unit>()
+        api.revoke = {
+            answered.await()
+            throw refusal(404, "invite.not_found")
+        }
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        viewModel.stop()
+        pending.clear()
+        people += "Grace"
+        answered.complete(Unit)
+        runCurrent()
+        start()
+
+        assertTrue("Grace" in names.orEmpty())
+        assertNull(state.joinedMeanwhile)
+        viewModel.stop()
+    }
+
     /** T31 */
     @Test
     fun aLostAnswerToARevocationOrRemovalIsSettledByTheLists() = runTest {

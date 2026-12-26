@@ -90,6 +90,9 @@ class ChannelMembersViewModel @Inject constructor(
     /** After a 429, for the reads that nobody pressed for. */
     private var waitMs = 0L
 
+    /** Its revocation found it gone or got no answer: the first read that works says once whether the person is in. */
+    private var unsettled: PendingInvitation? = null
+
     init {
         // The activity keeps this model across accounts.
         viewModelScope.launch {
@@ -121,6 +124,7 @@ class ChannelMembersViewModel @Inject constructor(
         watchJob?.cancel()
         watchJob = null
         readJob?.cancel()
+        unsettled = null
     }
 
     /** Nothing beside a change, which reads at its end. */
@@ -142,6 +146,7 @@ class ChannelMembersViewModel @Inject constructor(
     private fun change(target: MemberTarget, send: suspend () -> MemberChange) {
         if (mutableState.value.busy != null) return
         readJob?.cancel()
+        val visit = watchJob
         val revoked = (target as? MemberTarget.Revoke)?.let { asked -> mutableState.value.invitations?.firstOrNull { it.id == asked.inviteId } }
         mutableState.update { it.copy(busy = target, notice = null, joinedMeanwhile = null, created = if (target is MemberTarget.Invite) null else it.created) }
         changeJob = viewModelScope.launch {
@@ -154,15 +159,19 @@ class ChannelMembersViewModel @Inject constructor(
             }
             if (result == MemberChange.Unclear) {
                 // Only the server can tell what became of it.
+                if (revoked != null && visit != null && watchJob === visit) unsettled = revoked
                 val notice = noticeAfter(target, read(isAsked = true))
-                mutableState.update { it.copy(busy = null, notice = notice, joinedMeanwhile = if (notice == null) it.nameIfIn(revoked) else null) }
+                mutableState.update {
+                    it.copy(busy = null, notice = notice.takeUnless { _ -> notice == MembersNotice.REVOKE_UNCLEAR && it.joinedMeanwhile != null })
+                }
                 return@launch
             }
             if (result == MemberChange.Gone && target is MemberTarget.Revoke) {
                 // Not revoked by this: another admin did it, it expired, or the person is in.
                 mutableState.update { it.after(target, result) }
+                if (revoked != null && visit != null && watchJob === visit) unsettled = revoked
                 read(isAsked = true)
-                mutableState.update { it.copy(busy = null, joinedMeanwhile = it.nameIfIn(revoked)) }
+                mutableState.update { it.copy(busy = null) }
                 return@launch
             }
             mutableState.update { it.after(target, result).copy(busy = null, notice = noticeOf(target, result)) }
@@ -171,8 +180,13 @@ class ChannelMembersViewModel @Inject constructor(
         }
     }
 
-    private fun ChannelMembersState.nameIfIn(revoked: PendingInvitation?): String? =
-        revoked?.name?.takeIf { roster?.people?.any { it.userId == revoked.userId } == true }
+    /** The person of [revoked] had accepted before: named, and nothing is unclear any more. */
+    private fun ChannelMembersState.settling(revoked: PendingInvitation?): ChannelMembersState =
+        if (revoked == null || roster?.people?.none { it.userId == revoked.userId } != false) {
+            this
+        } else {
+            copy(joinedMeanwhile = revoked.name, notice = notice.takeUnless { it == MembersNotice.REVOKE_UNCLEAR })
+        }
 
     /** What is known at once, before the lists are read again. */
     private fun ChannelMembersState.after(target: MemberTarget, result: MemberChange): ChannelMembersState = when {
@@ -239,7 +253,11 @@ class ChannelMembersViewModel @Inject constructor(
         val read = members.read(slug, channelId)
         waitMs = (read as? MembersRead.Failed)?.waitMs ?: 0
         when (read) {
-            is MembersRead.Loaded -> mutableState.update { it.with(read) }
+            is MembersRead.Loaded -> {
+                val revoked = unsettled
+                unsettled = null
+                mutableState.update { it.with(read).settling(revoked) }
+            }
             is MembersRead.Refused -> refuse(isLost = read.lost && isAsked)
             is MembersRead.Failed -> mutableState.update { it.copy(failed = true) }
             MembersRead.SignInEnded -> Unit
@@ -262,6 +280,7 @@ class ChannelMembersViewModel @Inject constructor(
      * list had caused, or the two would go round.
      */
     private fun refuse(isLost: Boolean) {
+        unsettled = null
         mutableState.update { ChannelMembersState(failed = true, busy = it.busy) }
         if (!isLost) return
         val slug = slug
