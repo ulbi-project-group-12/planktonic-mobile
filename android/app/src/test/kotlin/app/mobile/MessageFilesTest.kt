@@ -606,7 +606,7 @@ class MessageFilesTest {
         composer.viewModel.send("too late")
         advanceUntilIdle()
         assertTrue(sync.isEmptied(channel))
-        assertEquals("too late", composer.viewModel.draftOf(channel))
+        assertEquals("the draft would outlive the chat", "", composer.viewModel.draftOf(channel))
 
         departed.closed(setOf(channel))
         composer.viewModel.attach(listOf(picked("3.txt")))
