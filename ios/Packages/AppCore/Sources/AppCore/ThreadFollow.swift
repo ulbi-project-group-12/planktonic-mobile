@@ -41,20 +41,24 @@ public struct ThreadFollow: Equatable, Sendable {
     }
 }
 
-/// The thread lines of the rows of a feed: how many, and between which rows.
-public struct ThreadLines: Equatable, Sendable {
+/// What stands under the messages of a feed, their thread lines and reactions: how many, and between
+/// which rows.
+public struct FeedRowLines: Equatable, Sendable {
     public let last: String?
     private let first: String?
-    private let count: Int
+    private let threads: Int
+    /// Each may begin another row of them.
+    private let reactions: Int
 
-    public init(_ rows: [FeedMessage]) {
+    public init(_ rows: [FeedMessage], reactions: (FeedMessage) -> [Reaction]) {
         first = rows.first?.id
         last = rows.last?.id
-        count = rows.count { ($0.thread?.replyCount ?? 0) > 0 }
+        threads = rows.count { ($0.thread?.replyCount ?? 0) > 0 }
+        self.reactions = rows.reduce(0) { $0 + reactions($1).count }
     }
 
-    /// A line came under a row that was there: not with a page of older rows or a new message.
-    public func grew(since old: ThreadLines) -> Bool {
-        first == old.first && last == old.last && count > old.count
+    /// One came under a row that was there: not with a page of older rows or a new message.
+    public func grew(since old: FeedRowLines) -> Bool {
+        first == old.first && last == old.last && (threads > old.threads || reactions > old.reactions)
     }
 }

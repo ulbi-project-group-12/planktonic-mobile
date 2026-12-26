@@ -152,6 +152,24 @@ private struct ReplyNewEvent: Decodable {
             replyCount: thread.replyCount, lastReplyAt: last, recentReplierIDs: thread.recentReplierIds)
     }
 }
+private struct ReactionChangedEvent: Decodable {
+    struct Chip: Decodable {
+        let emoji: String
+        let count: Int
+    }
+    let channelId: String
+    let messageId: String
+    let actorId: String
+    let emoji: String
+    let actorReacted: Bool
+    let reactions: [Chip]
+
+    var change: ReactionChange {
+        ReactionChange(
+            messageID: messageId, actorID: actorId, emoji: emoji, actorReacted: actorReacted,
+            counts: reactions.map { ReactionCount(emoji: $0.emoji, count: $0.count) })
+    }
+}
 private struct ReplyChangedEvent: Decodable { let reply: RealtimeReply }
 private struct MessageEvent: Decodable { let message: RealtimeMessage }
 /// What every event from inside a channel has in one of four places.
@@ -591,6 +609,9 @@ public final class RealtimeStore {
             // An edit can remove a mention and a deletion always does: the server list is the
             // count that knows, so the badge cannot wait for a restart or a reconnect.
             await reloadLists()
+        case "reaction:changed":
+            guard let changed = try? event.argument(ReactionChangedEvent.self) else { return }
+            directory.keptFeed(changed.channelId)?.apply(changed.change)
         case "thread:reply:new":
             guard let new = try? event.argument(ReplyNewEvent.self), let reply = new.reply.threadReply,
                 let summary = new.summary

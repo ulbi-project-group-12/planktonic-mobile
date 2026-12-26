@@ -97,6 +97,8 @@ private struct FeedContent: View {
     @State private var discardFailed = false
     /// The stored message whose deletion waits for the confirmation (UL-507).
     @State private var deleting: FeedMessage?
+    /// The message a reaction is chosen for (UL-601).
+    @State private var reacting: FeedMessage?
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
     @State private var markingAllRead = false
@@ -156,6 +158,7 @@ private struct FeedContent: View {
         }
         .modifier(MessageChangeDialogs(
             changes: feed.changes, deleting: $deleting, authorName: authorName(for:), onDelete: delete))
+        .modifier(ReactionDialogs(feed: feed, target: $reacting, navigation: navigation, onScreen: onScreen))
         .fullScreenCover(item: lightbox) { selection in
             AttachmentLightbox(selection: selection, store: attachments, window: navigation.windowID)
                 .coversFeed(navigation)
@@ -176,9 +179,9 @@ private struct FeedContent: View {
         .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
             end.moved(atEnd: new.atEnd, growth: new.height - old.height)
         }
-        // A thread line that comes under a message pushes the newest row down: a reader at the very end
+        // A thread line or a reaction that comes under a message pushes the newest row down: a reader at the very end
         // stays there. `defaultScrollAnchor` only "may" see to that, and `scrollPosition` holds the top.
-        .onChange(of: ThreadLines(feed.timeline)) { old, new in
+        .onChange(of: FeedRowLines(feed.timeline, reactions: feed.reactions(of:))) { old, new in
             if new.grew(since: old), end.following, let last = new.last { proxy.scrollTo(last, anchor: .bottom) }
         }
         // The layout frame leaves out the safe area: the navigation bar, the banner, the composer.
@@ -422,6 +425,13 @@ private struct FeedContent: View {
                 onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
                 .contextMenu { messageMenuItems(for: message) }
         } footer: {
+            let reactions = feed.reactions(of: message)
+            if !reactions.isEmpty {
+                ReactionChips(
+                    reactions: reactions,
+                    toggle: feed.canReact(to: message) ? { feed.toggleReaction($0, on: message) } : nil,
+                    add: { reacting = message })
+            }
             if let thread = message.thread, thread.replyCount > 0 {
                 ThreadLine(thread: thread, name: { $0 == userID ? userName : feed.names[$0] }) {
                     navigation.open(thread: message.id, in: feed.channelID)
@@ -623,6 +633,11 @@ private struct FeedContent: View {
     }
 
     @ViewBuilder private func messageMenuItems(for message: FeedMessage) -> some View {
+        if feed.canReact(to: message) {
+            Button { reacting = message } label: {
+                Label("Add reaction", systemImage: "face.smiling")
+            }
+        }
         // The web's rule: an archive takes no replies. A deleted message opens its thread by the line.
         if message.delivery == .sent, message.deletedAt == nil, !archived {
             Button { navigation.open(thread: message.id, in: feed.channelID) } label: {
