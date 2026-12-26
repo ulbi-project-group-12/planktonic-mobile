@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -15,6 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,7 +29,8 @@ import java.io.File
  * so the migration drops the server's copies (they are read again with attachments) and the loaded
  * marks, while the user's unsent outbox and the read state in the conversation list survive.
  * Migration 7→8 (UL-876) adds a table and changes no row. 8→9 (UL-834) marks every listed channel as not
- * archived until the next list read says otherwise.
+ * archived until the next list read says otherwise. 9→10 (UL-602) drops the server's copies again, now for the
+ * reactions, and keeps every unsent and kept message as it was.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -56,7 +60,7 @@ class MigrationTest {
 
     private fun migrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
 
@@ -112,21 +116,18 @@ class MigrationTest {
     }
 
     @Test
-    fun migration78KeepsEveryRow() = runBlocking {
+    fun migration78KeepsTheUnsentRows() = runBlocking {
         create(7) {
-            execSQL(insertMessage("sent1", "SENT", withServerId = true))
             execSQL(insertMessage("pending1", "PENDING", withServerId = false))
             execSQL("UPDATE messages SET attachmentsJson = '[]'")
-            execSQL("INSERT INTO channel_history(channelId, hasMoreBefore) VALUES('general', 1)")
         }
 
         val room = migrated()
         try {
             val dao = room.messageDao()
-            val sent = checkNotNull(dao.find("ada", "sent1"))
-            assertEquals(listOf("id-sent1", "[]", null, null, null), listOf(sent.id, sent.attachmentsJson, sent.writtenAfterSeq, sent.keptAt, sent.signInId))
+            val pending = checkNotNull(dao.find("ada", "pending1"))
+            assertEquals(listOf("[]", null, null, null), listOf(pending.attachmentsJson, pending.writtenAfterSeq, pending.keptAt, pending.signInId))
             assertEquals("general", dao.pendingChannels("ada").single())
-            assertNotNull(dao.history("general"))
             // The new table takes and gives back a message.
             dao.keepUnsent(5, setOf(SignOutNote("signed out", null)))
             assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada", "now", setOf(SignOutNote("signed out", null))).map { it.clientMsgId to it.keptAt })
@@ -151,6 +152,70 @@ class MigrationTest {
             assertEquals(listOf("general", false, 42L, 3, 1), listOf(row.id, row.archived, row.lastReadSeq, row.unreadCount, row.mentionCount))
         } finally {
             room.close()
+        }
+    }
+
+    @Test
+    fun from9To10KeepsUnsentAndKeptRowsAndDropsSentOnes() = runBlocking {
+        val extra = "attachmentsJson, writtenAfterSeq, keptAt, signInId"
+        fun insert(table: String, id: String, status: String, seq: String = "NULL") =
+            "INSERT INTO $table(authorId, clientMsgId, channelId, id, seq, body, createdAt, editedAt, deleted, deletedByModerator, version, status, $extra)" +
+                " VALUES('ada', '$id', 'general', NULL, $seq, 'text of $id', 7, NULL, 0, 0, 1, '$status', '[]', 41, 5, 'in1')"
+        create(9) {
+            execSQL(insert("messages", "sent1", "SENT", seq = "42"))
+            execSQL(insert("messages", "pending1", "PENDING"))
+            execSQL(insert("messages", "failed1", "FAILED"))
+            execSQL(insert("kept_messages", "kept1", "FAILED"))
+            execSQL("INSERT INTO channel_history(channelId, hasMoreBefore) VALUES('general', 1)")
+        }
+
+        val room = migrated()
+        try {
+            val dao = room.messageDao()
+            assertNull(dao.find("ada", "sent1"))
+            assertNull(dao.history("general"))
+            val rows = listOf("pending1", "failed1").map { checkNotNull(dao.find("ada", it)) } + dao.kept("ada").single().message
+            assertEquals(listOf("pending1", "failed1", "kept1"), rows.map { it.clientMsgId })
+            assertEquals(listOf(MessageStatus.PENDING, MessageStatus.FAILED, MessageStatus.FAILED), rows.map { it.status })
+            for (row in rows) {
+                assertEquals(
+                    listOf("text of ${row.clientMsgId}", 7L, "[]", 41L, 5L, "in1"),
+                    listOf(row.body, row.createdAt, row.attachmentsJson, row.writtenAfterSeq, row.keptAt, row.signInId),
+                )
+                assertEquals(listOf(null, null, 0, null, null), listOf(row.reactionsJson, row.threadJson, row.threadReplyCount, row.forwardedJson, row.tasksJson))
+            }
+            // The server may have it after all: the feed still looks for it past seq 41.
+            assertEquals(listOf("failed1", "pending1"), dao.unsettled("general").map { it.clientMsgId }.sorted())
+            assertEquals(listOf("kept1"), dao.restoreKept("ada", "in2", emptySet()).map { it.clientMsgId })
+            assertEquals(3, dao.unsent().size)
+        } finally {
+            room.close()
+        }
+    }
+
+    /** A migration that fails throws, and leaves the file as it was: a wipe is only for versions from before the first test build. */
+    @Test
+    fun aFailedMigrationWipesNothing() {
+        create(9) {
+            execSQL(insertMessage("pending1", "PENDING", withServerId = false))
+            // What the migration is about to add.
+            execSQL("ALTER TABLE kept_messages ADD COLUMN reactionsJson TEXT")
+        }
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
+            .addMigrations(AppDatabase.MIGRATION_9_10)
+            .fallbackToDestructiveMigrationFrom(true, *AppDatabase.PRE_RELEASE_VERSIONS)
+            .allowMainThreadQueries()
+            .build()
+
+        assertThrows(Exception::class.java) { runBlocking { room.messageDao().unsent() } }
+        room.close()
+
+        SQLiteDatabase.openDatabase(context.getDatabasePath(DB_NAME).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertEquals(9, db.version)
+            db.rawQuery("SELECT clientMsgId FROM messages", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals("pending1", it.getString(0))
+            }
         }
     }
 
