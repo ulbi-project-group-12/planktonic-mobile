@@ -3,6 +3,7 @@ package app.mobile
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.OpenThread
 import app.mobile.chats.ThreadFailure
+import app.mobile.chats.ThreadState
 import app.mobile.realtime.ConnectionState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -486,8 +487,9 @@ class ThreadsTest {
         base.tokens.save(null)
         base.tokens.save(app.mobile.auth.Tokens("other", "other"))
         release(gate)
-        assertNull(thread.now.root)
         assertEquals(1, api.asked.size)
+        hear(serverReply(4), count = 4)
+        assertEquals("nothing stays, and nothing comes", ThreadState(failure = ThreadFailure.NOT_AVAILABLE), thread.now)
     }
 
     @Test

@@ -195,7 +195,6 @@ class OpenThread internal constructor(
 
     /** "Try again", when nothing is shown. */
     fun reload() = change {
-        if (stateFlow.value.root != null) return@change
         update { copy(failure = null) }
         firstWanted = true
         outdatedRefusals = 0
