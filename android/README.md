@@ -51,7 +51,8 @@ Plain http is allowed only in the debug build (`src/debug/res/xml/network_securi
 ## App Links
 
 The sign-in letter links to `https://<web origin>/login/link#<token>` (UL-513), the password reset letter
-to `/reset-password#<token>` (UL-813). The activity has an `autoVerify` intent filter for exactly these
+to `/reset-password#<token>` (UL-813), the invitation to a private channel is
+`/channel-invite/<slug>/<channel>/<invitation>` (UL-621). The activity has an `autoVerify` intent filter for exactly these
 paths on the build's own host: `app.<domain>` for release,
 `staging.<domain>` for staging (from `appDomain`). The debug build and a build without a domain name
 `app-links.invalid`, so no link reaches them; type the code from the letter instead.
@@ -67,12 +68,24 @@ adb shell pm get-app-links --user cur app.<slug>.staging
 ```
 
 A link opened while the user is signed in is not spent: the app says so instead of switching accounts.
-A `next` path the link was requested with (an invite) is kept for the signed-in screens as
-`AuthViewModel.destination`.
+A `next` path the link was requested with is kept for the signed-in screens as `AuthViewModel.destination`; the
+invitation to a channel goes to `PendingChannelInvite`, as an opened one does.
 
 The paths are the app's own: `assetlinks.json` names the app and its certificates, not paths, so a new
 path needs a new app version and no change on the server. `APP_LINK_PATHS` in planktonic is for iOS only.
 Versions without a path in their filter leave its links to the browser.
+
+### Invitation to a private channel
+
+- `PendingChannelInvite` keeps the opened link, `ChannelInviteViewModel` its dialog over the signed-in screens. In memory
+  only: after the process ended the link is tapped again. One opened while signed out waits for whoever signs in next;
+  from then on it is that person's, through an ended session too, and goes when somebody else signs in.
+- The server tells the invited person nothing before they accept, not even the channel's name. An accepted invitation
+  is deleted, so a second try gets the same 404 as a revoked one: after that, and after every answer that is not clear,
+  the app asks for the channel itself. If the user is in, it opens.
+- The workspace is found in the stored list, which is read once more when it is not there, and is switched only after
+  the user is in the channel. The channel opens the way a tapped notification does. When the list of chats fails after
+  the join, the dialog says that the user is in, and trying again reads only the list.
 
 ### Password reset
 
@@ -195,7 +208,16 @@ Versions without a path in their filter leave its links to the browser.
   another screen or tab is shown. The shell notes in its saved state only that an edit was open (`ui/feed/ComposerDrafts.kt`):
   after the process ended the edit counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
   cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
-  Only groups can be left in the app.
+  Groups and private channels can be left; a public channel is everybody's in the project.
+- **People of a project channel** (UL-621): "About channel" of a channel shows its people and, for whom the server says
+  `canInvite`, the pending invitations with their links, "Invite someone" and "Remove" (`canRemove`). These rights are
+  the channel's own admins', not the workspace's, and are never worked out from a role. Nothing of it is stored on the device.
+  `ChannelMembersViewModel` makes one change at a time, stops a read that is out when a change starts, and reads again after it: a missing
+  answer is settled by that read, or the text says that it may have happened. A 403 or 404 takes everything off the screen until
+  a later read works; `channel.not_found` also reads the list of chats, which takes the channel from the device (UL-902). A new role comes with `channel:changed`,
+  so a stored list with the channel reads the people again, at most every 5 seconds and after a `Retry-After`.
+  The invited person gets no notification (UL-1009): the admin sends the link. Leaving a private channel is the leave of a group with its own texts;
+  when the last admin leaves, the server hands the role on.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
   its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
   Whatever is left is deleted at the next start, connect or stored list (`realtime/LostChannels.kt`), but only after the
