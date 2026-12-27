@@ -23,6 +23,8 @@ import app.mobile.auth.PasskeyPrompt
 import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.PasskeyStart
 import app.mobile.auth.Session
+import app.mobile.chats.ChannelInviteLink
+import app.mobile.chats.PendingChannelInvite
 import app.mobile.data.Clock
 import app.mobile.files.secondsUntil
 import app.mobile.workspace.PendingInvite
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -78,9 +81,14 @@ class AuthViewModel @Inject constructor(
     private val linkedAccounts: LinkedAccounts,
     pendingInvite: PendingInvite,
     private val clock: Clock,
+    private val pendingChannelInvite: PendingChannelInvite,
 ) : ViewModel() {
-    /** An invitation link waits for the sign-in (UL-515); the forms say so. */
-    val invitePending: StateFlow<Boolean> = pendingInvite.token.map { it != null }
+    /**
+     * An invitation link waits for the sign-in (UL-515); the forms say so. One to a channel only while it is nobody's
+     * (UL-621): after a sign-out it waits for the same person, and another one would be promised what never comes.
+     */
+    val invitePending: StateFlow<Boolean> =
+        combine(pendingInvite.token, pendingChannelInvite.opened) { token, channel -> token != null || (channel?.link != null && channel.signIn == null) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** null until the stored session has been read: a blank frame, never a flash of the sign-in form. */
@@ -170,6 +178,7 @@ class AuthViewModel @Inject constructor(
                 if (it == null) linkedAccounts.forgetEndedSession()
             }
         }
+        viewModelScope.launch { pendingChannelInvite.follow() }
         // A finished password reset: the ticket and its recovery are over, also while a code is on its way.
         viewModelScope.launch {
             repository.unfinishedEnded.drop(1).collect {
@@ -380,7 +389,9 @@ class AuthViewModel @Inject constructor(
 
     private fun arrive(destination: AppDestination) {
         emailLinkAddress.value = null
-        destinationState.value = destination.takeUnless { it == AppDestination.Home }
+        // Waits where an opened link does (UL-621).
+        if (destination is AppDestination.ChannelInvite) pendingChannelInvite.open(ChannelInviteLink.of(destination))
+        destinationState.value = destination.takeUnless { it == AppDestination.Home || it is AppDestination.ChannelInvite }
     }
 
     /** A sign-in that needs a second factor opens that step instead of showing an error. */

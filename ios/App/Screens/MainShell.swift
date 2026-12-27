@@ -67,7 +67,7 @@ struct MainShell: View {
             if let slug = workspaces.currentSlug {
                 await directory.load(workspace: slug)
             } else {
-                directory.reset()
+                directory.leaveWorkspace()
             }
         }
         // Live updates (UL-506) from the sign-in on; the app's scene phase (MobileApp) closes the
@@ -126,6 +126,15 @@ struct MainShell: View {
         }
         .sheet(item: $newTask) { model in
             NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
+        .sheet(item: Bindable(navigation).forwarding) { model in
+            ForwardSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
+        .alert(
+            navigation.originalOutcome == .failed ? "Couldn't open the message." : "This message is not available.",
+            isPresented: Bindable(navigation).showsOriginalOutcome
+        ) {
+            Button("OK", role: .cancel) {}
         }
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
             ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)

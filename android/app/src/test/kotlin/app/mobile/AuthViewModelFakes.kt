@@ -1,5 +1,9 @@
 package app.mobile
 
+import app.mobile.auth.SignIns
+import app.mobile.chats.PendingChannelInvite
+import app.mobile.config.AppConfiguration
+import app.mobile.config.AppEnvironment
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.apis.LinkedAccountsApi
@@ -38,7 +42,10 @@ fun authViewModel(
     pendingInvite: PendingInvite = PendingInvite(),
     linked: LinkedAccounts = linkedAccounts(store, redirects),
     clock: Clock = Clock { 0L },
-) = AuthViewModel(repository, appLinks, savedState, github, redirects, passkeys, google, apple, linked, pendingInvite, clock)
+    channelInvite: PendingChannelInvite = pendingChannelInvite(store.signIns),
+) = AuthViewModel(repository, appLinks, savedState, github, redirects, passkeys, google, apple, linked, pendingInvite, clock, channelInvite)
+
+fun pendingChannelInvite(signIns: SignIns) = PendingChannelInvite(AppConfiguration.Ready(AppEnvironment.PROD, "https://app.example.com"), signIns)
 
 /** The process's linked accounts (UL-721); [scope] runs its work at once, on the caller's thread. */
 fun linkedAccounts(

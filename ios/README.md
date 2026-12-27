@@ -152,14 +152,70 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   cards on screen. The realtime handler starts these
   reads and never waits for them. A new task sends no such event, so another device's list shows it at
   its next read.
-- **The card** is read only: title, key, status (the column's name in the colour of its category; an
+- **The card** shows title, key, status (the column's name in the colour of its category; an
   unknown one is neutral), assignee, priority, due date, author, created, description as plain text and
   the source message. "Open in channel" jumps to the message only when the app already holds it: no
   route finds a message by id.
+- **Editing the card** (UL-636): title and description in place, status, assignee and priority from a menu,
+  the due date in a sheet, to the minute in the device's zone. Each field is its own save, one at a time:
+  `PATCH` with the version and that field only (`TaskFieldSave.swift` is the rule, `TaskEditing.swift` the
+  requests). The value is on the card and in the list at once, laid over the server's copy and never written
+  into it, so a rollback only drops it. A 409 where only other fields changed is sent again at the newer
+  version, three times at most; one that already has my value is a success; the reader's own earlier value, stored
+  or perhaps stored, is not a conflict either, unless an answer showed another value after it (`TaskSightings`
+  keeps what the answers told of a task). Any other 409 shows the other person's value and keeps mine with Retry,
+  which saves it over. Another failure keeps the value too; Retry then sends the same version again, so a change
+  made meanwhile still shows as a conflict. There is no Retry where it cannot help (400, 403, 404). After an
+  answer the card is read again, and a read that shows a kept value settles it.
+- **What is not saved stays in memory** until it is saved, dismissed or found on the server: a refused value and
+  a title or description still being typed outlive the closed card (its row says "Not saved") and the
+  background, and are the same in both windows. When the task is refused, picked values go; typed text is kept
+  unseen, the screen says so, and it is back in its editor once the task can be read. It outlives a visit to
+  another workspace too (`UnsavedTasks`, one per workspace and sign-in, kept by `ChannelDirectory`): a save
+  that was out ends there with its answer, and the next visit shows the outcome once the task is read; a 409
+  of other fields is not answered there, it is a failure with Retry. Being left without any workspace keeps it
+  too. Signing out and the end of the app drop everything: nothing is written to disk and there is no offline
+  queue.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
   idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
   reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
   meanwhile stays open with that warning, whatever the answer.
+
+## Forwarding
+
+- **Forward** (UL-607) is in the menu of a stored message, also in an archived channel: reading is enough to
+  forward from. Not on unsent rows, deleted messages or thread replies. The sheet (`ForwardMessage` in
+  AppCore, one per window through `AppNavigation.forwarding`) offers what the web offers: the open channels of
+  the reader's member projects, direct messages with an active peer, groups, never the source. A public
+  channel is offered only to a public source of the same project; when the source is not public the sheet
+  says why public channels are missing. The list follows the lists while the sheet is open, and a chosen
+  target that leaves it is not sent. Channels are grouped by the project's key, shown when names repeat. The server decides about each request.
+- The note goes as typed, 4000 UTF-16 units at most. One `clientMsgId` for each target and note, kept while
+  the sheet lives: going back to a pair sends its key again, so a retry after a lost answer (30 seconds at
+  most) gets the stored copy. "The same note" is the note as the server keeps it, without outer white space
+  (JavaScript's `trim()`, so spaces alone are no note), and in any Unicode normal form. A changed note is
+  another pair with its own key, which is stricter than the web: the server would answer a repeated key with
+  the old note.
+- The warning "may have been forwarded" stands whenever the chosen pair got no answer. With A in doubt, picking
+  B hides it and B is a forward of its own: it neither takes A's copy back nor says anything about it. Back on A
+  with the same note the warning returns; it goes by the pair, so it also hides while the note is another one.
+  Only an answer that the server gives after its look for a stored copy ends the doubt (`message.not_found`, the two
+  send refusals, a reused key); a 401, a limit or a validation error does not. When the chosen channel is gone,
+  archived or takes no such message by then, or the source or the message is gone, the warning says that it cannot
+  be sent again instead of offering another try. The keys go with the sheet: a new sheet makes new ones.
+- A refusal keeps the sheet and the note. After "channel not found" the source is read again (within the same
+  30 seconds) to learn which channel is gone; nothing of the source shows while that is unknown, until a read or
+  a send refusal proves it is readable. A copy proves nothing: for a key it knows the server returns the stored
+  copy without looking at the source. That read brings the message as it is now, deleted or edited; a refusal
+  older than another successful read of the feed does not close it. A target refused this way is offered again once
+  lists asked for later name it. The sheet follows the newest copy its feed has had (`MessageFeed.hold`), also when
+  the feed shows another part of the history. After a sign-out, another account or
+  workspace a late answer changes nothing.
+- The copy is not inserted by hand: the target gets it by `message:new` or its next read. The sheet then
+  offers "Open", which jumps to it.
+- **A forwarded message** shows the note and under it a card: "Forwarded", the original's date, its text and
+  "Open original" (`messagesList?aroundMessageId=`); of two taps the last one counts. A reader who cannot see the original is told the message
+  is not available. The card names no channel, as on the web.
 
 ## Realtime
 

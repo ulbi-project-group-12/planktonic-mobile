@@ -42,18 +42,22 @@ object EmailLink {
     fun resetLink(link: String?, expectedHost: String?): ResetLink? =
         if (isLinkTo(RESET_PATH, link, expectedHost)) ResetLink(tokenIn(link)) else null
 
-    private fun isLinkTo(path: String, link: String?, expectedHost: String?): Boolean {
-        if (link.isNullOrBlank() || expectedHost.isNullOrBlank()) return false
+    private fun isLinkTo(path: String, link: String?, expectedHost: String?): Boolean = pathOf(link, expectedHost) == path
+
+    /** The path of a [link] of this build's origin, as it is written; null for any other. */
+    internal fun pathOf(link: String?, expectedHost: String?): String? {
+        if (link.isNullOrBlank() || expectedHost.isNullOrBlank()) return null
         val uri = try {
             // Without the fragment: a damaged token must not hide whose link it is.
             URI(link.trim().substringBefore('#'))
         } catch (_: URISyntaxException) {
-            return false
+            return null
         }
-        return uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host.equals(expectedHost, ignoreCase = true) &&
-            (uri.port == -1 || uri.port == 443) &&
-            uri.rawPath == path
+        return uri.rawPath.takeIf {
+            uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host.equals(expectedHost, ignoreCase = true) &&
+                (uri.port == -1 || uri.port == 443)
+        }
     }
 
     private fun tokenIn(link: String?): String? = link?.trim()?.substringAfter('#', "")?.takeIf(TOKEN::matches)

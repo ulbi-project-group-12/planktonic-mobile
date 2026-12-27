@@ -8,6 +8,7 @@ import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
 import app.mobile.chats.Participant
 import app.mobile.chats.Unsent
+import app.mobile.data.local.ConversationKind
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -27,9 +28,16 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** "About channel" of a group conversation (UL-625); [participants] is null until they are read. */
+/**
+ * "About channel" of a group conversation (UL-625) or a project channel (UL-621); [participants] is null until they are
+ * read. The people of a project channel are [ChannelMembersViewModel]'s.
+ */
 data class ChannelInfoState(
     val channelId: String = "",
+    /** As it was listed; null until that is read. */
+    val kind: ConversationKind? = null,
+    /** Only a private channel can be left. */
+    val isPrivate: Boolean = false,
     /** The group's own workspace: where it was listed when first read. Every request goes there. */
     val slug: String? = null,
     /** The group is not listed here (unless leaving it has just failed), or another workspace is shown: the screen goes. */
@@ -109,7 +117,7 @@ class ChannelInfoViewModel @Inject constructor(
         mutableState.update { it.copy(unsent = null, unsentFailed = false) }
     }
 
-    /** Reads who is in [channelId], again when the screen or the group's name in the list changes. */
+    /** Reads who is in [channelId], again when the screen or the name in the list changes. */
     fun load(channelId: String) {
         loadJob?.cancel()
         show(channelId)
@@ -118,17 +126,18 @@ class ChannelInfoViewModel @Inject constructor(
             try {
                 val shown = workspaces.current.filterNotNull().first().slug
                 val slug = mutableState.value.slug ?: shown
-                val listed = shown == slug && conversations.observe(slug).first().any { it.id == channelId }
+                val row = if (shown == slug) conversations.observe(slug).first().firstOrNull { it.id == channelId } else null
                 val state = mutableState.value
                 // After a leave without a clear answer the row can be gone because it worked, and this
                 // screen is the only place to try again. Not once a removal has emptied the device.
                 val canRetry = state.leaveFailed && !membership.isRemoved(channelId, since = removalsBeforeLeave)
-                if (!listed && !(shown == slug && canRetry)) {
+                if (row == null && !(shown == slug && canRetry)) {
                     // While the user leaves, the row going is the leave's own doing.
                     if (shown != slug || !(state.leaving || state.left)) mutableState.update { it.copy(closed = true) }
                     return@launch
                 }
-                mutableState.update { it.copy(slug = slug) }
+                mutableState.update { it.copy(slug = slug, kind = row?.kind ?: it.kind, isPrivate = row?.isPrivate ?: it.isPrivate) }
+                if (mutableState.value.kind == ConversationKind.CHANNEL) return@launch
                 val participants = membership.participants(slug, channelId)
                 mutableState.update { it.copy(participants = participants) }
             } catch (cancelled: CancellationException) {

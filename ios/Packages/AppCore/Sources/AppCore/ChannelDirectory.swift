@@ -31,8 +31,11 @@ public struct ProjectChannels: Equatable, Identifiable, Sendable {
     public let key: String
     public let name: String
     public let channels: [ChannelSummary]
+    /// The reader is a member of the project (the web's "member projects").
+    public let canCreateChannel: Bool
 
-    public init(id: String, key: String, name: String, channels: [ChannelSummary]) {
+    public init(id: String, key: String, name: String, channels: [ChannelSummary], canCreateChannel: Bool = false) {
+        self.canCreateChannel = canCreateChannel
         self.id = id
         self.key = key
         self.name = name
@@ -90,6 +93,9 @@ public final class ChannelDirectory {
     public private(set) var savedMessagesList: SavedMessagesList?
     /// The current workspace's tasks (UL-634), kept as long as `search`.
     public private(set) var tasks: TaskStore?
+    /// What is not saved of each workspace's tasks, by slug, which never changes (UL-636). It outlives the
+    /// workspace's store, for the sign-in only.
+    @ObservationIgnored private var unsavedTasks: [String: UnsavedTasks] = [:]
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -148,7 +154,12 @@ public final class ChannelDirectory {
     /// `afterFailure`: the last load failed, so nothing may hurry this one.
     @ObservationIgnored private var wantedReload: (askedAt: Int, due: ContinuousClock.Instant, afterFailure: Bool)?
     /// The newest load whose answer was applied.
-    @ObservationIgnored private var answeredGeneration = 0
+    private var answeredGeneration = 0
+
+    /// The number of the last request for the lists.
+    var listsAsked: Int { generation }
+    /// Lists asked for after that number have come.
+    func listsAnswered(after asked: Int) -> Bool { answeredGeneration > asked }
     @ObservationIgnored private var reloadTimer: Task<Void, Never>?
     /// The pause before the next settling reload, and when the last one was asked for.
     @ObservationIgnored private var settlePause = ChannelDirectory.firstSettlePause
@@ -228,7 +239,7 @@ public final class ChannelDirectory {
             search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
             tasks?.retire()
-            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0) }
+            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -279,7 +290,7 @@ public final class ChannelDirectory {
             let loadedProjects = listed.enumerated().map { index, project in
                 ProjectChannels(
                     id: project.id, key: project.key, name: project.name,
-                    channels: (channels[index]?.summaries ?? []).map(\.0))
+                    channels: (channels[index]?.summaries ?? []).map(\.0), canCreateChannel: project.canCreateChannel)
             }
             var unread: [String: ChannelUnread] = [:]
             var archived: Set<String> = []
@@ -784,7 +795,8 @@ public final class ChannelDirectory {
             if changed {
                 let project = projects[projectIndex]
                 projects[projectIndex] = ProjectChannels(
-                    id: project.id, key: project.key, name: project.name, channels: channels)
+                    id: project.id, key: project.key, name: project.name, channels: channels,
+                    canCreateChannel: project.canCreateChannel)
             }
         }
         for index in conversations.indices where conversations[index].id.lowercased() == id {
@@ -793,6 +805,13 @@ public final class ChannelDirectory {
                 id: conversation.id, people: conversation.people, isGroup: conversation.isGroup,
                 active: conversation.active, unreadCount: count, mentionCount: mentions)
         }
+    }
+
+    /// Nothing says the channel was lost: not by the lists, not by a removal, and its feed, if there is
+    /// one, was not refused.
+    func reaches(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return !unavailable.contains(id) && !removed.contains(id) && feeds[id]?.accessRefused != true
     }
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go, with the draft and
@@ -904,6 +923,16 @@ public final class ChannelDirectory {
     func requestTicket() -> RequestTicket? {
         guard let workspaceSlug, let signIn = sessionClient.signIn else { return nil }
         return RequestTicket(signIn: signIn, scope: scope, slug: workspaceSlug, client: client)
+    }
+
+    private func unsavedTasks(for ticket: RequestTicket) -> UnsavedTasks {
+        for (slug, kept) in unsavedTasks where kept.signIn != ticket.signIn {
+            kept.clear()
+            unsavedTasks[slug] = nil
+        }
+        let kept = unsavedTasks[ticket.slug] ?? UnsavedTasks(signIn: ticket.signIn)
+        unsavedTasks[ticket.slug] = kept
+        return kept
     }
 
     /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
@@ -1117,8 +1146,16 @@ public final class ChannelDirectory {
         if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
-    /// Signed out, or no workspace: nothing to list.
+    /// Signed out.
     public func reset() {
+        leaveWorkspace()
+        for kept in unsavedTasks.values { kept.clear() }
+        unsavedTasks = [:]
+    }
+
+    /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the
+    /// workspace can come back.
+    public func leaveWorkspace() {
         generation += 1
         scope += 1
         lostChannels.reset()

@@ -66,6 +66,28 @@ struct RealtimeAttachments: Decodable, Sendable {
     }
 }
 
+/// `forwarded` of a realtime message. A shape this version cannot read counts as none: it must not take
+/// the message down with it.
+struct RealtimeForwarded: Decodable, Sendable {
+    private struct Wire: Decodable {
+        let messageId: String
+        let channelId: String
+        let body: String
+        let createdAt: String
+    }
+
+    let original: ForwardedOriginal?
+
+    init(from decoder: any Decoder) {
+        guard let wire = try? Wire(from: decoder), let date = try? ServerDateTranscoder().decode(wire.createdAt) else {
+            original = nil
+            return
+        }
+        original = ForwardedOriginal(
+            messageID: wire.messageId, channelID: wire.channelId, body: wire.body, createdAt: date)
+    }
+}
+
 /// A message of a realtime event: `MessageResponse` (packages/contracts/src/message.ts).
 struct RealtimeMessage: Decodable, Sendable {
     let id: String
@@ -80,6 +102,7 @@ struct RealtimeMessage: Decodable, Sendable {
     let deletedByModerator: Bool
     let version: Int
     let attachments: RealtimeAttachments?
+    let forwarded: RealtimeForwarded?
 
     var feedMessage: FeedMessage? {
         let dates = ServerDateTranscoder()
@@ -88,7 +111,8 @@ struct RealtimeMessage: Decodable, Sendable {
             id: id, clientMsgId: clientMsgId.lowercased(), seq: seq, authorId: authorId, body: body,
             createdAt: created, editedAt: editedAt.flatMap { try? dates.decode($0) },
             deletedAt: deletedAt.flatMap { try? dates.decode($0) }, deletedByModerator: deletedByModerator,
-            version: version, attachments: (attachments?.entries ?? []).compactMap(\.feedAttachment))
+            version: version, attachments: (attachments?.entries ?? []).compactMap(\.feedAttachment),
+            forwarded: forwarded?.original)
     }
 }
 

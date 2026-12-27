@@ -41,6 +41,16 @@
         }
       }
     },
+    "A message from a private channel or a conversation cannot be forwarded to a public channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение из закрытого канала или переписки нельзя переслать в открытый канал."
+          }
+        }
+      }
+    },
     "A new letter is on its way.": {
       "localizations": {
         "ru": {
@@ -67,6 +77,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "О канале"
+          }
+        }
+      }
+    },
+    "Add a note (optional)": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавьте заметку (необязательно)"
           }
         }
       }
@@ -241,6 +261,16 @@
         }
       }
     },
+    "Choose a channel or conversation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите канал или переписку"
+          }
+        }
+      }
+    },
     "Choose a valid IANA time zone.": {
       "localizations": {
         "ru": {
@@ -387,6 +417,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось удалить сообщение с устройства."
+          }
+        }
+      }
+    },
+    "Couldn't forward the message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось переслать сообщение"
           }
         }
       }
@@ -823,6 +863,36 @@
         }
       }
     },
+    "Forward": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переслать"
+          }
+        }
+      }
+    },
+    "Forward message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переслать сообщение"
+          }
+        }
+      }
+    },
+    "Forwarded": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переслано"
+          }
+        }
+      }
+    },
     "GitHub didn’t answer or refused the sign-in. Try again in a moment.": {
       "localizations": {
         "ru": {
@@ -869,6 +939,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Перейти к сообщению (%1$@, %2$@): %3$@"
+          }
+        }
+      }
+    },
+    "Groups": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Группы"
           }
         }
       }
@@ -1043,6 +1123,16 @@
         }
       }
     },
+    "Loading channels…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем каналы…"
+          }
+        }
+      }
+    },
     "Loading pinned messages": {
       "localizations": {
         "ru": {
@@ -1134,6 +1224,16 @@
         }
       }
     },
+    "Message forwarded": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение переслано"
+          }
+        }
+      }
+    },
     "Name": {
       "localizations": {
         "ru": {
@@ -1221,12 +1321,72 @@
         }
       }
     },
+    "No channels or conversations found.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Каналы и переписки не найдены."
+          }
+        }
+      }
+    },
     "No channels yet.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Каналов пока нет."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. It cannot be sent again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Отправить его ещё раз нельзя."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. The chosen channel is archived now, so it cannot be sent there again. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал теперь в архиве, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. The chosen channel is not available to you any more, so it cannot be sent there again. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал вам больше недоступен, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. The chosen channel or conversation cannot take this message now, so it cannot be sent there again. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал или переписка сейчас не может принять это сообщение, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Повторная попытка с тем же получателем и той же заметкой не создаст вторую копию. Отправка в другое место её не отменяет."
           }
         }
       }
@@ -1341,6 +1501,16 @@
         }
       }
     },
+    "Note": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заметка"
+          }
+        }
+      }
+    },
     "OK": {
       "localizations": {
         "ru": {
@@ -1367,6 +1537,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Остались только вы"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть"
+          }
+        }
+      }
+    },
+    "Open original": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть оригинал"
           }
         }
       }
@@ -1461,6 +1651,16 @@
         }
       }
     },
+    "Private channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрытый канал"
+          }
+        }
+      }
+    },
     "Production": {
       "localizations": {
         "ru": {
@@ -1487,6 +1687,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Проект не найден"
+          }
+        }
+      }
+    },
+    "Public channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открытый канал"
+          }
+        }
+      }
+    },
+    "Public channels are not offered: a message from a private channel or a conversation stays out of them.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открытых каналов в списке нет: сообщение из закрытого канала или переписки в них не пересылается."
           }
         }
       }
@@ -1691,6 +1911,16 @@
         }
       }
     },
+    "Shorten the note to %lld characters": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сократите заметку до %lld символов"
+          }
+        }
+      }
+    },
     "Showing the last loaded list. Check your connection and try again.": {
       "localizations": {
         "ru": {
@@ -1857,6 +2087,16 @@
         }
       }
     },
+    "The chosen channel is not available to you.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбранный канал вам недоступен."
+          }
+        }
+      }
+    },
     "The conversation may have been created. Check the list before trying again.": {
       "localizations": {
         "ru": {
@@ -1873,6 +2113,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Адреса этого аккаунта GitHub принадлежат нескольким аккаунтам здесь, поэтому непонятно, в какой из них войти. Войдите другим способом и привяжите GitHub в настройках."
+          }
+        }
+      }
+    },
+    "The message is hidden until the channel can be checked.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение скрыто, пока канал не удастся проверить."
           }
         }
       }
@@ -1953,6 +2203,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Возможно, задача создана. Проверьте список."
+          }
+        }
+      }
+    },
+    "The task changed while this was being saved, so it was not saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока изменение сохранялось, задача поменялась, поэтому оно не сохранено. Попробуйте ещё раз."
           }
         }
       }
@@ -2689,6 +2949,16 @@
         }
       }
     },
+    "You are going too fast. Try again in a few seconds.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слишком часто. Повторите через несколько секунд."
+          }
+        }
+      }
+    },
     "You are not in any workspace yet.": {
       "localizations": {
         "ru": {
@@ -2725,6 +2995,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "В этом канале нельзя закреплять и откреплять сообщения."
+          }
+        }
+      }
+    },
+    "You cannot send messages to this channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы не можете отправлять сообщения в этот канал."
           }
         }
       }
@@ -5411,6 +5691,236 @@
           "stringUnit": {
             "state": "translated",
             "value": "В этом канале нельзя ставить реакции."
+          }
+        }
+      }
+    },
+    "Someone else changed the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задачу успели изменить"
+          }
+        }
+      }
+    },
+    "Couldn’t save the title": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить название"
+          }
+        }
+      }
+    },
+    "Couldn’t save the description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить описание"
+          }
+        }
+      }
+    },
+    "Couldn’t save the status": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить статус"
+          }
+        }
+      }
+    },
+    "Couldn’t save the assignee": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить исполнителя"
+          }
+        }
+      }
+    },
+    "Couldn’t save the priority": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить приоритет"
+          }
+        }
+      }
+    },
+    "Couldn’t save the due date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить срок"
+          }
+        }
+      }
+    },
+    "Showing the current value. Your version: “%@”. Retry saves it over.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показано актуальное значение. Ваш вариант: «%@». «Повторить» сохранит его поверх."
+          }
+        }
+      }
+    },
+    "Showing the saved value. Your version: “%@”.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показано сохранённое значение. Ваш вариант: «%@»."
+          }
+        }
+      }
+    },
+    "The server took too long to answer. The change may have been saved.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер слишком долго не отвечает. Возможно, изменение сохранилось."
+          }
+        }
+      }
+    },
+    "Only a project member can be assigned.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Исполнителем может быть только участник проекта."
+          }
+        }
+      }
+    },
+    "There is no such column in this project. Choose another one.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Такой колонки в проекте нет. Выберите другую."
+          }
+        }
+      }
+    },
+    "The server did not accept this value.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не принял это значение."
+          }
+        }
+      }
+    },
+    "empty": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пусто"
+          }
+        }
+      }
+    },
+    "Saving…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраняем…"
+          }
+        }
+      }
+    },
+    "Dismiss": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть"
+          }
+        }
+      }
+    },
+    "Edit title": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить название"
+          }
+        }
+      }
+    },
+    "Edit description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить описание"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать"
+          }
+        }
+      }
+    },
+    "Not saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не сохранено"
+          }
+        }
+      }
+    },
+    "Couldn’t load the statuses of this project.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить статусы проекта."
+          }
+        }
+      }
+    },
+    "Couldn’t load the project members": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить участников проекта"
+          }
+        }
+      }
+    },
+    "Your unsaved text is kept until you sign out or close the app. It is back when the task opens again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Несохранённый текст останется, пока вы не выйдете из аккаунта или не закроете приложение. Он вернётся, когда задача снова откроется."
           }
         }
       }

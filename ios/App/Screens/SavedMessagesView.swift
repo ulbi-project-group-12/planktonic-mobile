@@ -109,7 +109,7 @@ struct SavedMessagesSheet: View {
         let text = item.message.deletedAt != nil
             ? String(localized: item.message.deletedByModerator ? "Message deleted by admin" : "Message deleted")
             : MessageMarkdown.plainPreview(
-                item.message.body, names: list.names, currentUserID: user?.id ?? "",
+                item.message.previewBody, names: list.names, currentUserID: user?.id ?? "",
                 unknownUserLabel: String(localized: "unknown user", comment: "A mention of a user the client does not know"))
         return Button {
             open(item)

@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -273,16 +274,25 @@ object PushExtras {
  */
 @Singleton
 class PendingPushOpen @Inject constructor() : SignOutHook {
-    private val state = MutableStateFlow<PushTarget?>(null)
-    val target: StateFlow<PushTarget?> = state.asStateFlow()
-
-    fun set(target: PushTarget) {
-        state.value = target
+    /** [isOpen] ends once: true when the shell shows the conversation, false when it will not. */
+    class Opening(val target: PushTarget) {
+        val isOpen = CompletableDeferred<Boolean>()
     }
 
-    fun take(): PushTarget? = state.getAndUpdate { null }
+    private val state = MutableStateFlow<Opening?>(null)
+    val opening: StateFlow<Opening?> = state.asStateFlow()
+
+    fun set(target: PushTarget): Opening = Opening(target).also { newer -> state.getAndUpdate { newer }?.isOpen?.complete(false) }
+
+    fun take(): Opening? = state.getAndUpdate { null }
+
+    /** Whoever asked for it does not wait any more: it does not open later. */
+    fun withdraw(opening: Opening) {
+        opening.isOpen.complete(false)
+        state.compareAndSet(opening, null)
+    }
 
     override suspend fun onSignOut() {
-        state.value = null
+        take()?.isOpen?.complete(false)
     }
 }

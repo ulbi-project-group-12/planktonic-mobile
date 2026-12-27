@@ -363,7 +363,8 @@ private struct ThreadContent: View {
             openImage: { attachments?.openImage($0, of: message, in: feed) }, download: download,
             menuContent: menu, canRetry: directory.composerBlock(for: feed) == nil,
             offersRetry: composer.canRetry(message.id),
-            onRetry: { directory.retry(message.id, of: feed, thread: composer) }, onDiscard: { composer.discard(message.id) })
+            onRetry: { directory.retry(message.id, of: feed, thread: composer) }, onDiscard: { composer.discard(message.id) },
+            onOpenOriginal: { original in Task { await directory.openOriginal(original, navigation: navigation) } })
     }
 
     /// The web's two actions: a reply takes no pins, saves or reactions.

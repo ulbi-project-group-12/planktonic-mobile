@@ -325,6 +325,10 @@ class ThreadUiTest {
         scope.cancel()
     }
 
+    /** What an accepted invitation (UL-621) or a tapped notification asks the shell to open, and how often it did. */
+    private var toOpen by mutableStateOf<String?>(null)
+    private var handled = 0
+
     /** The shell with a stand-in for the feed, which has one button for each message. */
     @Composable
     private fun Shell() = CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
@@ -339,6 +343,12 @@ class ThreadUiTest {
                     }
                 },
                 thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
+                channelInfo = { id, _, _ -> androidx.compose.material3.Text("about ${if (id == "$CHANNEL") "general" else id}") },
+                openedChannel = toOpen,
+                onOpenedHandled = {
+                    handled += 1
+                    toOpen = null
+                },
             )
         }
     }
@@ -394,6 +404,54 @@ class ThreadUiTest {
         has("feed of general")
         has("mobile")
     }
+
+    private fun opensFromOutside() {
+        threadsApi.put(serverReply(1))
+        compose.setContent { Shell() }
+        fun ask(id: String) {
+            toOpen = id
+            compose.waitForIdle()
+        }
+        fun about() {
+            described("About channel").performClick()
+            compose.waitForIdle()
+        }
+        tap("general")
+        tap("open 1")
+        has("reply 1")
+        ask("c2")
+        has("feed of c2")
+        lacks("reply 1")
+        lacks("feed of general")
+        threads.noteConnection(ConnectionState.CONNECTED)
+        compose.waitForIdle()
+        assertEquals("nobody reads the closed thread", 1, threadsApi.asked.size)
+
+        about()
+        has("about c2")
+        ask("$CHANNEL")
+        has("feed of general")
+        lacks("about c2")
+
+        // Its own conversation: the thread and "About channel" make way too, and stand in for each other.
+        tap("open 1")
+        ask("$CHANNEL")
+        has("feed of general")
+        lacks("reply 1")
+        about()
+        lacks("reply 1")
+        ask("$CHANNEL")
+        has("feed of general")
+        lacks("about general")
+        assertEquals(4, handled)
+    }
+
+    @Test
+    fun aConversationOpenedFromOutsideReplacesTheThreadAndAboutChannel() = opensFromOutside()
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aConversationOpenedFromOutsideReplacesThemOnATabletToo() = opensFromOutside()
 
     /** From a notification or a new conversation, with a thread open. */
     @Test

@@ -6,6 +6,7 @@ import app.mobile.api.apis.WorkspaceApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.InviteAcceptRequest
 import app.mobile.api.models.WorkspaceCreateRequest
+import app.mobile.api.models.WorkspaceList200ResponseInner
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -121,15 +122,38 @@ class WorkspaceRepository @Inject constructor(
     /** Replaces the stored list with the server's; throws when the request fails. */
     suspend fun refresh() = signIns.bound {
         val list = workspaceApi { workspaceList() }
+        write { store(list) }
+    }
+
+    private suspend fun store(list: List<WorkspaceList200ResponseInner>) {
+        dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
+        val slug = currentStore.slug.value
+        if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
+    }
+
+    /**
+     * The server id of the workspace [slug] by the server's list, null when the user is not in it. It is added to the
+     * stored list, and nothing else changes: [refresh] leaves the open workspace when the new list lacks it. Without a
+     * stored list no workspace is open, and one alone would pass for all of them: then the whole list is stored.
+     */
+    suspend fun find(slug: String): String? = signIns.bound {
+        val list = workspaceApi { workspaceList() }
         write {
-            dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
-            val slug = currentStore.slug.value
-            if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
+            // Looked at after the answer: the app's first load may have opened a workspace meanwhile.
+            if (workspaces.first().isEmpty()) {
+                store(list)
+            } else {
+                list.firstOrNull { it.slug == slug }?.let { dao.upsert(listOf(WorkspaceEntity(it.slug, it.id.toString(), it.name, dao.nextPosition()))) }
+            }
         }
+        list.firstOrNull { it.slug == slug }?.id?.toString()
     }
 
     /** The stored workspace with server id [id] (a push names it so, UL-520). */
     suspend fun slugOf(id: String): String? = dao.slugOf(id.lowercase())
+
+    /** The server id of a stored workspace; null when the stored list lacks it. */
+    suspend fun idOf(slug: String): String? = dao.idOf(slug)
 
     /** Switches to a workspace from the stored list, without asking the server. */
     suspend fun switchTo(slug: String) = signIns.bound { write { currentStore.set(slug) } }
