@@ -134,6 +134,16 @@ class TaskFieldSaveTest {
         assertEquals("and does not replace the newer one", 5, late.newest?.version)
     }
 
+    @Test
+    fun anOlderAnswerIsJudgedByTheNewestVersionKnown() {
+        val overwritten = seen(item(3, "LOW"), item(5, "URGENT"))
+        assertEquals("mine was there and is not any more", Verdict.Conflict, save("HIGH", "LOW", 3).refusedBy(item(4, "HIGH"), overwritten))
+        val there = seen(item(3, "LOW"), item(5, "HIGH"))
+        assertEquals(Verdict.Saved, save("HIGH", "LOW", 3).refusedBy(item(4, "URGENT"), there))
+        val other = seen(item(3, "LOW"), item(5, "LOW"))
+        assertEquals(5, (save("HIGH", "LOW", 3).refusedBy(item(4, "LOW"), other) as Verdict.Again).save.version)
+    }
+
     // Failures
 
     @Test

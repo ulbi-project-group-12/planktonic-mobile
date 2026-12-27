@@ -17,6 +17,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,6 +30,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -341,19 +345,32 @@ private fun DueDialog(stored: OffsetDateTime?, now: OffsetDateTime, zone: ZoneId
     var isInvalid by rememberSaveable { mutableStateOf(false) }
     val cancel = @Composable { TextButton(onClick = onClose) { Text(stringResource(R.string.action_cancel)) } }
     if (!picksTime) {
-        DatePickerDialog(
-            onDismissRequest = onClose,
-            confirmButton = {
-                TextButton(onClick = { picksTime = true }, enabled = day.selectedDateMillis != null) { Text(stringResource(R.string.task_due_time)) }
-            },
-            dismissButton = {
-                // The dialog lays two children over each other.
-                FlowRow {
-                    if (stored != null) TextButton(onClick = { onSave(null) }) { Text(stringResource(R.string.task_due_clear)) }
-                    cancel()
-                }
-            },
-        ) { DatePicker(day, Modifier.verticalScroll(rememberScrollState())) }
+        val next = @Composable {
+            TextButton(onClick = { picksTime = true }, enabled = day.selectedDateMillis != null) { Text(stringResource(R.string.task_due_time)) }
+        }
+        val others = @Composable {
+            // The dialog lays two children over each other.
+            FlowRow {
+                if (stored != null) TextButton(onClick = { onSave(null) }) { Text(stringResource(R.string.task_due_clear)) }
+                cancel()
+            }
+        }
+        // Material's calendar is never narrower than this: on a smaller window its sides are cut off, so the date is typed.
+        val isNarrow = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 360.dp
+        if (isNarrow) {
+            SideEffect { day.displayMode = DisplayMode.Input }
+            AlertDialog(
+                onDismissRequest = onClose,
+                title = { Text(stringResource(R.string.task_view_due)) },
+                text = { DatePicker(day, Modifier.verticalScroll(rememberScrollState()), title = null, headline = null, showModeToggle = false) },
+                confirmButton = next,
+                dismissButton = others,
+            )
+        } else {
+            DatePickerDialog(onDismissRequest = onClose, confirmButton = next, dismissButton = others) {
+                DatePicker(day, Modifier.verticalScroll(rememberScrollState()))
+            }
+        }
         return
     }
     AlertDialog(

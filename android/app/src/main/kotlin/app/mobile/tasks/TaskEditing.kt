@@ -1,9 +1,11 @@
 package app.mobile.tasks
 
 import app.mobile.api.apis.TasksApi
+import app.mobile.auth.NotSentException
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
+import app.mobile.auth.leaving
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -165,12 +167,15 @@ class UnsavedTasks internal constructor(
 
     /** Sends until the server has the last word. Nothing is sent, and no answer is taken, under another sign-in. */
     private suspend fun send(route: TaskRoute, field: TaskField, id: Long) {
+        var isRepeat = false
         try {
             do {
                 val save = synchronized(lock) { editLocked(route, field)?.takeIf { it.id == id }?.save } ?: return
                 val answer = signIns.bound(place.signIn) {
                     try {
-                        val task = TaskItem(api { taskUpdate(place.slug, route.projectKey, route.taskKey, save.value.request(save.version)) })
+                        val task = leaving({ synchronized(lock) { mayLeaveLocked(route, field, isRepeat) } }) {
+                            TaskItem(api { taskUpdate(place.slug, route.projectKey, route.taskKey, save.value.request(save.version)) })
+                        }
                         if (task.key == route.taskKey) Result.success(task) else throw IOException("Another task was answered")
                     } catch (over: SignInChangedException) {
                         throw over
@@ -180,79 +185,87 @@ class UnsavedTasks internal constructor(
                         Result.failure(error)
                     }
                 }
-                val again = signIns.bound(place.signIn) { write { synchronized(lock) { takeLocked(route, field, save, answer) } } }
-            } while (again)
+                isRepeat = signIns.bound(place.signIn) { write { synchronized(lock) { takeLocked(route, field, save, answer) } } }
+            } while (isRepeat)
         } catch (_: SignInChangedException) {
         }
     }
+
+    /**
+     * Asked last of all, when the request has its connection. What the reader picked goes with a task that was taken away.
+     * A repeat after a conflict is not the reader's own act: it does not go out behind their back.
+     */
+    private fun mayLeaveLocked(route: TaskRoute, field: TaskField, isRepeat: Boolean): Boolean =
+        editLocked(route, field)?.refused == false && (!isRepeat || store != null)
 
     /** Takes in the answer to [sent]; true when the same value has to go out at a newer version. */
     private fun takeLocked(route: TaskRoute, field: TaskField, sent: TaskFieldSave, answer: Result<TaskItem>): Boolean {
         val edit = editLocked(route, field) ?: return false
         val seen = sightingsLocked(route.taskKey)
-        val refusal = answer.exceptionOrNull()?.let(::TaskRefusal)
+        val error = answer.exceptionOrNull()
+        val refusal = error?.let(::TaskRefusal)
         if (refusal == null || refusal.mayHaveLanded) seen.mayHaveStored(SentValue(sent.value, sent.version))
+        if (edit.refused) {
+            // Asked before the task was taken away: whatever it says only frees the field. What the reader sees, and what
+            // they picked after the task came back, is from later reads.
+            dropLocked(route, edit)
+            store?.readProject(route.projectKey)
+            return false
+        }
         val theirs = refusal?.current?.takeIf { it.key == route.taskKey }
-        if (theirs != null) {
-            seen.note(theirs)
-            when (val verdict = sent.refusedBy(theirs, seen)) {
+        when {
+            theirs != null -> when (val verdict = sent.refusedBy(theirs, seen)) {
                 TaskFieldSave.Verdict.Saved -> endSavedLocked(route, edit, theirs)
-                is TaskFieldSave.Verdict.Again ->
-                    // Nothing goes out again behind the reader's back.
-                    if (edit.refused || store == null) {
-                        endFailedLocked(route, edit, TaskTrouble.Failed(TaskSaveFailure.TASK_CHANGED), theirs)
-                    } else {
-                        changeLocked { edits = edits.put(route.taskKey, field, edit.copy(save = verdict.save)) }
-                        return true
-                    }
+                is TaskFieldSave.Verdict.Again -> {
+                    changeLocked { edits = edits.put(route.taskKey, field, edit.copy(save = verdict.save)) }
+                    return true
+                }
                 TaskFieldSave.Verdict.TooOften -> endFailedLocked(route, edit, TaskTrouble.Failed(TaskSaveFailure.TASK_CHANGED), theirs)
                 TaskFieldSave.Verdict.Conflict -> endFailedLocked(route, edit, TaskTrouble.Conflict, theirs)
             }
-            return false
+            refusal == null -> endSavedLocked(route, edit, answer.getOrThrow())
+            refusal.loss != null -> endLostLocked(route, edit, refusal.loss)
+            // Only a repeat was held back: its workspace was left.
+            error is NotSentException -> endFailedLocked(route, edit, TaskTrouble.Failed(TaskSaveFailure.TASK_CHANGED), null)
+            else -> endFailedLocked(route, edit, TaskTrouble.Failed(refusal.failure), null)
         }
-        if (refusal == null) endSavedLocked(route, edit, answer.getOrThrow()) else endRefusedLocked(route, edit, refusal)
         return false
     }
 
+    private fun dropLocked(route: TaskRoute, edit: TaskEdit) = changeLocked { edits = edits.put(route.taskKey, edit.value.field, null) }
+
     private fun endSavedLocked(route: TaskRoute, edit: TaskEdit, task: TaskItem) {
-        changeLocked { edits = edits.put(route.taskKey, edit.value.field, null) }
-        // A store that has not read the task yet, or not again, finds the newest copy here once it has.
+        // First the server's copy: the old value would flash between the two. A store that has not read the task yet
+        // finds the newest copy here once it has.
         store?.putLocked(newestLocked(task), route.projectKey)
-        readAgainLocked(route, edit)
+        dropLocked(route, edit)
+        store?.readCard(route)
     }
 
-    private fun endRefusedLocked(route: TaskRoute, edit: TaskEdit, refusal: TaskRefusal) {
-        val loss = refusal.loss
-        if (loss != null) {
-            refuseLocked { if (loss == TaskFailure.TASK_GONE) it == route.taskKey else it.startsWith("${route.projectKey}-") }
-            store?.lostLocked(route, loss)
-        }
-        endFailedLocked(route, edit.copy(refused = edit.refused || loss != null), TaskTrouble.Failed(refusal.failure), null)
-        when (refusal.failure) {
-            TaskSaveFailure.NOT_A_MEMBER -> store?.readPeople(route.projectKey)
-            TaskSaveFailure.NO_SUCH_COLUMN -> store?.readColumns(route.projectKey)
-            else -> Unit
-        }
+    /** The server does not have the task for the reader. A read made since can know better: both are asked again. */
+    private fun endLostLocked(route: TaskRoute, edit: TaskEdit, loss: TaskFailure) {
+        store?.lostLocked(route, loss)
+        refuseLocked { if (loss == TaskFailure.TASK_GONE) it == route.taskKey else it.startsWith("${route.projectKey}-") }
+        dropLocked(route, edit)
+        store?.readProject(route.projectKey)
     }
 
     /** The value goes off the card and is kept with [trouble], also while another workspace is shown. */
     private fun endFailedLocked(route: TaskRoute, edit: TaskEdit, trouble: TaskTrouble, task: TaskItem?) {
+        if (task != null) store?.putLocked(newestLocked(task), route.projectKey)
         changeLocked {
             val kept = edit.copy(isSaving = false, trouble = trouble, mayBeSaved = sightingsLocked(route.taskKey).mayHave(edit.value))
-            edits = edits.put(route.taskKey, edit.value.field, if (edit.refused) null else kept)
+            edits = edits.put(route.taskKey, edit.value.field, kept)
         }
-        if (task != null) store?.putLocked(newestLocked(task), route.projectKey)
         store?.server(route)?.let(::settleLocked)
-        // Nothing was changed: the reconnect reads the card, and a read would only add to too many requests.
-        if (trouble != TaskTrouble.Failed(TaskSaveFailure.OFFLINE) && trouble != TaskTrouble.Failed(TaskSaveFailure.TOO_MANY)) readAgainLocked(route, edit)
-    }
-
-    /**
-     * The answer can be older than the card in what has no version (files, checklist), a lost answer tells nothing, and a
-     * refused task shows only what a read brings.
-     */
-    private fun readAgainLocked(route: TaskRoute, edit: TaskEdit) {
-        val current = store ?: return
-        if (!edit.refused || current.isShownLocked(route)) current.readCard(route)
+        when (trouble) {
+            // Nothing was changed: the reconnect reads the card, and a read would only add to too many requests.
+            TaskTrouble.Failed(TaskSaveFailure.OFFLINE), TaskTrouble.Failed(TaskSaveFailure.TOO_MANY) -> return
+            TaskTrouble.Failed(TaskSaveFailure.NOT_A_MEMBER) -> store?.readPeople(route.projectKey)
+            TaskTrouble.Failed(TaskSaveFailure.NO_SUCH_COLUMN) -> store?.readColumns(route.projectKey)
+            else -> Unit
+        }
+        // The answer can be older than the card in what has no version (files, checklist), and a lost answer tells nothing.
+        store?.readCard(route)
     }
 }

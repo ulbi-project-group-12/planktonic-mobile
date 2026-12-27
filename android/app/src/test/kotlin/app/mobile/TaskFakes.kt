@@ -12,8 +12,19 @@ import app.mobile.api.models.TaskMentions200ResponseInner
 import app.mobile.api.models.TaskMove200Response
 import app.mobile.api.models.TaskMoveRequest
 import app.mobile.api.models.TaskUpdateRequest
+import app.mobile.auth.AskedSignIn
+import app.mobile.auth.SignInCalls
 import java.time.OffsetDateTime
 import java.util.UUID
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/** What the client would know of the request that the caller is making. */
+fun askedNow(): AskedSignIn {
+    lateinit var tagged: Request
+    SignInCalls { request -> OkHttpClient().newCall(request.also { tagged = it }) }.newCall(Request.Builder().url("http://127.0.0.1/").build())
+    return checkNotNull(tagged.tag(AskedSignIn::class.java))
+}
 
 fun task(
     project: String = "WEB",

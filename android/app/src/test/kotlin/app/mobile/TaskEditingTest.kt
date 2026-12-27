@@ -24,8 +24,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -68,6 +70,8 @@ class TaskEditingTest {
 
     private fun test(body: suspend TestScope.(TaskRepository) -> Unit) = runTest {
         val tasks = TaskRepository(SessionApi(api), SessionApi(api), tokens.signIns, CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)))
+        server = on(3)
+        left.clear()
         api.list = { _, _ -> listOf(server) }
         api.byKey = { _, _, _ -> server }
         api.update = { _, _, request -> (if (answers.size > 1) answers.removeFirst() else answers.first())(request) }
@@ -169,6 +173,43 @@ class TaskEditingTest {
         assertEquals(listOf(3, 5), api.updates.map { it.version })
         assertNull(tasks.edit())
         assertEquals("HIGH", tasks.item?.priority)
+    }
+
+    @Test
+    fun aLateConflictWithMyValueIsNoSuccessOnceItWasSeenReplaced() = test { tasks ->
+        val held = hold()
+        tasks.pick()
+        runCurrent()
+        server = on(5, "URGENT")
+        tasks.readCard("team", route)
+        runCurrent()
+        held.complete { conflict(on(4, "HIGH")) }
+        runCurrent()
+        assertEquals(TaskTrouble.Conflict, tasks.edit()?.trouble)
+        assertEquals(high, tasks.edit()?.value)
+        assertEquals("URGENT", tasks.item?.priority)
+    }
+
+    /** The old value does not flash between the reader's and the server's. */
+    @Test
+    fun theOldValueIsNotShownBetweenTheSaveAndItsAnswer() {
+        val ends = mapOf<() -> TaskList200ResponseInner, List<String?>>(
+            { on(4, "HIGH").also { server = it } } to listOf("LOW", "HIGH"),
+            { on(5, "URGENT").let { server = it; conflict(it) } } to listOf("LOW", "HIGH", "URGENT"),
+            { api.byKey = { _, _, _ -> refuse(404, "task.not_found") }; api.list = { _, _ -> emptyList() }; refuse(404, "task.not_found") }
+                to listOf("LOW", "HIGH", null),
+        )
+        for ((end, expected) in ends) test { tasks ->
+            val shown = mutableListOf<String?>()
+            val watch = CoroutineScope(UnconfinedTestDispatcher(testScheduler)).launch {
+                tasks.state(signIn, "team").collect { state -> state.item(route)?.priority.let { if (shown.isEmpty() || shown.last() != it) shown += it } }
+            }
+            answer({ end() })
+            tasks.pick()
+            runCurrent()
+            watch.cancel()
+            assertEquals(expected, shown)
+        }
     }
 
     @Test
@@ -364,6 +405,7 @@ class TaskEditingTest {
         tasks.readCard("team", route)
         runCurrent()
         val later = CompletableDeferred<Unit>()
+        api.list = { _, _ -> later.await(); listOf(on(3)) }
         held.complete { refuse(404, "task.not_found") }
         runCurrent()
         assertNull(tasks.item)
@@ -513,6 +555,151 @@ class TaskEditingTest {
         tasks.projectRemoved("team", "WEB")
         assertNull("a kept value goes with the task", tasks.edit())
         runCurrent()
+    }
+
+    /** The project was removed and is back, read anew, while the old save was out: only what is read later counts. */
+    @Test
+    fun aLateAnswerOfARefusedSaveIsNoEvidenceOfTheTask() {
+        val late = mapOf<String, () -> TaskList200ResponseInner>(
+            "200" to { on(9, "HIGH", "late") },
+            "409" to { conflict(on(9, "URGENT", "late")) },
+            "409 with mine" to { conflict(on(9, "HIGH", "late")) },
+            "404" to { refuse(404, "task.not_found") },
+            "404 of the project" to { refuse(404, "project.not_found") },
+        )
+        for ((name, end) in late) test { tasks ->
+            val held = hold()
+            tasks.pick()
+            runCurrent()
+            tasks.projectRemoved("team", "WEB")
+            runCurrent()
+            assertEquals(name, 3, tasks.item?.version)
+            val second = hold()
+            tasks.pick(TaskFieldValue.Assignee(tasks.state.people["WEB"]!!.items!!.first()))
+            runCurrent()
+            val read = CompletableDeferred<Unit>()
+            api.byKey = { _, _, _ -> read.await(); server }
+            api.list = { _, _ -> read.await(); listOf(server) }
+            val (lists, cards) = api.listCalls.size to api.cardCalls.size
+
+            held.complete { end() }
+            runCurrent()
+            for (state in listOf("before the reads", "after them")) {
+                assertEquals("$name, $state", 3 to "LOW", tasks.item?.let { it.version to it.priority })
+                assertEquals("$name, $state", 3 to "LOW", tasks.row?.let { it.version to it.priority })
+                read.complete(Unit)
+                runCurrent()
+            }
+            assertEquals("$name: both are read again", lists + 1 to cards + 1, api.listCalls.size to api.cardCalls.size)
+            assertNull(name, tasks.edit())
+            assertEquals("$name: a pick made after the return stays", "Ada", tasks.item?.assignee?.name)
+            server = on(4, assignee = "Ada")
+            second.complete { server }
+            runCurrent()
+            assertEquals("Ada", tasks.item?.assignee?.name)
+            answer({ on(5, "HIGH", assignee = "Ada").also { server = it } })
+            assertTrue("$name: the field is free", tasks.pick())
+            runCurrent()
+            assertEquals("HIGH", tasks.item?.priority)
+        }
+    }
+
+    /** My own value, stored after I was refused the task, is still mine. */
+    @Test
+    fun aRefusedSaveThatWasStoredIsNoConflictWithMyself() = test { tasks ->
+        val held = hold()
+        tasks.pick()
+        runCurrent()
+        tasks.projectRemoved("team", "WEB")
+        runCurrent()
+        held.complete { throw SocketTimeoutException() }
+        runCurrent()
+        assertNull(tasks.edit())
+        server = on(5, "MEDIUM")
+        answer({ conflict(on(4, "HIGH")) }, { server })
+        tasks.pick(TaskFieldValue.Priority("MEDIUM"))
+        runCurrent()
+        assertEquals(listOf(3, 3, 4), api.updates.map { it.version })
+        assertNull(tasks.edit())
+    }
+
+    // A place in the queue
+
+    private val left = mutableListOf<Int>()
+
+    /** The request waits for a connection, and is written only if it still may, as in LeavingInterceptor. */
+    private fun queued(turn: CompletableDeferred<Unit>, then: () -> TaskList200ResponseInner): suspend (TaskUpdateRequest) -> TaskList200ResponseInner = { request ->
+        val asked = askedNow()
+        turn.await()
+        asked.ensureMayLeave()
+        left += request.version
+        then()
+    }
+
+    @Test
+    fun aRepeatThatWaitsDoesNotLeaveAfterASwitch() = test { tasks ->
+        val turn = CompletableDeferred<Unit>()
+        answer({ conflict(on(4)) }, queued(turn) { on(5, "HIGH") })
+        tasks.pick()
+        runCurrent()
+        assertEquals(2, api.updates.size)
+        tasks.activate(signIn, "other")
+        turn.complete(Unit)
+        runCurrent()
+        assertTrue(left.isEmpty())
+        server = on(4)
+        tasks.activate(signIn, "team")
+        open(tasks)
+        assertEquals(TaskSaveFailure.TASK_CHANGED, tasks.failure())
+        assertFalse(tasks.edit()!!.isSaving)
+        assertEquals("LOW", tasks.item?.priority)
+    }
+
+    @Test
+    fun aRepeatThatWaitsLeavesWhileItsWorkspaceIsShown() = test { tasks ->
+        val turn = CompletableDeferred<Unit>()
+        answer({ conflict(on(4)) }, queued(turn) { on(5, "HIGH").also { server = it } })
+        tasks.pick()
+        runCurrent()
+        turn.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(4), left)
+        assertNull(tasks.edit())
+    }
+
+    @Test
+    fun nothingThatWaitsLeavesAfterARefusal() {
+        for (first in listOf(true, false)) test { tasks ->
+            val turn = CompletableDeferred<Unit>()
+            val waits = queued(turn) { on(9, "HIGH") }
+            if (first) answer(waits) else answer({ conflict(on(3)) }, waits)
+            tasks.pick()
+            runCurrent()
+            tasks.projectRemoved("team", "WEB")
+            runCurrent()
+            turn.complete(Unit)
+            runCurrent()
+            assertTrue("first $first", left.isEmpty())
+            assertNull(tasks.edit())
+            assertEquals("LOW", tasks.item?.priority)
+        }
+    }
+
+    /** The reader pressed it: leaving the workspace does not take that back. */
+    @Test
+    fun aFirstSaveThatWaitsLeavesAfterASwitch() = test { tasks ->
+        val turn = CompletableDeferred<Unit>()
+        answer(queued(turn) { on(4, "HIGH").also { server = it } })
+        tasks.pick()
+        runCurrent()
+        tasks.activate(signIn, "other")
+        turn.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(3), left)
+        tasks.activate(signIn, "team")
+        open(tasks)
+        assertNull(tasks.edit())
+        assertEquals("HIGH", tasks.item?.priority)
     }
 
     @Test

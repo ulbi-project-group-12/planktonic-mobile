@@ -176,6 +176,9 @@ Versions without a path in their filter leave its links to the browser.
   failed for one sign-in and workspace, whichever store shows it, in memory only. Such a value is never written into the
   server's copy: `WorkspaceTasks.item` and `rows` lay it over for display, so the card and the row cannot differ. A field
   has one save at a time, also after the task was taken away or the workspace switched, until the old request answered.
+  A save asked before a 403/404 only frees its field when it answers: whatever it brings is no evidence of the task, the
+  list and the card are read again. Before a request is written to its connection it is asked once more whether it may
+  leave: not after a refusal, and the repeat after a conflict not after a workspace switch either.
   After a lost answer the card says that the change may have been saved until a read tells. `TaskSightings` keeps the
   newest version any answer brought: an older list or card never replaces it.
   `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more

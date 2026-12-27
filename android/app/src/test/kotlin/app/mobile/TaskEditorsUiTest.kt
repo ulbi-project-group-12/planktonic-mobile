@@ -2,9 +2,8 @@ package app.mobile
 
 import android.app.Application
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,6 +16,8 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -24,7 +25,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.toSize
 import app.mobile.tasks.TaskBase
 import app.mobile.tasks.TaskChoices
 import app.mobile.tasks.TaskColumn
@@ -53,6 +55,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -101,15 +104,13 @@ class TaskEditorsUiTest {
 
     private val content = @Composable {
         AppTheme {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                TaskCard(TaskRoute("WEB", "WEB-1"), item.value, OffsetDateTime.parse("2026-12-26T10:00:00Z"), null, null, true, {}, {}, {}, editing.value)
-            }
+            TaskCard(TaskRoute("WEB", "WEB-1"), item.value, OffsetDateTime.parse("2026-12-26T10:00:00Z"), null, null, true, {}, {}, {}, editing.value)
         }
     }
-    private var fontScale = 1f
 
     private fun show(scale: Float = 1f) {
-        fontScale = scale
+        // Also for the dialogs, which LocalDensity does not reach.
+        RuntimeEnvironment.setFontScale(scale)
         compose.setContent { content() }
         compose.waitForIdle()
     }
@@ -270,6 +271,57 @@ class TaskEditorsUiTest {
         assertEquals(listOf<Any>(high to 3), calls)
     }
 
+    /** Every button of both steps is inside the window and none covers another. */
+    private fun dueDialogHasRoom(scale: Float) {
+        show(scale)
+        val screen = compose.onRoot().fetchSemanticsNode().size
+        row("Due").performScrollTo().performClick()
+        fun check(vararg texts: String) {
+            compose.waitForIdle()
+            val bounds = texts.map { button(it).assertIsDisplayed().fetchSemanticsNode().let { node -> node.positionOnScreen to node.size } }
+                .map { (at, size) -> Rect(at, size.toSize()) }
+            for (one in bounds) {
+                assertTrue("$one of $screen", one.left >= 0 && one.top >= 0 && one.right <= screen.width && one.bottom <= screen.height)
+                assertTrue("$bounds", bounds.none { it != one && it.overlaps(one) })
+            }
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().forEach { assertTrue("${it.size} of $screen", it.size.width <= screen.width) }
+            compose.onAllNodes(hasClickAction() and hasAnyAncestor(isDialog())).fetchSemanticsNodes().forEach {
+                val left = it.positionOnScreen.x
+                assertTrue("$left ${it.size} of $screen", left >= 0 && left + it.size.width <= screen.width)
+            }
+        }
+        check("Remove", "Cancel", "Choose the time")
+        button("Choose the time").performClick()
+        check("Cancel", "Back", "Save")
+        button("Save").performClick()
+        assertEquals(1, calls.size)
+    }
+
+    @Test
+    fun theDueDateDialogHasRoomOnAPhone() = dueDialogHasRoom(1f)
+
+    @Test
+    fun theDueDateDialogHasRoomOnAPhoneWithLargeText() = dueDialogHasRoom(2f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-mdpi")
+    fun theDueDateDialogHasRoomOnACommonPhoneWithLargeText() = dueDialogHasRoom(2f)
+
+    @Test
+    @Config(qualifiers = TABLET)
+    fun theDueDateDialogHasRoomOnATablet() = dueDialogHasRoom(1f)
+
+    /** Material's calendar is wider than such a window. */
+    @Test
+    fun onANarrowPhoneTheDateIsTyped() {
+        show()
+        row("Due").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("12312027")
+        button("Choose the time").performClick()
+        button("Save").performClick()
+        assertEquals(listOf<Any>(TaskFieldValue.Due(OffsetDateTime.parse("2027-12-31T09:30:00-06:00")) to 3), calls)
+    }
+
     private fun changeTheDueDateThroughARestart() {
         val restoration = StateRestorationTester(compose)
         restoration.setContent { content() }
@@ -293,6 +345,7 @@ class TaskEditorsUiTest {
     fun theDueDateDialogSurvivesARestartWithItsBaseOnATablet() = changeTheDueDateThroughARestart()
 
     @Test
+    @Config(qualifiers = "w360dp-h740dp-mdpi")
     fun aTimeThatTheClockSkipsIsNotSaved() {
         // 02:30 on the day before; the reader moves it to the night in which the clock skips that hour.
         item.value = item.value.copy(dueAt = OffsetDateTime.parse("2027-03-13T08:30:00Z"))

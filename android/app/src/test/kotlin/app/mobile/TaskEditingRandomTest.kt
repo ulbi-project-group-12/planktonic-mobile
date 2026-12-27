@@ -99,17 +99,25 @@ class TaskEditingRandomTest {
             val field = if (request.dueAt != null) TaskField.DUE else TaskField.ASSIGNEE
             val id = key to field
             if (!out.add(id)) fail("two saves of $id at once")
+            val number = ++ask
+            val asked = askedNow()
             try {
+                // A place in the queue, and the way to the server.
                 delay(random.nextLong(0, 60))
+                asked.ensureMayLeave()
+                val edit = tasks.current(signIn, "team").edits[key]?.get(field)
+                if (edit?.refused == true) fail("$id left after the refusal")
+                delay(random.nextLong(0, 30))
                 if (!online) throw UnknownHostException()
                 if (random.nextInt(8) == 0) throw httpError(429)
                 if (!access) {
-                    lossMarks[key] = ask
+                    // An older save's 404 says nothing after the refusal it was told of.
+                    if (tasks.current(signIn, "team").edits[key]?.get(field)?.refused != true) lossMarks[key] = ask
                     throw httpError(404, """{"code":"task.not_found"}""")
                 }
                 val remote = server.getValue(key)
                 if (request.version != remote.version) {
-                    val body = conflictBody(json(key, "${++ask}"))
+                    val body = conflictBody(json(key, "$number"))
                     delay(random.nextLong(0, 60))
                     throw httpError(409, body)
                 }
@@ -122,7 +130,7 @@ class TaskEditingRandomTest {
                     remote.assignee = people.getValue(request.assigneeId!!.value.toString())
                     stored += remote.assignee!!
                 }
-                val answer = json(key, "${++ask}")
+                val answer = json(key, "$number")
                 delay(random.nextLong(0, 60))
                 if (random.nextInt(3) == 0) throw IOException("lost")
                 answer

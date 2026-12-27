@@ -449,8 +449,6 @@ class WorkspaceTaskStore internal constructor(
 
     internal fun server(route: TaskRoute): TaskItem? = mutableState.value.server(route)
 
-    internal fun isShownLocked(route: TaskRoute): Boolean = route in shown
-
     /** The newest copy of a task, for its card and its row. What is not shown is not brought back. */
     internal fun putLocked(item: TaskItem, projectKey: String) {
         var value = mutableState.value
@@ -763,8 +761,8 @@ class WorkspaceTaskStore internal constructor(
                                 val value = mutableState.value
                                 when {
                                     failure == TaskFailure.TASK_GONE -> {
-                                        unsaved.refuseLocked { it == route.taskKey }
                                         taskGoneLocked(route)
+                                        unsaved.refuseLocked { it == route.taskKey }
                                     }
                                     failure.isLoss -> {
                                         dropLocked(route.projectKey, failure, value.copy(cards = value.cards + (route.taskKey to TaskCardState())))

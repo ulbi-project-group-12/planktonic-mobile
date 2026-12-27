@@ -149,8 +149,13 @@ data class TaskFieldSave(
         data object Conflict : Verdict
     }
 
-    /** The server has [current], newer than what the last request named and noted in [sightings]. */
-    internal fun refusedBy(current: TaskItem, sightings: TaskSightings): Verdict {
+    /**
+     * The server had [answered], newer than what the last request named. The answer can be late: the newest version
+     * known by now decides.
+     */
+    internal fun refusedBy(answered: TaskItem, sightings: TaskSightings): Verdict {
+        sightings.note(answered)
+        val current = sightings.newest ?: answered
         val theirs = current.value(value.field)
         return when {
             theirs.isSame(value) -> Verdict.Saved
