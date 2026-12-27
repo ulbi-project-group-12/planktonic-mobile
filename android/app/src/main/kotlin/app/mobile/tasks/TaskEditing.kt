@@ -227,7 +227,7 @@ class UnsavedTasks internal constructor(
 
     private fun endRefusedLocked(route: TaskRoute, edit: TaskEdit, refusal: TaskRefusal) {
         val loss = refusal.loss
-        if (loss != null && !edit.refused) {
+        if (loss != null) {
             refuseLocked { if (loss == TaskFailure.TASK_GONE) it == route.taskKey else it.startsWith("${route.projectKey}-") }
             store?.lostLocked(route, loss)
         }

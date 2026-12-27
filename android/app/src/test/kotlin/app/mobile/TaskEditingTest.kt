@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskUpdateRequest
 import app.mobile.auth.SessionApi
@@ -49,7 +50,7 @@ class TaskEditingTest {
 
     private fun on(version: Int, priority: String = "LOW", title: String = "A", assignee: String? = null) = task(
         version = version, priority = priority, title = title,
-        assignee = assignee?.let { app.mobile.api.models.NotificationList200ResponseItemsInnerActor(idOf("person:$it"), it) },
+        assignee = assignee?.let { NotificationList200ResponseItemsInnerActor(idOf("person:$it"), it) },
     )
 
     private fun answer(vararg next: suspend (TaskUpdateRequest) -> TaskList200ResponseInner) { answers = ArrayDeque(next.toList()) }
@@ -477,6 +478,21 @@ class TaskEditingTest {
         tasks.projectRemoved("team", "WEB")
         assertNull("a kept value goes with the task", tasks.edit())
         runCurrent()
+    }
+
+    @Test
+    fun aRefusedSaveThatFindsNoTaskHidesItAgain() = test { tasks ->
+        val held = hold()
+        tasks.pick()
+        runCurrent()
+        tasks.projectRemoved("team", "WEB")
+        runCurrent()
+        assertNotNull(tasks.item)
+        api.byKey = { _, _, _ -> refuse(404, "task.not_found") }
+        held.complete { refuse(404, "task.not_found") }
+        runCurrent()
+        assertNull(tasks.item)
+        assertNull(tasks.row)
     }
 
     @Test

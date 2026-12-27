@@ -92,11 +92,15 @@ class TaskEditing(
 
 // The outcome of a save
 
-/** Keeps its place, so that a save moves nothing. The field itself says in words that it is saving. */
+/** That the field can be changed, or is being saved: both have the same place, so a save moves nothing. The row says it in words. */
 @Composable
-private fun SavingMark(isSaving: Boolean) {
-    Box(Modifier.size(20.dp).clearAndSetSemantics {}) {
-        if (isSaving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+private fun FieldMark(enabled: Boolean, isSaving: Boolean) {
+    Box(Modifier.size(24.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        if (isSaving) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else if (enabled) {
+            Icon(painterResource(R.drawable.ic_arrow_drop_down), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -212,7 +216,7 @@ private fun ValueRow(field: TaskField, label: String, editing: TaskEditing, role
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.36f))
         Row(Modifier.weight(0.64f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { shown() }
-            if (editing.actions != null) SavingMark(isSaving)
+            if (editing.actions != null) FieldMark(enabled, isSaving)
         }
     }
 }
@@ -343,8 +347,11 @@ private fun DueDialog(stored: OffsetDateTime?, now: OffsetDateTime, zone: ZoneId
                 TextButton(onClick = { picksTime = true }, enabled = day.selectedDateMillis != null) { Text(stringResource(R.string.task_due_time)) }
             },
             dismissButton = {
-                if (stored != null) TextButton(onClick = { onSave(null) }) { Text(stringResource(R.string.task_due_clear)) }
-                cancel()
+                // The dialog lays two children over each other.
+                FlowRow {
+                    if (stored != null) TextButton(onClick = { onSave(null) }) { Text(stringResource(R.string.task_due_clear)) }
+                    cancel()
+                }
             },
         ) { DatePicker(day, Modifier.verticalScroll(rememberScrollState())) }
         return
