@@ -229,6 +229,10 @@ private struct ChannelEvent: Decodable {
     let channelId: String
 }
 private struct ProjectEvent: Decodable { let workspaceSlug: String }
+private struct PresenceChangedEvent: Decodable {
+    let userId: String
+    let status: String
+}
 private struct FileReadyEventPayload: Decodable {
     let channelId: String
     let messageId: String
@@ -277,6 +281,7 @@ public final class RealtimeStore {
     @ObservationIgnored private let messageDeleted: @MainActor (String, String) -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
+    /// The catch-ups of this connection that are out; one of an earlier connection decides nothing here.
     @ObservationIgnored private var catchUps = 0
     /// Between `start` and `stop`: a network change reconnects only a socket that should run.
     @ObservationIgnored private var running = false
@@ -291,6 +296,10 @@ public final class RealtimeStore {
     @ObservationIgnored private let timing: RealtimeSocket.Timing
     /// The socket's last status was `.connected`: only then may a catch-up end in `.connected`.
     @ObservationIgnored private var socketUp = false
+    /// The number of the connection that is up; nil from the moment it breaks. `socketUp` and `state` follow
+    /// only after the pause before the next attempt, so that a short drop shows no line about it.
+    @ObservationIgnored private var liveConnection: Int?
+    @ObservationIgnored private var connections = 0
     /// Bumped by `reset`: the hooks of an older socket check it and fall silent.
     @ObservationIgnored private var socketGeneration = 0
 
@@ -316,7 +325,7 @@ public final class RealtimeStore {
         makeSocket = { partial in
             guard let url else { return nil }
             let hooks = RealtimeSocket.Hooks(
-                token: token, refreshToken: refreshToken, status: partial.status, connected: partial.connected,
+                token: token, refreshToken: refreshToken, status: partial.status, lost: partial.lost, connected: partial.connected,
                 event: partial.event)
             return RealtimeSocket(url: url, connector: connector, hooks: hooks, timing: timing)
         }
@@ -345,6 +354,10 @@ public final class RealtimeStore {
                 guard let self, self.socketGeneration == current else { return }
                 self.apply(status)
             },
+            lost: { @MainActor [weak self] in
+                guard let self, self.socketGeneration == current else { return }
+                self.connectionBroke()
+            },
             connected: { @MainActor [weak self] in
                 guard let self, self.socketGeneration == current else { return }
                 await self.connected()
@@ -367,6 +380,8 @@ public final class RealtimeStore {
     /// The network changed under a running socket that may be dead without knowing it.
     public func reconnect() async {
         guard running else { return }
+        // Closing the old socket takes its time, and nobody else tells of its end.
+        connectionBroke()
         await socket?.reconnect()
     }
 
@@ -411,7 +426,13 @@ public final class RealtimeStore {
         socketUp = status == .connected
         // The socket went down: its next CONNECT catches up anyway, and a retry now would show
         // "Updating…" (or even "connected") over a socket that is not there.
-        if !socketUp { connectionLost() }
+        if socketUp {
+            connections += 1
+            catchUps = 0
+            liveConnection = connections
+        } else {
+            connectionLost()
+        }
         switch status {
         case .connecting: state = .connecting
         // Every connect runs a catch-up, which ends in `.connected`: no connected→syncing blink.
@@ -440,7 +461,11 @@ public final class RealtimeStore {
         }
         startViewerCheck()
         feedsMissedEvents = true
+        let connection = liveConnection
         await catchUp(attempt: 1)
+        // Only now: until here events wait, and a snapshot would go out of date behind them. When the
+        // connection was lost meanwhile, the next one reads it.
+        if connection != nil, liveConnection == connection { directory.followPresence() }
     }
 
     private static let viewerChecks = 5
@@ -462,6 +487,7 @@ public final class RealtimeStore {
         // A retry whose socket dropped meanwhile: the reconnect's own catch-up takes over.
         guard attempt == 1 || socketUp else { return }
         catchUps += 1
+        let connection = connections
         state = .syncing
         var listed = true
         if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
@@ -493,10 +519,12 @@ public final class RealtimeStore {
         if attempt == 1 || (complete && listed) {
             for feed in directory.openFeeds { feed.retryVisibleReads() }
         }
+        guard connection == connections else { return }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
         if complete, listed {
             state = .connected
+            directory.catchUpCompleted()
         } else {
             scheduleCatchUpRetry(attempt: attempt)
         }
@@ -515,10 +543,17 @@ public final class RealtimeStore {
     }
 
     private func connectionLost() {
+        liveConnection = nil
         socketUp = false
         cancelCatchUpTasks()
         feedsMissedEvents = false
         directory.noteDisconnected()
+    }
+
+    /// The socket broke, and the pause before the next attempt begins. Who is online is not known from here on.
+    private func connectionBroke() {
+        liveConnection = nil
+        directory.stopFollowingPresence()
     }
 
     private func cancelCatchUpTasks() {
@@ -665,6 +700,10 @@ public final class RealtimeStore {
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()
+        case "presence:changed":
+            guard let changed = try? event.argument(PresenceChangedEvent.self) else { return }
+            // A status of a newer server does not say "online".
+            directory.presence?.apply(userID: changed.userId, isOnline: changed.status == "online")
         // Not awaited: a slow task read must not hold up the messages behind it.
         case "task:updated":
             directory.tasks?.handle(event)

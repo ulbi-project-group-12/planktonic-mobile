@@ -179,7 +179,10 @@ struct ChannelAboutSheet: View {
             ForEach(members) { member in
                 HStack {
                     VStack(alignment: .leading) {
-                        Text(verbatim: member.name)
+                        HStack {
+                            Text(verbatim: member.name)
+                            if directory.isOnline(member.id) { OnlineDot() }
+                        }
                         if member.isAdmin {
                             Text("Channel admin").font(.caption).foregroundStyle(.secondary)
                         }

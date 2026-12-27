@@ -88,6 +88,8 @@ public actor RealtimeSocket {
         /// Asked once after `auth.unauthorized`, before the next attempt.
         public var refreshToken: @Sendable () async -> Void
         public var status: @Sendable (Status) async -> Void
+        /// A connection ended: before the pause, while `status` changes only after it.
+        public var lost: @Sendable () async -> Void
         /// After every CONNECT: the moment to catch up on what was missed.
         public var connected: @Sendable () async -> Void
         public var event: @Sendable (SocketEvent) async -> Void
@@ -96,12 +98,14 @@ public actor RealtimeSocket {
             token: @escaping @Sendable () async -> String?,
             refreshToken: @escaping @Sendable () async -> Void,
             status: @escaping @Sendable (Status) async -> Void,
+            lost: @escaping @Sendable () async -> Void = {},
             connected: @escaping @Sendable () async -> Void,
             event: @escaping @Sendable (SocketEvent) async -> Void
         ) {
             self.token = token
             self.refreshToken = refreshToken
             self.status = status
+            self.lost = lost
             self.connected = connected
             self.event = event
         }
@@ -266,7 +270,10 @@ public actor RealtimeSocket {
                 }
                 current = connection
                 end = await session(connection, started, onConnect: { connectedNow = true }, onPing: { healthy = true })
-                if started == generation { current = nil }
+                if started == generation {
+                    current = nil
+                    await hooks.lost()
+                }
                 await connection.close()
             } catch {
                 end = .lost

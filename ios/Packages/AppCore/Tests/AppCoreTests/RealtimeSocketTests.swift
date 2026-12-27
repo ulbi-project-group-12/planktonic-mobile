@@ -206,6 +206,27 @@ struct RealtimeSocketTests {
         await realtime.stop()
     }
 
+    @Test func aBrokenConnectionIsToldBeforeThePauseAndItsStatusAfterIt() async {
+        let (recorder, lost, pause) = (Recorder(), Flag(), Flag())
+        let realtime = RealtimeSocket(
+            url: URL(string: "ws://localhost/")!,
+            connector: FakeConnector([acceptingSocket(after: ["1"]), acceptingSocket()]),
+            hooks: .init(
+                token: { "t1" }, refreshToken: {}, status: { await recorder.status($0) }, lost: { await lost.raise() },
+                connected: { await recorder.connected() }, event: { _ in }),
+            timing: .init(
+                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
+                random: { 0.5 }))
+        await realtime.start()
+        #expect(await eventually { await lost.raised == 1 })
+        #expect(await recorder.statuses == [.connecting, .connected])
+        await pause.raise()
+        #expect(await eventually { await recorder.connects == 2 })
+        #expect(await recorder.statuses == [.connecting, .connected, .reconnecting, .connected])
+        await realtime.stop()
+        #expect(await lost.raised == 1)
+    }
+
     @Test func connectionsDroppedBeforeTheFirstPingKeepBackingOff() async {
         let connector = FakeConnector([acceptingSocket(after: ["1"]), acceptingSocket(after: ["1"]), acceptingSocket(after: ["1"])])
         let recorder = Recorder()

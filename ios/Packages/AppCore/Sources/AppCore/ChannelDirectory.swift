@@ -93,6 +93,10 @@ public final class ChannelDirectory {
     public private(set) var savedMessagesList: SavedMessagesList?
     /// The current workspace's tasks (UL-634), kept as long as `search`.
     public private(set) var tasks: TaskStore?
+    /// Who of the current workspace is online (UL-597), kept as long as `search`.
+    private(set) var presence: WorkspacePresence?
+    /// The socket is up and its events reach `presence`.
+    @ObservationIgnored private var followsPresence = false
     /// What is not saved of each workspace's tasks, by slug, which never changes (UL-636). It outlives the
     /// workspace's store, for the sign-in only.
     @ObservationIgnored private var unsavedTasks: [String: UnsavedTasks] = [:]
@@ -112,6 +116,8 @@ public final class ChannelDirectory {
     /// A conversation's active participants in list order, for the composer suggestions. Names
     /// above keep everyone, so history written by a since-deactivated member still resolves.
     @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
+    /// The other person of each direct message, by channel id, while active in the workspace.
+    private var directPeers: [String: String] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
     /// The thread open in each window (UL-599). An entry goes with its channel.
     private var shownThreads: [UUID: ThreadTarget] = [:]
@@ -235,6 +241,7 @@ public final class ChannelDirectory {
             retireFeeds()
             conversationNames = [:]
             conversationMembers = [:]
+            directPeers = [:]
             listSources = [:]
             ledgers = [:]
             dropWantedReload()
@@ -245,6 +252,8 @@ public final class ChannelDirectory {
             workspaceSlug = slug
             tasks?.retire()
             tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
+            presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
+            if followsPresence { presence?.load() }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -252,23 +261,29 @@ public final class ChannelDirectory {
         do {
             let client = self.client
             let sightings = sessionClient.sightings
-            async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
-            async let directMessages = answered {
+            // Each keeps its failure until all have answered: a refusal is of the whole workspace, and the
+            // first failure would cancel the list that brings it.
+            // With the moment each came: what it says was read before that.
+            async let projectList = outcome(of: started, askedAt) {
+                let list = try await client.projectList(path: .init(slug: slug)).ok.body.json
+                return (list, await self.noteAnswer())
+            }
+            async let directMessages = outcome(of: started, askedAt) {
                 let list = try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
-                return list
+                return (list, await self.noteAnswer())
             }
-            async let groups = answered {
+            async let groups = outcome(of: started, askedAt) {
                 let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
-                return list
+                return (list, await self.noteAnswer())
             }
 
-            let (listed, projectsAnsweredAt) = try await projectList
-            let channels = try await withThrowingTaskGroup(
+            let projectsOutcome = await projectList
+            let channelsOutcome = await outcome(of: started, askedAt) { try await withThrowingTaskGroup(
                 of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int).self
             ) { group in
-                for (index, project) in listed.enumerated() {
+                for (index, project) in try projectsOutcome.get().0.enumerated() {
                     group.addTask {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
@@ -291,7 +306,10 @@ public final class ChannelDirectory {
                     byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.answeredAt)
                 }
                 return byIndex
-            }
+            } }
+            let (directOutcome, groupsOutcome) = await (directMessages, groups)
+            let (listed, projectsAnsweredAt) = try projectsOutcome.get()
+            let channels = try channelsOutcome.get()
             let loadedProjects = listed.enumerated().map { index, project in
                 ProjectChannels(
                     id: project.id, key: project.key, name: project.name,
@@ -307,7 +325,7 @@ public final class ChannelDirectory {
                 for (channelID, state) in entries.states { unread[channelID.lowercased()] = state }
                 archived.formUnion(entries.archived)
             }
-            let ((dms, directAnsweredAt), (groupList, groupsAnsweredAt)) = try await (directMessages, groups)
+            let ((dms, directAnsweredAt), (groupList, groupsAnsweredAt)) = try (directOutcome.get(), groupsOutcome.get())
             let loadedConversations =
                 dms.map {
                     Conversation(
@@ -344,6 +362,9 @@ public final class ChannelDirectory {
             }
             conversationNames = names
             conversationMembers = members
+            directPeers = Dictionary(
+                dms.filter(\.peer.active).map { ($0.channelId.lowercased(), $0.peer.userId) },
+                uniquingKeysWith: { first, _ in first })
             archivedChannels = archived
             // An open conversation feed keeps its draft; only who it can name changes.
             for (id, feed) in feeds {
@@ -414,6 +435,9 @@ public final class ChannelDirectory {
                 publishUnread(id)
             }
             for feed in feeds.values { feed.noteListsLoaded() }
+            let gone = dms.filter { !$0.peer.active }.map(\.peer.userId)
+                + groupList.flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
+            presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
             return true
@@ -429,12 +453,16 @@ public final class ChannelDirectory {
         }
     }
 
-    /// A list request's answer with the moment it came: what it says was read before that.
-    private func answered<Answer: Sendable>(
-        _ request: @Sendable () async throws -> Answer
-    ) async throws -> (Answer, Int) {
-        let answer = try await request()
-        return (answer, noteAnswer())
+    /// What became of a request of the list load number [load]. A refusal is told at once.
+    private func outcome<Answer: Sendable>(
+        of load: Int, _ askedAt: Int, _ request: @Sendable () async throws -> Answer
+    ) async -> Result<Answer, any Error> {
+        do {
+            return .success(try await request())
+        } catch {
+            if load == generation, Self.isRefusal(error) { presence?.listsRefused(askedAt: askedAt) }
+            return .failure(error)
+        }
     }
 
     private func noteAnswer() -> Int {
@@ -509,6 +537,7 @@ public final class ChannelDirectory {
     /// listed again before the socket is back.
     func noteDisconnected() {
         disconnected = true
+        stopFollowingPresence()
         lostChannels.noteDisconnected()
         for feed in feeds.values { feed.noteDisconnected() }
     }
@@ -519,6 +548,36 @@ public final class ChannelDirectory {
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
         tasks?.refresh()
+    }
+
+    /// Connected, and `presence:changed` is handled from here on.
+    func followPresence() {
+        followsPresence = true
+        presence?.load()
+    }
+
+    /// The lists and the open feeds are complete. The first catch-up of a connection ends before
+    /// `followPresence`; after that one, this is a retry that is through.
+    func catchUpCompleted() {
+        if followsPresence { presence?.retry() }
+    }
+
+    /// The events stopped.
+    func stopFollowingPresence() {
+        followsPresence = false
+        presence?.disconnected()
+    }
+
+    /// The server says that the reader is not in the workspace.
+    nonisolated static func isRefusal(_ error: any Error) -> Bool { [403, 404].contains(error.apiError?.status) }
+
+    /// Known to be online now. False says nothing: the person is offline, or it is not known.
+    public func isOnline(_ userID: String) -> Bool { presence?.isOnline(userID) == true }
+
+    /// The same of the other person in a direct message. A group has no such mark, as on the web, and
+    /// nothing is said of somebody who left the workspace.
+    public func isPeerOnline(in channelID: String) -> Bool {
+        directPeers[channelID.lowercased()].map(isOnline) == true
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -1075,6 +1134,7 @@ public final class ChannelDirectory {
         knownConversations.insert(id)
         conversationNames[id] = names
         conversationMembers[id] = members
+        if !opened.isGroup { directPeers[id] = members.first?.userId }
         listSources[id] = opened.isGroup ? .groups : .directMessages
     }
 
@@ -1212,6 +1272,7 @@ public final class ChannelDirectory {
         retireFeeds()
         conversationNames = [:]
         conversationMembers = [:]
+        directPeers = [:]
         listSources = [:]
         ledgers = [:]
         dropWantedReload()
@@ -1221,6 +1282,7 @@ public final class ChannelDirectory {
         search = nil
         tasks?.retire()
         tasks = nil
+        presence = nil
         projects = []
         conversations = []
         workspaceSlug = nil

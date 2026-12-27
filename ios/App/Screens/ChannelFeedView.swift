@@ -34,6 +34,11 @@ struct ChannelFeedView: View {
             if directory.isArchived(channelID), !title.isEmpty {
                 ToolbarItem(placement: .principal) { ArchivedChannelTitle(name: title) }
             }
+            if directory.conversation(for: channelID)?.isGroup == false {
+                ToolbarItem(placement: .principal) {
+                    DirectMessageTitle(name: title, online: directory.isPeerOnline(in: channelID))
+                }
+            }
         }
     }
 

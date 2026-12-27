@@ -4991,6 +4991,16 @@
         }
       }
     },
+    "Online": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В сети"
+          }
+        }
+      }
+    },
     "Opens the first unread message": {
       "localizations": {
         "ru": {
