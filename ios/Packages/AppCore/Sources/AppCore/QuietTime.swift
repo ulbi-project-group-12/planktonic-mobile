@@ -59,6 +59,13 @@ public enum QuietTimeZone {
         return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
     }
 
+    /// The nearest nine o'clock, where the api ends "until morning".
+    static func nextMorning(after date: Date, in zone: TimeZone) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.nextDate(after: date, matching: DateComponents(hour: 9, minute: 0), matchingPolicy: .nextTime)
+    }
+
     public static func isSameDay(_ left: Date, _ right: Date, in zone: TimeZone) -> Bool {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
@@ -608,13 +615,14 @@ public final class QuietTimeStore {
 
     /// Whether what was just read is what [choice] asked for at [asked]; nil when that cannot be told.
     private func holdsDnd(_ choice: DndChoice?, asked: Date, before: Date?, zone: TimeZone?) -> Bool? {
-        guard let choice else { return activeUntil == nil }
+        // By what the server has, not by this device's clock, which can run ahead.
+        guard let choice else { return dndUntil == .some(nil) }
         let expected: Date? =
             switch choice {
             case .halfHour: asked.addingTimeInterval(30 * 60)
             case .hour: asked.addingTimeInterval(60 * 60)
             case .until(let date): date
-            case .morning: nil
+            case .morning: zone.flatMap { QuietTimeZone.nextMorning(after: asked, in: $0) }
             }
         guard let end = activeUntil else {
             // Off, unless the period is over already.
@@ -626,9 +634,6 @@ public final class QuietTimeStore {
         switch choice {
         case .halfHour, .until:
             return false
-        case .morning where zone.map { QuietTimeZone.pickerMinutes(of: end, in: $0) == 9 * 60 } == true
-            && end.timeIntervalSince(asked) <= 25 * 60 * 60:
-            return true
         case .hour, .morning:
             // Another end than before: ours by a clock unlike this one, or another device's.
             return end == before ? false : nil

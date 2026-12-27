@@ -1592,6 +1592,31 @@ struct QuietTimeTests {
         #expect(store.takeNews() == [lost.failure.map { .dndFailed($0) } ?? (lost.choice == nil ? .dndOff : .dndOn)])
     }
 
+    /// At eight, "until morning" is nine o'clock today. The pause until nine tomorrow was there before.
+    @Test func anOlderPauseUntilTomorrowMorningIsNotTheNewOne() async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-16T09:00:00.000Z")
+        await backend.breakNext("dndPut", .networkConnectionLost)
+        let (store, _) = quietTimeStore(backend)
+        store.screenOpened(UUID(), window: UUID())
+        #expect(await store.load())
+        #expect(await store.setDnd(.morning, zone: TimeZone(identifier: "UTC")) == false)
+        #expect(store.dndFailure == .offline)
+    }
+
+    /// The device's clock is ahead: the pause looks over here, and the server still has it.
+    @Test func aPauseTheServerStillHasIsNotOff() async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T07:30:00.000Z")
+        await backend.breakNext("dndDelete", .networkConnectionLost)
+        let (store, _) = quietTimeStore(backend)
+        store.screenOpened(UUID(), window: UUID())
+        #expect(await store.load())
+        #expect(store.activeUntil == nil)
+        #expect(await store.clearDnd() == false)
+        #expect(store.dndFailure == .offline)
+    }
+
     @Test func aMorningInAnUnknownZoneIsNotGuessed() async {
         let backend = QuietTimeBackend()
         await backend.answerDndWrite(until: "2027-01-15T09:00:00.000Z")
