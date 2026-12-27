@@ -120,8 +120,13 @@ class ThreadTextsTest {
         assertEquals("draft" to "edit", next(disk).restored(copy()))
         next(disk).removeChannel(base.channel, names.edits)
         assertEquals("draft" to null, next(disk).restored(copy()))
-        next(disk).removeChannel(base.channel, names.drafts)
+        next(disk).removeChannel(base.channel.uppercase(), names.drafts)
         assertNull(next(disk).restored(copy()))
+        // The write of this removal fails: the copy counts one more than the disk.
+        first.removeChannel(base.channel)
+        composer.draft.set(ComposerText("on a full disk"))
+        now()
+        assertEquals("on a full disk" to null, next(MemorySecretFile()).restored(copy()))
     }
 
     /** The removals of a sign-in end with it. */
@@ -186,6 +191,9 @@ class ThreadTextsTest {
         now()
         assertNull(model.ui.value.editing)
         val state = copy()
+        val disk = MemorySecretFile()
+        next(disk).removeChannel(base.channel, composers.items.value.getValue(base.channel).unsent)
+        assertNull("a removal that names the reply takes the edit", next(disk).restored(copy()))
         assertEquals(1, state.keys().size)
 
         // The process ends without an answer.

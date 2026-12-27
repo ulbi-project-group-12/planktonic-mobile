@@ -111,6 +111,11 @@ class AdaptiveNavigationTest {
         compose.onNode(hasContentDescription("New message") and inTheRail).assertIsDisplayed()
         compose.onNodeWithText("New message").assertDoesNotExist()
         compose.onRoot().captureRoboImage("screenshots/medium-list.png")
+
+        // There it covers nothing, also with one pane.
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+        compose.onNode(hasContentDescription("New message") and inTheRail).assertIsDisplayed()
     }
 
     @Test

@@ -235,6 +235,24 @@ class ThreadViewModelTest {
         assertTrue("in the thread and in the feed", !model.ui.value.replies.first().canDelete && !base.item(2).canDelete)
     }
 
+    /** Neither a failure without that answer nor the refusal of an own reply is about the right. */
+    @Test
+    fun theRightToModerateOutlivesOtherFailures() = threadWorld {
+        api.put(serverReply(4, author = ME, body = "mine"))
+        val model = moderator()
+        base.open()
+        base.channelsApi.byId = { channelDetails(canManage = false) }
+        api.writes += FakeThreadsApi.Write(httpError(500))
+        model.delete(model.ui.value.replies.first())
+        now()
+        assertEquals(FeedNotice.UNAVAILABLE, model.ui.value.notice)
+        api.writes += FakeThreadsApi.Write(httpError(403, """{"code":"message.forbidden"}"""))
+        model.delete(model.ui.value.replies.last())
+        now()
+        assertEquals(FeedNotice.FORBIDDEN, model.ui.value.notice)
+        assertTrue("in the thread and in the feed", model.ui.value.replies.first().canDelete && base.item(2).canDelete)
+    }
+
     /** The deletion of somebody else came first: the reply is gone, and the right too. */
     @Test
     fun theRightGoesWithARefusalOfADeletedReplyToo() = threadWorld {

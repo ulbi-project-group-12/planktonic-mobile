@@ -990,6 +990,17 @@ class ThreadComposerTest {
         assertEquals("nobody reads it there", FeedNotice.FORBIDDEN, shown().ui.value.notice)
     }
 
+    @Test
+    fun aDeletionDoneWithItsThreadClosedKeepsNothing() = threadWorld {
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = shown()
+        val composer = model.composer.value
+        delete(model, "old")
+        model.noteHidden(keeps = false)
+        now()
+        assertTrue(shown().composer.value !== composer)
+    }
+
     /** Else the reply would be back without a word. */
     @Test
     fun aDeletionThatFailsWithItsThreadClosedSaysSo() {

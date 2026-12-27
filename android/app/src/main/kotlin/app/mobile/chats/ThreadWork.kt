@@ -65,7 +65,6 @@ class ThreadRemovals(private val file: SecretFile? = null) {
     /** Before the work goes, so that what is written after it is saved with the new count. See [ThreadWork.removeChannel]. */
     @Synchronized
     fun note(channelId: String, only: Set<String>?) {
-        if (only?.isEmpty() == true) return
         val now = of(channelId)
         write(taken + (channelId.lowercase() to if (only == null) Taken(now.count + 1) else now.copy(names = now.names + only)))
     }
