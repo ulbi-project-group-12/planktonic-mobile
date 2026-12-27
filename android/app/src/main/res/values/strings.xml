@@ -296,6 +296,21 @@
     <string name="feed_reaction_forbidden">You cannot react to messages in this channel.</string>
 
     <!-- Threads (UL-600) -->
+    <string name="pins_title">Pinned</string>
+    <string name="pins_title_count">Pinned (%1$d)</string>
+    <string name="pins_list">Pinned messages</string>
+    <string name="pins_loading">Loading pinned messages</string>
+    <string name="pins_load_failed">Couldn\'t load the pinned messages.</string>
+    <string name="pins_empty">No pinned messages yet. Pin one from its menu to keep it here for everyone in the channel.</string>
+    <string name="pins_go_to">Go to the message by %1$s</string>
+    <string name="pins_pin">Pin</string>
+    <string name="pins_unpin">Unpin</string>
+    <string name="pins_unpin_of">Unpin the message by %1$s: %2$s</string>
+    <string name="pins_mark">pinned</string>
+    <string name="pins_pin_failed">Couldn\'t pin the message.</string>
+    <string name="pins_unpin_failed">Couldn\'t unpin the message.</string>
+    <string name="pins_forbidden">You cannot pin or unpin messages in this channel.</string>
+    <string name="pins_unclear">No answer from the server. Open the pinned messages to check.</string>
     <string name="thread_title">Thread</string>
     <string name="thread_close">Close thread</string>
     <string name="thread_reply_in">Reply in thread</string>

@@ -67,6 +67,7 @@ import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.chats.rememberOnlinePeople
 import app.mobile.ui.feed.ChannelFeedRoute
+import app.mobile.ui.feed.PinsRoute
 import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadTextsViewModel
 import app.mobile.ui.feed.composerTexts
@@ -115,6 +116,7 @@ fun SessionRoot(
                 onDepartedClosed = host.onDepartedClosed,
                 conversation = { channelId, onOpenThread -> ChannelFeedRoute(channelId, onOpenThread) },
                 thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
+                pins = { channelId -> PinsRoute(channelId) },
                 notice = { NotificationPrompt() },
                 channelInfo = { channelId, title, onBack ->
                     ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))

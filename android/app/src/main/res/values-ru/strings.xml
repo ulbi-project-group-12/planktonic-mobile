@@ -312,6 +312,21 @@
     <string name="feed_reaction_forbidden">В этом канале нельзя ставить реакции.</string>
 
     <!-- Threads (UL-600) -->
+    <string name="pins_title">Закреплённые</string>
+    <string name="pins_title_count">Закреплённые (%1$d)</string>
+    <string name="pins_list">Закреплённые сообщения</string>
+    <string name="pins_loading">Загружаем закреплённые сообщения</string>
+    <string name="pins_load_failed">Не удалось загрузить закреплённые сообщения.</string>
+    <string name="pins_empty">Закреплённых сообщений пока нет. Закрепите сообщение из его меню, и оно будет здесь для всех участников канала.</string>
+    <string name="pins_go_to">Перейти к сообщению: %1$s</string>
+    <string name="pins_pin">Закрепить</string>
+    <string name="pins_unpin">Открепить</string>
+    <string name="pins_unpin_of">Открепить сообщение (%1$s): %2$s</string>
+    <string name="pins_mark">закреплено</string>
+    <string name="pins_pin_failed">Не удалось закрепить сообщение.</string>
+    <string name="pins_unpin_failed">Не удалось открепить сообщение.</string>
+    <string name="pins_forbidden">В этом канале нельзя закреплять и откреплять сообщения.</string>
+    <string name="pins_unclear">Сервер не ответил. Проверьте список закреплённых сообщений.</string>
     <string name="thread_title">Ветка</string>
     <string name="thread_close">Закрыть ветку</string>
     <string name="thread_reply_in">Ответить в ветке</string>

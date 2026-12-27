@@ -159,6 +159,8 @@ fun ChatsListDetail(
     notice: @Composable () -> Unit = {},
     info: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
+    /** The pinned messages of a conversation, in its title bar (UL-604). */
+    pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -183,6 +185,7 @@ fun ChatsListDetail(
                     content = conversation?.let { feed -> @Composable { feed(key.id) { rootId -> backStack.openThread(key.id, rootId) } } },
                     // Not for a direct message (UL-625, UL-621).
                     onInfo = info?.let { { backStack.openInfo(key.id) } },
+                    pins = pins?.let { { it(key.id) } },
                 )
             }
             entry<ChannelInfoKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
@@ -327,6 +330,7 @@ fun ChannelPane(
     content: (@Composable () -> Unit)? = null,
     onInfo: (() -> Unit)? = null,
     loading: Boolean = false,
+    pins: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -352,6 +356,7 @@ fun ChannelPane(
                 }
             },
             actions = {
+                if (channel != null) pins?.invoke()
                 if (onInfo != null && channel != null && channel.kind != ConversationKind.DIRECT) {
                     IconButton(onClick = onInfo) {
                         Icon(painterResource(R.drawable.ic_info), contentDescription = stringResource(R.string.channel_info))
