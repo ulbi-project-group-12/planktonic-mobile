@@ -88,6 +88,8 @@ class ThreadComposerTest {
     @Test
     fun aReplyShowsAtOnceAndGoesOutOnce() = threadWorld {
         val model = shown()
+        val shown = mutableListOf<List<String>>()
+        base.begin { model.ui.collect { ui -> shown += (ui.replies + ui.written).map { it.key } } }
         val gate = holdWrites()
         send(model, "one", "two")
         assertEquals(listOf("one…", "two…"), model.own())
@@ -97,6 +99,7 @@ class ThreadComposerTest {
         releaseWrites(gate)
         assertEquals(listOf("one", "two"), model.own())
         assertEquals("the same row", key, model.item("one").key)
+        assertTrue("one row at every moment, and never none", shown.all { it.distinct() == it } && shown.dropWhile { key !in it }.all { key in it })
         assertEquals(listOf("one", "two"), api.created.map { it.first })
         assertEquals(2, api.created.map { it.second }.distinct().size)
         assertTrue(composers.items.value.isEmpty())
@@ -218,9 +221,12 @@ class ThreadComposerTest {
     @Test
     fun aRefusedReplyStaysWithItsTextAndTheNextGoesOn() = threadWorld {
         val model = shown()
+        val gate = holdWrites()
         fail(forbidden())
         send(model, "no", "yes")
+        releaseWrites(gate)
         assertEquals("the thread stays", listOf("yes", "no!"), model.own())
+        assertEquals("and is not read again", 1, api.asked.size)
         fail(offline())
         send(model, "later")
         assertEquals(listOf("no", "yes", "later"), api.created.map { it.first })
@@ -308,6 +314,71 @@ class ThreadComposerTest {
         model.goToEnd()
         settle()
         assertEquals(replyBodies(1..120) + "mine", model.lines())
+    }
+
+    @Test
+    fun anOwnReplyFarAheadIsNoNews() = threadWorld(count = 120) {
+        val model = shown()
+        val pages = hold()
+        val gate = holdWrites()
+        send(model, "mine")
+        model.noteMoved(atEnd = false, back = true)
+        releaseWrites(gate)
+        assertEquals(listOf(false, 0), listOf(model.ui.value.following, model.ui.value.newCount))
+        release(pages)
+    }
+
+    /** The reader's own page is one page, also with an own reply further on. */
+    @Test
+    fun loadMoreAfterAFailureOnTheWayStaysOnePage() = threadWorld(count = 320) {
+        val model = shown()
+        api.failures += httpError(500)
+        send(model, "mine")
+        settle()
+        model.loadMore()
+        settle()
+        assertTrue("${model.ui.value.replies.size}", model.ui.value.replies.size in 51..200)
+        assertEquals("mine", model.lines().last())
+    }
+
+    /** Nobody told of the ones between: more than a catch-up reads. */
+    @Test
+    fun theThreadIsReadUpToAnOwnReplyFarAhead() = threadWorld {
+        val model = shown()
+        for (n in 4..900) api.put(serverReply(n))
+        send(model, "mine")
+        settle()
+        assertEquals(replyBodies(1..900) + "mine", model.lines())
+        assertFalse(model.ui.value.hasMore)
+    }
+
+    @Test
+    fun theOwnReplyJoinsOnceThoseBeforeItAreRead() = threadWorld {
+        val model = shown()
+        for (n in 4..5) replied(n, heard = false)
+        val gate = hold()
+        send(model, "mine")
+        assertEquals(replyBodies(1..3) + "mine", model.lines())
+        hear(serverReply(4))
+        hear(serverReply(5))
+        assertEquals(replyBodies(1..3) + "mine", model.lines())
+        release(gate)
+        settle()
+        assertEquals(replyBodies(1..5) + "mine", model.lines())
+        assertTrue(model.ui.value.written.isEmpty())
+    }
+
+    @Test
+    fun anAnswerAfterTheThreadWasRefusedShowsNothing() = threadWorld {
+        val model = shown()
+        val gate = holdWrites()
+        send(model, "mine")
+        api.failure = ::noChannel
+        reconnect()
+        assertEquals(ThreadFailure.NOT_AVAILABLE, model.ui.value.failure)
+        releaseWrites(gate)
+        assertNull(threads.reply(rootId, "${stored(4).id}"))
+        assertTrue(model.lines().isEmpty())
     }
 
     // Where it is kept.
@@ -413,6 +484,81 @@ class ThreadComposerTest {
         assertNull("the late answer is not kept for a return either", threads.reply(rootId, "${stored(5).id}"))
     }
 
+    /** The user is in the channel again, and the answer is of before. */
+    @Test
+    fun anAnswerFromBeforeARemovalSaysNothingAfterTheReturn() {
+        for (error in listOf(null, noChannel())) threadWorld {
+            val model = shown()
+            val gate = holdWrites()
+            error?.let { fail(it) }
+            send(model, "one")
+            removed()
+            api.replies.getValue(1).removeAll { it.threadSeq == 4 }
+            model.reload()
+            settle()
+            val asked = api.asked.size
+            releaseWrites(gate)
+            assertEquals(replyBodies(1..3), model.lines())
+            assertEquals("the thread is not read again for it", asked, api.asked.size)
+        }
+    }
+
+    /** The same for what was changed: the reply is on screen as the thread was read after the return. */
+    @Test
+    fun aChangeFromBeforeARemovalSaysNothingAfterTheReturn() {
+        for (way in listOf("edit", "deletion", "refused deletion", "read")) threadWorld {
+            val old = serverReply(4, author = ME, body = "old")
+            api.put(old)
+            val model = shown()
+            var gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            if (way == "read") {
+                fail(httpError(409))
+                api.failures += offline()
+                edit(model, "old", "new")
+                api.put(old.copy(body = "elsewhere", version = 2))
+                gate = hold()
+                model.readLatestText()
+                now()
+                api.held = null
+            } else {
+                gate = holdWrites()
+                if (way == "refused deletion") fail(forbidden())
+                if (way == "edit") edit(model, "old", "new") else delete(model, "old")
+            }
+            removed()
+            api.put(old)
+            model.reload()
+            settle()
+            assertEquals(way, listOf("old"), model.own())
+            val second = holdWrites()
+            if (way != "read") {
+                delete(model, "old")
+                assertEquals(listOf("–"), model.own())
+            }
+            api.heldWrite = null
+            gate.complete(Unit)
+            now()
+            assertEquals("$way: the later deletion still shows", listOf(if (way == "read") "old" else "–"), model.own())
+            assertNull(way, model.ui.value.notice)
+            second.complete(Unit)
+            now()
+        }
+    }
+
+    /** The row on screen may be older than the archive. */
+    @Test
+    fun noChangeIsSentToAnArchivedChannel() = threadWorld {
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = shown()
+        base.list(archived = true)
+        now()
+        model.composer.value!!.delete("${stored(4).id}", 4, byModerator = false)
+        now()
+        assertTrue(api.changed.isEmpty())
+        assertEquals(listOf("old"), model.own())
+        assertEquals(FeedNotice.UNAVAILABLE, model.ui.value.notice)
+    }
+
     /** The shell has not closed the chat yet. */
     @Test
     fun afterALeaveNothingIsSent() = threadWorld {
@@ -430,6 +576,31 @@ class ThreadComposerTest {
         assertEquals(listOf("one"), api.created.map { it.first })
     }
 
+    /** Sent after the removal was counted, and before what is written went. */
+    @Test
+    fun aReplySentWhileEverythingGoesIsNotShown() = threadWorld {
+        val model = shown()
+        val gate = holdWrites()
+        send(model, "one")
+        composers.removeChannel(base.channel)
+        releaseWrites(gate)
+        assertTrue(model.own().isEmpty())
+    }
+
+    @Test
+    fun aThreadWithNothingWrittenIsNotKept() = threadWorld {
+        val first = composers.open(base.channel, rootId)!!
+        assertTrue(composers.open(base.channel, rootId) === first)
+        composers.close(first)
+        assertTrue("another screen has it", composers.open(base.channel, rootId) === first)
+        repeat(2) { composers.close(first) }
+        val next = composers.open(base.channel, rootId)!!
+        assertTrue(next !== first)
+        // Also before the sign-out has come here.
+        base.tokens.signIns.change { base.tokens.save(app.mobile.auth.Tokens("access 2", "refresh 2")) }
+        assertTrue(composers.open(base.channel, rootId) !== next)
+    }
+
     /** What it names goes, and what came since stays. */
     @Test
     fun aRemovalOfSomeTakesNoMore() = threadWorld {
@@ -440,10 +611,24 @@ class ThreadComposerTest {
         val named = composers.items.value.getValue(base.channel).names
         fail(offline())
         send(model, "two")
-        composers.removeChannel(base.channel.uppercase(), named)
+        composers.removeChannel(base.channel, named.filterTo(mutableSetOf()) { it == api.created.first().second })
         now()
         assertEquals(listOf("two!"), model.own())
+        assertEquals("draft", model.composer.value!!.draft.draft.text)
+        composers.removeChannel(base.channel.uppercase(), named)
+        now()
         assertEquals("", model.composer.value!!.draft.draft.text)
+
+        api.put(serverReply(6, author = ME, body = "old"))
+        reconnect()
+        model.startEdit(model.item("old"))
+        val edit = composers.items.value.getValue(base.channel).edits
+        composers.removeChannel(base.channel, named)
+        assertNotNull(model.ui.value.editing)
+        composers.removeChannel(base.channel, edit)
+        now()
+        assertNull(model.ui.value.editing)
+        assertEquals(listOf("two!"), model.own().filter { it.endsWith("!") })
     }
 
     @Test
@@ -477,6 +662,7 @@ class ThreadComposerTest {
         val old: ThreadComposer = model.composer.value!!
         composers.onSignOutAsked()
         now()
+        assertEquals("the request ends too", 1, api.givenUp)
         assertTrue(composers.items.value.isEmpty() && composers.texts.value.isEmpty())
         assertTrue(old.written.value.unsent.isEmpty())
         base.tokens.signIns.change {
@@ -639,11 +825,22 @@ class ThreadComposerTest {
         now()
         assertEquals(EditProblem.GONE, model.ui.value.editing?.problem)
         assertEquals("the thread stays", replyBodies(1..3) + "–", model.lines())
+        assertEquals("only the reply was read", listOf(0, 3), api.asked.map { it.first })
         assertFalse("not while an edit is open", model.send(ComposerText("other")))
         model.sendEditAsNew(ComposerText("new"))
         now()
         assertNull(model.ui.value.editing)
         assertEquals(replyBodies(1..3) + "–" + "new", model.lines())
+    }
+
+    @Test
+    fun theDeletionOfTheReplyBeingEditedIsHeard() = threadWorld {
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = shown()
+        model.startEdit(model.item("old"))
+        model.setEditText(ComposerText("new"))
+        hear(serverReply(4, author = ME, version = 2, deleted = true))
+        assertEquals(EditProblem.GONE to "new", model.ui.value.editing?.let { it.problem to it.text })
     }
 
     /** Something before the api did not find it: the reply is there. */

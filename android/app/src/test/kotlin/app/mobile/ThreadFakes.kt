@@ -94,6 +94,9 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
     /** Holds the answers of writes; the server has done them. */
     var heldWrite: CompletableDeferred<Unit>? = null
 
+    /** Requests that the app ended itself. */
+    var givenUp = 0
+
     /** [isDone]: the server took it, and only its answer is not as it should be. */
     class Write(val error: Throwable?, val isDone: Boolean = false)
 
@@ -109,7 +112,12 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
                 refusal = error
             }
         }
-        gate?.await()
+        try {
+            gate?.await()
+        } catch (given: kotlinx.coroutines.CancellationException) {
+            givenUp += 1
+            throw given
+        }
         (fate?.error ?: refusal)?.let { throw it }
         return answer!!
     }

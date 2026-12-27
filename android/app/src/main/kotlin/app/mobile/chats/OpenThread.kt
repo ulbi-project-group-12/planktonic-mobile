@@ -321,11 +321,9 @@ class OpenThread internal constructor(
             update { copy(replies = replies.toMutableList().also { it[index] = reply.over(it[index]) }) }
         } else if (aheadIndex >= 0) {
             update { copy(ahead = ahead.toMutableList().also { it[aheadIndex] = reply.over(it[aheadIndex]) }) }
-            // The page on its way may bring an older copy.
-            hold(reply)
         } else if (now.root != null && !now.hasMore && isNew && reply.threadSeq == now.loadedThrough + 1) {
             // Past the pages loaded it would stand before the ones that are not.
-            update { joined(replies + reply) }
+            update { copy(replies = replies + reply) }
         } else {
             hold(reply)
         }

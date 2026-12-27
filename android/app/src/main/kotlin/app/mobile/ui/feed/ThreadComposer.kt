@@ -356,8 +356,7 @@ class ThreadComposer internal constructor(
                     threads.showChanged(rootId, known)
                     return ChangeResult.Done to known
                 }
-                // Whatever the server said to this edit, there is nothing left to edit.
-                (if (change is ReplyChange.Edit && known?.deleted == true) ChangeResult.Gone else result) to known
+                result to known
             }
         } finally {
             if (writtenState.value.changes[replyId] === change) write { copy(changes = changes - replyId) }
@@ -422,7 +421,7 @@ class ThreadComposer internal constructor(
     override suspend fun read(edit: MessageEdit): EditTarget.Latest? {
         val place = place()
         val copy = read(edit.id, edit.seq ?: return null, place).getOrNull() ?: return null
-        return if (place == place()) EditTarget.Latest(copy.toEntity()) { if (place == place()) threads.showChanged(rootId, copy) } else null
+        return EditTarget.Latest(copy.toEntity()) { if (place == place()) threads.showChanged(rootId, copy) }
     }
 
     override fun sendNew(edit: MessageEdit, new: NewMessage, done: (stored: Boolean) -> Boolean) {

@@ -256,7 +256,7 @@ class ThreadViewModel @Inject constructor(
         noteSeen()
     }
 
-    // What the user writes (UL-989). Each press looks at the archive itself: the row or the question may be older than it.
+    // What the user writes (UL-989). The row or the question may be older than the archive.
 
     /** False when [field] cannot be sent, so that it stays. */
     fun send(field: ComposerText): Boolean {
@@ -266,7 +266,7 @@ class ThreadViewModel @Inject constructor(
     }
 
     fun retry(item: FeedItem) {
-        if (!archived.value && item.canRetry) composer.value?.retry(item.clientMsgId)
+        if (item.canRetry) composer.value?.retry(item.clientMsgId)
     }
 
     fun startEdit(item: FeedItem) {

@@ -351,6 +351,8 @@ class LostChannelsTest {
                 val app = listedWithNames()
                 threadWork.write("reply after it")
                 if (!confirmed) channelsApi.leave = { throw refusal(404, "channel.not_found") }
+                // The chat closes, and nobody would see it again.
+                if (confirmed) messageDao.afterClear = { threadWork.write("during it") }
 
                 assertEquals(if (confirmed) LeaveResult.LEFT else LeaveResult.OUT, app.membership.leave("team", lost))
 

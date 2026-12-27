@@ -838,8 +838,8 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * The summary that the user's own [reply] proves, until the server's comes (UL-989): that one names more people, so
-     * one with as many replies stays, and takes this one's place.
+     * The summary that the user's own [reply] proves, until the server's comes (UL-989). As with any other, the one with
+     * more replies counts.
      */
     suspend fun noteOwnReply(channelId: String, rootId: String, reply: ThreadReply) = signIns.boundOr(Unit) {
         write {
@@ -852,7 +852,6 @@ class MessageRepository @Inject constructor(
                     null
                 }
                 val known = threads.over(stored ?: threadOf(channelId, rootId, json = null, count = 0)).thread()
-                if (known != null && known.replyCount >= reply.threadSeq) return@withLock
                 val others = known?.repliers.orEmpty().filterNot { it.equals(reply.authorId, ignoreCase = true) }
                 val repliers = if (reply.deleted) known?.repliers.orEmpty() else (listOf(reply.authorId) + others).take(REPLIERS_KEPT)
                 takeThread(
