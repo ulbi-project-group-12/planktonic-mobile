@@ -19,6 +19,7 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectTasks
 import app.mobile.tasks.TaskItem
+import app.mobile.tasks.TaskPerson
 import app.mobile.tasks.WorkspaceTasks
 import app.mobile.ui.tasks.TaskListKey
 import app.mobile.ui.tasks.TasksListDetail
@@ -45,7 +46,7 @@ class TasksWidthTest {
 
     private fun show(projectName: String, fontScale: Float, workspaceName: String = "Acme workspace") {
         val item = TaskItem(task(dueAt = OffsetDateTime.parse("2020-01-02T10:00:00Z"))).copy(
-            assigneeName = "Konstantin Konstantinopolsky the Third",
+            assignee = TaskPerson("k", "Konstantin Konstantinopolsky the Third"),
         )
         compose.setContent {
             AppTheme {

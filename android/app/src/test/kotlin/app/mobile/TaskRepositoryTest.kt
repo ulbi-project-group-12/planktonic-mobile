@@ -76,7 +76,7 @@ class TaskRepositoryTest {
         val item = TaskItem(task(category = "SOMETHING_NEW", columnName = "QA", priority = "NEXT"))
         assertEquals(TaskStatusKind.UNKNOWN, item.statusKind)
         assertEquals(TaskPriorityKind.UNKNOWN, item.priorityKind)
-        assertFalse(item.hasBaseName)
+        assertFalse(item.column.hasBaseName)
     }
 
     @Test

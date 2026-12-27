@@ -16,13 +16,17 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.ProjectTasks
 import app.mobile.tasks.TaskFailure
+import app.mobile.tasks.TaskField
+import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskItem
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.TaskSource
+import app.mobile.tasks.base
 import app.mobile.ui.tasks.TaskCard
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksViewModel
+import app.mobile.ui.tasks.cardActions
 import app.mobile.ui.theme.AppTheme
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -105,6 +109,66 @@ class TaskCardUiTest {
         }
 
         assertEquals(1, fixture.tasksApi.cardCalls.size)
+    }
+
+    /** The card changes the task of the workspace it was opened in, and a menu does not go over to the next one. */
+    @Test
+    fun aPickIsSavedInTheWorkspaceItWasMadeIn() {
+        val scheduler = TestCoroutineScheduler()
+        val fixture = Fixture(scheduler)
+        val saved = mutableListOf<Pair<String, Int>>()
+        fun settle() = repeat(5) {
+            compose.waitForIdle()
+            scheduler.advanceUntilIdle()
+        }
+        fixture.tasksApi.byKey = { slug, _, _ -> task(version = if (slug == "team") 3 else 8) }
+        fixture.tasksApi.update = { slug, _, request ->
+            saved += slug to request.version
+            task(version = request.version + 1, priority = "HIGH")
+        }
+        fixture.workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        fixture.workspaceApi.projects = { listOf(project("WEB")) }
+        compose.setContent {
+            AppTheme { TaskCardRoute(TaskRoute("WEB", "WEB-1"), fixture.viewModel, true, {}, {}) }
+        }
+        runBlocking {
+            fixture.workspaces.refresh()
+            fixture.conversations.refresh("team")
+        }
+        settle()
+        assertEquals("the card asks what its pickers offer", listOf("WEB"), fixture.tasksApi.columnCalls)
+
+        fun row() = compose.onNode(hasText("Priority") and hasClickAction())
+        fun switchTo(slug: String) {
+            runBlocking { fixture.workspaces.switchTo(slug) }
+            settle()
+            assertEquals(slug, fixture.viewModel.ui.value.tasks.place?.slug)
+        }
+
+        row().performClick()
+        val route = TaskRoute("WEB", "WEB-1")
+        val actions = cardActions(fixture.viewModel, fixture.viewModel.ui.value.tasks.place, route)
+        val seen = fixture.viewModel.ui.value.tasks.item(route)!!.base(TaskField.PRIORITY)
+        switchTo("other")
+        compose.onNodeWithText("High").assertDoesNotExist()
+        // The finger was faster than the next frame.
+        compose.runOnIdle { actions.save(TaskFieldValue.Priority("HIGH"), seen) }
+        settle()
+        assertEquals("the finger was on the former workspace's menu", emptyList<Any>(), saved)
+        row().performClick()
+        compose.onNodeWithText("High").assertExists()
+        switchTo("team")
+        compose.onNodeWithText("High").assertDoesNotExist()
+        row().performClick()
+        compose.onNodeWithText("High").performClick()
+        settle()
+
+        assertEquals(listOf("team" to 3), saved)
+        compose.onNode(hasText("High") and hasClickAction()).assertExists()
+        val asked = fixture.tasksApi.columnCalls.size
+        fixture.viewModel.showCard(TaskRoute("WEB", "WEB-1"))
+        settle()
+        assertEquals("a column can be new since", asked + 1, fixture.tasksApi.columnCalls.size)
     }
 
     @Test

@@ -1,9 +1,6 @@
 package app.mobile.tasks
 
-import app.mobile.auth.NotSentException
 import app.mobile.auth.SignInChangedException
-import java.net.ConnectException
-import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -133,7 +130,7 @@ class NewTaskController(
                     if (status == 404) store.readList(projectKey)
                     return false
                 }
-                if (error is NotSentException || error is UnknownHostException || error is ConnectException) {
+                if (error.neverLeft()) {
                     mutableState.update { it.copy(failure = NewTaskFailure.OFFLINE) }
                     return false
                 }
