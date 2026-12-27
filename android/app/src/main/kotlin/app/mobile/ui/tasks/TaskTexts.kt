@@ -69,6 +69,10 @@ class TaskTextRoom(private val room: SavedTexts) {
     }
 }
 
+/** Which of these are texts of this one task: another workspace can have a task with the same key. */
+internal fun Set<TaskEditTexts.Key>.fieldsOf(slug: String?, taskKey: String): Set<TaskField> =
+    filter { it.slug == slug && it.taskKey == taskKey }.map { it.field }.toSet()
+
 @Serializable
 private data class SavedEditText(
     val slug: String,
@@ -113,12 +117,11 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
     /** The oldest change first. */
     private val entries = LinkedHashMap<Key, Entry>()
     private var owner: String? = null
-    private var released = false
 
     private val notKeptState = MutableStateFlow<Set<Key>>(emptySet())
     val notKept: StateFlow<Set<Key>> = notKeptState.asStateFlow()
 
-    /** What a former process of [owner] left; nothing when this process wrote it, which knows better what became of it. */
+    /** What a former process of [owner] left, until the first [keep]; nothing when this process wrote it, which knows better what became of it. */
     fun former(owner: String?): List<UnsavedText> {
         val saved = savedState.get<String>(SAVED)?.let {
             try {
@@ -127,7 +130,6 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
                 null
             }
         }
-        if (saved == null || saved.owner != owner) savedState.remove<String>(SAVED)
         return saved?.takeIf { it.owner == owner && it.process != process }?.texts.orEmpty().map {
             UnsavedText(
                 it.slug, it.taskKey, it.field, it.text, TaskBase(it.baseVersion, TaskFieldValue.typed(it.field, it.base)),
@@ -138,9 +140,8 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
 
     /** These, and only these, are not saved now; without an [owner] none are kept. */
     fun keep(owner: String?, texts: List<UnsavedText>) {
-        if (released) return
         this.owner = owner
-        val now = if (owner == null) emptyMap() else texts.associateBy { Key(it.slug, it.taskKey, it.field) }
+        val now = texts.associateBy { Key(it.slug, it.taskKey, it.field) }
         (entries.keys - now.keys).forEach { entries.remove(it); room.remove(it) }
         for ((key, text) in now) if (entries[key]?.content != text) {
             entries.remove(key)
@@ -169,14 +170,8 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
         save()
     }
 
-    /** What is saved stays for the next process. */
-    fun release() {
-        released = true
-    }
-
     private fun save() {
         val owner = owner
-        if (released) return
         notKeptState.value = entries.filterValues { !it.isSaved || it.isCut }.keys.toSet()
         val saved = entries.values.filter { it.isSaved }.map { entry ->
             val text = entry.content

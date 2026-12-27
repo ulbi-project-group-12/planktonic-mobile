@@ -177,10 +177,10 @@ class TasksViewModel @Inject constructor(
         drafts.keepOnly(signIns.currentId)
         editTexts.former(signIns.currentId).let { former -> signIns.current?.let { tasks.restoreTexts(it, former) } }
         viewModelScope.launch {
-            combine(tasks.unsavedTexts, signIns.changes, ::Pair).collect { (texts, account) ->
-                // Asked in this order the id is that of [account], or nobody's.
-                val owner = signIns.currentId.takeIf { signIns.current == account }
-                editTexts.keep(owner, texts.filterKeys { it.signIn == account }.values.flatten())
+            combine(tasks.unsavedTexts, signIns.changes) { texts, _ -> texts }.collect { texts ->
+                // The id is asked first: a sign-in that begins in between has typed nothing yet.
+                val owner = signIns.currentId
+                editTexts.keep(owner, texts.filterKeys { it.signIn == signIns.current }.values.flatten())
             }
         }
         viewModelScope.launch {
@@ -210,10 +210,7 @@ class TasksViewModel @Inject constructor(
         }
     }
 
-    override fun onCleared() {
-        editTexts.release()
-        drafts.release()
-    }
+    override fun onCleared() = drafts.release()
 
     fun pickProject(projectKey: String) {
         val current = place.value ?: return

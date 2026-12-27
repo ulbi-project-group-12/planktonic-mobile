@@ -88,7 +88,7 @@ fun TaskCardRoute(
             ui.tasks.drafts[route.taskKey].orEmpty(),
             ui.tasks.columns[route.projectKey] ?: TaskChoices(),
             ui.tasks.people[route.projectKey] ?: TaskChoices(),
-            notKept.filter { it.slug == place?.slug && it.taskKey == route.taskKey }.map { it.field }.toSet(),
+            notKept.fieldsOf(place?.slug, route.taskKey),
         ),
         hasUnsavedText = ui.tasks.hasUnsavedText(route.taskKey),
     )

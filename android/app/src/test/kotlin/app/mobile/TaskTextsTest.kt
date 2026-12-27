@@ -17,6 +17,7 @@ import app.mobile.ui.tasks.NewTaskDrafts
 import app.mobile.ui.tasks.NewTaskKey
 import app.mobile.ui.tasks.TaskEditTexts
 import app.mobile.ui.tasks.TaskTextRoom
+import app.mobile.ui.tasks.fieldsOf
 import app.mobile.tasks.NewTaskState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -104,6 +105,18 @@ class TaskTextsTest {
         assertTrue(next.tasks.unsavedTexts.value.isEmpty())
     }
 
+    /** The next account is there before the tasks are told: nothing of the last one is saved as its own. */
+    @Test
+    fun aTextIsNeverSavedForAnotherAccount() = runTest {
+        val process = ready(TasksProcess(testScheduler))
+        process.type("mine")
+        advanceUntilIdle()
+        process.tokens.signIns.change { process.tokens.save(Tokens("other", "other")) }
+        advanceUntilIdle()
+        assertFalse("the tasks still have it", process.tasks.unsavedTexts.value.isEmpty())
+        assertNull(process.kept)
+    }
+
     /** The screen was destroyed but not the process: what it saved then is older than what the process knows. */
     @Test
     fun aTextOfThisProcessIsNotTakenFromTheSavedState() = runTest {
@@ -120,7 +133,9 @@ class TaskTextsTest {
     @Test
     fun aBrokenSavedStateIsDropped() {
         val saved = SavedStateHandle(mapOf(TaskEditTexts.SAVED to "{broken"))
-        assertTrue(TaskEditTexts(saved, TaskTextRoom(SavedTexts()), "p").former("owner").isEmpty())
+        val texts = TaskEditTexts(saved, TaskTextRoom(SavedTexts()), "p")
+        assertTrue(texts.former("owner").isEmpty())
+        texts.keep("owner", emptyList())
         assertNull(saved.get<String>(TaskEditTexts.SAVED))
     }
 
@@ -188,6 +203,39 @@ class TaskTextsTest {
         assertTrue(texts.notKept.value.isEmpty())
         texts.keep(null, typed)
         assertNull(saved.get<String>(TaskEditTexts.SAVED))
+    }
+
+    @Test
+    fun aTextChangedAgainIsTheNewestAndOneThatWentGivesItsRoomBack() {
+        val saved = SavedStateHandle()
+        val room = SavedTexts()
+        val texts = TaskEditTexts(saved, TaskTextRoom(room), "p")
+        val typed = (1..5).map { text(it, "$it".repeat(1_000), "b".repeat(1_000)) }
+        texts.keep("owner", typed)
+        assertEquals(setOf(key(1)), texts.notKept.value)
+        texts.keep("owner", listOf(text(1, "again", "b".repeat(1_000))) + typed.drop(1))
+        assertEquals(setOf(key(2)), texts.notKept.value)
+        texts.keep("owner", emptyList())
+        var fits = false
+        room.put("composer", "message", SavedTexts.MAX_LENGTH) { fits = it }
+        assertTrue(fits)
+    }
+
+    /** Only what is typed makes a text the newest, not a sheet that opens or closes over it. */
+    @Test
+    fun theSameTextPutAgainKeepsItsTurn() {
+        val room = TaskTextRoom(SavedTexts())
+        val fits = mutableMapOf<String, Boolean>()
+        for (slot in listOf("a", "b", "c", "a")) room.put(slot, slot, 9_000, 0) { fits[slot] = it }
+        assertEquals(mapOf("a" to false, "b" to true, "c" to true), fits)
+        room.put("a", "typed", 9_000, 0) { fits["a"] = it }
+        assertEquals(mapOf("a" to true, "b" to false, "c" to true), fits)
+    }
+
+    @Test
+    fun aTaskOfAnotherWorkspaceWithTheSameKeyIsNotNamed() {
+        val keys = setOf(key(1), key(2), key(1).copy(slug = "other", field = TaskField.TITLE))
+        assertEquals(setOf(TaskField.DESCRIPTION), keys.fieldsOf("team", "WEB-1"))
     }
 
     @Test

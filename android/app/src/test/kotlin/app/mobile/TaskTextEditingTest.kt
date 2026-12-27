@@ -243,6 +243,31 @@ class TaskTextEditingTest {
         assertEquals("same", tasks.draft()?.text)
     }
 
+    @Test
+    fun editPressedAgainKeepsWhatIsTyped() = test { tasks ->
+        tasks.open()
+        tasks.type("mine")
+        tasks.open()
+        assertEquals("mine", tasks.draft()?.text)
+    }
+
+    @Test
+    fun anUntouchedEditorIsNoUnsavedText() = test { tasks ->
+        tasks.open()
+        assertTrue(tasks.texts.isEmpty())
+        answer({ throw UnknownHostException() })
+        tasks.type("mine")
+        tasks.save()
+        runCurrent()
+        server = on(4, "theirs")
+        tasks.readCard("team", route)
+        runCurrent()
+        // Edit opens on the kept text over what is shown now; with nothing typed the kept save counts, with its own base.
+        tasks.open()
+        tasks.type("theirs")
+        assertEquals("mine" to 3, tasks.texts.single().let { it.text to it.base.version })
+    }
+
     // Closing the card, another workspace
 
     @Test
@@ -459,6 +484,22 @@ class TaskTextEditingTest {
             assertEquals("out $wasOut", listOf(3, 4), api.updates.map { it.version })
             assertNull(next.edit())
             held.complete { throw UnknownHostException() }
+        }
+    }
+
+    /** The list alone can tell; once the reader types in it again it is in use and stays. */
+    @Test
+    fun aListThatHasTheTextClosesOnlyAnEditorNotInUse() = test { tasks ->
+        for (isInUse in listOf(false, true)) {
+            val base = TaskItem(on(3)).base(TaskField.TITLE)
+            val next = repository()
+            next.restoreTexts(signIn, listOf(UnsavedText("team", "WEB-1", TaskField.TITLE, "mine", base)))
+            next.activate(signIn, "team")
+            if (isInUse) next.type("mine")
+            server = on(4, "mine")
+            next.readList("team", "WEB")
+            runCurrent()
+            assertEquals(if (isInUse) "mine" else null, next.draft()?.text)
         }
     }
 
