@@ -46,7 +46,16 @@ class TaskTextRandomTest {
         /** What the reader saw there when the save began. */
         var shown = ""
         var sentBefore = false
-        val everSent = mutableSetOf<String>()
+        var lastSent = "A"
+
+        // What this process can know: its own texts that the server took, by the version they were sent for, and what it showed.
+        val own = mutableMapOf<String, Int>()
+        val seen = mutableSetOf<Pair<Int, String>>()
+        fun wasSeenWithout(text: String, after: Int) = seen.any { (version, shown) -> version > after && shown != text }
+
+        /** Texts that may be written over without a question: the one the save began on and the reader's own, unless a read showed another since. */
+        fun known(): Set<String> = if (sentBefore) emptySet() else
+            (own.filter { (text, version) -> !wasSeenWithout(text, version) }.keys + listOf(shown).filterNot { wasSeenWithout(it, sentAt) }).toSet()
     }
 
     private val outcomes = mutableMapOf<String, Int>()
@@ -110,6 +119,8 @@ class TaskTextRandomTest {
             if (mineOut.put(id, "queued") != null) broken = "two saves of $id at once"
             val own = mine.getValue(id)
             val (seenAt, isBefore) = own.sentAt to own.sentBefore
+            // Nothing learned later counts: what changes there from now on is refused by its version.
+            val known = own.known()
             val number = ++ask
             val asked = askedNow()
             try {
@@ -134,13 +145,12 @@ class TaskTextRandomTest {
                             throw httpError(409, body)
                         }
                         val there = remote.texts.getValue(field)
-                        // One process may take a text for the one that was seen, or for its own; the next one may not.
-                        val isKnown = !isBefore && (there == own.shown || there in own.everSent)
-                        if (remote.theirs.getValue(field) > seenAt && !isKnown || isBefore && request.version != seenAt) broken = "$id replaced a text nobody saw"
+                        if (remote.theirs.getValue(field) > seenAt && there !in known || isBefore && request.version != seenAt) broken = "$id replaced a text nobody saw"
                         if (text != text.trim() || field == TaskField.TITLE && text.length !in 1..80) broken = "$id was sent though the api refuses it"
                         remote.version++
                         remote.texts[field] = text
                         stored += text
+                        if (mineOut === out) own.own[text] = request.version
                         outcomes.merge(if (isBefore) "saved over an old base" else "saved", 1, Int::plus)
                         val answer = json(key, number)
                         mineOut[id] = "stored"
@@ -167,6 +177,7 @@ class TaskTextRandomTest {
                 if (sent != null && sent !in stored && edit?.value?.typed != sent && draft?.isChanged != true) fail("$id: '$sent' is lost", id)
                 val copy = state.server(TaskRoute("WEB", key)) ?: continue
                 if (copy.authorName.toInt() <= lossMarks.getValue(key)) fail("$key asked at ${copy.authorName} is shown after the refusal")
+                own.seen += copy.version to copy.value(field).typed!!
                 val shown = state.item(TaskRoute("WEB", key))!!.value(field)
                 val expected = if (edit?.isSaving == true && !edit.refused) edit.value else copy.value(field)
                 if (!shown.isSame(expected)) fail("$id shows $shown")
@@ -184,9 +195,11 @@ class TaskTextRandomTest {
 
         open()
         var id = mine.keys.first()
+        // Events come in runs too: chance alone seldom writes back what was replaced while something else is typed.
+        val planned = ArrayDeque<Int>()
         repeat(100) {
             // Mostly the same field again, or a save would seldom meet anything.
-            if (random.nextInt(8) == 0) id = mine.keys.random(random)
+            if (planned.isEmpty() && random.nextInt(8) == 0) id = mine.keys.random(random)
             val (key, field) = id
             val own = mine.getValue(id)
             val route = TaskRoute("WEB", key)
@@ -198,7 +211,8 @@ class TaskTextRandomTest {
             if (draft == null || draft.isPutBack) own.typing = null
             // A process mostly ends idle, so a running save calls for it too.
             val isEnd = out.isNotEmpty() && random.nextInt(6) == 0
-            val op = if (isEnd) 19 else random.nextInt(20)
+            if (planned.isEmpty() && random.nextInt(10) == 0) planned += listOf(0, 4, 8, 0, 4, 13, 17, 14, 8)
+            val op = if (isEnd) 19 else planned.removeFirstOrNull() ?: random.nextInt(20)
             if (op in 8..10 && item != null && draft?.isChanged == true) outcomes.merge("pressed", 1, Int::plus)
             log += "op$op $id v${server.getValue(key).version} item=${item?.version} edit=$edit draft=$draft"
             when (op) {
@@ -236,7 +250,7 @@ class TaskTextRandomTest {
                         own.sent = if (isSame) null else draft.text.trim()
                         own.shown = draft.base.value.typed!!
                         if (!draft.isPutBack) own.sentBefore = own.openedBefore
-                        own.sent?.let { own.everSent += it }
+                        own.sent?.ifEmpty { null }?.let { own.lastSent = it }
                         own.typing = null
                     }
                 }
@@ -259,9 +273,9 @@ class TaskTextRandomTest {
                     remote.version++
                     remote.theirs[field] = remote.version
                     // Also what was there before, or what the reader sent.
-                    remote.texts[field] = when (random.nextInt(4)) {
+                    remote.texts[field] = when (if (planned.isEmpty()) random.nextInt(4) else if (op == 14) 1 else 2) {
                         0 -> own.opened.ifEmpty { "A" }
-                        1 -> own.everSent.lastOrNull { it.isNotEmpty() } ?: "A"
+                        1 -> own.lastSent
                         else -> "X${names++}"
                     }
                     stored += remote.texts.getValue(field)
@@ -286,7 +300,12 @@ class TaskTextRandomTest {
                 19 -> if (isEnd || random.nextInt(4) == 0) {
                     outcomes.merge("died", 1, Int::plus)
                     out.values.forEach { outcomes.merge("died $it", 1, Int::plus) }
-                    mine.values.forEach { it.openedBefore = true; it.sentBefore = true }
+                    mine.values.forEach {
+                        it.openedBefore = true
+                        it.sentBefore = true
+                        it.own.clear()
+                        it.seen.clear()
+                    }
                     val texts = tasks.unsavedTexts.value.values.flatten()
                     for ((typed, left) in mine) {
                         val text = left.typing?.takeIf { it.trim() != left.opened.trim() } ?: continue

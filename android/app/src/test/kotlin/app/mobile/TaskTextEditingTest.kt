@@ -344,6 +344,31 @@ class TaskTextEditingTest {
         }
     }
 
+    /** Save pressed on the old card before the screen follows: nothing new goes out until a later read has the task. */
+    @Test
+    fun nothingIsSavedForATaskThatWasTakenAway() {
+        for (isProject in listOf(false, true)) test { tasks ->
+            tasks.open()
+            tasks.type("mine")
+            val seen = tasks.item!!
+            api.updates.clear()
+            answer({ on(4, "mine").also { server = it } })
+            if (isProject) refused() else api.byKey = { _, _, _ -> refuse(404, "task.not_found") }
+            tasks.readCard("team", route)
+            runCurrent()
+            tasks.save()
+            assertFalse(tasks.mine.save(route, TaskFieldValue.Priority("HIGH"), seen.base(TaskField.PRIORITY)))
+            runCurrent()
+            assertTrue("project $isProject", api.updates.isEmpty())
+            assertEquals("mine", tasks.draft()?.text)
+            readable()
+            show(tasks)
+            tasks.save()
+            runCurrent()
+            assertEquals("mine", tasks.item?.title)
+        }
+    }
+
     @Test
     fun aTaskGoneByItsOwnSaveKeepsTheText() = test { tasks ->
         answer({ refuse(404, "task.not_found") })
@@ -553,6 +578,24 @@ class TaskTextEditingTest {
         assertNull(next.edit())
         assertNull(next.draft())
         assertEquals("mine", next.item?.title)
+    }
+
+    @Test
+    fun aRetryOfARestoredTextAsksToo() = test { tasks ->
+        tasks.open()
+        tasks.type("mine")
+        val next = next(tasks)
+        answer({ throw UnknownHostException() })
+        next.save()
+        runCurrent()
+        assertEquals(TaskSaveFailure.OFFLINE, next.failure())
+        api.updates.clear()
+        server = on(4)
+        answer({ conflict(server) }, { on(5, "overwritten") })
+        next.mine.retry(route, TaskField.TITLE, next.item!!.base(TaskField.TITLE))
+        runCurrent()
+        assertEquals(listOf(3), api.updates.map { it.version })
+        assertEquals(TaskTrouble.Conflict, next.edit()?.trouble)
     }
 
     /** A failure or a refusal in between does not make the old base a known one. */

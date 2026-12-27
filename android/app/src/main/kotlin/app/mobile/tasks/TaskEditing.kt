@@ -228,10 +228,11 @@ class UnsavedTasks internal constructor(
 
     /**
      * Saves [value] over what the reader saw, [base]. When it is what they saw nothing is sent, and what failed before is
-     * settled by it. False when it was not taken: the field has a save out, or the workspace is not on screen any more.
+     * settled by it. False when it was not taken: the field has a save out, or the store on screen does not have the task,
+     * as after a refusal that the card has not followed yet.
      */
     fun save(route: TaskRoute, value: TaskFieldValue, base: TaskBase): Boolean = synchronized(lock) {
-        if (store == null || editLocked(route, value.field)?.isSaving == true) return false
+        if (store?.server(route) == null || editLocked(route, value.field)?.isSaving == true) return false
         if (value.isSame(base.value)) changeLocked { edits = edits.put(route.taskKey, value.field, null) } else beginLocked(route, TaskFieldSave(value, base), null)
         true
     }
