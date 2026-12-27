@@ -81,14 +81,18 @@ final class UnsavedTasks {
     fileprivate(set) var drafts: [String: [TaskField: TaskDraft]] = [:]
     /// What the server said of each task. An edit can have begun on an older one, in another store too.
     @ObservationIgnored private var sightings: [String: TaskSightings] = [:]
+    /// The same for the plaques under messages.
+    let ledger = TaskLedger()
     /// The one that shows the workspace now; nil in another workspace.
     @ObservationIgnored weak var store: TaskStore?
 
     init(signIn: Int) { self.signIn = signIn }
 
-    /// Takes in what an answer says of a task, also one that nothing shows.
+    /// Takes in what an answer says of a task, also one that nothing shows. [asked]: the ledger's moment when
+    /// the request went out.
     @discardableResult
-    func note(_ task: TaskItem) -> TaskSightings {
+    func note(_ task: TaskItem, asked: Int) -> TaskSightings {
+        ledger.learn(task, asked: asked)
         sightings[task.key, default: TaskSightings(task)].note(task)
         return sightings[task.key] ?? TaskSightings(task)
     }
@@ -101,7 +105,7 @@ final class UnsavedTasks {
     }
 
     /// [task], or the newer one that another answer brought, perhaps to a store that is gone.
-    func newest(_ task: TaskItem) -> TaskItem { note(task).newest }
+    func newest(_ task: TaskItem, asked: Int) -> TaskItem { note(task, asked: asked).newest }
 
     fileprivate func mayHaveStored(_ save: TaskFieldSave, _ taskKey: String) {
         sightings[taskKey]?.mayHaveStored(save.value, sentFor: save.version)
@@ -124,6 +128,7 @@ final class UnsavedTasks {
         edits = [:]
         drafts = [:]
         sightings = [:]
+        ledger.clear()
     }
 }
 
@@ -222,9 +227,10 @@ extension TaskStore {
         drafts[route.taskKey]?[field] = nil
     }
 
-    /// Saves the typed text. A text that cannot be saved stays in its editor.
+    /// Saves the typed text. A text that cannot be saved stays in its editor, also that of a task that is gone:
+    /// the old card can be pressed on until the next frame.
     public func saveTyped(_ field: TaskField, of route: TaskRoute) {
-        guard isLive, let draft = draft(of: field, route), edit(of: field, route)?.isSaving != true else { return }
+        guard isLive, server(route) != nil, let draft = draft(of: field, route), edit(of: field, route)?.isSaving != true else { return }
         guard draft.invalid == nil else {
             drafts[route.taskKey]?[field]?.tried = true
             return
@@ -252,7 +258,7 @@ extension TaskStore {
         _ save: TaskFieldSave, of route: TaskRoute, after trouble: TaskEdit.Trouble?
     ) -> Task<Void, Never>? {
         let field = save.value.field
-        guard isLive, edit(of: field, route)?.isSaving != true else { return nil }
+        guard isLive, server(route) != nil, edit(of: field, route)?.isSaving != true else { return nil }
         let edit = TaskEdit(save: save, trouble: trouble)
         edits[route.taskKey, default: [:]][field] = edit
         return Task { await send(edit.id, field, of: route) }
@@ -265,6 +271,8 @@ extension TaskStore {
         while isSameSignIn, let save = edit(of: field, route)?.save {
             var problem: (any Error)?
             var current: TaskItem?
+            let asked = unsaved.ledger.tick()
+            defer { unsaved.ledger.settle() }
             do {
                 let mayLeave: @Sendable () async -> Bool = { [isRepeat] in
                     await self.mayLeave(id, field, of: route, isRepeat: isRepeat)
@@ -284,15 +292,15 @@ extension TaskStore {
             let store = unsaved.store
             if let problem, let theirs = problem.apiError?.currentTask {
                 // Of a task that was taken away since, nothing is learned.
-                let sightings = edit.refused ? unsaved.judged(theirs) : unsaved.note(theirs)
+                let sightings = edit.refused ? unsaved.judged(theirs) : unsaved.note(theirs, asked: asked)
                 switch edit.save.refused(sightings) {
                 case .saved: current = theirs
                 case .again where !edit.refused && store != nil:
                     edits[route.taskKey]?[field] = edit
                     isRepeat = true
                     continue
-                case .again, .tooOften: return end(edit, of: route, .failed(.taskChanged), showing: theirs)
-                case .conflict: return end(edit, of: route, .conflict, showing: theirs)
+                case .again, .tooOften: return end(edit, of: route, .failed(.taskChanged), showing: theirs, asked: asked)
+                case .conflict: return end(edit, of: route, .conflict, showing: theirs, asked: asked)
                 }
             }
             // The server has no such task for the person: nothing of it shows until it is read again.
@@ -304,14 +312,14 @@ extension TaskStore {
             }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
-                return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil)
+                return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil, asked: asked)
             }
             edits[route.taskKey]?[field] = nil
             if problem == nil { unsaved.mayHaveStored(save, route.taskKey) }
             if !edit.refused {
                 // Another field's answer can have brought a newer one, which may have decided here. A store that
                 // has not read the task yet finds it here, once it has.
-                let newest = unsaved.newest(current)
+                let newest = unsaved.newest(current, asked: asked)
                 store?.put(newest, in: route.projectKey)
             }
             // The answer can be older than the card in what has no version (files, checklist), and a
@@ -329,7 +337,7 @@ extension TaskStore {
     }
 
     /// The value goes off the card and is kept with [trouble], also while another workspace is shown.
-    private func end(_ ended: TaskEdit, of route: TaskRoute, _ trouble: TaskEdit.Trouble, showing current: TaskItem?) {
+    private func end(_ ended: TaskEdit, of route: TaskRoute, _ trouble: TaskEdit.Trouble, showing current: TaskItem?, asked: Int) {
         var edit = ended
         edit.isSaving = false
         edit.trouble = trouble
@@ -339,7 +347,7 @@ extension TaskStore {
             edits[route.taskKey]?[edit.value.field] = nil
         } else {
             edits[route.taskKey]?[edit.value.field] = edit
-            if let current { store?.put(unsaved.newest(current), in: route.projectKey) }
+            if let current { store?.put(unsaved.newest(current, asked: asked), in: route.projectKey) }
             store?.settle(route.taskKey, in: route.projectKey)
         }
         switch trouble {

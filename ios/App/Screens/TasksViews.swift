@@ -189,21 +189,26 @@ private struct TaskChip: View {
 }
 
 /// The column's name in the colour of its category; an unknown category is neutral.
-private struct TaskStatusChip: View {
-    let task: TaskItem
+struct TaskStatusChip: View {
+    let label: String
+    let kind: TaskStatusKind
 
     var body: some View {
-        TaskChip(text: Text(verbatim: task.column.label), color: color)
+        TaskChip(text: Text(verbatim: label), color: color)
     }
 
     private var color: Color {
-        switch task.statusKind {
+        switch kind {
         case .todo, .unknown: .gray
         case .inProgress: .blue
         case .review: .orange
         case .done: .green
         }
     }
+}
+
+extension TaskStatusChip {
+    init(task: TaskItem) { self.init(label: task.column.label, kind: task.statusKind) }
 }
 
 private struct TaskPriorityChip: View {
@@ -477,6 +482,7 @@ struct TaskCardView: View {
 }
 
 /// "New task": a title and a description, which is all the route takes.
+/// Also "Task from message" (UL-642), which asks for the project and keeps the form as it is while it is sent.
 struct NewTaskSheet: View {
     @Bindable var model: NewTask
     let navigation: AppNavigation
@@ -486,14 +492,18 @@ struct NewTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let failure = model.failure {
+                if let block = model.block { Section { Text(text(block)).foregroundStyle(.red) } }
+                // That a task may exist stays true whatever became of the message.
+                if let failure = model.failure, model.block == nil || failure == .mayHaveBeenCreated {
                     Section {
                         Text(text(failure)).foregroundStyle(.red)
                         if let key = model.lookalike { Text(lookalike(key)) }
                     }
                 }
+                if model.isFromMessage { projectSection }
                 Section {
                     TextField("What needs to be done", text: $model.title)
+                        .disabled(model.isLocked)
                         .focused($titleFocused)
                         .accessibilityLabel("Title")
                 } header: {
@@ -504,6 +514,7 @@ struct NewTaskSheet: View {
                 Section {
                     TextField("Details, links or acceptance criteria", text: $model.details, axis: .vertical)
                         .lineLimit(4...12)
+                        .disabled(model.isLocked)
                         .accessibilityLabel("Description")
                 } header: {
                     Text("Description")
@@ -526,11 +537,11 @@ struct NewTaskSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .disabled(model.submitting || model.waiting)
+                    .disabled(model.submitting || model.waiting || model.block != nil)
                     .accessibilityLabel("Create task")
                 }
             }
-            .navigationTitle("New task")
+            .navigationTitle(model.isFromMessage ? "Task from message" : "New task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -541,8 +552,11 @@ struct NewTaskSheet: View {
         }
         // While the POST is out, its answer is the only word on whether the task exists.
         .interactiveDismissDisabled(model.submitting)
-        .onAppear { titleFocused = true }
+        .onAppear { titleFocused = !model.isFromMessage }
         .onDisappear { model.close() }
+        .onChange(of: model.block) { _, block in
+            if let block { AccessibilityNotification.Announcement(String(localized: text(block))).post() }
+        }
         .onChange(of: model.failure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
         }
@@ -551,10 +565,29 @@ struct NewTaskSheet: View {
         }
     }
 
+    private var projectSection: some View {
+        Section {
+            if model.projects.isEmpty {
+                Text("There is no project in this workspace where you can create tasks.").foregroundStyle(.secondary)
+            } else {
+                Picker("Project", selection: Binding(get: { model.projectKey }, set: { model.pick($0) })) {
+                    if model.projectKey == nil { Text("Select a project").tag(String?.none) }
+                    ForEach(model.projects) { project in
+                        Text(verbatim: "\(project.key) \u{2014} \(project.name)").tag(Optional(project.key))
+                    }
+                }
+                .disabled(model.isLocked)
+            }
+        }
+    }
+
     private func lookalike(_ key: String) -> LocalizedStringResource { "\(key) has the same text and may be this task." }
 
     private func text(_ failure: NewTask.Failure) -> LocalizedStringResource {
         switch failure {
+        case .projectRequired: "Select a project for the task"
+        case .sourceGone: "This message is not available."
+        case .channelArchived: "The channel is archived now, so no task can be made from its message."
         case .titleRequired: "Enter a task title"
         case .titleTooLong: "Title must be \(NewTask.titleMax) characters or fewer"
         case .descriptionTooLong: "Description must be \(NewTask.descriptionMax) characters or fewer"

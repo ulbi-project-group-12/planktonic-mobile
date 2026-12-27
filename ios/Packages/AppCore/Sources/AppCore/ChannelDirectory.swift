@@ -483,7 +483,8 @@ public final class ChannelDirectory {
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
-            saved: savedStore(for: id), outbox: unsent, uploads: uploads, clock: clock,
+            saved: savedStore(for: id), outbox: unsent, uploads: uploads,
+            tasks: tasks?.unsaved.ledger, clock: clock,
             eventClock: { [weak self] in self?.eventClock ?? 0 },
             onRead: { [weak self] state, requestedAt in
                 self?.applyRead(

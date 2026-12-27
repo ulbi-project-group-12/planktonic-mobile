@@ -203,6 +203,8 @@ public final class MessageFeed: ComposerDraft {
     public let saved: ChannelSavedMessages
     /// The reactions of the messages (UL-601).
     public let reactions: ChannelReactions
+    /// The tasks made from the messages (UL-642).
+    let tasks: ChannelTasks
     /// The user's edits and deletions of stored messages, and the open editor (UL-507).
     public let changes: MessageChanges
     /// The files attached in the composer (UL-614), kept like the draft.
@@ -369,7 +371,7 @@ public final class MessageFeed: ComposerDraft {
         conversationNames: [String: String]? = nil, conversationMembers: [MentionCandidate]? = nil,
         conversationIsGroup: Bool = false, unread: ChannelUnread? = nil, provenEnd: Int64? = nil,
         saved: ChannelSavedMessages? = nil, outbox: Outbox? = nil, uploads: UploadSupport = UploadSupport(),
-        readPause: Duration = .seconds(1),
+        tasks: TaskLedger? = nil, readPause: Duration = .seconds(1),
         clock: any PauseClock = SystemPauseClock(),
         eventClock: @escaping @MainActor () -> Int = { 0 },
         onRead: @escaping @MainActor (ChannelUnread, _ requestedAt: Int) -> Void = { _, _ in },
@@ -383,6 +385,7 @@ public final class MessageFeed: ComposerDraft {
         pins = ChannelPins(client: client, channelID: channelID)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         reactions = ChannelReactions(client: client, channelID: channelID, readerID: authorID)
+        self.tasks = ChannelTasks(ledger: tasks ?? TaskLedger())
         unsent = outbox ?? Outbox(client: client, accountID: authorID)
         self.uploads = AttachmentUploads(client: client, channelID: channelID, support: uploads, clock: clock)
         changes = MessageChanges(
@@ -412,6 +415,7 @@ public final class MessageFeed: ComposerDraft {
         unsent.attach(self)
         changes.target = self
         reactions.feed = self
+        self.tasks.feed = self
     }
 
     /// Everything to show, oldest first: the stored messages, with the user's own changes over them,
@@ -443,6 +447,31 @@ public final class MessageFeed: ComposerDraft {
         guard let row = timeline.first(where: { $0.id == message.id }), canReact(to: row) else { return }
         reactions.toggle(emoji, on: row.id)
     }
+
+    /// The plaques under [message], by task number. None on a deleted one.
+    public func tasks(of message: FeedMessage) -> [MessageTask] {
+        message.deletedAt == nil ? tasks.shown(message.id) : []
+    }
+
+    /// A task was made from a message: `task:created`, or with [asked] the answer to its creation. If its
+    /// project was lost and not read since, a page has to say whether it may show.
+    func noteTask(_ key: String, madeFrom messageID: String, asked: Int? = nil) {
+        guard !retired else { return }
+        tasks.add(key, to: messageID, asked: asked)
+        if let task = tasks.ledger.task(key), !tasks.ledger.shows(task, asked: tasks.ledger.moment) {
+            rereadTasks(of: [messageID.lowercased()])
+        }
+    }
+
+    /// The tasks of these messages (ids in lower case) may be others now. A page on its way is no answer to it.
+    func rereadTasks(of ids: Set<String>) {
+        guard !retired else { return }
+        returns += 1
+        unverified.formUnion(messages.filter { ids.contains($0.id.lowercased()) }.compactMap(\.seq))
+        verifyRows()
+    }
+
+    func rereadAllTasks() { rereadTasks(of: Set(messages.map { $0.id.lowercased() })) }
 
     /// `reaction:changed`.
     func apply(_ change: ReactionChange) {
@@ -1061,10 +1090,12 @@ public final class MessageFeed: ComposerDraft {
         let returns: Int
         let access: [Int]
         let reactions: Int
+        let tasks: Int
     }
 
+    /// For one request, right before it goes out.
     private var askedNow: Asked {
-        Asked(returns: returns, access: accessMoment, reactions: reactions.moment)
+        Asked(returns: returns, access: accessMoment, reactions: reactions.moment, tasks: tasks.ledger.tick())
     }
 
     /// A page that the server refuses says the same as a refused mark. An answer older than another one
@@ -1075,10 +1106,11 @@ public final class MessageFeed: ComposerDraft {
         noteRefused()
     }
 
-    /// A page of the history. Only such a read has the reactions: other copies do not tell them.
+    /// A page of the history. Only such a read has the reactions and the tasks: other copies do not tell them.
     private struct History {
         var rows: [FeedMessage]
         let reactions: [String: [Reaction]]
+        let tasks: [String: [MessageTask]]
 
         init(_ page: Operations.MessagesList.Output.Ok.Body.JsonPayload) {
             rows = page.messages.compactMap(MessageFeed.message)
@@ -1088,17 +1120,25 @@ public final class MessageFeed: ComposerDraft {
                         Reaction(emoji: $0.emoji, count: $0.count, mine: $0.mine)
                     })
                 }, uniquingKeysWith: { _, new in new })
+            tasks = Dictionary(
+                page.messages.map { message in
+                    (message.id, (message.tasks ?? []).map {
+                        MessageTask(key: $0.key, projectKey: $0.projectKey, title: $0.title, status: $0.status)
+                    })
+                }, uniquingKeysWith: { _, new in new })
         }
     }
 
     private func merge(_ page: History, asked: Asked) {
+        tasks.noteRead(asked: asked.tasks)
         for row in page.rows {
             reactions.take(page.reactions[row.id] ?? [], of: row.id, askedAt: asked.reactions)
+            tasks.take(page.tasks[row.id] ?? [], of: row.id, asked: asked.tasks)
         }
         merge(page.rows, askedAt: asked.returns)
     }
 
-    /// Reactions whose order the answers did not tell are read again, like rows that missed an event:
+    /// Reactions and tasks whose order the answers did not tell are read again, like rows that missed an event:
     /// until it succeeds, and only while the channel is on screen.
     func rereadDoubtful() {
         guard !retired else { return }
@@ -1108,7 +1148,9 @@ public final class MessageFeed: ComposerDraft {
 
     private var doubtfulSeqs: [Int64] {
         let ids = reactions.doubtful
-        return ids.isEmpty ? [] : messages.filter { ids.contains($0.id) }.compactMap(\.seq)
+        let taskIDs = tasks.doubtful
+        guard !ids.isEmpty || !taskIDs.isEmpty else { return [] }
+        return messages.filter { ids.contains($0.id) || taskIDs.contains($0.id.lowercased()) }.compactMap(\.seq)
     }
 
     // MARK: rows kept through an absence
@@ -1181,6 +1223,7 @@ public final class MessageFeed: ComposerDraft {
             // A row the server no longer has is not asked for again.
             for row in messages where row.seq.map({ $0 >= first && $0 <= last }) ?? false {
                 reactions.settleDoubt(row.id, askedAt: asked.reactions)
+                if history.tasks[row.id] == nil { tasks.take([], of: row.id, asked: asked.tasks) }
             }
             if asked.returns == returns {
                 unverified = unverified.filter { $0 < first || $0 > last }
@@ -1452,6 +1495,7 @@ public final class MessageFeed: ComposerDraft {
     /// one cannot be told, so nothing goes out, and what was written waits.
     func suspend() {
         available = false
+        tasks.refuse()
         checkEnd()
     }
 
@@ -1502,6 +1546,7 @@ public final class MessageFeed: ComposerDraft {
         uploads.retire()
         changes.retire()
         reactions.retire()
+        tasks.retire()
         endCheck?.cancel()
         endCheck = nil
         cancelVerification()
@@ -1710,7 +1755,7 @@ public final class MessageFeed: ComposerDraft {
         }
     }
 
-    private func noteGranted() {
+    func noteGranted() {
         accessRefused = false
         grants += 1
     }
@@ -1725,8 +1770,9 @@ public final class MessageFeed: ComposerDraft {
         uncountedEnd = nil
         // Pages asked for before the refusal do not take it back.
         returns += 1
-        // No reaction shows until a read succeeds, so one is asked for. The lists may end that.
+        // No reaction or task shows until a read succeeds, so one is asked for. The lists may end that.
         reactions.refuse()
+        tasks.refuse()
         unverified = Set(messages.compactMap(\.seq))
         onDoubt(nil)
         verifyRows()
@@ -2399,7 +2445,7 @@ public final class MessageFeed: ComposerDraft {
     /// `returns` when the page was asked for.
     private func merge(_ incoming: [FeedMessage], askedAt: Int? = nil) {
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-        /// Rows whose reactions only a read may tell.
+        /// Rows whose reactions and tasks only a read may tell.
         var unread: [FeedMessage] = []
         for var message in incoming {
             rememberSettledImages(of: message)
@@ -2409,7 +2455,12 @@ public final class MessageFeed: ComposerDraft {
                 message.thread, than: pendingSummaries.removeValue(forKey: message.id))
             message = applyingKnownSettlements(to: message)
             if askedAt == nil, byID[message.id] == nil {
-                if accessRefused { unread.append(message) } else { reactions.begin(message.id) }
+                if accessRefused {
+                    unread.append(message)
+                } else {
+                    reactions.begin(message.id)
+                    if !tasks.begin(message.id) { unread.append(message) }
+                }
             }
             byID[message.id] = message.replacing(byID[message.id])
             updateHeld(message)
@@ -2418,6 +2469,7 @@ public final class MessageFeed: ComposerDraft {
             }
         }
         reactions.keep(Set(byID.keys))
+        tasks.keep(Set(byID.keys))
         messages = byID.values.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
         noteProvenEnd(messages.last?.seq ?? 0)
         if let edited = changes.edit?.messageID, let copy = byID[edited] { changes.noteConfirmed(copy) }

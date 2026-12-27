@@ -142,6 +142,10 @@ struct MainShell: View {
         .sheet(item: $newTask) { model in
             NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
+        .sheet(item: Bindable(navigation).makingTask) { model in
+            NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
+        .overlay(alignment: .top) { MadeTaskBanner(navigation: navigation, store: directory.tasks) }
         .sheet(item: Bindable(navigation).forwarding) { model in
             ForwardSheet(model: model, navigation: navigation).coversFeed(navigation)
         }

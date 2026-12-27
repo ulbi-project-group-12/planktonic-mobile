@@ -265,9 +265,9 @@ private final class TaskModel {
         case ..<42 where !away && access == .open && !isGone && (hasCard || hasRow):
             // The 409 of another field, answered by a repeat: known here, and nothing has shown it.
             log.append("\(now) another field's answer: \(version) is \(history[version]!.value)")
-            store.unsaved.note(try currentTask())
+            store.unsaved.note(try currentTask(), asked: 0)
             learn((version, history[version]!.value))
-        case ..<58 where !away: person()
+        case ..<58 where !away: try person()
         case ..<76:
             if let request = requests.filter({ $0.answer == nil }).randomElement(using: &random) {
                 serve(request)
@@ -290,8 +290,20 @@ private final class TaskModel {
         log.append("\(now) somebody else: \(version) is \(history[version]!.value)")
     }
 
-    func person() {
+    /// What the screen had last.
+    var onScreen: TaskItem?
+
+    func person() throws {
         let before = edit?.id
+        if let item = store.item(web) { onScreen = item } else if let onScreen, edit == nil {
+            // The task is gone, and the old card is still there to press on.
+            log.append("\(now) save on the old card")
+            let text = draft?.text
+            store.saveTyped(field, of: web)
+            store.save(fieldValue(values + 1), of: web, seen: onScreen)
+            try check(edit == nil && draft?.text == text, "a save of a task that is gone")
+            return
+        }
         if let edit, !edit.isSaving, let seen = store.item(web), chance(70) {
             guard edit.canRetry else { return store.dismiss(field, of: web) }
             log.append("\(now) retry over \(seen.version)")

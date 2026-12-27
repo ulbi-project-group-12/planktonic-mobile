@@ -576,7 +576,7 @@ struct TaskEditingTests {
             ($0.card, $0.list) = ((500, "{}"), (500, "{}"))
             $0.patches = [(timeout, ""), ServerTask(version: 4, title: "B").conflict, ServerTask(version: 5, title: "C").ok]
         }
-        store.add(TaskItem(version: 3, title: "A"), to: "WEB")
+        store.add(TaskItem(version: 3, title: "A"), to: "WEB", asked: 0)
         await store.save(.title("B"), of: web, seen: try #require(store.item(web)))?.value
         #expect(store.edit(of: .title, web)?.trouble == .failed(.noAnswer))
         await store.save(.title("C"), of: web, seen: try #require(store.item(web)))?.value
@@ -588,7 +588,7 @@ struct TaskEditingTests {
 
     @Test func theAnswerToTheCreationDoesNotReplaceANewerRead() async throws {
         let world = try await EditWorld(ServerTask(version: 4, title: "X"), listed: false)
-        world.store.add(TaskItem(version: 3, title: "A"), to: "WEB")
+        world.store.add(TaskItem(version: 3, title: "A"), to: "WEB", asked: 0)
         #expect(world.shown?.title == "X")
     }
 
@@ -627,6 +627,19 @@ struct TaskEditingTests {
         #expect(sightings.newest.version == 6)
         #expect(!sightings.isNoChange(.title("A"), since: base))
         #expect(sightings.isNoChange(.title("A"), since: .init(version: 5, value: .title("A"))))
+    }
+
+    /// An answer from before all that is known does not make a later change of the value forgotten.
+    @Test func aMuchOlderAnswerDoesNotHideALaterChange() {
+        func task(_ version: Int, _ title: String) -> TaskItem { TaskItem(version: version, title: title) }
+        var sightings = TaskSightings(task(6, "A"))
+        sightings.note(task(8, "X"))
+        sightings.note(task(10, "A"))
+        let base = TaskFieldSave.Base(version: 6, value: .title("A"))
+        #expect(!sightings.isNoChange(.title("A"), since: base))
+        sightings.note(task(4, "Y"))
+        #expect(!sightings.isNoChange(.title("A"), since: base))
+        #expect(sightings.isNoChange(.title("A"), since: .init(version: 8, value: .title("A"))))
     }
 
     @Test func aRenamedColumnOrPersonIsTheSameValue() {
@@ -1236,6 +1249,10 @@ struct TaskEditingTests {
     @Test(arguments: Gone.allCases, [true, false])
     func aSaveThatFindsNoTaskTakesItOffTheScreen(gone: Gone, away: Bool) async throws {
         let world = try await EditWorld()
+        let task = ServerTask().json
+        let other = task.replacingOccurrences(of: "WEB-1", with: "WEB-2").replacingOccurrences(of: "0001\"", with: "0002\"")
+        await world.server.update { $0.list = (200, "[\(task),\(other)]") }
+        await world.store.readList("WEB").value
         let gate = await world.server.hold("PATCH")
         await world.server.update { $0.patches = [refusal(404, gone.rawValue)] }
         let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
@@ -1252,7 +1269,7 @@ struct TaskEditingTests {
         if away { await world.directory.load(workspace: "team") }
         let store = try #require(world.directory.tasks)
         #expect(store.item(web) == nil)
-        #expect(store.rows("WEB")?.isEmpty != false)
+        #expect(store.rows("WEB")?.contains { $0.key == "WEB-1" } != true)
         #expect(store.edit(of: .title, web) == nil)
         #expect(store.draft(of: .title, web)?.text == "B")
         #expect((store.edit(of: .title, second) == nil) == (gone == .project))
@@ -1631,6 +1648,32 @@ struct TaskEditingTests {
         #expect(world.shown?.title == "B")
         await world.settled()
         #expect(await world.patches().first?.contains(#""title":"B""#) == true)
+    }
+
+    /// The old card is on the screen until the next frame, and Save is pressed on it (UL-642).
+    @Test(arguments: [TaskFailure.taskGone, .forbidden, .projectGone])
+    func aSaveOnTheCardOfALostTaskKeepsTheTextAndSendsNothing(loss: TaskFailure) async throws {
+        let world = try await EditWorld()
+        let seen = try #require(world.shown)
+        world.store.beginTyping(.title, of: web, seen: seen)
+        world.store.type("B", in: .title, of: web)
+        world.store.takeAway(web, loss)
+        world.store.saveTyped(.title, of: web)
+        world.store.save(.priority("HIGH"), of: web, seen: seen)
+        #expect(world.store.draft(of: .title, web)?.text == "B")
+        #expect(world.store.edit(of: .title, web) == nil && world.store.edit(of: .priority, web) == nil)
+        await world.settled()
+        #expect(await world.patches().isEmpty)
+
+        // The task is read again: Save works.
+        await world.store.readList("WEB").value
+        await world.store.readCard(web).value
+        let saved = ServerTask(version: 4, title: "B")
+        await world.server.update { ($0.patches, $0.card) = ([saved.ok], saved.ok) }
+        world.store.saveTyped(.title, of: web)
+        await world.settled()
+        #expect(await world.patches().count == 1)
+        #expect(world.shown?.title == "B")
     }
 
     @Test func anUnchangedTextSendsNothing() async throws {
