@@ -73,7 +73,7 @@ data class MessageEntity(
     /** The thread as the api sent it (UL-600), see `thread`; the one with more replies is the newer one, whatever the `version`. */
     val threadJson: String? = null,
     @ColumnInfo(defaultValue = "0") val threadReplyCount: Int = 0,
-    /** The forwarded message and the tasks as the api sent them (UL-602); no screen reads them yet. */
+    /** The forwarded message, see `previewBody`, and the tasks as the api sent them (UL-602); no screen reads the tasks yet. */
     val forwardedJson: String? = null,
     val tasksJson: String? = null,
 ) {
