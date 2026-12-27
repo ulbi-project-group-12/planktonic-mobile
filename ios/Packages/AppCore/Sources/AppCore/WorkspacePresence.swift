@@ -66,8 +66,7 @@ final class WorkspacePresence {
         reading?.changes[id] = isOnline
         guard var ids = online else { return }
         Self.set(id, isOnline, in: &ids)
-        // Every row that asks is drawn again on a change.
-        if ids != online { online = ids }
+        online = ids
     }
 
     private static func set(_ id: String, _ isOnline: Bool, in ids: inout Set<String>) {

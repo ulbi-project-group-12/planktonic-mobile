@@ -418,8 +418,9 @@ public final class ChannelDirectory {
                 publishUnread(id)
             }
             for feed in feeds.values { feed.noteListsLoaded() }
-            let people = dms.map { ($0.peer.userId, $0.peer.active) } + groupList.flatMap { $0.participants.map { ($0.userId, $0.active) } }
-            presence?.listsLoaded(gone: people.filter { !$0.1 }.map(\.0), isLive: followsPresence)
+            let gone = dms.filter { !$0.peer.active }.map(\.peer.userId)
+                + groupList.flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
+            presence?.listsLoaded(gone: gone, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
             return true
@@ -540,9 +541,9 @@ public final class ChannelDirectory {
     public func isOnline(_ userID: String) -> Bool { presence?.isOnline(userID) == true }
 
     /// The same of the other person in a direct message. A group has no such mark, as on the web, and
-    /// nothing is said of somebody who left the workspace.
+    /// nothing is said of somebody who left the workspace: `conversationMembers` has only the active.
     public func isPeerOnline(in channelID: String) -> Bool {
-        guard let conversation = conversation(for: channelID), !conversation.isGroup, conversation.active,
+        guard let conversation = conversation(for: channelID), !conversation.isGroup,
             let peer = conversationMembers[conversation.id.lowercased()]?.first
         else { return false }
         return isOnline(peer.userId)

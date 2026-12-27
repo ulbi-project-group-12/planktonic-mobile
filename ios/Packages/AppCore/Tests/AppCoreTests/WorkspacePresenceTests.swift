@@ -38,7 +38,7 @@ private actor Server: ClientTransport {
 
     /// The reads that reached the server, once there are at least [count].
     func reads(atLeast count: Int) async -> Int {
-        for _ in 0..<12_000 where asked.count < count { try? await Task.sleep(for: .milliseconds(1)) }
+        for _ in 0..<4_000 where asked.count < count { try? await Task.sleep(for: .milliseconds(1)) }
         return asked.count
     }
 
@@ -184,8 +184,9 @@ struct WorkspacePresenceTests {
         // During the second read: over its answer, and no third one.
         await app.changed(linus, "offline")
         await app.changed(ada, "online")
-        await app.answer(1, .online([linus]))
-        #expect(app.shown() == [ada])
+        // Grace came back before it was asked for: her "offline" was of the first read.
+        await app.answer(1, .online([linus, grace]))
+        #expect(app.shown() == [ada, grace])
         await quiet()
         #expect(await app.server.asked.count == 2)
     }
@@ -211,6 +212,13 @@ struct WorkspacePresenceTests {
         _ = await app.server.reads(atLeast: 1)
         await app.changed(linus, "online")
         await app.answer(0, .online([grace]), asksAgain: true)
+        await app.answer(1, .status(503))
+        #expect(app.shown() == [])
+    }
+
+    @Test func aFailedReadAfterAnotherConnectTakesWhatWasKnown() async {
+        let app = await App.connected(online: [grace])
+        await app.store.connect()
         await app.answer(1, .status(503))
         #expect(app.shown() == [])
     }
@@ -330,6 +338,17 @@ struct WorkspacePresenceTests {
         #expect(await app.server.asked.count == 2)
     }
 
+    @Test func aWorkspaceThatIsBackIsNotReadWhileDisconnected() async {
+        let app = await App.connected(online: [grace])
+        await app.server.refuseLists(true)
+        await app.directory.load(workspace: "team")
+        app.store.apply(.offline)
+        await app.server.refuseLists(false)
+        await app.directory.load(workspace: "team")
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+    }
+
     @Test func nothingIsSaidOfSomebodyWhoLeftTheWorkspace() async {
         let app = await App.connected(online: [grace, linus])
         await app.server.setPeer(active: false)
@@ -429,6 +448,8 @@ struct WorkspacePresenceTests {
             if !isKnown { #expect(shown == [], "seed \(seed), step \(step)") }
             if isKnown, events.isEmpty { #expect(shown == online, "seed \(seed), step \(step)") }
             #expect(await app.server.asked.count == asked, "seed \(seed), step \(step)")
+            // Out of step with the app: the rest would only wait for reads that do not come.
+            if await app.server.asked.count != asked { return }
         }
     }
 }
