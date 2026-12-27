@@ -18,11 +18,16 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -216,16 +221,25 @@ class ConversationRepository @Inject constructor(
      * sign-in changed meanwhile: then the list is another account's, and it is dropped.
      */
     suspend fun refresh(slug: String) = signIns.bound {
-        val asked = presence?.listAsked() ?: 0
+        // No children of this load: the first failure ends it at once, and what the other list then says is still heard.
+        val beside = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
         try {
-            readList(slug, asked)
-        } catch (error: HttpException) {
-            if (error.code() in PresenceRepository.REFUSALS) write { presence?.listRefused(slug, asked) }
-            throw error
+            readList(slug, presence?.listAsked() ?: 0, beside)
+        } catch (cancelled: CancellationException) {
+            beside.cancel()
+            throw cancelled
         }
     }
 
-    private suspend fun SignedIn.readList(slug: String, asked: Long) {
+    /** One list of those of [asked]. A refusal is of the whole workspace, and told at once: another list may have failed already. */
+    private suspend fun <T> SignedIn.hearing(slug: String, asked: Long, read: suspend () -> T): T = try {
+        read()
+    } catch (error: HttpException) {
+        if (error.code() in PresenceRepository.REFUSALS) write { presence?.listRefused(slug, asked) }
+        throw error
+    }
+
+    private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
@@ -239,12 +253,12 @@ class ConversationRepository @Inject constructor(
         val left = mutableSetOf<String>()
         val rows = coroutineScope {
             // Their failure waits: the project list is told whatever becomes of the chats.
-            val directs = async { outcome { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } } }
-            val groups = async { outcome { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } } }
-            val projectRows = readProjects(slug, request)
+            val directs = beside.async { outcome { hearing(slug, asked) { channelsApi { channelListDirectMessages(slug) } }.also { list -> returned(list.map { it.channelId }) } } }
+            val groups = beside.async { outcome { hearing(slug, asked) { channelsApi { channelListGroupConversations(slug) } }.also { list -> returned(list.map { it.channelId }) } } }
+            val projectRows = readProjects(slug, request, asked)
             for (read in listOf(directs, groups)) if (read.isCompleted) read.await().getOrThrow()
             val channels = projectRows
-                .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
+                .map { project -> async { project to hearing(slug, asked) { channelsApi { channelList(slug, project.key) } }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
                     list.filter { it.type in CHANNEL_TYPES }.map { channel ->
@@ -294,8 +308,8 @@ class ConversationRepository @Inject constructor(
     }
 
     /** The workspace's projects, stored at once for the Tasks tab (UL-635): the chats read after them may still fail. */
-    private suspend fun SignedIn.readProjects(slug: String, request: Long): List<ProjectList200ResponseInner> {
-        val rows = outcome { workspaceApi { projectList(slug) } }
+    private suspend fun SignedIn.readProjects(slug: String, request: Long, asked: Long): List<ProjectList200ResponseInner> {
+        val rows = outcome { hearing(slug, asked) { workspaceApi { projectList(slug) } } }
         if (projects != null) {
             write {
                 rows.onFailure { projects.noteFailure(signIn, slug, request) }.onSuccess { list ->

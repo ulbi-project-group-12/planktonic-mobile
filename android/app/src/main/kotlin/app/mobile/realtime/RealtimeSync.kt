@@ -110,6 +110,15 @@ class RealtimeSync @Inject constructor(
     /** List reads in the order they started. */
     private val listReads = AtomicLong()
 
+    /** The newest of them that was answered. */
+    private val answeredRead = MutableStateFlow(0L)
+
+    /** What the catch-up of a connect could not read: the list, whose read comes after number [list], or else feeds. */
+    private class Missed(val list: Long?)
+
+    /** That of this connection. */
+    private val missed = MutableStateFlow<Missed?>(null)
+
     /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
     private val owedLists = ConcurrentHashMap<String, Long>()
 
@@ -152,6 +161,7 @@ class RealtimeSync @Inject constructor(
         scope.launch { tasks?.projectListReloads?.collect { askForList() } }
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
+        scope.launch { missed.collectLatest { if (it != null) noteRecovery(it) } }
         scope.launch { lostChannels.run() }
         // Feeds of every workspace are read, also when its list is old.
         scope.launch { messages.refused.collect { if (it.isNotEmpty()) lostChannels.ask() } }
@@ -183,6 +193,14 @@ class RealtimeSync @Inject constructor(
                 }
             }
         }
+    }
+
+    /** What was [missed] is there: the server answers again, and who is online may have been asked for in vain. */
+    private suspend fun noteRecovery(missed: Missed) {
+        connected.first { it }
+        // A read that began before belongs to an earlier connection.
+        if (missed.list != null) answeredRead.first { it > missed.list } else combine(messages.failing, messages.refused) { failing, refused -> failing - refused }.first { it.isEmpty() }
+        presence?.recovered()
     }
 
     private enum class Repair { NONE, BEHIND, REFUSED }
@@ -256,9 +274,10 @@ class RealtimeSync @Inject constructor(
     override fun onState(state: ConnectionState) {
         messages.noteConnection(state)
         threads?.noteConnection(state)
-        connected.value = state == ConnectionState.CONNECTED
-        // Not before the catch-up is over: its lists say who left the workspace.
+        if (state != ConnectionState.CONNECTED) missed.value = null
+        // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
+        connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
 
@@ -275,13 +294,16 @@ class RealtimeSync @Inject constructor(
             }
         }
         step { messages.resumeSending() }
+        val before = listReads.get()
         step { readListOfConnect() }
+        val missesList = answeredRead.value <= before
         step { currentSlug()?.let { tasks?.refresh(it) } }
         listsServed.value = true
         // Also when that list could not be read.
         lostChannels.noteConnected()
         step { messages.catchUpAll() }
         step { flushPendingMessages() }
+        if (missesList || (messages.failing.value - messages.refused.value).isNotEmpty()) missed.value = Missed(before.takeIf { missesList })
         failure?.let { throw it }
     }
 
@@ -688,6 +710,7 @@ class RealtimeSync @Inject constructor(
         val read = listReads.incrementAndGet()
         return try {
             conversations.refresh(slug)
+            answeredRead.update { maxOf(it, read) }
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
             true
         } catch (cancelled: CancellationException) {

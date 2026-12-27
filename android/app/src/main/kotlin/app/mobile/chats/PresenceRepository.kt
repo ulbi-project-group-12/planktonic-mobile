@@ -20,8 +20,9 @@ import retrofit2.HttpException
  * then `presence:changed`. Known only while the events come; otherwise nobody is said to be online, and nobody is ever
  * said to be offline.
  *
- * A failed read is not repeated before the next connect. After a 403 or 404, of this read or of the lists, it is read
- * again once the server has answered a list that was asked for later.
+ * What was asked for or heard later wins. A failed read is repeated once, when what the catch-up of the connect had
+ * missed as well is there ([recovered]), else by the next connect. After a 403 or 404, of this read or of the lists, it
+ * is read again once the server has answered a list that was asked for later.
  */
 @Singleton
 class PresenceRepository @Inject constructor(
@@ -35,12 +36,12 @@ class PresenceRepository @Inject constructor(
         var asked = 0L
         var isSecond = false
 
-        /** Who came or went since that request. */
-        val changes = mutableMapOf<String, Boolean>()
-
-        /** Out of the workspace, by a list that was asked for after that request. */
-        val gone = mutableSetOf<String>()
+        /** [recovered] came meanwhile: it counts if this read fails. */
+        var isServerBack = false
     }
+
+    /** What is known of one person beside the snapshots, of the place [at] in [questions]. */
+    private class News(val isOnline: Boolean, val at: Long, val isEvent: Boolean)
 
     private val lock = Any()
     private val mutableOnline = MutableStateFlow<Set<String>?>(null)
@@ -54,7 +55,13 @@ class PresenceRepository @Inject constructor(
     private var live = false
     private var reading: Reading? = null
 
-    /** Snapshots and lists in the order they were asked for. */
+    /** By lower case id. It goes over the snapshots that were asked for before. */
+    private val news = mutableMapOf<String, News>()
+
+    /** The one read more of this connection is used up. */
+    private var hasRecovered = false
+
+    /** Snapshots and lists in the order they were asked for, and events in the order they came. */
     private var questions = 0L
 
     /** The last question about this workspace that was answered, that brought [online], and that was refused. */
@@ -78,14 +85,32 @@ class PresenceRepository @Inject constructor(
     /** The events stopped: what was known is no longer so. */
     fun disconnected() = synchronized(lock) {
         live = false
+        hasRecovered = false
         forget()
+    }
+
+    /** The server answers again on this connection, after a failure. A read that is out answers first. */
+    fun recovered() = synchronized(lock) {
+        val out = reading
+        if (out != null) {
+            out.isServerBack = true
+        } else if (live && mutableOnline.value == null && refused == null && !hasRecovered) {
+            hasRecovered = true
+            read()
+        }
     }
 
     /** `presence:changed`. Nothing is learned from it while the rest is unknown. */
     fun apply(userId: String, isOnline: Boolean) = synchronized(lock) {
+        learn(userId, News(isOnline, at = ++questions, isEvent = true))
+    }
+
+    /** Under [lock]. */
+    private fun learn(userId: String, new: News) {
         val id = userId.lowercase()
-        reading?.changes?.put(id, isOnline)
-        mutableOnline.value = mutableOnline.value?.let { if (isOnline) it + id else it - id }
+        if (news[id].let { it != null && it.at > new.at }) return
+        news[id] = new
+        if (new.at > snapshotAsked) mutableOnline.value = mutableOnline.value?.let { if (new.isOnline) it + id else it - id }
     }
 
     /** A list of a workspace is about to be asked for; the answer goes with [listAnswered] or [listRefused]. */
@@ -98,14 +123,7 @@ class PresenceRepository @Inject constructor(
     fun listAnswered(slug: String, asked: Long, gone: Set<String>) = synchronized(lock) {
         if (slug != this.slug) return
         answered = maxOf(answered, asked)
-        val ids = gone.mapTo(mutableSetOf()) { it.lowercase() }
-        if (asked > snapshotAsked) mutableOnline.value = mutableOnline.value?.minus(ids)
-        reading?.let {
-            if (asked > it.asked) {
-                it.gone += ids
-                it.changes -= ids
-            }
-        }
+        gone.forEach { learn(it, News(isOnline = false, at = asked, isEvent = false)) }
         if (refused.let { it != null && it < asked }) read()
     }
 
@@ -125,6 +143,8 @@ class PresenceRepository @Inject constructor(
         mutableOnline.value = null
         reading = null
         refused = null
+        // The next snapshot is asked for later than all of it.
+        news.clear()
     }
 
     /** Under [lock]: reads the snapshot anew, if anything can come of it. */
@@ -164,20 +184,20 @@ class PresenceRepository @Inject constructor(
             refused = refusal
             // A list asked for later has said that the user is in.
             if (isRefusal && answered > reading.asked) read()
+            if (reading.isServerBack) recovered()
             return false
         }
         answered = maxOf(answered, reading.asked)
-        if (!reading.isSecond && reading.changes.isNotEmpty()) {
+        val newer = news.filterValues { it.at > reading.asked }
+        if (!reading.isSecond && newer.values.any { it.isEvent }) {
             reading.isSecond = true
-            reading.changes.clear()
-            reading.gone.clear()
             reading.asked = ++questions
             return true
         }
         forget()
         snapshotAsked = reading.asked
-        val (came, went) = reading.changes.keys.partition { reading.changes[it] == true }
-        mutableOnline.value = ids - reading.gone + came - went.toSet()
+        news += newer
+        mutableOnline.value = ids - newer.keys + newer.filterValues { it.isOnline }.keys
         false
     }
 
