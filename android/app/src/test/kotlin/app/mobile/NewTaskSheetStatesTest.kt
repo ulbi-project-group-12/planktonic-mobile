@@ -97,6 +97,13 @@ class TasksProcess(
     fun reborn() = TasksProcess(scheduler, tokens, savedNow(), currentWorkspace)
 }
 
+private object NewTaskProbe {
+    /** Title and description of each saved text, in characters. */
+    fun lengths(json: String): List<Int> = TEXT.findAll(json).map { it.groupValues[1].length + it.groupValues[2].length }.toList()
+
+    private val TEXT = Regex(""""title":"([^"]*)","details":"([^"]*)"""")
+}
+
 /** The table of the "New task" sheet (UL-635): its states against every event that reaches it. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NewTaskSheetStatesTest {
@@ -886,13 +893,13 @@ class NewTaskSheetStatesTest {
             to(process, "other")
             to(process, "team")
         }
-        assertEquals("the two changed last are saved in full", 2, "x".repeat(9_000).toRegex().findAll(process.savedText()).count())
+        assertEquals("the one changed last is saved in full, the others by their beginning", 1, "x".repeat(9_000).toRegex().findAll(process.savedText()).count())
 
         // One of them goes: the next one has room again.
         process.viewModel.startNewTask()
         process.viewModel.dismissNewTask()
         runCurrent()
-        assertEquals(2, "x".repeat(9_000).toRegex().findAll(process.savedText()).count())
+        assertEquals(1, "x".repeat(9_000).toRegex().findAll(process.savedText()).count())
         assertTrue(messageFits)
     }
 
@@ -915,6 +922,96 @@ class NewTaskSheetStatesTest {
         drafts.remove(key)
         assertEquals("what is saved stays for the next process", before, saved.get<String>(NewTaskDrafts.SAVED))
         assertTrue(fits)
+    }
+
+    @Test
+    fun aTextOpenedAgainIsNoNewerThanTheOthers() = runTest {
+        val keys = (0..NewTaskDrafts.MAX_DRAFTS).map { "P$it" }
+        val process = process(*keys.toTypedArray())
+        keys.dropLast(1).forEach { key ->
+            typed(process, key, "text of $key.")
+            to(process, "other")
+            to(process, "team")
+        }
+        // Looked at, not changed.
+        process.viewModel.pickProject("P0")
+        advanceUntilIdle()
+        process.viewModel.startNewTask()
+        runCurrent()
+        to(process, "other")
+        to(process, "team")
+        typed(process, keys.last(), "text of ${keys.last()}.")
+
+        assertFalse(process.savedText().contains("text of P0."))
+        keys.drop(1).forEach { assertTrue(it, process.savedText().contains("text of $it.")) }
+    }
+
+    /** What is saved of a text without room is saved too, and counts. */
+    @Test
+    fun whatIsSavedNeverTakesMoreThanItsShare() {
+        val saved = SavedStateHandle()
+        val room = SavedTexts()
+        val drafts = NewTaskDrafts(saved, room)
+        val beginning = NewTaskDrafts.TITLE_BEGINNING + NewTaskDrafts.DETAILS_BEGINNING
+        val full = NewTaskDrafts.MAX_LENGTH - NewTaskDrafts.TITLE_BEGINNING
+        var message = true
+        room.put("composer", "message", SavedTexts.MAX_LENGTH - NewTaskDrafts.MAX_TOTAL) { message = it }
+        fun texts() = NewTaskProbe.lengths(saved.get<String>(NewTaskDrafts.SAVED).orEmpty())
+        repeat(NewTaskDrafts.MAX_DRAFTS) { index ->
+            drafts.put(NewTaskKey("owner", "team", "P$index"), NewTaskState("t".repeat(NewTaskDrafts.TITLE_BEGINNING), "$index".repeat(full)), open = false)
+            assertTrue("${index + 1} texts: ${texts()}", texts().sum() <= NewTaskDrafts.MAX_TOTAL)
+            assertEquals("each has its beginning", index + 1, texts().count { it >= beginning })
+            assertTrue(message)
+        }
+        // A message takes what is left of the whole room, not the part of the beginnings.
+        var fits = true
+        room.put("other", "message", SavedTexts.MAX_LENGTH - texts().size * beginning + 1) { fits = it }
+        assertFalse(fits)
+    }
+
+    /** All of it is saved, so nothing was cut. */
+    @Test
+    fun aShortTextWithoutRoomIsNotSaidToBeCut() = runTest {
+        val process = process()
+        typed(process)
+        process.viewModel.updateNewTaskDetails("d".repeat(900))
+        process.savedTexts.put("composer", "text", SavedTexts.MAX_LENGTH - 500) {}
+        runCurrent()
+        assertEquals(true, process.sheet?.keptInFull)
+        val next = reborn(process)
+        assertEquals("d".repeat(900), next.sheet?.details)
+        assertEquals(false, next.sheet?.cut)
+    }
+
+    @Test
+    fun aLongTextWithoutRoomIsSavedByItsBeginningUntilThereIsRoom() {
+        val saved = SavedStateHandle()
+        val room = SavedTexts()
+        val drafts = NewTaskDrafts(saved, room)
+        val details = "d".repeat(5_000)
+        fun whole() = saved.get<String>(NewTaskDrafts.SAVED).orEmpty().contains(details)
+        assertTrue(drafts.put(NewTaskKey("owner", "team", "WEB"), NewTaskState("typed", details), open = true))
+        assertTrue(whole())
+        // A newer message takes the room, and gives it back when it is sent.
+        room.put("composer", "message", SavedTexts.MAX_LENGTH - 2_000) {}
+        assertFalse(whole())
+        assertTrue(saved.get<String>(NewTaskDrafts.SAVED).orEmpty().contains("d".repeat(NewTaskDrafts.DETAILS_BEGINNING)))
+        room.remove("composer")
+        assertTrue(whole())
+    }
+
+    @Test
+    fun aTextThatGrewTooLongGivesItsRoomBack() {
+        val saved = SavedStateHandle()
+        val drafts = NewTaskDrafts(saved, SavedTexts())
+        fun put(project: String, length: Int) = drafts.put(NewTaskKey("owner", "team", project), NewTaskState(project, project.take(1).repeat(length)), open = false)
+        assertTrue(put("A", 9_900))
+        assertTrue(put("B", 9_900))
+        assertTrue(put("C", 9_900))
+        val whole = { project: String -> saved.get<String>(NewTaskDrafts.SAVED).orEmpty().contains(project.repeat(9_900)) }
+        assertFalse(whole("B"))
+        assertFalse(put("C", 10_001))
+        assertTrue(whole("B"))
     }
 
     // The project list

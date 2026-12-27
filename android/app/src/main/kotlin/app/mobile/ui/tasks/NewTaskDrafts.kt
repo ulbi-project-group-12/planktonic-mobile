@@ -26,21 +26,27 @@ private data class SavedNewTask(
 /**
  * The texts of the "New task" sheets that were neither sent nor dismissed (UL-635), one for each workspace
  * and project, also after the process ended. At most [MAX_DRAFTS]: one more drops the text changed longest ago.
- * The saved state shares the bounded room of [SavedTexts], and all of them together take [MAX_TOTAL] of it at most, so
- * that parked tasks do not push unsent messages out; of a text that has no room there only the beginning is
- * saved, with a mark, so what could not be kept is told and never just missing. On the main thread only.
+ * The saved state shares the bounded room of [SavedTexts], and all of them together take [MAX_TOTAL] characters of it
+ * at most, so that parked tasks do not push unsent messages out. The beginning of every text is saved, and counted
+ * before anything else; what is left goes to the rest of the texts changed last. A text that is saved only by its
+ * beginning has a mark, so what could not be kept is told and never just missing. On the main thread only.
  */
 class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: SavedTexts) {
     private class Draft(val state: NewTaskState, val open: Boolean) {
+        val text = state.title to state.details
+        val title = beginning(state.title, TITLE_BEGINNING)
+        val details = beginning(state.details, DETAILS_BEGINNING)
+        val length = state.title.length + state.details.length
+
+        /** What is saved of it in any case; for a short text all of it. */
+        val least = title.length + details.length
         var fits = true
     }
 
     /** The oldest change first. */
     private val drafts = LinkedHashMap<NewTaskKey, Draft>()
     private var released = false
-
-    /** What these texts may take of [room] together: the one changed last comes first here too. */
-    private val share = SavedTexts(MAX_TOTAL)
+    private var sharing = false
 
     init {
         saved().forEach { put(NewTaskKey(it.owner, it.slug, it.projectKey), restored(it), it.open) }
@@ -63,39 +69,23 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
             remove(key)
             return true
         }
-        drafts.remove(key)
-        while (drafts.size >= MAX_DRAFTS) remove(drafts.keys.first())
         val draft = Draft(state, open)
-        drafts[key] = draft
-        val length = state.title.length + state.details.length
-        if (length > MAX_LENGTH) {
-            draft.fits = false
-            share.remove(key)
-            room.remove(this to key)
-        } else {
-            val text = state.title to state.details
-            share.put(key, text, length) { hasShare ->
-                if (hasShare) {
-                    room.put(this to key, text, length) { fits ->
-                        draft.fits = fits
-                        save()
-                    }
-                } else {
-                    draft.fits = false
-                    room.remove(this to key)
-                    save()
-                }
-            }
+        val former = drafts[key]
+        if (former == null) {
+            while (drafts.size >= MAX_DRAFTS) remove(drafts.keys.first())
+        } else if (former.text != draft.text) {
+            // Only another text is a change: one that was looked at is no newer than the others.
+            drafts.remove(key)
         }
-        save()
+        drafts[key] = draft
+        share()
         return draft.fits
     }
 
     fun remove(key: NewTaskKey) {
         if (drafts.remove(key) == null) return
-        share.remove(key)
         room.remove(this to key)
-        save()
+        share()
     }
 
     /** Another account never sees a text, and a sign-out wipes it. */
@@ -105,6 +95,24 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
     fun release() {
         released = true
         drafts.keys.forEach { room.remove(this to it) }
+    }
+
+    /** Asks [room] for each text, or only for its beginning, and saves what came of it. */
+    private fun share() {
+        if (released) return
+        sharing = true
+        var left = MAX_TOTAL - drafts.values.sumOf { it.least }
+        for ((key, draft) in drafts.entries.toList().asReversed()) {
+            val more = draft.length - draft.least
+            val whole = draft.length <= MAX_LENGTH && more <= left
+            if (whole) left -= more
+            room.put(this to key, draft.text, if (whole) draft.length else draft.least, draft.least) { fits ->
+                draft.fits = whole && fits
+                if (!sharing) save()
+            }
+        }
+        sharing = false
+        save()
     }
 
     private fun save() {
@@ -117,8 +125,8 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
             val state = draft.state
             SavedNewTask(
                 key.owner, key.slug, key.projectKey,
-                title = if (draft.fits) state.title else beginning(state.title, TITLE_BEGINNING),
-                details = if (draft.fits) state.details else beginning(state.details, DETAILS_BEGINNING),
+                title = if (draft.fits) state.title else draft.title,
+                details = if (draft.fits) state.details else draft.details,
                 mayExist = state.mayExist || state.submitting,
                 open = draft.open,
                 cut = state.cut || !draft.fits,
@@ -137,10 +145,6 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
 
     private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist, cut = saved.cut)
 
-    /** Never half of a surrogate pair. */
-    private fun beginning(text: String, length: Int): String =
-        text.take(length).let { if (it.length < text.length && it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
-
     companion object {
         const val SAVED = "tasks.newTask"
         const val MAX_DRAFTS = 10
@@ -152,5 +156,9 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
         const val MAX_TOTAL = 20_000
         const val TITLE_BEGINNING = 200
         const val DETAILS_BEGINNING = 1_000
+
+        /** Never half of a surrogate pair. */
+        private fun beginning(text: String, length: Int): String =
+            text.take(length).let { if (it.length < text.length && it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
     }
 }
