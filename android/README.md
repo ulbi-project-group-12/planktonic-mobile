@@ -701,7 +701,8 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
     exactly, "off" only the server's null. If that cannot be told, the screen says that it may have been changed.
   - An ended period switches itself off by the clock, without a request. Times are picked and shown in the profile
     zone; an id the device does not know falls back to the device zone.
-  - Unsaved working hours stay while the screen is open, through a rotation, and never go while a save is out
+  - Unsaved working hours stay while the screen is open, through a rotation; they go when it is left, also by
+    switching the tab, and with the process (they are only in memory). They never go while a save is out
     (`WorkHoursFormState`). Switched off, they are sent as a literal `"workHours": null`.
   - The settings are only stored and shown: pushes follow them once the server does (UL-724).
 

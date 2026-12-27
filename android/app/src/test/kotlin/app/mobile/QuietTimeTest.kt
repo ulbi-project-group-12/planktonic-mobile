@@ -28,6 +28,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -212,6 +213,94 @@ class QuietTimeTest {
         assertNull(quiet.now.activeUntil)
         assertEquals(setOf(1, 2), quiet.form.days)
         write.complete(Unit)
+    }
+
+    /** The sign-in lock is held (another write, a push hook) while a read and then a write are asked. */
+    @Test
+    fun aReadAskedBeforeATapNeverCountsAsNewerThanItsWrite() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val quiet = quietTime(store, dnd, hours, Clock { NOW.toEpochMilli() + testScheduler.currentTime }, scope)
+        quiet.opened()
+        val lock = CompletableDeferred<Unit>()
+        scope.launch { store.signIns.change { lock.await() } }
+        dnd.presetEnd = NOW.plusSeconds(3600)
+        val slow = CompletableDeferred<Unit>()
+        dnd.onGet = { slow.await() }
+        val answer = CompletableDeferred<Unit>()
+        dnd.onWrite = { answer.await() }
+        quiet.loadDnd()
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        lock.complete(Unit)
+        answer.complete(Unit)
+        dnd.onGet = {}
+
+        slow.complete(Unit)
+
+        assertEquals(dnd.until, quiet.now.dndUntil)
+    }
+
+    @Test
+    fun anHoursReadAskedBeforeSaveNeverCountsAsNewerThanIt() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        hours.hours = serverHours()
+        val quiet = quietTime(store, dnd, hours, Clock { NOW.toEpochMilli() + testScheduler.currentTime }, scope)
+        quiet.opened()
+        quiet.editHours { it.copy(days = setOf(6)) }
+        val lock = CompletableDeferred<Unit>()
+        scope.launch { store.signIns.change { lock.await() } }
+        val slow = CompletableDeferred<Unit>()
+        hours.onGet = { slow.await() }
+        val answer = CompletableDeferred<Unit>()
+        hours.onWrite = { answer.await() }
+        quiet.loadHours()
+        quiet.saveHours()
+        lock.complete(Unit)
+        answer.complete(Unit)
+        hours.onGet = {}
+
+        slow.complete(Unit)
+
+        assertEquals(setOf(6), quiet.form.days)
+        assertEquals(hours.hours!!.days.toSet(), quiet.form.days)
+    }
+
+    @Test
+    fun aReadOvertakenByAWriteIsMadeAgain() = test { quiet ->
+        hours.hours = serverHours()
+        quiet.opened()
+        val gate = CompletableDeferred<Unit>()
+        dnd.onGet = { gate.await() }
+        hours.onGet = { gate.await() }
+        quiet.load()
+        dnd.onGet = {}
+        hours.onGet = {}
+
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        quiet.saveHours()
+
+        assertEquals("one more read of each, after its write", 3 to 3, dnd.gets to hours.gets)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun newsNeedsAScreenAndGoesWithItsEnd() = test { quiet ->
+        dnd.presetEnd = NOW.plusSeconds(3_600)
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        assertNull("no screen", quiet.now.dndNews)
+
+        quiet.opened()
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        quiet.loadDnd()
+        assertEquals("the same end", true, quiet.now.dndNews)
+        dnd.until = NOW.plusSeconds(7_200)
+        quiet.loadDnd()
+        assertNull("another end", quiet.now.dndNews)
+
+        dnd.presetEnd = NOW.plusSeconds(60)
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        assertEquals(true, quiet.now.dndNews)
+        advanceTimeBy(61_000)
+        assertNull("the end has passed", quiet.now.dndNews)
     }
 
     @Test

@@ -130,17 +130,18 @@ class QuietTime @Inject constructor(
 
     /** One section's Retry reads that section only. */
     fun loadDnd() = work { account ->
-        val reads = write {
+        val read = write {
             // A period that ran out while the device slept: its timer counts only the time awake.
             current.value.dndUntil?.let { if (!it.isAfter(now())) expire() }
-            (!account.dnd.writing).also { if (!it) account.dnd.readAfterWrite = true }
+            // In one step with the check: a write that started in between would be taken for older than this read.
+            if (account.dnd.writing) null.also { account.dnd.readAfterWrite = true } else startDndRead(account)
         }
-        if (reads) readDnd(account)
+        if (read != null) readDnd(account, read)
     }
 
     fun loadHours() = work { account ->
-        val reads = write { (!account.hours.writing).also { if (!it) account.hours.readAfterWrite = true } }
-        if (reads) readHours(account)
+        val read = write { if (account.hours.writing) null.also { account.hours.readAfterWrite = true } else startHoursRead(account) }
+        if (read != null) readHours(account, read)
     }
 
     /** [zone] is the profile's: "until morning" can be recognised only in it. */
@@ -201,20 +202,19 @@ class QuietTime @Inject constructor(
                 account.hours.readAfterWrite = true
             }
         }
-        while (
-            write {
+        while (true) {
+            val read = write {
                 if (account.hours.readAfterWrite) {
                     account.hours.readAfterWrite = false
-                    true
+                    startHoursRead(account)
                 } else {
                     account.hours.writing = false
                     updateHours { it.saveChecked() }
                     current.update { it.copy(saving = false) }
-                    false
+                    null
                 }
-            }
-        ) {
-            readHours(account)
+            } ?: break
+            readHours(account, read)
         }
     }
 
@@ -268,11 +268,11 @@ class QuietTime @Inject constructor(
             }
         }
         var readBack = false
-        while (
-            write {
+        while (true) {
+            val read = write {
                 if (account.dnd.readAfterWrite) {
                     account.dnd.readAfterWrite = false
-                    return@write true
+                    return@write startDndRead(account)
                 }
                 account.dnd.writing = false
                 var changed = answer is Answer.Ok
@@ -296,10 +296,9 @@ class QuietTime @Inject constructor(
                         dndNews = (choice != null).takeIf { here && changed && account.screens.isNotEmpty() },
                     )
                 }
-                false
-            }
-        ) {
-            if (readDnd(account)) readBack = true
+                null
+            } ?: break
+            if (readDnd(account, read)) readBack = true
         }
     }
 
@@ -331,11 +330,13 @@ class QuietTime @Inject constructor(
         }
     }
 
-    /** True when this read's answer is what the state shows now. */
-    private suspend fun SignedIn.readDnd(account: Account): Boolean {
-        val read = write {
-            account.dnd.readStarted().also { current.update { it.copy(dndLoading = true) } }
-        }
+    /** In the `write` that decided on the read: its number, newer than every read and write before it. */
+    private fun startDndRead(account: Account): Int = account.dnd.readStarted().also { current.update { it.copy(dndLoading = true) } }
+
+    private fun startHoursRead(account: Account): Int = account.hours.readStarted().also { current.update { it.copy(hoursLoading = true) } }
+
+    /** True when the answer of this [read] is what the state shows now. */
+    private suspend fun SignedIn.readDnd(account: Account, read: Int): Boolean {
         val answer = request { dnd { dndGet() } }
         return write {
             val traffic = account.dnd
@@ -355,10 +356,7 @@ class QuietTime @Inject constructor(
         }
     }
 
-    private suspend fun SignedIn.readHours(account: Account) {
-        val read = write {
-            account.hours.readStarted().also { current.update { it.copy(hoursLoading = true) } }
-        }
+    private suspend fun SignedIn.readHours(account: Account, read: Int) {
         val answer = request { workHours { workHoursGet() } }
         write {
             val traffic = account.hours

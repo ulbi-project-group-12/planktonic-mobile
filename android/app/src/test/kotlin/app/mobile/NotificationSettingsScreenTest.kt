@@ -34,11 +34,13 @@ import app.mobile.version.AppVersion
 import java.io.IOException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -174,5 +176,108 @@ class NotificationSettingsScreenTest {
         dnd.onGet = {}
         tap("Try again")
         compose.onNodeWithText("For 1 hour").assertExists()
+    }
+
+    private fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().positionInRoot.y
+
+    @Test
+    fun theChoicesStayUnderTheFingerWhileAndAfterTheyAreTaken() {
+        val gate = CompletableDeferred<Unit>()
+        dnd.onWrite = { gate.await() }
+        show()
+        tap("Notifications")
+        compose.onNodeWithText("For 30 minutes").performScrollTo()
+        compose.waitForIdle()
+        val before = top("For 30 minutes")
+
+        compose.onNodeWithText("For 30 minutes").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Changing do not disturb").assertExists()
+        assertEquals("while it is out", before, top("For 30 minutes"), 0f)
+        gate.complete(Unit)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Turn off").assertExists()
+        assertEquals("after it", before, top("For 30 minutes"), 0f)
+    }
+
+    @Test
+    fun turningOffLeavesTheChoicesWhereTheyWere() {
+        dnd.until = Instant.now().plus(3, ChronoUnit.DAYS)
+        val gate = CompletableDeferred<Unit>()
+        dnd.onWrite = { gate.await() }
+        show()
+        compose.onNodeWithText("Do not disturb until", substring = true).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Turn off").performScrollTo()
+        compose.waitForIdle()
+        val choice = top("For 30 minutes")
+        val off = top("Turn off")
+
+        compose.onNodeWithText("Turn off").performClick()
+        compose.waitForIdle()
+
+        assertEquals(choice, top("For 30 minutes"), 0f)
+        assertEquals(off, top("Turn off"), 0f)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun saveStaysWhereItWasWhileAndAfterSaving() {
+        val gate = CompletableDeferred<Unit>()
+        hours.onWrite = { gate.await() }
+        show()
+        tap("Notifications")
+        compose.onNodeWithText("Save").performScrollTo()
+        compose.waitForIdle()
+        val before = top("Save")
+
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Saving working hours").assertExists()
+        assertEquals("while it is out", before, top("Save"), 0f)
+        gate.complete(Unit)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Working hours saved").assertExists()
+        assertEquals("after it", before, top("Save"), 0f)
+    }
+
+    private val form get() = quiet.state.value.form!!.form
+
+    @Test
+    fun theStartDialogSetsTheStartAndTheEndDialogTheEnd() {
+        show()
+        tap("Notifications")
+
+        compose.onNodeWithText("Start: ", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("Start").assertExists()
+        compose.onNodeWithText("Done").performClick()
+        compose.waitForIdle()
+        assertEquals(600 to 960, form.start to form.end)
+
+        compose.onNodeWithText("End: ", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("End").assertExists()
+        compose.onNodeWithText("Done").performClick()
+        compose.waitForIdle()
+        assertEquals(600 to 960, form.start to form.end)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp")
+    fun aHeadingThatChangesKeepsTheChoicesInPlaceAtALargeFont() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        dnd.presetEnd = Instant.now().plus(1, ChronoUnit.HOURS)
+        show()
+        tap("Уведомления")
+        compose.onNodeWithText("На 1 час").performScrollTo()
+        compose.waitForIdle()
+        val before = top("На 1 час")
+
+        compose.onNodeWithText("На 1 час").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Выключить").assertExists()
+        assertEquals(before, top("На 1 час"), 0f)
     }
 }

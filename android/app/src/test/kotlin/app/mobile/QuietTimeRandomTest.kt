@@ -6,12 +6,14 @@ import app.mobile.notifications.DndChoice
 import app.mobile.notifications.QuietTime
 import app.mobile.notifications.WorkHoursForm
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -92,5 +94,61 @@ class QuietTimeRandomTest {
             assertEquals(say, stored?.hours, form.form.hours)
             assertFalse(say, form.dirty || form.changedElsewhere)
         }
+    }
+
+    @Test
+    fun whateverTheOrderWithABusySignInLockNothingIsLeftWrong() = runTest {
+        var bad = 0
+        val firsts = mutableListOf<String>()
+        repeat(1500) { seed ->
+            val r = Random(seed)
+            val s = MemoryTokenStore(Tokens("a1", "r1"))
+            val d = FakeDndApi(); val h = FakeWorkHoursApi(serverHours())
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val q = quietTime(s, d, h, Clock { NOW.toEpochMilli() + testScheduler.currentTime }, scope)
+            val held = mutableListOf<CompletableDeferred<Unit>>()
+            val base = testScheduler.currentTime
+            d.presetEnd = NOW.plusMillis(base).plusSeconds(3600)
+            suspend fun hook(errors: Boolean) {
+                if (r.nextInt(3) > 0) CompletableDeferred<Unit>().also(held::add).await()
+                if (errors) when (r.nextInt(9)) {
+                    0 -> throw SocketTimeoutException(); 1 -> throw httpError(500); 2 -> throw httpError(429)
+                    3 -> throw UnknownHostException(); 4 -> throw httpError(403)
+                }
+            }
+            d.onGet = { hook(true) }; h.onGet = { hook(true) }
+            d.onWrite = { hook(true) }; h.onWrite = { hook(true) }
+            d.afterWrite = { hook(false); if (r.nextInt(3) == 0) throw SocketTimeoutException() }
+            h.afterWrite = { hook(false); if (r.nextInt(3) == 0) throw httpError(502) }
+            val log = StringBuilder()
+            q.screenOpened("x"); q.load()
+            repeat(25) {
+                val e = r.nextInt(11); log.append(e).append(' ')
+                when (e) {
+                    0 -> q.load()
+                    1 -> q.setDnd(DndChoice.Hour, ZoneId.of("Europe/Berlin"))
+                    2 -> q.setDnd(DndChoice.Until(NOW.plusMillis(base).plusSeconds(600 + 600L * r.nextInt(9))), ZoneId.of("Europe/Berlin"))
+                    3 -> q.clearDnd()
+                    4 -> q.editHours { it.copy(enabled = true, days = setOf(1 + r.nextInt(7))) }
+                    5 -> q.editHours { it.copy(enabled = !it.enabled) }
+                    6 -> q.saveHours()
+                    7, 8 -> if (held.isNotEmpty()) held.removeAt(r.nextInt(held.size)).complete(Unit)
+                    9 -> { q.screenClosed("x"); q.screenOpened("x") }
+                    10 -> { val g = CompletableDeferred<Unit>(); held += g; scope.launch { s.signIns.change { g.await() } } }
+                }
+            }
+            var n = 0
+            while (held.isNotEmpty()) { held.removeAt(r.nextInt(held.size)).complete(Unit); check(n++ < 500) { "loop" } }
+            val st = q.state.value
+            val errs = buildList {
+                if (st.changingDnd || st.saving || st.dndLoading || st.hoursLoading) add("flag stuck $st")
+                if (st.dndProblem == null && st.dndLoaded && st.dndFailure == null && st.dndUntil != d.until) add("dnd ${st.dndUntil} server ${d.until}")
+                val f = st.form
+                if (st.hoursProblem == null && f != null && f.failure == null && !f.dirty && !f.changedElsewhere && f.form.hours?.days != h.hours?.days?.toSet()) add("hours ${f.form} server ${h.hours} saved=${f.saved}")
+                if (f != null && f.saved && f.form.hours?.days != h.hours?.days?.toSet()) add("SAVED lie")
+            }
+            if (errs.isNotEmpty()) { bad++; if (firsts.size < 4) firsts += "seed $seed: $errs | $log" }
+        }
+        assertEquals(firsts.joinToString("\n"), 0, bad)
     }
 }
