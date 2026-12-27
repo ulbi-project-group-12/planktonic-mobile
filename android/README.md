@@ -170,7 +170,7 @@ Versions without a path in their filter leave its links to the browser.
   above the pre-POST maximum. Text typed meanwhile is never thrown away.
   `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
   drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
-  in the saved state, for the same sign-in, within the room of `SavedTexts`. Of a text over 10,000 characters,
+  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. Of a text over 10,000 characters,
   or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
   created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet
   restored without its list waits for it when Create is pressed; nothing is sent without a press.

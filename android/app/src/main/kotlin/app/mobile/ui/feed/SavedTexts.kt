@@ -11,7 +11,10 @@ import javax.inject.Singleton
  * can add [MAX_LENGTH] at most of channels that are not opened after it. On the main thread only.
  */
 @Singleton
-class SavedTexts @Inject constructor() {
+class SavedTexts(private val maxLength: Int) {
+    @Inject
+    constructor() : this(MAX_LENGTH)
+
     private class Text(val content: Any, val length: Int, val save: (fits: Boolean) -> Unit) {
         var saved: Boolean? = null
     }
@@ -34,7 +37,7 @@ class SavedTexts @Inject constructor() {
     }
 
     private fun share() {
-        var left = MAX_LENGTH
+        var left = maxLength
         for (text in texts.values.toList().asReversed()) {
             val fits = text.length <= left
             if (fits) left -= text.length

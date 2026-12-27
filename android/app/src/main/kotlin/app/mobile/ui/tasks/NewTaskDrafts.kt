@@ -26,7 +26,8 @@ private data class SavedNewTask(
 /**
  * The texts of the "New task" sheets that were neither sent nor dismissed (UL-635), one for each workspace
  * and project, also after the process ended. At most [MAX_DRAFTS]: one more drops the text changed longest ago.
- * The saved state shares the bounded room of [SavedTexts]; of a text that has no room there only the beginning is
+ * The saved state shares the bounded room of [SavedTexts], and all of them together take [MAX_TOTAL] of it at most, so
+ * that parked tasks do not push unsent messages out; of a text that has no room there only the beginning is
  * saved, with a mark, so what could not be kept is told and never just missing. On the main thread only.
  */
 class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: SavedTexts) {
@@ -37,6 +38,9 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
     /** The oldest change first. */
     private val drafts = LinkedHashMap<NewTaskKey, Draft>()
     private var released = false
+
+    /** What these texts may take of [room] together: the one changed last comes first here too. */
+    private val share = SavedTexts(MAX_TOTAL)
 
     init {
         saved().forEach { put(NewTaskKey(it.owner, it.slug, it.projectKey), restored(it), it.open) }
@@ -66,11 +70,21 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
         val length = state.title.length + state.details.length
         if (length > MAX_LENGTH) {
             draft.fits = false
+            share.remove(key)
             room.remove(this to key)
         } else {
-            room.put(this to key, state.title to state.details, length) { fits ->
-                draft.fits = fits
-                save()
+            val text = state.title to state.details
+            share.put(key, text, length) { hasShare ->
+                if (hasShare) {
+                    room.put(this to key, text, length) { fits ->
+                        draft.fits = fits
+                        save()
+                    }
+                } else {
+                    draft.fits = false
+                    room.remove(this to key)
+                    save()
+                }
             }
         }
         save()
@@ -79,6 +93,7 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
 
     fun remove(key: NewTaskKey) {
         if (drafts.remove(key) == null) return
+        share.remove(key)
         room.remove(this to key)
         save()
     }
@@ -132,6 +147,9 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
 
         /** Title and description together: far above what the server takes (1080). */
         const val MAX_LENGTH = 10_000
+
+        /** All texts together, a third of what the app keeps of unsent texts. */
+        const val MAX_TOTAL = 20_000
         const val TITLE_BEGINNING = 200
         const val DETAILS_BEGINNING = 1_000
     }

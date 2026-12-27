@@ -405,6 +405,25 @@ class NewTaskSheetStatesTest {
         assertNull(next.sheet)
     }
 
+    /** The form stays open for typing while the press waits. */
+    @Test
+    fun aTitleTakenAwayWhileTheListIsWaitedForSendsNothing() = runTest {
+        val process = process()
+        typed(process, "CORE")
+        val next = process.reborn()
+        val list = CompletableDeferred<Unit>()
+        next.taskApi.list = { _, _ -> list.await(); emptyList() }
+        next.signedInto("team", "other")
+        next.viewModel.submitNewTask()
+        runCurrent()
+        next.viewModel.updateNewTaskTitle(" ")
+        list.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(0, next.taskApi.createCalls.size)
+        assertEquals(NewTaskFailure.TITLE_REQUIRED, next.sheet?.failure)
+    }
+
     @Test
     fun whileTheListIsWaitedForNothingIsSentOnceTheSheetIsGone() = runTest {
         for (leave in listOf("dismiss", "switch", "end")) {
@@ -562,8 +581,13 @@ class NewTaskSheetStatesTest {
             typed(process)
             process.viewModel.submitNewTask()
             advanceUntilIdle()
-            process.taskApi.create = { _, _, _ -> throw error }
+            val answer = CompletableDeferred<Unit>()
+            process.taskApi.create = { _, _, _ -> answer.await(); throw error }
             process.viewModel.submitNewTask()
+            runCurrent()
+            assertEquals(true, process.sheet?.submitting)
+            assertDoubt(process)
+            answer.complete(Unit)
             advanceUntilIdle()
             assertTrue(process.sheet?.failure != NewTaskFailure.MAY_HAVE_BEEN_CREATED)
             assertEquals(true, process.sheet?.mayExist)
@@ -798,6 +822,52 @@ class NewTaskSheetStatesTest {
         keys.forEach { assertTrue(it, process.savedText().contains("text of $it.")) }
     }
 
+    @Test
+    fun parkedTextsPushNoMessageOutOfTheSavedState() = runTest {
+        val keys = (0 until NewTaskDrafts.MAX_DRAFTS).map { "P$it" }
+        val process = process(*keys.toTypedArray())
+        var messageFits = true
+        process.savedTexts.put("composer", "message", SavedTexts.MAX_LENGTH - NewTaskDrafts.MAX_TOTAL) { messageFits = it }
+        keys.forEach { key ->
+            typed(process, key, "text of $key.")
+            process.viewModel.updateNewTaskDetails("x".repeat(9_000))
+            runCurrent()
+            assertEquals(true, process.sheet?.keptInFull)
+            assertTrue(key, messageFits)
+            to(process, "other")
+            to(process, "team")
+        }
+        assertEquals("the two changed last are saved in full", 2, "x".repeat(9_000).toRegex().findAll(process.savedText()).count())
+
+        // One of them goes: the next one has room again.
+        process.viewModel.startNewTask()
+        process.viewModel.dismissNewTask()
+        runCurrent()
+        assertEquals(2, "x".repeat(9_000).toRegex().findAll(process.savedText()).count())
+        assertTrue(messageFits)
+    }
+
+    @Test
+    fun aViewModelThatIsGoneGivesItsRoomBackAndSavesNoMore() {
+        val saved = SavedStateHandle()
+        val room = SavedTexts()
+        var fits = true
+        room.put("composer", "message", SavedTexts.MAX_LENGTH) { fits = it }
+        val drafts = NewTaskDrafts(saved, room)
+        val key = NewTaskKey("owner", "team", "WEB")
+        drafts.put(key, NewTaskState(title = "typed", details = "x".repeat(9_000)), open = true)
+        assertFalse(fits)
+        val before = saved.get<String>(NewTaskDrafts.SAVED)
+
+        drafts.release()
+        assertTrue(fits)
+        assertTrue(drafts.put(key, NewTaskState(title = "later", details = "x".repeat(9_000)), open = true))
+        assertTrue("it takes no room any more", fits)
+        drafts.remove(key)
+        assertEquals("what is saved stays for the next process", before, saved.get<String>(NewTaskDrafts.SAVED))
+        assertTrue(fits)
+    }
+
     // The project list
 
     @Test
@@ -825,9 +895,12 @@ class NewTaskSheetStatesTest {
         process.loadProjects("team", "WEB")
         process.workspaceApi.projects = { throw IOException("new") }
         assertTrue(runCatching { process.conversations.refresh("team") }.isFailure)
+        advanceUntilIdle()
+        val reads = process.taskApi.listCalls.size
         older.complete(Unit)
         first.join()
         advanceUntilIdle()
+        assertEquals("the older answer does not say that WEB is lost", reads, process.taskApi.listCalls.size)
         assertTrue(process.viewModel.ui.value.projectsFailed)
         assertEquals(listOf("WEB"), process.viewModel.ui.value.projects?.map { it.key })
     }
@@ -859,6 +932,22 @@ class NewTaskSheetStatesTest {
             advanceUntilIdle()
             assertFalse(process.viewModel.ui.value.projectsFailed)
             assertEquals(listOf("WEB"), process.viewModel.ui.value.projects?.map { it.key })
+        }
+    }
+
+    @Test
+    fun aListOfChatsThatHasFailedAlreadySparesTheChannelReads() = runTest {
+        val breaks = listOf<(FakeChannelsApi) -> Unit>(
+            { it.directMessages = { throw IOException("chats") } }, { it.groups = { throw IOException("chats") } },
+        )
+        for (break_ in breaks) {
+            val process = process()
+            val asked = mutableListOf<String>()
+            process.channelsApi.channels = { key -> asked += key; emptyList() }
+            break_(process.channelsApi)
+            process.workspaceApi.projects = { yield(); yield(); listOf(project("WEB")) }
+            assertTrue(runCatching { process.conversations.refresh("team") }.isFailure)
+            assertEquals(emptyList<String>(), asked)
         }
     }
 
