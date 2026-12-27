@@ -524,6 +524,19 @@ Versions without a path in their filter leave its links to the browser.
   Room 10 has columns for reactions, the thread line, a forwarded message's source and tasks; all but the forwarded
   one come only with reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
   the server's copies, which are read again, and keeps every unsent and kept message.
+- **Pinned messages** (UL-604): "Pin" and "Unpin" in a message's menu (and as TalkBack actions) for whoever reads an
+  active channel, a mark on pinned rows, and "Pinned (n)" in the title bar with their list (`ui/feed/PinsSheet.kt`); a tap
+  closes the list and leads the feed to the message (`FeedViewModel.jumpTo`). `chats/PinRepository.kt` keeps the pins of the
+  channel on screen, in memory only, by the rules of iOS (`ChannelPins.swift`). Nothing is optimistic.
+  - `pin:added`, `pin:removed` and `message:deleted` (for which the server sends no `pin:removed`) change a loaded list at
+    once, and then it is read again; an edit only replaces the copy. One read is out at a time and one more follows at most.
+    What was heard since a read was asked for is laid over its answer.
+  - It is read when a feed of the channel comes on screen, once the catch-up of a connect is over, when the list is opened,
+    and after each write. A read that failed is not repeated by itself, but once more when the catch-up of that connect had missed something
+    and has it now (as for who is online). After a 429 nothing is asked for before the server's time.
+  - The moments are those of `ReactionLedger`, so refusals of the feed and of the pins count for each other: after a 403 or
+    404 nothing shows until a read asked for later succeeds. A removal or a leave empties the list.
+  - After a lost answer to a write the next read decides whether it was done; if that fails too, the reader is told to check.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
   column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message
