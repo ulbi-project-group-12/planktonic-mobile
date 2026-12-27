@@ -812,17 +812,19 @@ class MessageRepository @Inject constructor(
 
     /**
      * The thread under the message [rootId], from `thread:reply:new` or from a read of the thread asked for at [askedAt]
-     * (UL-600). A reply is no message of the channel: nothing else changes for it. When Room fails the screens have
+     * (UL-600), which also ends a refusal when there are no replies: [thread] is null then. A reply is no message of the channel: nothing else changes for it. When Room fails the screens have
      * it all the same, and the row gets it with its next write.
      */
-    suspend fun noteThread(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread, askedAt: Long? = null) = signIns.boundOr(Unit) {
+    suspend fun noteThread(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread?, askedAt: Long? = null) = signIns.boundOr(Unit) {
         write {
             if (askedAt != null) threads.read(listOf(rootId), askedAt)
-            runMutex.withLock {
+            if (thread != null) runMutex.withLock {
                 threads.note(threadOf(channelId, rootId, thread))
                 storing {
                     val row = dao.findById(rootId)?.let(threads::over) ?: return@storing
-                    if (row.threadReplyCount > 0) dao.mergeThread(rootId, row.threadJson, row.threadReplyCount)
+                    if (row.threadReplyCount == 0) return@storing
+                    dao.mergeThread(rootId, row.threadJson, row.threadReplyCount)
+                    threads.stored(rootId)
                 }
             }
         }

@@ -129,8 +129,7 @@ class ThreadRepository @Inject constructor(
         override fun removals(channelId: String): Int = messages.removals(channelId)
 
         override suspend fun noteRead(thread: OpenThread, page: ThreadsList200Response, askedAt: Long) = signIns.boundOr(Unit, signIn) {
-            val summary = page.root.thread
-            if (summary != null) messages.noteThread(thread.channelId, thread.rootId, summary, askedAt)
+            messages.noteThread(thread.channelId, thread.rootId, page.root.thread, askedAt)
         }
 
         override suspend fun noteNoMessage(thread: OpenThread) = signIns.boundOr(Unit, signIn) { messages.refuseThread(thread.channelId, thread.rootId) }

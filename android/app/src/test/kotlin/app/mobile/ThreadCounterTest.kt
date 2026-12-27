@@ -176,6 +176,16 @@ class ThreadCounterTest {
         assertEquals("with the next write of the row", 4, row().threadReplyCount)
     }
 
+    @Test
+    fun whatRoomHasNotTakenOutlivesManyOtherThreads() = threadWorld {
+        base.dao.threadFailure = IOException("disk")
+        hear(serverReply(4), count = 4)
+        base.dao.threadFailure = null
+        repeat(1_100) { base.messages.noteThread(base.channel, "other-$it", summaryOf(1)) }
+        now()
+        assertEquals(listOf(4, 3), listOf(counter(), row().threadReplyCount))
+    }
+
     /** A page that the thread reads has a newer summary than the feed. */
     @Test
     fun openingAThreadBringsItsLineUpToDate() = threadWorld {
@@ -204,14 +214,33 @@ class ThreadCounterTest {
 
     private fun known(count: Int, id: String = "m"): MessageEntity = reactionRow().copy(id = id, threadReplyCount = count, threadJson = "$count")
 
+    private fun ThreadSummaries.counts(vararg ids: String) = ids.map { over(reactionRow().copy(id = it)).threadReplyCount }
+
     @Test
     fun onlyTheLatestSummariesAreRemembered() {
         val summaries = ThreadSummaries(limit = 2) { _, _ -> false }
-        summaries.note(known(1, "a"))
-        summaries.note(known(1, "b"))
-        summaries.note(known(2, "a"))
-        summaries.note(known(1, "c"))
-        assertEquals(listOf(2, 0, 1), listOf("a", "b", "c").map { summaries.over(reactionRow().copy(id = it)).threadReplyCount })
+        fun store(count: Int, id: String) {
+            summaries.note(known(count, id))
+            summaries.stored(id)
+        }
+        store(1, "a")
+        store(1, "b")
+        store(2, "a")
+        store(1, "c")
+        assertEquals(listOf(2, 0, 1), summaries.counts("a", "b", "c"))
+        // Heard again: Room has not got that one yet.
+        summaries.note(known(3, "a"))
+        store(1, "d")
+        assertEquals(listOf(3, 0, 1), summaries.counts("a", "c", "d"))
+    }
+
+    @Test
+    fun evenThoseThatRoomHasNotAreNotRememberedWithoutEnd() {
+        val summaries = ThreadSummaries(limit = 2) { _, _ -> false }
+        for (id in listOf("a", "b", "c", "d")) summaries.note(known(1, id))
+        assertEquals(listOf(1, 1, 1, 1), summaries.counts("a", "b", "c", "d"))
+        summaries.note(known(1, "e"))
+        assertEquals(listOf(0, 1, 1, 1, 1), summaries.counts("a", "b", "c", "d", "e"))
     }
 
     @Test

@@ -501,6 +501,19 @@ class ThreadsTest {
         assertEquals(3, counter())
     }
 
+    /** The root had no replies to tell of. The first one comes later. */
+    @Test
+    fun aReadOfARootWithoutRepliesEndsItsRefusalToo() = threadWorld(count = 0) {
+        api.failures += noMessage()
+        val thread = open()
+        thread.reload()
+        settle()
+        assertEquals("m1", thread.now.root?.body)
+        replied(1)
+        assertEquals("no other read", 2, api.asked.size)
+        assertEquals(1, counter())
+    }
+
     /** The line goes at once, and the rows are read again, which tells what is there. */
     @Test
     fun aMissingMessageIsLookedForInTheFeed() = threadWorld {
