@@ -179,8 +179,10 @@ struct TaskFieldSave: Equatable, Sendable {
         version = base.version
     }
 
-    /// The server has [current], newer than what the last request named and noted in [sightings].
-    mutating func refused(by current: TaskItem, _ sightings: TaskSightings) -> Verdict {
+    /// The server had a newer task than the last request named; it is noted in [sightings]. The answer can be
+    /// late: the newest version known by now decides.
+    mutating func refused(_ sightings: TaskSightings) -> Verdict {
+        let current = sightings.newest
         let theirs = current.value(of: value.field)
         if theirs.isSame(as: value) { return .saved }
         guard sightings.isNoChange(theirs, since: base) else { return .conflict }
@@ -209,7 +211,8 @@ public enum TaskSaveFailure: Equatable, Sendable {
 
     init(_ error: any Error) {
         guard let api = error.apiError else {
-            self = error.neverLeft ? .offline : error.isOffline ? .noAnswer : .unavailable
+            // Only a repeat after a conflict of other fields is kept with this: its workspace was left.
+            self = error.isHeldBack ? .taskChanged : error.neverLeft ? .offline : error.isOffline ? .noAnswer : .unavailable
             return
         }
         switch (api.status, api.code) {

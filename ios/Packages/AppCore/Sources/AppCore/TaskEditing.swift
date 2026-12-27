@@ -93,6 +93,13 @@ final class UnsavedTasks {
         return sightings[task.key] ?? TaskSightings(task)
     }
 
+    /// The same for a task that was taken away since: nothing of it is kept.
+    fileprivate func judged(_ task: TaskItem) -> TaskSightings {
+        var seen = sightings[task.key] ?? TaskSightings(task)
+        seen.note(task)
+        return seen
+    }
+
     /// [task], or the newer one that another answer brought, perhaps to a store that is gone.
     func newest(_ task: TaskItem) -> TaskItem { note(task).newest }
 
@@ -254,15 +261,21 @@ extension TaskStore {
     /// Sends until the server has the last word. Nothing is sent under another sign-in. A conflict is
     /// answered by sending again only while the workspace is on screen and the task was not taken away.
     private func send(_ id: UUID, _ field: TaskField, of route: TaskRoute) async {
+        var isRepeat = false
         while isSameSignIn, let save = edit(of: field, route)?.save {
             var problem: (any Error)?
             var current: TaskItem?
             do {
+                let mayLeave: @Sendable () async -> Bool = { [isRepeat] in
+                    await self.mayLeave(id, field, of: route, isRepeat: isRepeat)
+                }
                 current = TaskItem(
-                    try await client.taskUpdate(
-                        path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey),
-                        body: .json(save.value.request(version: save.version))
-                    ).ok.body.json)
+                    try await Departure.$mayLeave.withValue(mayLeave) {
+                        try await client.taskUpdate(
+                            path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey),
+                            body: .json(save.value.request(version: save.version))
+                        ).ok.body.json
+                    })
             } catch {
                 problem = error
             }
@@ -271,11 +284,12 @@ extension TaskStore {
             let store = unsaved.store
             if let problem, let theirs = problem.apiError?.currentTask {
                 // Of a task that was taken away since, nothing is learned.
-                let sightings = edit.refused ? TaskSightings(theirs) : unsaved.note(theirs)
-                switch edit.save.refused(by: theirs, sightings) {
+                let sightings = edit.refused ? unsaved.judged(theirs) : unsaved.note(theirs)
+                switch edit.save.refused(sightings) {
                 case .saved: current = theirs
                 case .again where !edit.refused && store != nil:
                     edits[route.taskKey]?[field] = edit
+                    isRepeat = true
                     continue
                 case .again, .tooOften: return end(edit, of: route, .failed(.taskChanged), showing: theirs)
                 case .conflict: return end(edit, of: route, .conflict, showing: theirs)
@@ -297,6 +311,13 @@ extension TaskStore {
             store?.readAfterSave(edit, of: route)
             return
         }
+    }
+
+    /// Asked as the PATCH goes out. What was picked goes with a task that was taken away. A repeat after a
+    /// conflict is not the person's own act: it does not go out behind their back.
+    private func mayLeave(_ id: UUID, _ field: TaskField, of route: TaskRoute, isRepeat: Bool) -> Bool {
+        guard let edit = edit(of: field, route), edit.id == id, !edit.refused else { return false }
+        return !isRepeat || unsaved.store != nil
     }
 
     /// The value goes off the card and is kept with [trouble], also while another workspace is shown.

@@ -190,8 +190,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   until the write has settled is made after it. A second DnD choice or a second save sends nothing while the first
   is out; a DnD write and a save can overlap.
 - Nothing is optimistic. A DnD choice locks its controls until the server's answer; after a failed or lost write
-  one authoritative read decides. After a lost answer that read also decides what is said: the wanted state (off, or
-  an end close to the expected one) counts as done, and what cannot be told is "may have been changed". The end is
+  one authoritative read decides. After a lost answer that read also decides what is said: the wanted state (off by
+  the server's word, not by this clock, or an end close to the expected one; "until morning" is the nearest nine) counts as done, and what cannot be told is "may have been changed". The end is
   shown in the profile time zone and expires on the injected clock, without polling. Working hours use the web's form (weekdays 09:00–18:00 behind a switch that is off), send
   sorted days and send an explicit JSON `null` when switched off. Malformed times make only that section a
   retryable load failure; an unparseable DnD end reads as off.
@@ -224,7 +224,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   keeps the last rows. A 403 or 404 takes the project (or the task) off the screen until a read succeeds.
   A list of projects without the project takes its tasks off and asks again; a lost channel takes the
   source message off its cards until they are read again. A list answer never puts an older version over a
-  newer row.
+  newer row. A list asked before a task's own 404 does not bring its row back: the other rows are taken and the
+  list is read once more (UL-1047).
 - **Events** are hints: `task:updated` reads the loaded list and the open card again, `project:removed`
   and `project:added` the project and the list of projects, a reconnect every list opened so far and the
   cards on screen. The realtime handler starts these
@@ -243,8 +244,12 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   or perhaps stored, is not a conflict either, unless an answer showed another value after it (`TaskSightings`
   keeps what the answers told of a task). Any other 409 shows the other person's value and keeps mine with Retry,
   which saves it over. Another failure keeps the value too; Retry then sends the same version again, so a change
-  made meanwhile still shows as a conflict. There is no Retry where it cannot help (400, 403, 404). After an
+  made meanwhile still shows as a conflict. A late 409 is judged by the newest version known, so a choice that a
+  newer read shows replaced is a conflict, not "saved". There is no Retry where it cannot help (400, 403, 404). After an
   answer the card is read again, and a read that shows a kept value settles it.
+- **A save asks again as it goes out** (`Departure`, UL-1047), also after a token refresh. Nothing leaves once
+  the task was refused. The repeat after a 409 does not leave after a workspace switch either: it ends as a
+  failure with Retry. A first save does leave then, since the person pressed it.
 - **What is not saved stays in memory** until it is saved, dismissed or found on the server: a refused value and
   a title or description still being typed outlive the closed card (its row says "Not saved") and the
   background, and are the same in both windows. When the task is refused, picked values go; typed text is kept
@@ -255,9 +260,12 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   too. Signing out and the end of the app drop everything: nothing is written to disk and there is no offline
   queue.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
-  idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
-  reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
-  meanwhile stays open with that warning, whatever the answer.
+  idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free
+  again, keeps its text and says that the task may have been created. The list is then read once: a single new
+  task of the reader with the same texts is named ("WEB-7 has the same text and may be this task."), but it
+  neither opens nor closes anything, since the api does not say which request made a task (UL-1047). A form
+  changed meanwhile stays open with that warning, whatever the answer. Create pressed while the list is being
+  read again waits for it, 30 seconds at most; nothing is sent before.
 
 ## Forwarding
 
