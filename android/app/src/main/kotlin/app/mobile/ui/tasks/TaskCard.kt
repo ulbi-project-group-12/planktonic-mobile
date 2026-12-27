@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -37,14 +38,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.R
+import app.mobile.tasks.Place
+import app.mobile.tasks.TaskBase
+import app.mobile.tasks.TaskChoices
 import app.mobile.tasks.TaskFailure
+import app.mobile.tasks.TaskField
+import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskItem
-import app.mobile.tasks.TaskPriorityKind
 import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.TaskSource
 import java.time.OffsetDateTime
 
-/** The read-only card of this ticket, built as sections so checklist, files and history slot in later. */
+/** The card of one task, built as sections so checklist, files and history slot in later. Status, assignee, priority and due date are changed in place (UL-637). */
 @Composable
 fun TaskCardRoute(
     route: TaskRoute,
@@ -64,6 +69,8 @@ fun TaskCardRoute(
     }
     val item = ui.tasks.item(route)
     val card = ui.tasks.cards[route.taskKey]
+    val place = ui.tasks.place
+    val actions = remember(viewModel, place, route) { cardActions(viewModel, place, route) }
     TaskCard(
         route = route,
         item = item,
@@ -74,7 +81,23 @@ fun TaskCardRoute(
         onBack = onBack,
         onRetry = { viewModel.showCard(route) },
         onOpenChannel = onOpenChannel,
+        editing = TaskEditing(
+            actions,
+            ui.tasks.edits[route.taskKey].orEmpty(),
+            ui.tasks.columns[route.projectKey] ?: TaskChoices(),
+            ui.tasks.people[route.projectKey] ?: TaskChoices(),
+        ),
     )
+}
+
+/** For the task of [place], also when another workspace opens under the finger: there the same key is another task. */
+private fun cardActions(viewModel: TasksViewModel, place: Place?, route: TaskRoute) = object : TaskEditActions {
+    private val unsaved get() = viewModel.unsaved(place)
+
+    override fun save(value: TaskFieldValue, base: TaskBase) { unsaved?.save(route, value, base) }
+    override fun retry(field: TaskField, seen: TaskBase) { unsaved?.retry(route, field, seen) }
+    override fun dismiss(field: TaskField) { unsaved?.dismiss(route, field) }
+    override fun readChoices() = viewModel.readChoices(route)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,6 +112,7 @@ fun TaskCard(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onOpenChannel: (String) -> Unit,
+    editing: TaskEditing = TaskEditing(),
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -129,7 +153,7 @@ fun TaskCard(
                         }
                     }
                     item(key = "head") {
-                        TaskHead(item, item.isOverdue(now))
+                        TaskHead(item, now, editing)
                     }
                     item(key = "description") {
                         CardSection(stringResource(R.string.task_view_description)) {
@@ -154,44 +178,26 @@ fun TaskCard(
 }
 
 @Composable
-private fun TaskHead(item: TaskItem, overdue: Boolean) {
+private fun TaskHead(item: TaskItem, now: OffsetDateTime, editing: TaskEditing) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(item.key, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            TaskStatusChip(item)
-        }
+        Text(item.key, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Text(item.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         HorizontalDivider()
-        FactRow(stringResource(R.string.task_view_assignee), item.assigneeName ?: stringResource(R.string.task_assignee_none))
-        FactRow(stringResource(R.string.task_view_priority), priorityLabel(item))
-        FactRow(
-            stringResource(R.string.task_view_due),
-            item.dueAt?.let { formatTaskInstant(it) } ?: stringResource(R.string.task_due_none),
-            annotation = if (overdue) stringResource(R.string.task_due_overdue) else null,
-        )
+        StatusRows(item, editing)
+        AssigneeRows(item, editing)
+        PriorityRows(item, editing)
+        DueRows(item, item.isOverdue(now), now, editing)
         FactRow(stringResource(R.string.task_view_author), item.authorName)
         FactRow(stringResource(R.string.task_view_created), formatTaskInstant(item.createdAt))
     }
 }
 
 @Composable
-private fun FactRow(label: String, value: String, annotation: String? = null) {
+private fun FactRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.36f))
-        Row(Modifier.weight(0.64f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(value, style = MaterialTheme.typography.bodyMedium)
-            if (annotation != null) Text(annotation, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-        }
+        Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(0.64f))
     }
-}
-
-@Composable
-private fun priorityLabel(item: TaskItem): String = when (item.priorityKind) {
-    TaskPriorityKind.LOW -> stringResource(R.string.task_priority_low)
-    TaskPriorityKind.MEDIUM -> stringResource(R.string.task_priority_medium)
-    TaskPriorityKind.HIGH -> stringResource(R.string.task_priority_high)
-    TaskPriorityKind.URGENT -> stringResource(R.string.task_priority_urgent)
-    TaskPriorityKind.UNKNOWN -> item.priority
 }
 
 @Composable

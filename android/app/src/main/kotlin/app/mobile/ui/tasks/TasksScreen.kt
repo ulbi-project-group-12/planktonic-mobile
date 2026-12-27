@@ -35,6 +35,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +57,7 @@ import androidx.navigation3.ui.NavDisplay
 import app.mobile.R
 import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.Project
+import app.mobile.tasks.TaskColumn
 import app.mobile.tasks.TaskFailure
 import app.mobile.tasks.TaskItem
 import app.mobile.tasks.TaskRoute
@@ -145,6 +147,7 @@ fun TaskListPane(
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         val project = state.selectedProject
         val list = project?.let { state.tasks.lists[it] }
+        val rows = remember(state.tasks, project) { project?.let(state.tasks::rows) }.orEmpty()
         TopAppBar(title = title)
         // A row of their own: a long project name and a large font leave the workspace switcher its room.
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -197,8 +200,8 @@ fun TaskListPane(
                         if (list.items.isEmpty()) {
                             item(key = "empty") { CenteredMessage(stringResource(R.string.task_list_empty)) }
                         }
-                        items(list.items, key = { it.id }) { item ->
-                            TaskListItem(item, item.isOverdue(now), selected = selected?.taskKey == item.key, onOpen = { onOpen(TaskRoute(project, item.key)) })
+                        items(rows, key = { it.id }) { item ->
+                            TaskListItem(item, item.isOverdue(now), state.tasks.hasUnsaved(item.key), selected = selected?.taskKey == item.key, onOpen = { onOpen(TaskRoute(project, item.key)) })
                             HorizontalDivider()
                         }
                     }
@@ -246,14 +249,14 @@ private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (
 }
 
 @Composable
-private fun TaskListItem(item: TaskItem, overdue: Boolean, selected: Boolean, onOpen: () -> Unit) {
+private fun TaskListItem(item: TaskItem, overdue: Boolean, unsaved: Boolean, selected: Boolean, onOpen: () -> Unit) {
     val status = statusLabel(item)
-    val assignee = item.assigneeName ?: stringResource(R.string.task_assignee_none)
+    val assignee = item.assignee?.name ?: stringResource(R.string.task_assignee_none)
     val due = item.dueAt?.let { formatTaskInstant(it) } ?: stringResource(R.string.task_due_none)
     val label = stringResource(
         if (overdue) R.string.task_row_overdue_label else R.string.task_row_label,
         item.key, item.title, status, assignee, due,
-    )
+    ).let { if (unsaved) "$it, ${stringResource(R.string.task_edit_not_saved)}" else it }
     ListItem(
         headlineContent = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -273,6 +276,7 @@ private fun TaskListItem(item: TaskItem, overdue: Boolean, selected: Boolean, on
                     style = MaterialTheme.typography.bodySmall,
                     color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (unsaved) Text(stringResource(R.string.task_edit_not_saved), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         },
         colors = if (selected) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else ListItemDefaults.colors(),
@@ -298,13 +302,16 @@ fun TaskStatusChip(item: TaskItem) {
 }
 
 @Composable
-fun statusLabel(item: TaskItem): String = when {
-    !item.hasBaseName -> item.columnName
-    item.statusKind == TaskStatusKind.TODO -> stringResource(R.string.task_status_todo)
-    item.statusKind == TaskStatusKind.IN_PROGRESS -> stringResource(R.string.task_status_in_progress)
-    item.statusKind == TaskStatusKind.REVIEW -> stringResource(R.string.task_status_review)
-    item.statusKind == TaskStatusKind.DONE -> stringResource(R.string.task_status_done)
-    else -> item.columnName
+fun statusLabel(item: TaskItem): String = statusLabel(item.column)
+
+@Composable
+fun statusLabel(column: TaskColumn): String = when {
+    !column.hasBaseName -> column.name
+    column.statusKind == TaskStatusKind.TODO -> stringResource(R.string.task_status_todo)
+    column.statusKind == TaskStatusKind.IN_PROGRESS -> stringResource(R.string.task_status_in_progress)
+    column.statusKind == TaskStatusKind.REVIEW -> stringResource(R.string.task_status_review)
+    column.statusKind == TaskStatusKind.DONE -> stringResource(R.string.task_status_done)
+    else -> column.name
 }
 
 @Composable

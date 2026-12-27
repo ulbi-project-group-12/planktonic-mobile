@@ -10,10 +10,12 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskState
+import app.mobile.tasks.Place
 import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
+import app.mobile.tasks.UnsavedTasks
 import app.mobile.tasks.WorkspaceTasks
 import app.mobile.ui.feed.SavedTexts
 import app.mobile.workspace.WorkspaceRepository
@@ -90,11 +92,11 @@ class TasksViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** The workspace on screen. [turn] tells one stay in it from the next: leaving it threw its tasks away. */
-    private data class Place(val signIn: Int, val slug: String, val turn: Int)
+    private data class Stay(val signIn: Int, val slug: String, val turn: Int)
 
     /** All of one place, so nothing of the last one is ever shown or acted on in the next. */
     private data class Shown(
-        val place: Place? = null,
+        val place: Stay? = null,
         val rows: List<Project>? = null,
         val projectsFailed: Boolean = false,
         val tasks: WorkspaceTasks = WorkspaceTasks(),
@@ -103,12 +105,12 @@ class TasksViewModel @Inject constructor(
     private var turns = 0
 
     /** Whoever learns of a place finds its store made: a late answer of the old one writes nothing. */
-    private val place: StateFlow<Place?> = combine(signIn, slug) { account, workspace ->
+    private val place: StateFlow<Stay?> = combine(signIn, slug) { account, workspace ->
         if (account == null || workspace == null) null else account to workspace
     }.distinctUntilChanged().map { current ->
         current?.let { (account, workspace) ->
             tasks.activate(account, workspace)
-            Place(account, workspace, ++turns)
+            Stay(account, workspace, ++turns)
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -202,7 +204,7 @@ class TasksViewModel @Inject constructor(
         pick(current, projectKey.uppercase())
     }
 
-    private fun pick(current: Place, project: String) {
+    private fun pick(current: Stay, project: String) {
         pickedProjects[current.slug] = project
         pickChanges.value += 1
     }
@@ -242,7 +244,17 @@ class TasksViewModel @Inject constructor(
         // or under the card is that of its project. In a later place an old card can be on screen for a moment.
         if (route != null && current.turn == 1 && current.slug !in pickedProjects) pick(current, route.projectKey)
         tasks.show(current.slug, route)
-        if (route != null) tasks.readCard(current.slug, route)
+        if (route != null) {
+            tasks.readCard(current.slug, route)
+            tasks.readChoices(current.slug, route.projectKey)
+        }
+    }
+
+    /** What the reader changes in the tasks of [place], the one the card on screen came from (UL-637). */
+    fun unsaved(place: Place?): UnsavedTasks? = place?.let(tasks::unsaved)
+
+    fun readChoices(route: TaskRoute) {
+        place.value?.let { tasks.readChoices(it.slug, route.projectKey) }
     }
 
     fun hideCard(route: TaskRoute) {
@@ -285,7 +297,7 @@ class TasksViewModel @Inject constructor(
         if (open.controller.state.value.submitting) parkNewTask() else discardNewTask(open)
     }
 
-    private fun openSheet(current: Place, key: NewTaskKey) {
+    private fun openSheet(current: Stay, key: NewTaskKey) {
         unanswered.remove(key)
         val controller = NewTaskController(
             tasks,
@@ -330,7 +342,7 @@ class TasksViewModel @Inject constructor(
     }
 
     /** After the process ended the sheet comes back with its project, whose list a press needs; it sends nothing itself. */
-    private fun restoreNewTask(current: Place) {
+    private fun restoreNewTask(current: Stay) {
         if (sheet != null) return
         val key = signIns.currentId?.let { drafts.openIn(it, current.slug) } ?: return
         pick(current, key.projectKey)
