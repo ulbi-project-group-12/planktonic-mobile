@@ -19,7 +19,7 @@ interface ProjectReposApi {
     /**
      * PUT api/workspaces/{slug}/projects/{key}/github/repository
      * Connect a repository to a project
-     * One of the &#x60;candidates&#x60; of the connection. A project has one repository, and a repository one project: disconnect first to choose another.
+     * One of the &#x60;candidates&#x60; of the connection. A project has one repository, and a repository one project: disconnect first to choose another. &#x60;visibility&#x60; says who sees it from the start: without it, only the readers of the notification channel (&#x60;CHANNEL&#x60;).
      * Responses:
      *  - 204: The repository is connected
      *  - 400: An invalid body or channel, or the list of repositories has expired
@@ -59,14 +59,15 @@ interface ProjectReposApi {
 
     /**
      * PATCH api/workspaces/{slug}/projects/{key}/github
-     * Change the notification channel of the connected repository
-     * 
+     * Change the channel, the visibility or the move rules of the connected repository
+     * A channel, a visibility, rules or several; &#x60;visibility&#x60; and &#x60;rules&#x60; need the &#x60;repoId&#x60; they were chosen for. A rule that &#x60;rules&#x60; does not name stays as it is. Under &#x60;CHANNEL&#x60; only the readers of the notification channel see the repository, and nobody while it has no channel.
      * Responses:
-     *  - 204: The channel is changed
+     *  - 204: The connection is changed
      *  - 400: An invalid body or channel
      *  - 401: Authentication required
      *  - 403: Connecting GitHub forbidden
      *  - 404: Project not found, or nothing is connected
+     *  - 409: Another repository is connected by now
      *
      * @param slug 
      * @param key 

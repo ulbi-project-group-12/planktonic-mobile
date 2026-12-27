@@ -671,6 +671,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/get(Workspace_getBySlug)`.
     func workspaceGetBySlug(_ input: Operations.WorkspaceGetBySlug.Input) async throws -> Operations.WorkspaceGetBySlug.Output
+    /// Update a workspace
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/patch(Workspace_update)`.
+    func workspaceUpdate(_ input: Operations.WorkspaceUpdate.Input) async throws -> Operations.WorkspaceUpdate.Output
     /// Get a channel by id
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/channels/{channelId}`.
@@ -864,10 +869,14 @@ public protocol APIProtocol: Sendable {
     func decisionSupersede(_ input: Operations.DecisionSupersede.Input) async throws -> Operations.DecisionSupersede.Output
     /// Get the GitHub connection of a project
     ///
+    /// `disconnected` also when the caller may not see the connected repository. Those who manage the connection always see it.
+    ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/github`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/get(Github_getConnection)`.
     func githubGetConnection(_ input: Operations.GithubGetConnection.Input) async throws -> Operations.GithubGetConnection.Output
-    /// Change the notification channel of the connected repository
+    /// Change the channel, the visibility or the move rules of the connected repository
+    ///
+    /// A channel, a visibility, rules or several; `visibility` and `rules` need the `repoId` they were chosen for. A rule that `rules` does not name stays as it is. Under `CHANNEL` only the readers of the notification channel see the repository, and nobody while it has no channel.
     ///
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/github`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/patch(Github_updateConnection)`.
@@ -888,7 +897,7 @@ public protocol APIProtocol: Sendable {
     func githubCompleteConnect(_ input: Operations.GithubCompleteConnect.Input) async throws -> Operations.GithubCompleteConnect.Output
     /// Connect a repository to a project
     ///
-    /// One of the `candidates` of the connection. A project has one repository, and a repository one project: disconnect first to choose another.
+    /// One of the `candidates` of the connection. A project has one repository, and a repository one project: disconnect first to choose another. `visibility` says who sees it from the start: without it, only the readers of the notification channel (`CHANNEL`).
     ///
     /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/github/repository`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/repository/put(Github_connectRepository)`.
@@ -1049,6 +1058,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/post(Task_move)`.
     func taskMove(_ input: Operations.TaskMove.Input) async throws -> Operations.TaskMove.Output
+    /// List the pull requests linked to a task
+    ///
+    /// By number. Empty when nothing is linked, when no repository is connected, and for a reader of the task who may not see the repository: the answer does not tell these apart.
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/pull-requests`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/pull-requests/get(TaskPullRequests_list)`.
+    func taskPullRequestsList(_ input: Operations.TaskPullRequestsList.Input) async throws -> Operations.TaskPullRequestsList.Output
     /// Your saved messages in the workspace, newest first
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/saved-messages`.
@@ -2549,6 +2565,21 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Update a workspace
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/patch(Workspace_update)`.
+    public func workspaceUpdate(
+        path: Operations.WorkspaceUpdate.Input.Path,
+        headers: Operations.WorkspaceUpdate.Input.Headers = .init(),
+        body: Operations.WorkspaceUpdate.Input.Body
+    ) async throws -> Operations.WorkspaceUpdate.Output {
+        try await workspaceUpdate(Operations.WorkspaceUpdate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// Get a channel by id
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/channels/{channelId}`.
@@ -3064,6 +3095,8 @@ extension APIProtocol {
     }
     /// Get the GitHub connection of a project
     ///
+    /// `disconnected` also when the caller may not see the connected repository. Those who manage the connection always see it.
+    ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/github`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/get(Github_getConnection)`.
     public func githubGetConnection(
@@ -3075,7 +3108,9 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Change the notification channel of the connected repository
+    /// Change the channel, the visibility or the move rules of the connected repository
+    ///
+    /// A channel, a visibility, rules or several; `visibility` and `rules` need the `repoId` they were chosen for. A rule that `rules` does not name stays as it is. Under `CHANNEL` only the readers of the notification channel see the repository, and nobody while it has no channel.
     ///
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/github`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/patch(Github_updateConnection)`.
@@ -3126,7 +3161,7 @@ extension APIProtocol {
     }
     /// Connect a repository to a project
     ///
-    /// One of the `candidates` of the connection. A project has one repository, and a repository one project: disconnect first to choose another.
+    /// One of the `candidates` of the connection. A project has one repository, and a repository one project: disconnect first to choose another. `visibility` says who sees it from the start: without it, only the readers of the notification channel (`CHANNEL`).
     ///
     /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/github/repository`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/github/repository/put(Github_connectRepository)`.
@@ -3563,6 +3598,21 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// List the pull requests linked to a task
+    ///
+    /// By number. Empty when nothing is linked, when no repository is connected, and for a reader of the task who may not see the repository: the answer does not tell these apart.
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/pull-requests`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/pull-requests/get(TaskPullRequests_list)`.
+    public func taskPullRequestsList(
+        path: Operations.TaskPullRequestsList.Input.Path,
+        headers: Operations.TaskPullRequestsList.Input.Headers = .init()
+    ) async throws -> Operations.TaskPullRequestsList.Output {
+        try await taskPullRequestsList(Operations.TaskPullRequestsList.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Your saved messages in the workspace, newest first

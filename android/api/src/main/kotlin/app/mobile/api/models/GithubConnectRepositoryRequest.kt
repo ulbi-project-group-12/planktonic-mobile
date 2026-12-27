@@ -27,10 +27,15 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param notifyChannelId
  * @param repoId
+ * @param visibility
  */
 @Serializable
 
@@ -40,10 +45,21 @@ data class GithubConnectRepositoryRequest (
     val notifyChannelId: java.util.UUID,
 
     @SerialName(value = "repoId")
-    val repoId: kotlin.String
+    val repoId: kotlin.String,
+
+    @SerialName(value = "visibility")
+    val visibility: GithubConnectRepositoryRequest.Visibility? = null
 
 ) {
 
+    /**
+     * Values: PROJECT,CHANNEL
+     */
+    @Serializable
+    enum class Visibility(val value: kotlin.String) {
+        @SerialName(value = "PROJECT") PROJECT("PROJECT"),
+        @SerialName(value = "CHANNEL") CHANNEL("CHANNEL");
+    }
 
 }
 
