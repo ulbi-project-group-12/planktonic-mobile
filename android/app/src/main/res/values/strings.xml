@@ -121,6 +121,7 @@
     <string name="chats_feed_placeholder">Messages arrive with the next version.</string>
     <string name="chats_section_direct">Direct messages</string>
     <string name="chats_private">Private channel</string>
+    <string name="chats_online">Online</string>
     <string name="chats_deactivated">Deactivated</string>
     <plurals name="chats_unread">
         <item quantity="one">%1$d unread message</item>

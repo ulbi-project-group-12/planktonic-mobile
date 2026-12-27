@@ -153,7 +153,7 @@ private fun PersonRow(person: ChannelPerson, isBusy: Boolean, onRemove: () -> Un
     ListItem(
         headlineContent = { Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = { Text(stringResource(if (person.isAdmin) R.string.channel_role_admin else R.string.channel_role_member)) },
-        leadingContent = { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) },
+        leadingContent = { WithOnlineDot({ it.isOnline(person.userId) }) { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) } },
         trailingContent = if (!person.canRemove) {
             null
         } else {

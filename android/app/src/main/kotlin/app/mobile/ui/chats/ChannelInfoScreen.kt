@@ -294,7 +294,7 @@ private fun LazyListScope.participants(state: ChannelInfoState, onRetry: () -> U
         ListItem(
             headlineContent = { Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = if (person.active) null else ({ Text(stringResource(R.string.chats_deactivated)) }),
-            leadingContent = { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) },
+            leadingContent = { WithOnlineDot({ person.active && it.isOnline(person.userId) }) { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) } },
             modifier = if (person.active) Modifier else Modifier.alpha(INACTIVE_ALPHA),
         )
     }

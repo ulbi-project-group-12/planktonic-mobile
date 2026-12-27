@@ -13,6 +13,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.PresenceRepository
 import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
 import app.mobile.chats.ThreadChange
@@ -65,6 +66,7 @@ class RealtimeSync @Inject constructor(
     private val random: Random = Random.Default,
     private val removals: PendingRemovals = PendingRemovals(),
     private val tasks: TaskRepository? = null,
+    private val presence: PresenceRepository? = null,
     private val threads: ThreadRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
@@ -160,6 +162,7 @@ class RealtimeSync @Inject constructor(
         scope.launch {
             keepCollecting {
                 workspaces.current.collectLatest { workspace ->
+                    presence?.open(workspace?.slug)
                     if (workspace == null) return@collectLatest
                     // Its debt could not be paid while another workspace was open.
                     if (owesList(workspace.slug)) settlements.trySend(Unit)
@@ -251,6 +254,8 @@ class RealtimeSync @Inject constructor(
         messages.noteConnection(state)
         threads?.noteConnection(state)
         connected.value = state == ConnectionState.CONNECTED
+        // Not before the catch-up is over: its lists say who left the workspace.
+        if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
         listsServed.value = state == ConnectionState.CONNECTED
     }
 
@@ -388,6 +393,11 @@ class RealtimeSync @Inject constructor(
                 // A list read before the removal may still be on its way and bring the channel back.
                 askForList()
                 failure?.let { throw it }
+            }
+            PRESENCE_CHANGED -> {
+                val userId = uuid(data, "userId") ?: return
+                // A status of a newer server does not say "online".
+                presence?.apply(userId, isOnline = (text(data, "status") ?: return) == ONLINE)
             }
             TASK_UPDATED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
@@ -833,6 +843,8 @@ class RealtimeSync @Inject constructor(
         const val PROJECT_ADDED = "project:added"
         const val PROJECT_REMOVED = "project:removed"
         const val TASK_UPDATED = "task:updated"
+        const val PRESENCE_CHANGED = "presence:changed"
+        private const val ONLINE = "online"
         const val THREAD_REPLY_NEW = "thread:reply:new"
         const val THREAD_REPLY_UPDATED = "thread:reply:updated"
         const val THREAD_REPLY_DELETED = "thread:reply:deleted"

@@ -130,7 +130,9 @@ class FakeWorkspaceApi : WorkspaceApi {
 
     override suspend fun workspaceRemoveMember(slug: String, userId: UUID): Unit = unused()
 
-    override suspend fun workspaceGetPresence(slug: String): WorkspaceGetPresence200Response = unused()
+    var presence: suspend (String) -> WorkspaceGetPresence200Response = { unused() }
+
+    override suspend fun workspaceGetPresence(slug: String) = presence(slug)
 }
 
 class FakeInviteApi : InviteApi {

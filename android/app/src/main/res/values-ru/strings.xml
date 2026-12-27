@@ -119,6 +119,7 @@
     <string name="chats_feed_placeholder">Сообщения появятся в следующей версии.</string>
     <string name="chats_section_direct">Личные сообщения</string>
     <string name="chats_private">Приватный канал</string>
+    <string name="chats_online">В сети</string>
     <string name="chats_deactivated">Деактивирован</string>
     <plurals name="chats_unread">
         <item quantity="one">%1$d непрочитанное сообщение</item>
