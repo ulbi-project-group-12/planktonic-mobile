@@ -619,17 +619,15 @@ struct SessionStoreTests {
         #expect(store.quietTime == nil)
     }
 
-    @Test func quietTimeRetiresWhenANewSignInStartsAfterTokensWereLost() async throws {
-        let transport = ScriptedTransport { path, authorization, _ in
+    /// The same account signs in again: the profile load alone would keep the store of the old sign-in,
+    /// because its account id still matches.
+    @Test func quietTimeRetiresWhenTheSameAccountSignsInAfterTokensWereLost() async throws {
+        let transport = ScriptedTransport { path, _, _ in
             switch path {
-            case "/api/auth/login":
-                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/login": return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
             case "/api/auth/me":
-                return authorization == "Bearer a2"
-                    ? (200, profileBody(idSuffix: "000000000002", email: "grace@example.com", name: "Grace"))
-                    : (200, profileBody(idSuffix: "000000000001", email: "ada@example.com", name: "Ada"))
-            default:
-                return (200, "{}")
+                return (200, profileBody(idSuffix: "000000000001", email: "ada@example.com", name: "Ada"))
+            default: return (200, "{}")
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
@@ -639,11 +637,12 @@ struct SessionStoreTests {
 
         // Losing the pair locally does not itself retire the store; starting the next sign-in must.
         tokens.save(nil)
-        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+        #expect(await store.signIn(email: "ada@example.com", password: "correct horse") == nil)
 
         #expect(first.retired)
-        #expect(store.quietTime != nil)
-        #expect(store.quietTime !== first)
+        let second = try #require(store.quietTime)
+        #expect(second !== first)
+        #expect(second.accountID == first.accountID)
     }
 
     @Test func quietTimeAnswerOfPreviousAccountCannotEnterNewStore() async throws {
