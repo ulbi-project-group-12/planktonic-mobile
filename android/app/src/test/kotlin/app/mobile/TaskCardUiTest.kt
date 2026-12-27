@@ -107,6 +107,46 @@ class TaskCardUiTest {
         assertEquals(1, fixture.tasksApi.cardCalls.size)
     }
 
+    /** The card changes the task of the workspace it was opened in, and a menu does not go over to the next one. */
+    @Test
+    fun aPickIsSavedInTheWorkspaceItWasMadeIn() {
+        val scheduler = TestCoroutineScheduler()
+        val fixture = Fixture(scheduler)
+        val saved = mutableListOf<Pair<String, Int>>()
+        fun settle() = repeat(5) {
+            compose.waitForIdle()
+            scheduler.advanceUntilIdle()
+        }
+        fixture.tasksApi.byKey = { slug, _, _ -> task(version = if (slug == "team") 3 else 8) }
+        fixture.tasksApi.update = { slug, _, request ->
+            saved += slug to request.version
+            task(version = request.version + 1, priority = "HIGH")
+        }
+        fixture.workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        fixture.workspaceApi.projects = { listOf(project("WEB")) }
+        compose.setContent {
+            AppTheme { TaskCardRoute(TaskRoute("WEB", "WEB-1"), fixture.viewModel, true, {}, {}) }
+        }
+        runBlocking {
+            fixture.workspaces.refresh()
+            fixture.conversations.refresh("team")
+        }
+        settle()
+        assertEquals("the card asks what its pickers offer", listOf("WEB"), fixture.tasksApi.columnCalls)
+
+        fun row() = compose.onNode(hasText("Priority") and hasClickAction())
+        row().performClick()
+        runBlocking { fixture.workspaces.switchTo("other") }
+        settle()
+        compose.onNodeWithText("High").assertDoesNotExist()
+        row().performClick()
+        compose.onNodeWithText("High").performClick()
+        settle()
+
+        assertEquals(listOf("other" to 8), saved)
+        compose.onNode(hasText("High") and hasClickAction()).assertExists()
+    }
+
     @Test
     fun openInChannelOpensTheSourceChannel() {
         val channelId = idOf("general").toString()

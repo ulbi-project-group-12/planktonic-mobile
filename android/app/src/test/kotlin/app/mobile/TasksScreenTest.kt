@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -18,7 +19,9 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectTasks
 import app.mobile.tasks.TaskRoute
+import app.mobile.tasks.TaskTrouble
 import app.mobile.tasks.WorkspaceTasks
+import app.mobile.tasks.base
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.tasks.TaskKey
@@ -29,6 +32,10 @@ import app.mobile.ui.theme.AppTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import java.time.OffsetDateTime
+import app.mobile.tasks.TaskEdit
+import app.mobile.tasks.TaskField
+import app.mobile.tasks.TaskFieldSave
+import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskItem
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -125,6 +132,28 @@ class TasksScreenTest {
             state.value = state.value.copy(tasks = WorkspaceTasks(lists = mapOf("WEB" to ProjectTasks(items = emptyList()))))
         }
         compose.onNode(hasText("New task") and hasClickAction()).assertIsEnabled()
+    }
+
+    /** A value that was not saved is only in this process, so the list tells of it too. */
+    @Test
+    fun aRowSaysThatSomethingIsNotSaved() {
+        val item = TaskItem(task())
+        val high = TaskFieldValue.Priority("HIGH")
+        val edit = TaskEdit(TaskFieldSave(high, item.base(TaskField.PRIORITY)), isSaving = false, trouble = TaskTrouble.Conflict)
+        val lists = mapOf("WEB" to ProjectTasks(listOf(item)))
+        val state = mutableStateOf(TasksUiState(listOf(Project("WEB", "Web", canCreateChannel = true)), "WEB", WorkspaceTasks(lists)))
+        compose.setContent {
+            AppTheme {
+                TasksListDetail(
+                    rememberNavBackStack(TaskListKey), state.value, OffsetDateTime.now(), ConnectionState.CONNECTED, currentWindowAdaptiveInfo(),
+                    onPickProject = {}, onRefresh = {}, onNewTask = {}, card = { _, _, _ -> },
+                )
+            }
+        }
+        compose.onNodeWithText("Not saved", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(tasks = WorkspaceTasks(lists, edits = mapOf("WEB-1" to mapOf(TaskField.PRIORITY to edit)))) }
+        compose.onNodeWithText("Not saved", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Not saved", substring = true)).assertExists()
     }
 
     /** Nothing else changes: the screen stays open while the deadline passes. */
