@@ -1,13 +1,21 @@
 package app.mobile
 
 import android.app.Application
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -20,6 +28,8 @@ import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.theme.AppTheme
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,7 +78,13 @@ class AdaptiveNavigationTest {
         shell()
         compose.onRoot().captureRoboImage("screenshots/compact-list.png")
 
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("mobile").performClick()
+        // It would cover the Send button (UL-989).
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Tasks").performClick()
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Chats").performClick()
         compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertIsDisplayed()
         compose.onNodeWithText("general").assertDoesNotExist()
@@ -76,6 +92,58 @@ class AdaptiveNavigationTest {
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("general").assertIsDisplayed()
+    }
+
+    /** A phone on its side: a bottom bar, and the chat beside the list. The button stays, over the list. */
+    @Test
+    @Config(qualifiers = "w891dp-h411dp")
+    fun withTwoPanesTheButtonLeavesTheChatFree() {
+        shell()
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        val button = compose.onNodeWithText("New message", useUnmergedTree = true).assertIsDisplayed()
+        // The title of the chat stands where its pane begins.
+        val pane = compose.onAllNodesWithText("mobile").fetchSemanticsNodes().maxOf { it.boundsInRoot.left }
+        assertTrue(with(compose.density) { button.getBoundsInRoot().right.toPx() } < pane)
+    }
+
+    /** The thread takes the place of the list, so the button would stand over the composer of the chat. "About channel" does not. */
+    @Test
+    @Config(qualifiers = "w891dp-h411dp")
+    fun besideAThreadTheButtonIsGone() {
+        var attached = 0
+        var asked = 0
+        compose.setContent {
+            AppTheme {
+                MainScaffold(
+                    chats = chats,
+                    profile = {},
+                    onNewMessage = { asked += 1 },
+                    conversation = { _, onOpenThread ->
+                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { onOpenThread("m1") }) { Text("open") }
+                            TextButton(onClick = { attached += 1 }) { Text("Attach") }
+                        }
+                    },
+                    thread = { _, _, _, onClose -> TextButton(onClick = onClose) { Text("close") } },
+                    channelInfo = { _, _, _ -> Text("about") },
+                )
+            }
+        }
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithText("open").performClick()
+        compose.onNodeWithText("general").assertDoesNotExist()
+        compose.onNodeWithText("Attach").performClick()
+        assertEquals("the tap reaches the composer", 1 to 0, attached to asked)
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertDoesNotExist()
+
+        compose.onNodeWithText("close").performClick()
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("About channel").performClick()
+        compose.onNodeWithText("about").assertIsDisplayed()
+        compose.onNodeWithText("general").assertIsDisplayed()
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -88,6 +156,11 @@ class AdaptiveNavigationTest {
         compose.onNode(hasContentDescription("New message") and inTheRail).assertIsDisplayed()
         compose.onNodeWithText("New message").assertDoesNotExist()
         compose.onRoot().captureRoboImage("screenshots/medium-list.png")
+
+        // There it covers nothing, also with one pane.
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+        compose.onNode(hasContentDescription("New message") and inTheRail).assertIsDisplayed()
     }
 
     @Test
@@ -97,6 +170,7 @@ class AdaptiveNavigationTest {
         compose.onNodeWithText("Select a conversation").assertIsDisplayed()
 
         compose.onNodeWithText("mobile").performClick()
+        compose.onNode(hasContentDescription("New message") and hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))).assertIsDisplayed()
         compose.onNodeWithText("general").assertIsDisplayed()
         compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()

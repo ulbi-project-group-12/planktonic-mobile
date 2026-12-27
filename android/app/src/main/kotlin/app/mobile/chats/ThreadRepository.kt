@@ -1,7 +1,9 @@
 package app.mobile.chats
 
 import app.mobile.api.apis.ThreadsApi
+import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.api.models.ThreadsList200Response
 import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.auth.SessionApi
@@ -40,6 +42,10 @@ class ThreadRepository @Inject constructor(
     /** Under [lock], with the job that watches the channel for each. */
     private val open = mutableMapOf<OpenThread, Job>()
     private var up = false
+
+    /** Hears every copy of a reply that an event or a read brought, once the open threads have it: whoever wrote it may still wait (UL-989). */
+    @Volatile
+    internal var onStored: (channelId: String, rootId: String, replies: List<ThreadReply>) -> Unit = { _, _, _ -> }
 
     init {
         scope.launch {
@@ -99,8 +105,44 @@ class ThreadRepository @Inject constructor(
         val rootId = change.reply.parentId.toString()
         val reply = ThreadReply.of(change.reply)
         of(rootId).forEach { it.receive(reply, change.thread?.replyCount) }
+        onStored(change.reply.channelId.toString(), rootId, listOf(reply))
         change.thread?.let { messages.noteThread(change.reply.channelId.toString(), rootId, it) }
     }
+
+    // What the user writes (UL-989), see `ThreadComposer`. The requests throw what the server or the network did.
+
+    suspend fun create(channelId: String, rootId: String, clientMsgId: String, body: String): ThreadReply = signIns.bound {
+        val request = MessagesCreateRequest(clientMsgId = UUID.fromString(clientMsgId), body = body)
+        ThreadReply.of(threadsApi { threadsCreate(UUID.fromString(channelId), UUID.fromString(rootId), request) })
+    }
+
+    suspend fun update(channelId: String, rootId: String, replyId: String, body: String, version: Int): ThreadReply = signIns.bound {
+        val request = MessagesUpdateRequest(body = body, version = version)
+        ThreadReply.of(threadsApi { threadsUpdate(UUID.fromString(channelId), UUID.fromString(rootId), UUID.fromString(replyId), request) })
+    }
+
+    suspend fun delete(channelId: String, rootId: String, replyId: String): ThreadReply = signIns.bound {
+        ThreadReply.of(threadsApi { threadsDelete(UUID.fromString(channelId), UUID.fromString(rootId), UUID.fromString(replyId)) })
+    }
+
+    /** One reply as it is now, by its place in the thread; null when the thread does not have it. */
+    suspend fun read(channelId: String, rootId: String, replyId: String, threadSeq: Long): ThreadReply? = signIns.bound {
+        threadsApi { threadsList(UUID.fromString(channelId), UUID.fromString(rootId), "${threadSeq - 1}", "1") }
+            .replies.map(ThreadReply::of).firstOrNull { it.id == replyId }
+    }
+
+    /** As an open thread has it. */
+    fun reply(rootId: String, replyId: String): ThreadReply? = of(rootId).firstNotNullOfOrNull { it.state.value.reply(replyId) }
+
+    /** The answer to a reply written here. */
+    fun showOwn(rootId: String, reply: ThreadReply) = of(rootId).forEach { it.receiveOwn(reply) }
+
+    /** The answer to an edit or a deletion made here. */
+    fun showChanged(rootId: String, reply: ThreadReply) = of(rootId).forEach { it.receive(reply, null) }
+
+    fun noteMissed(rootId: String) = of(rootId).forEach { it.noteMissed() }
+
+    fun noteRefusedWrite(rootId: String) = of(rootId).forEach { it.noteRefusedWrite() }
 
     override suspend fun onSignOut() {
         val all = synchronized(lock) { open.toMap().also { open.clear() } }
@@ -129,6 +171,7 @@ class ThreadRepository @Inject constructor(
         override fun removals(channelId: String): Int = messages.removals(channelId)
 
         override suspend fun noteRead(thread: OpenThread, page: ThreadsList200Response, askedAt: Long) = signIns.boundOr(Unit, signIn) {
+            onStored(thread.channelId, thread.rootId, page.replies.map(ThreadReply::of))
             messages.noteThread(thread.channelId, thread.rootId, page.root.thread, askedAt)
         }
 

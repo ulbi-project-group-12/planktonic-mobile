@@ -88,7 +88,7 @@ sidebar, the section's list, then the channel.
 
 Both layouts draw one `AppNavigation` (in AppCore), so rotating or resizing keeps the open section,
 channel and thread. A large iPhone in landscape keeps its tabs: three columns need a regular height too.
-⌘N starts a new message and ⌘K jumps to a channel. Both are scene menu commands, so they show in
+⌘N starts a new message and ⌘K jumps to a channel (while a composer has the focus, ⌘K is a link). Both are scene menu commands, so they show in
 the iPad menu bar and when ⌘ is held. ⌘N replaces File › New Window. Bars and
 sheets keep their system backgrounds, so Liquid Glass applies with no extra code.
 
@@ -162,8 +162,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   404 or a lost answer the channel itself is asked for: a private one that is readable means in, and it opens; a
   public one says nothing, since the whole project reads it. The sheet
   can be closed at any time; then a late answer opens nothing, and the list gets the channel.
-- **A switch deletes what is unsent** in the open workspace: drafts, attached files and open edits of its channels, not
-  queued messages or what is written in threads. For a link of another workspace the sheet names that workspace, and
+- **A switch deletes what is unsent** in the open workspace: attached files and open edits of its channels, not
+  drafts (UL-611), queued messages or what is written in threads. For a link of another workspace the sheet names that workspace, and
   what would be lost (`ChannelInvitation.losing`). A workspace that is not in the list gets no name;
   the press looks for it in a new list and takes only that one from it, since a list without the open workspace would
   make the app leave it. If the first list never loaded, the whole new one is kept, however the invitation ends.
@@ -176,6 +176,41 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - A link opened while signed out waits, in memory, for whoever signs in next. From the sign-in on, whatever screen follows it, or when it was
   opened signed in, it belongs to that sign-in: after a sign-out or the end of the session nobody sees it, and the link has
   to be opened again. The server lets only the invited account accept.
+
+## Notification settings
+
+The profile's "Notifications" row opens the quiet-time settings (UL-674): first "Do not disturb", then
+"Working hours". `QuietTimeStore` (AppCore) belongs to one sign-in, is made with the profile's account id and
+is retired at sign-out, a session end or another sign-in; a late answer of the old account changes nothing.
+
+- The two sections are read when the screen opens, when the profile or the screen returns to the foreground, and
+  on pull-to-refresh, and neither waits for the other: each shows its answer as soon as it has one. A failed read
+  keeps what was already shown and offers Retry; a 403 or 404 hides only that section until a later read succeeds.
+- Within a section the newest read wins. A write drops the answers of the reads already out, and a read asked for
+  until the write has settled is made after it. A second DnD choice or a second save sends nothing while the first
+  is out; a DnD write and a save can overlap.
+- Nothing is optimistic. A DnD choice locks its controls until the server's answer; after a failed or lost write
+  one authoritative read decides. After a lost answer that read also decides what is said: the wanted state (off, or
+  an end close to the expected one) counts as done, and what cannot be told is "may have been changed". The end is
+  shown in the profile time zone and expires on the injected clock, without polling. Working hours use the web's form (weekdays 09:00–18:00 behind a switch that is off), send
+  sorted days and send an explicit JSON `null` when switched off. Malformed times make only that section a
+  retryable load failure; an unparseable DnD end reads as off.
+- `WorkHoursFormState` is the working-hours form as a state machine, separate from the stored value: null only
+  turns the switch off, another device's read replaces only a clean form (under edits the screen says that the
+  hours were changed elsewhere), and a save answer cannot overwrite newer typing. A lost answer whose read
+  finds the sent hours stored counts as saved. The save ends only with a read asked for after it; if that one
+  fails too, the screen says that the hours may have been saved, until a later read knows. A request that never
+  left the device is only offline.
+- Unsaved hours last as long as a settings screen is open, as on the web. Each screen reports itself with
+  `screenOpened`/`screenClosed` and its window's end with `windowClosed`; when the last one closes (another tab
+  counts, the background does not) edits go, except the form a save is sending. The end of such a save is silent
+  on the next visit, unless a read shows that the stored hours differ: then the failure is shown once.
+- VoiceOver gets its news from the store (`newsCount`, `takeNews()`): the first window to ask takes it, so two
+  windows say it once, and nothing is said after the last screen closed or the sign-in ended. The outcome of a DnD change
+  made on an earlier visit settles without news.
+- These settings are only stored and shown here. Delivery does not wait for them until UL-724, and the app adds
+  no client-side notification mute (D9/D10). The texts are the web's, which already say that Telegram and push
+  wait, so that both read alike.
 
 ## Tasks
 
@@ -329,7 +364,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
     - One rule for deleting a record (`OutboxStorage.settle`): it takes evidence about that record. Its id is marked; or it names a sign-in that its person signed out of; or it says that its sign-in ended 30 days ago. A record, marks or a Keychain that cannot be read are no evidence: the record stays, and the next start, sign-in or end of a session looks again.
     - "Sign out" marks and deletes the person's messages by their ids before its request, so neither a 401 meanwhile nor the end of the app turns it into a session the server ended. For records that cannot be read then, it names the person's sign-ins (`signedOut` in `revoked.marks`), each only once the Keychain no longer holds it. No time is compared: a message of a later sign-in, or of one that went on because the app ended during the sign-out, is never covered, whatever the clock or a failed read says. If the note cannot be written, such a record may come back to the same person; a later message is never lost for it.
     - A request that is out when the session ends is not cancelled: if its answer says that the message is stored, it leaves the unsent ones. If the answer was lost, `Outbox.findStored` reads the messages from the position the message was written at (`afterSeq`) up to a day after the end of that session, 20 pages of 100 per channel with each profile answer, and a match leaves too.
-    - An open edit, the draft, files still in the composer and unsent read marks end with the session: they live in memory only.
+    - An open edit, files still in the composer and unsent read marks end with the session: they live in memory only.
     - A build of before UL-875 deletes these messages at its next sign-in.
   - When the mark and the delete both fail (UL-823): `channel:removed` and a leave store the record as failed with no automatic retry, and the message stays noted as owed its deletion (UL-945, "Lost channels"), so a restart does not send it and the deletion is tried again; Delete tells the user, keeps the message in sight and stops its automatic retry, also on the device. If that third write fails too, the record keeps what it had and the app may send it after a restart; for a lost channel only if the notes could not be written either, and once the access is back. Nothing on the device can prevent that when no write works.
   - Retry and Delete act only on a message of the feed's own channel.
@@ -352,8 +387,16 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - A deletion made elsewhere closes the editor and says so. An archived or unlisted channel keeps the text and disables Save.
   - Delete asks first. A failure brings the row back and offers "Try again"; nothing is queued for later. On a 404 the message is read again. A live event that has the change counts as its answer when that got lost, also when the thread is closed meanwhile.
   - Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the workspace role (OWNER, ADMIN). It is read when the channel opens and after each list load while it is on screen. The server decides: a 403 hides the item and reads the right again.
-- **Lifetime.** The draft and the loaded messages live in memory per channel, for as long as the workspace stays open.
-  - A channel missing from a list answer keeps its draft and its unsent messages, but nothing can be sent there until a list names it again (UL-806). The server's word that the channel is lost (UL-945), `channel:removed`, a sign-out and another workspace drop the draft.
+- **Drafts** (UL-611). `DraftStore` (AppCore) holds what is typed and not sent, by channel and by thread; the `Outbox` of the sign-in has it, so another workspace keeps it, and two windows on one channel show one draft. Each is a small file in Application Support (`DraftFiles`), protected like the unsent messages. Open edits and attached files are not stored.
+  - Memory is what shows; the file follows. While somebody types it is written at most once a second, and at once when the reader leaves the channel or the app goes to the background. A text that the device refuses to take is tried again by itself, after 2 seconds, then with a pause that doubles up to a minute, and with every other write; nothing is shown about it. If the stored drafts can be read only later, text typed meanwhile wins.
+  - A sent text never comes back. Every draft has an id until it is sent or emptied; the record of the message names it, and an older text the device may still have (`StoredMessage.drafts`), then the draft is erased, and the next start erases a draft that a message names. The first change after a start begins a new draft, so a message that could be read only later never takes edited text with it. A file that cannot be deleted is written over with nothing, or its id goes into `over.marks`. While those marks cannot be read no stored draft shows. A reply in a thread is not on the device, so its draft goes just before its request (UL-1045).
+  - The end of a session follows the unsent messages: a sign-out by the person marks and erases theirs, a session the server ended keeps them 30 days for the same person (`DraftStorage.settle`), and another person neither sees nor deletes them. The file's name begins with hashes of its author and channel, so a sign-out and a lost channel also take files that cannot be read. A damaged file and one of a later version count as such: they show nothing, and stay until then or until a new text takes their place.
+  - A channel lost by the server's word, `channel:removed` or a confirmed leave takes its drafts and those of its threads. If `channel:removed` comes before the profile, there is no outbox yet: the directory notes the channel, and its drafts and unsent messages go as soon as the outbox is there. One that is only missing from the lists keeps them, and a draft alone is no reason to ask about it.
+  - Leaving: the question also says when a stored draft of that channel could not be read. A leave confirmed without that word is not sent, and the next question has it, so a broken file delays a leave by one press at most.
+  - Known limits, each after two failures of the device at once: a sent text can be in the field again if its draft can be neither deleted, written over nor marked, or if the app ended between the message and its draft and the message cannot be read at the start (it does not go out by itself, but sent again it is a second message); a draft that can be neither read nor deleted at a sign-out or a removal can be back for the same person.
+- **Formatting** (UL-611). A bar on the keyboard has Bold, List, Link and Code for the text the field shows, a draft or an open edit; a hardware keyboard has ⌘B, ⌘⇧8, ⌘K and ⌘E in the Formatting menu. `applyMarkdownFormat` (AppCore) is the web's function with its tests, in UTF-16 units: a second press on Bold or on Code within a line removes the markers (not on List, Link or a code block), code gets a longer delimiter when it needs one. Without a known caret it works at the end of the text. VoiceOver hears whether markers were added or removed.
+- **Lifetime.** The loaded messages live in memory per channel, for as long as the workspace stays open.
+  - A channel missing from a list answer keeps its draft and its unsent messages, but nothing can be sent there until a list names it again (UL-806). The server's word that the channel is lost (UL-945), `channel:removed` and a sign-out drop the draft.
   - Its loaded messages stay as well. After the return they are fetched again, since edits and deletions may have been missed.
 - **The live end** (UL-806). A feed on screen asks for what follows its last row when its rows do not account for what is known: more is unread than the loaded messages of other people explain, a later position is proven, or the rows have a hole.
   - Unread messages above the loaded rows look the same as lost ones, so the server is asked once. A live message raises the count and adds a row, which asks nothing; a lost one only raises the count.
@@ -387,7 +430,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - Each file is copied to `tmp/uploads` under a random name and measured there; the copy stops right after 25 MB. The type goes by the extension. The library is asked for compatible formats; a HEIC that still comes is drawn as JPEG (above 50 megapixels at a reduced size), and a MOV is put into an MP4 without encoding it again. What the server would refuse fails before any request, without Retry.
   - Then the web's way: `upload-url`, a PUT to the storage, `complete`. The PUT goes through an ephemeral URLSession of its own, with the signed `Content-Type` and nothing of the session; redirects are not followed. Once the storage has the bytes, Retry asks only `complete` again; a new upload starts when the server has no use for that file. A link that ran out (403) is replaced once by itself. After a 429 Retry waits as long as the server says. Three files upload at once, so that no link runs out waiting.
   - There is no background URLSession: the link lives 300 seconds, and `complete` could not be asked while the app is suspended. An upload cut off in the background fails with Retry.
-  - The list lives in memory like the draft: it outlives another channel and a layout switch, and uploads go on meanwhile. It ends with `channel:removed`, another workspace, the sign-in and the app; the copies go with it, and every start deletes what an ended run left.
+  - The list lives in memory only: it outlives another channel and a layout switch, and uploads go on meanwhile. It ends with `channel:removed`, another workspace, the sign-in and the app; the copies go with it, and every start deletes what an ended run left.
   - Send waits while a file is uploading or has failed, and the line above the files names the failed ones. A message may have files only. The files leave the composer once the message is in the outbox.
   - A stored message with files has record version 2, so an app of before UL-614 leaves it alone instead of sending the text without them. It is sent once the newer app is back; a sign-out in the older one deletes it. The older app cannot keep such a message in order with later ones or drop it with a removed channel, so after the first release never roll back to a build before this one.
   - An unsent row only names its files: the server signs a link only for a file in a message. On `message.attachment_invalid` (a file is deleted when no message has taken it for a week) the row says so and can only be deleted.
@@ -411,7 +454,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - After a reconnect the replies here are read again in pages of 100, then what followed them: at most 5 pages if the reader had the whole thread, the rest waits for "Load more replies". A failure, also of one of those pages, repeats after a second, doubled up to a minute. A page the reader asked for waits for the reader.
   - One rule for every copy (`FeedMessage.replacing`): the higher version wins, a deletion is final. Changes of replies not shown that come during a read are kept for its page, 200 at most; when more come, the page is not used and is read again.
 - **Refusals.** A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` is about the message only; any other one also hides the channel's unread bar as a refused read mark does, until a read of the channel succeeds. An answer older than a reconnect or than a successful read of the channel decides nothing and is asked for again. Unsent messages stay.
-- **Writing** (UL-988). `ThreadComposer` has the draft, the unsent replies and the edits of one thread. The `Outbox` of the sign-in keeps it, so closing the thread, another channel, a reload, a refusal or another workspace loses nothing; the channel's next feed takes it over, also in the middle of a send. It ends with the sign-in, the channel's removal and the app: unlike the channel's messages, an unsent reply is not on the device.
+- **Writing** (UL-988). `ThreadComposer` has the draft, the unsent replies and the edits of one thread. The `Outbox` of the sign-in keeps it, so closing the thread, another channel, a reload, a refusal or another workspace loses nothing; the channel's next feed takes it over, also in the middle of a send. It ends with the sign-in, the channel's removal and the app: unlike the channel's messages, an unsent reply is not on the device, only its draft is (`DraftStore`).
   - A reply shows at once under its `clientMsgId` and keeps it for every try, so the server stores it once. Its row goes when the server's copy is known, whichever comes first: the answer, the live event or a read. Replies go out one after another. After a refusal the next one goes on; after any other failure those behind it fail too, or they would overtake it. Only the user retries, and a Retry or a new reply takes along every reply that a failure of the sending stopped, in their order, so none is overtaken, as in the channel; a refused one goes only by itself. After a 409 only Delete is left. An archived channel takes neither a Retry nor a deletion, also from a question opened before (`ChannelDirectory.retry`, `delete`), and replies still waiting for their turn when the archive is known are not sent; a failed row can still be dropped.
   - The reader's own reply past the loaded pages stands under "Load more replies" (`ThreadStore.ahead`) while the thread is read up to it. The counter has it at once (`MessageFeed.showOwn`).
   - Edits and deletions are the channel's `MessageChanges` with another `ChangeTarget`; the field is the channel's `Composer` without files, on `ComposerDraft`.

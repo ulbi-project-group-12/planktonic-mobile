@@ -32,6 +32,7 @@ import app.mobile.data.local.attachments
 import app.mobile.data.local.encodeAttachments
 import app.mobile.data.local.encodeReactions
 import app.mobile.data.local.encodeWire
+import app.mobile.data.local.thread
 import app.mobile.data.local.toLocal
 import app.mobile.data.local.withExtrasOf
 import app.mobile.data.local.withNewestThread
@@ -65,6 +66,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import retrofit2.HttpException
 import java.io.IOException
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -818,16 +822,56 @@ class MessageRepository @Inject constructor(
     suspend fun noteThread(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread?, askedAt: Long? = null) = signIns.boundOr(Unit) {
         write {
             if (askedAt != null) threads.read(listOf(rootId), askedAt)
-            if (thread != null) runMutex.withLock {
-                threads.note(threadOf(channelId, rootId, thread))
-                storing {
-                    val row = dao.findById(rootId)?.let(threads::over) ?: return@storing
-                    if (row.threadReplyCount == 0) return@storing
-                    dao.mergeThread(rootId, row.threadJson, row.threadReplyCount)
-                    threads.stored(rootId)
+            if (thread != null) runMutex.withLock { takeThread(channelId, rootId, thread) }
+        }
+    }
+
+    /** Under [runMutex]. */
+    private suspend fun takeThread(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread) {
+        threads.note(threadOf(channelId, rootId, thread))
+        storing {
+            val row = dao.findById(rootId)?.let(threads::over) ?: return@storing
+            if (row.threadReplyCount == 0) return@storing
+            dao.mergeThread(rootId, row.threadJson, row.threadReplyCount)
+            threads.stored(rootId)
+        }
+    }
+
+    /**
+     * The summary that the user's own [reply] proves, until the server's comes (UL-989). As with any other, the one with
+     * more replies counts.
+     */
+    suspend fun noteOwnReply(channelId: String, rootId: String, reply: ThreadReply) = signIns.boundOr(Unit) {
+        write {
+            runMutex.withLock {
+                val stored = try {
+                    dao.findById(rootId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
                 }
+                val known = threads.over(stored ?: threadOf(channelId, rootId, json = null, count = 0)).thread()
+                val others = known?.repliers.orEmpty().filterNot { it.equals(reply.authorId, ignoreCase = true) }
+                val repliers = if (reply.deleted) known?.repliers.orEmpty() else (listOf(reply.authorId) + others).take(REPLIERS_KEPT)
+                takeThread(
+                    channelId, rootId,
+                    MessagesList200ResponseMessagesInnerThread(
+                        lastReplyAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(reply.createdAt), ZoneOffset.UTC),
+                        recentReplierIds = repliers.map(UUID::fromString), replyCount = reply.threadSeq,
+                    ),
+                )
             }
         }
+    }
+
+    private val moderationRefusalsFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /** Channels where the server refused the user a moderator's deletion, of a message or of a reply. */
+    val moderationRefusals: SharedFlow<String> = moderationRefusalsFlow
+
+    fun noteModerationRefused(channelId: String) {
+        moderationRefusalsFlow.tryEmit(channelId)
     }
 
     /** The server has no message [rootId] in the channel. Its rows on screen are read again, which tells what is there. */
@@ -847,10 +891,13 @@ class MessageRepository @Inject constructor(
     }
 
     /** Only its id, its channel and its thread say something. */
-    private fun threadOf(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread) = MessageEntity(
+    private fun threadOf(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread) =
+        threadOf(channelId, rootId, encodeWire(MessagesList200ResponseMessagesInnerThread.serializer(), thread), thread.replyCount)
+
+    private fun threadOf(channelId: String, rootId: String, json: String?, count: Int) = MessageEntity(
         authorId = "", clientMsgId = "", channelId = channelId, id = rootId, seq = null, body = "", createdAt = 0, editedAt = null,
         deleted = false, deletedByModerator = false, version = 0, status = MessageStatus.SENT,
-        threadJson = encodeWire(MessagesList200ResponseMessagesInnerThread.serializer(), thread), threadReplyCount = thread.replyCount,
+        threadJson = json, threadReplyCount = count,
     )
 
     private val answersFlow = MutableSharedFlow<MessageEntity>(extraBufferCapacity = 64)
@@ -1940,6 +1987,9 @@ class MessageRepository @Inject constructor(
 
         /** The channel cannot be read now, and asking again will not change that. */
         private val REFUSALS = setOf(403, 404)
+
+        /** Who answered last, as many as the server names. */
+        private const val REPLIERS_KEPT = 3
 
         /** SQLite takes no more than 999 values in one statement on older phones. */
         private const val CLEAR_CHUNK = 500

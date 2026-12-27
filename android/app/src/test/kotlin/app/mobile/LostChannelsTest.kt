@@ -14,6 +14,9 @@ import app.mobile.chats.LeaveResult
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.OpenResult
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.ThreadItems
+import app.mobile.chats.ThreadWork
+import app.mobile.chats.of
 import app.mobile.data.Clock
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
@@ -38,9 +41,11 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -88,6 +93,24 @@ class LostChannelsTest {
     }
     private var lists = 0
 
+    /** What is written in threads (UL-989), by name. */
+    private val threadWork = object : ThreadWork {
+        override val items = MutableStateFlow<Map<String, ThreadItems>>(emptyMap())
+        val names get() = of(lost).names
+
+        fun write(vararg names: String) = items.update { mapOf(lost to ThreadItems(unsent = this.names + names)) }
+
+        /** Notes on the disk at the last removal. */
+        var noted: String? = null
+
+        override suspend fun removeChannel(channelId: String, only: Set<String>?) {
+            noted = preferences.file("channels").read()?.decodeToString()
+            items.update { all ->
+                if (only == null) all - channelId else mapOf(channelId to ThreadItems(unsent = all[channelId]?.names.orEmpty() - only))
+            }
+        }
+    }
+
     private val lost = CHANNEL.toString()
     private val questions get() = messagesApi.accessQuestions
 
@@ -108,7 +131,7 @@ class LostChannelsTest {
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
             access,
         )
-        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, removals = removals)
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, removals = removals, threadWork = threadWork)
         val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext)
 
         suspend fun start() {
@@ -323,6 +346,67 @@ class LostChannelsTest {
         runCurrent()
 
         assertGone(app)
+    }
+
+    // What is written in its threads (UL-989).
+
+    @Test
+    fun onlyAConfirmedLeaveTakesThreadWorkThatCameAfterARemoval() {
+        for (confirmed in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = listedWithNames()
+                threadWork.write("reply after it")
+                if (!confirmed) channelsApi.leave = { throw refusal(404, "channel.not_found") }
+                // The chat closes, and nobody would see it again.
+                if (confirmed) messageDao.afterClear = { threadWork.write("during it") }
+
+                assertEquals(if (confirmed) LeaveResult.LEFT else LeaveResult.OUT, app.membership.leave("team", lost))
+
+                assertEquals(if (confirmed) emptySet<String>() else setOf("reply after it"), threadWork.names)
+                assertEquals(confirmed, lost in app.departed)
+                // Nothing else is there: the chat stays for it.
+                messageDao.messages.value = emptyList()
+                if (!confirmed) assertEquals(LeaveResult.OUT, app.membership.leave("team", lost))
+            }
+        }
+    }
+
+    @Test
+    fun aLossTakesOnlyTheThreadWorkItNamed() = runLostTest {
+        val app = loaded()
+        threadWork.write("before")
+        serverSaysOut()
+        messageDao.afterClear = { threadWork.write("during it") }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(stored().isEmpty())
+        assertEquals(setOf("during it"), threadWork.names)
+        assertTrue("a process that ends there does it again", threadWork.noted.orEmpty().contains(lost))
+        assertNull(app.removals.of(lost))
+    }
+
+    @Test
+    fun theEventTakesAllThreadWork() = runLostTest {
+        val app = loaded()
+        threadWork.write("reply")
+        app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+        assertEquals(emptySet<String>(), threadWork.names)
+    }
+
+    @Test
+    fun workInAThreadAloneIsAskedAbout() = runLostTest {
+        val app = process()
+        app.start()
+        threadWork.write("reply")
+        serverSaysOut()
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(listOf(lost), questions)
+        assertEquals(emptySet<String>(), threadWork.names)
     }
 
     // Answers.

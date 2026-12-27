@@ -61,6 +61,16 @@
         }
       }
     },
+    "A saved draft here could not be read. It will be deleted too.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранённый здесь черновик не удалось прочитать. Он тоже будет удалён."
+          }
+        }
+      }
+    },
     "About": {
       "localizations": {
         "ru": {
@@ -81,6 +91,46 @@
         }
       }
     },
+    "Bold": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Жирный"
+          }
+        }
+      }
+    },
+    "Formatting": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Форматирование"
+          }
+        }
+      }
+    },
+    "Formatting added": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Форматирование добавлено"
+          }
+        }
+      }
+    },
+    "Formatting removed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Форматирование убрано"
+          }
+        }
+      }
+    },
     "Leave channel": {
       "localizations": {
         "ru": {
@@ -97,6 +147,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вы уверены, что хотите выйти из канала?"
+          }
+        }
+      }
+    },
+    "Link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылка"
+          }
+        }
+      }
+    },
+    "List": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Список"
           }
         }
       }
@@ -417,16 +487,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открыть канал"
-          }
-        }
-      }
-    },
-    "Your unsent message text will be lost.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Неотправленный текст сообщения пропадёт."
           }
         }
       }
@@ -6545,6 +6605,572 @@
           "stringUnit": {
             "state": "translated",
             "value": "Несохранённый текст останется, пока вы не выйдете из аккаунта или не закроете приложение. Он вернётся, когда задача снова откроется."
+          }
+        }
+      }
+    },
+    "Notifications": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомления"
+          }
+        }
+      }
+    },
+    "Do not disturb": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не беспокоить"
+          }
+        }
+      }
+    },
+    "Do not disturb until %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не беспокоить до %@"
+          }
+        }
+      }
+    },
+    "Paused until %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приостановлено до %@"
+          }
+        }
+      }
+    },
+    "Turn off": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключить"
+          }
+        }
+      }
+    },
+    "Change the period": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить срок"
+          }
+        }
+      }
+    },
+    "Pause notifications": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приостановить уведомления"
+          }
+        }
+      }
+    },
+    "For 30 minutes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На 30 минут"
+          }
+        }
+      }
+    },
+    "For 1 hour": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На 1 час"
+          }
+        }
+      }
+    },
+    "Until morning (9:00)": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "До утра (9:00)"
+          }
+        }
+      }
+    },
+    "Until a time…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "До времени…"
+          }
+        }
+      }
+    },
+    "Telegram and push wait; the notification center keeps everything.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram и push подождут, в центре уведомлений всё сохранится."
+          }
+        }
+      }
+    },
+    "Could not load notifications.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить уведомления."
+          }
+        }
+      }
+    },
+    "Loading do not disturb": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка режима «Не беспокоить»"
+          }
+        }
+      }
+    },
+    "Changing do not disturb": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменение режима «Не беспокоить»"
+          }
+        }
+      }
+    },
+    "Date and time": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дата и время"
+          }
+        }
+      }
+    },
+    "In your time zone, %@. At most 7 days ahead.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В вашем часовом поясе, %@. Не дальше чем через 7 дней."
+          }
+        }
+      }
+    },
+    "Do not disturb until": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не беспокоить до"
+          }
+        }
+      }
+    },
+    "Turn on": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включить"
+          }
+        }
+      }
+    },
+    "The end must be in the future.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Время окончания должно быть в будущем."
+          }
+        }
+      }
+    },
+    "Choose a time at most 7 days ahead.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите время не дальше чем через 7 дней."
+          }
+        }
+      }
+    },
+    "Couldn’t change “Do not disturb”. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось изменить «Не беспокоить». Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Shows do-not-disturb and working-hours settings": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывает настройки режима «Не беспокоить» и рабочих часов"
+          }
+        }
+      }
+    },
+    "Working hours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рабочие часы"
+          }
+        }
+      }
+    },
+    "Outside these hours Telegram and push wait until the next working morning; the notification center keeps everything. Times are in your time zone, %@.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вне этих часов Telegram и push ждут следующего рабочего утра, в центре уведомлений всё сохранится. Время — в вашем часовом поясе, %@."
+          }
+        }
+      }
+    },
+    "Limit notifications to working hours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Присылать уведомления только в рабочие часы"
+          }
+        }
+      }
+    },
+    "Working days": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рабочие дни"
+          }
+        }
+      }
+    },
+    "Mon": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пн"
+          }
+        }
+      }
+    },
+    "Tue": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вт"
+          }
+        }
+      }
+    },
+    "Wed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ср"
+          }
+        }
+      }
+    },
+    "Thu": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чт"
+          }
+        }
+      }
+    },
+    "Fri": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пт"
+          }
+        }
+      }
+    },
+    "Sat": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сб"
+          }
+        }
+      }
+    },
+    "Sun": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вс"
+          }
+        }
+      }
+    },
+    "Monday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Понедельник"
+          }
+        }
+      }
+    },
+    "Tuesday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вторник"
+          }
+        }
+      }
+    },
+    "Wednesday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Среда"
+          }
+        }
+      }
+    },
+    "Thursday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Четверг"
+          }
+        }
+      }
+    },
+    "Friday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пятница"
+          }
+        }
+      }
+    },
+    "Saturday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Суббота"
+          }
+        }
+      }
+    },
+    "Sunday": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Воскресенье"
+          }
+        }
+      }
+    },
+    "Start": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Начало"
+          }
+        }
+      }
+    },
+    "workingHours.end": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конец"
+          }
+        }
+      }
+    },
+    "Couldn’t load working hours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить рабочие часы"
+          }
+        }
+      }
+    },
+    "Loading working hours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка рабочих часов"
+          }
+        }
+      }
+    },
+    "Saving working hours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранение рабочих часов"
+          }
+        }
+      }
+    },
+    "Working hours saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рабочие часы сохранены"
+          }
+        }
+      }
+    },
+    "No clear answer: “Do not disturb” may have been changed. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: режим «Не беспокоить» мог измениться. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "No clear answer: the working hours may have been saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: рабочие часы могли сохраниться. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Working hours were changed elsewhere. Saving will replace them.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рабочие часы изменены в другом месте. Сохранение их заменит."
+          }
+        }
+      }
+    },
+    "Choose at least one day": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите хотя бы один день"
+          }
+        }
+      }
+    },
+    "The end must be after the start.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конец рабочего дня должен быть позже начала."
+          }
+        }
+      }
+    },
+    "Each day can be chosen once.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Каждый день можно выбрать один раз."
+          }
+        }
+      }
+    },
+    "Couldn’t save working hours": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить рабочие часы"
+          }
+        }
+      }
+    },
+    "Do not disturb is on": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим «не беспокоить» включён"
+          }
+        }
+      }
+    },
+    "Do not disturb is off": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим «не беспокоить» выключен"
           }
         }
       }

@@ -54,6 +54,7 @@ struct MainShell: View {
             WindowEnd { [weak session, weak directory, id = navigation.windowID] in
                 session?.attachments?.windowClosed(id)
                 directory?.windowClosed(id)
+                session?.quietTime?.windowClosed(id)
             }
         }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
@@ -244,7 +245,8 @@ private struct TabShell: View {
                 NavigationStack { MessageSearchView(directory: directory, navigation: navigation) }
             }
             Tab("Profile", systemImage: "person.crop.circle", value: AppSection.profile) {
-                ProfileView(configuration: configuration, session: session, user: user)
+                ProfileView(
+                    configuration: configuration, session: session, user: user, window: navigation.windowID)
             }
         }
         .modifier(MinimizeTabBarOnScroll())
@@ -296,7 +298,8 @@ private struct SplitShell: View {
             case .search:
                 MessageSearchView(directory: directory, navigation: navigation)
             case .profile:
-                ProfileView(configuration: configuration, session: session, user: user)
+                ProfileView(
+                    configuration: configuration, session: session, user: user, window: navigation.windowID)
             }
         } detail: {
             if navigation.section == .chats {
@@ -545,6 +548,7 @@ extension FocusedValues {
 /// menu commands they show in the iPad menu bar and in the list that holding ⌘ brings up.
 struct NavigationCommands: Commands {
     @FocusedValue(\.appNavigation) private var navigation
+    @FocusedValue(\.formatText) private var formatText
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -552,7 +556,8 @@ struct NavigationCommands: Commands {
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(navigation?.canCompose != true)
             Button("Go to channel") { navigation?.showsChannelSwitcher = true }
-                .keyboardShortcut("k", modifiers: .command)
+                // ⌘K is a link while a composer has the focus, as on the web.
+                .keyboardShortcut(formatText == nil ? KeyboardShortcut("k", modifiers: .command) : nil)
                 .disabled(navigation == nil)
         }
     }

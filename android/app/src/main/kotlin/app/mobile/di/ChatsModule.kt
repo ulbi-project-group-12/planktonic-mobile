@@ -13,6 +13,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.PresenceRepository
 import app.mobile.chats.ReactionRepository
 import app.mobile.chats.ThreadRepository
+import app.mobile.chats.ThreadWork
 import app.mobile.chats.SendScheduler
 import app.mobile.chats.WorkManagerSendScheduler
 import app.mobile.data.local.AppDatabase
@@ -21,6 +22,7 @@ import app.mobile.data.local.MessageDao
 import app.mobile.realtime.Realtime
 import app.mobile.realtime.RealtimeService
 import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.feed.ThreadComposers
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -79,6 +81,13 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun threadSignOut(repository: ThreadRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun threadComposersSignOut(composers: ThreadComposers): SignOutHook
+
+    @Binds
+    fun threadWork(composers: ThreadComposers): ThreadWork
 
     @Binds
     fun sendScheduler(scheduler: WorkManagerSendScheduler): SendScheduler

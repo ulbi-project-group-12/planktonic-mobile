@@ -14,14 +14,18 @@ public final class ChannelLeave {
         /// The draft and each file of the composer, each thread's draft, each open edit: one key for each.
         /// More text in one of them changes nothing here.
         let items: Set<String>
+        /// A stored draft of the channel could not be read: nobody knows what it says.
+        public let unread: Bool
 
         public var draft: Bool { !items.isEmpty }
 
         public var messages: Int { ids.count }
-        public var isEmpty: Bool { ids.isEmpty && items.isEmpty }
+        public var isEmpty: Bool { ids.isEmpty && items.isEmpty && !unread }
 
         /// Whether [told] named all of it.
-        func isCovered(by told: Unsent) -> Bool { ids.isSubset(of: told.ids) && items.isSubset(of: told.items) }
+        func isCovered(by told: Unsent) -> Bool {
+            ids.isSubset(of: told.ids) && items.isSubset(of: told.items) && (!unread || told.unread)
+        }
     }
 
     public let channelID: String

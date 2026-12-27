@@ -60,8 +60,8 @@ fun ChannelInfoRoute(
     title: String?,
     onBack: () -> Unit,
     viewModel: ChannelInfoViewModel = viewModel(key = "info:$channelId"),
-    /** The composer of this conversation holds text or an open edit (UL-939). */
-    draft: Boolean = false,
+    /** The text and the open edit in the composer of this conversation (UL-939), by name. */
+    typed: Set<String> = emptySet(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
@@ -73,14 +73,14 @@ fun ChannelInfoRoute(
     LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
     val slug = state.slug
     if (state.kind == ConversationKind.CHANNEL && slug != null) {
-        ProjectChannelInfo(state, slug, onBack = onBack, onLeave = viewModel::leave, draft = draft)
+        ProjectChannelInfo(state, slug, onBack = onBack, onLeave = viewModel::leave, typed = typed)
     } else {
         ChannelInfoScreen(
             state,
             onBack = onBack,
             onRetry = { viewModel.load(channelId) },
             onLeave = viewModel::leave,
-            draft = draft,
+            typed = typed,
             isKnown = state.kind != null || state.loadFailed,
         )
     }
@@ -93,7 +93,7 @@ private fun ProjectChannelInfo(
     slug: String,
     onBack: () -> Unit,
     onLeave: () -> Unit,
-    draft: Boolean,
+    typed: Set<String>,
     viewModel: ChannelMembersViewModel = viewModel(key = "members:${state.channelId}"),
 ) {
     val members by viewModel.state.collectAsStateWithLifecycle()
@@ -107,7 +107,7 @@ private fun ProjectChannelInfo(
             onRemove = viewModel::remove,
         )
     }
-    ChannelInfoScreen(state, onBack = onBack, onRetry = actions.onRetry, onLeave = onLeave, draft = draft, members = members, actions = actions)
+    ChannelInfoScreen(state, onBack = onBack, onRetry = actions.onRetry, onLeave = onLeave, typed = typed, members = members, actions = actions)
 }
 
 /** Tells [viewModel] when its screen is in front, and when it is left for good. */
@@ -135,12 +135,24 @@ fun ChannelInfoScreen(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onLeave: () -> Unit,
-    draft: Boolean = false,
+    typed: Set<String> = emptySet(),
     isKnown: Boolean = true,
     members: ChannelMembersState? = null,
     actions: MembersActions = MembersActions(),
 ) {
     var confirming by rememberSaveable { mutableStateOf(false) }
+    // What the open question is about; null until that is known. More text in one of them changes nothing.
+    var covered by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var hasNew by rememberSaveable { mutableStateOf(false) }
+    val lostNow = state.unsent?.let { it.names + typed }
+    LaunchedEffect(confirming, lostNow == null) {
+        if (!confirming) {
+            covered = null
+            hasNew = false
+        } else if (covered == null) {
+            covered = lostNow?.toList()
+        }
+    }
     var inviting by rememberSaveable { mutableStateOf(false) }
     // Here and not in the form, which is a window of its own.
     var inviteDraft by rememberSaveable(stateSaver = InviteDraft.Saver) { mutableStateOf(InviteDraft()) }
@@ -247,18 +259,25 @@ fun ChannelInfoScreen(
             title = { Text(stringResource(if (isGroup) R.string.group_leave_title else R.string.channel_leave_title)) },
             text = {
                 val access = stringResource(if (isGroup) R.string.group_leave_description else R.string.channel_leave_description)
-                val lost = lostByLeaving(state.unsent, state.unsentFailed, draft, isGroup)
+                val lost = lostByLeaving(state.unsent, state.unsentFailed, typed.isNotEmpty(), isGroup)
                 // One text, read with the dialog; it scrolls when large, and a change is announced.
                 Text(
-                    if (lost == null) access else "$lost $access",
+                    listOfNotNull(stringResource(R.string.leave_something_new).takeIf { hasNew }, lost, access).joinToString(" "),
                     modifier = Modifier.verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        confirming = false
-                        onLeave()
+                        val asked = covered
+                        if (asked != null && lostNow != null && lostNow.any { it !in asked }) {
+                            // Written since: nobody was asked about that.
+                            covered = lostNow.toList()
+                            hasNew = true
+                        } else {
+                            confirming = false
+                            onLeave()
+                        }
                     },
                 ) { Text(stringResource(R.string.group_leave_confirm), color = MaterialTheme.colorScheme.error) }
             },
@@ -307,7 +326,7 @@ private fun LazyListScope.participants(state: ChannelInfoState, onRetry: () -> U
 @Composable
 private fun lostByLeaving(unsent: Unsent?, failed: Boolean, draft: Boolean, isGroup: Boolean): String? {
     if (failed) return stringResource(if (isGroup) R.string.group_leave_lost_unknown else R.string.channel_leave_lost_unknown)
-    val hasDraft = draft || unsent?.files == true
+    val hasDraft = draft || unsent?.files == true || unsent?.threadTexts == true
     val count = unsent?.messages ?: 0
     return when {
         count == 0 -> if (hasDraft) stringResource(if (isGroup) R.string.group_leave_lost_draft else R.string.channel_leave_lost_draft) else null

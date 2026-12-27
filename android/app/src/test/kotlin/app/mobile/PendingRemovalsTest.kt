@@ -5,8 +5,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.PreferencesSecretFile
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.ThreadRemovals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,6 +41,34 @@ class PendingRemovalsTest {
         removals.clear()
         assertEquals(emptyList<Pair<String, String>>(), PendingRemovals(context).shown())
         assertNull(PreferencesSecretFile(context, "channels", file = "pending_removals").read())
+    }
+
+    /**
+     * What a removal took from the threads (UL-989) may not reach the disk at first. It shares the file of the notes, so the
+     * commit that ends its note brings it; until one works the note is there, and the next process asks and removes again.
+     */
+    @Test
+    fun aNoteDoesNotLeaveTheDiskBeforeWhatItTookFromThreads() {
+        for (only in listOf(null, setOf("draft"))) {
+            val folder = java.io.File(context.dataDir, "shared_prefs")
+            fun disk() = java.io.File(folder, "pending_removals.xml").readText()
+            val removals = PendingRemovals(context)
+            val threads = ThreadRemovals(context)
+            val note = removals.note("s", listOf("a"), only).single()
+            folder.setWritable(false)
+            try {
+                threads.note("a", only)
+                removals.finish(note)
+            } finally {
+                folder.setWritable(true)
+            }
+            assertTrue("the note stays", "channels" in disk() && "threads" !in disk())
+            // The next occasion.
+            removals.retryWrite()
+            assertTrue("both at once", "channels" !in disk() && "threads" in disk())
+            assertTrue(threads.took("a", 0, "draft"))
+            threads.clear()
+        }
     }
 
     @Test

@@ -90,6 +90,12 @@ struct LeaveSection: View {
     }
 
     private func lost(_ unsent: ChannelLeave.Unsent) -> String {
+        let unread = String(localized: "A saved draft here could not be read. It will be deleted too.")
+        guard unsent.draft || unsent.messages > 0 else { return unread }
+        return unsent.unread ? "\(named(unsent)) \(unread)" : named(unsent)
+    }
+
+    private func named(_ unsent: ChannelLeave.Unsent) -> String {
         switch (place, unsent.messages, unsent.draft) {
         case (.group, 0, _): String(localized: "Your unsent draft in this group will be deleted.")
         case (.group, let count, true):

@@ -4,6 +4,7 @@ import app.mobile.auth.Tokens
 import kotlinx.coroutines.flow.MutableStateFlow
 import app.mobile.files.UploadState
 import app.mobile.files.UploadItem
+import app.mobile.chats.ThreadItems
 import app.mobile.chats.Unsent
 import app.mobile.chats.DepartedChats
 import app.mobile.api.models.ChannelGetById200Response
@@ -2093,6 +2094,30 @@ class GroupConversationsTest {
         return viewModel
     }
 
+    /** UL-989. Each thing has a name: the question of the dialog is about those that were there. */
+    @Test
+    fun whatIsWrittenInThreadsIsUnsentToo() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val threads = MutableStateFlow(mapOf(groupId to ThreadItems(unsent = setOf("r1", "r2"))))
+        val membership = GroupMembership(
+            SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext,
+            MutableStateFlow(mapOf(groupId to listOf(file()))), threads,
+        )
+        val viewModel = ChannelInfoViewModel(workspaces, membership, conversations, tokens.signIns)
+        viewModel.load(groupId)
+        viewModel.watchUnsent(groupId)
+        runCurrent()
+        val row = messageDao.messages.value.single().clientMsgId
+        assertEquals(Unsent(3, true, threadTexts = false, names = setOf(row, "f", "r1", "r2")), viewModel.state.value.unsent)
+        threads.value = mapOf(groupId to ThreadItems(drafts = setOf("d")))
+        runCurrent()
+        assertEquals(Unsent(1, true, threadTexts = true, names = setOf(row, "f", "d")), viewModel.state.value.unsent)
+        threads.value = mapOf(groupId to ThreadItems(edits = setOf("e")))
+        runCurrent()
+        assertEquals(true, viewModel.state.value.unsent?.threadTexts)
+    }
+
     private fun file(state: UploadState = UploadState.Preparing) = UploadItem("f", "a.txt", null, state)
 
     @Test
@@ -2100,32 +2125,32 @@ class GroupConversationsTest {
         inTheGroup()
         groupAnswers()
         val viewModel = shownInfo()
-        assertEquals("queued", Unsent(1, false), viewModel.state.value.unsent)
+        assertEquals("queued", Unsent(1, false), viewModel.state.value.unsent?.copy(names = emptySet()))
 
         val row = messageDao.messages.value.single()
         // A message of the group that the server has: not one of the unsent.
         messageDao.upsert(listOf(row.copy(clientMsgId = "delivered", id = "delivered", seq = 1, status = MessageStatus.SENT)))
         messageDao.setStatus(row.authorId, row.clientMsgId, MessageStatus.FAILED)
         advanceUntilIdle()
-        assertEquals("failed", Unsent(1, false), viewModel.state.value.unsent)
+        assertEquals("failed", Unsent(1, false), viewModel.state.value.unsent?.copy(names = emptySet()))
 
         messages.retry(row.authorId, row.clientMsgId)
         val answer = CompletableDeferred<Unit>()
         messagesApi.beforeAnswer = { answer.await() }
         val drain = launch { messages.drain(groupId) }
         advanceUntilIdle()
-        assertEquals("being sent", Unsent(1, false), viewModel.state.value.unsent)
+        assertEquals("being sent", Unsent(1, false), viewModel.state.value.unsent?.copy(names = emptySet()))
 
         messages.send(groupId, "another")
         advanceUntilIdle()
-        assertEquals("written meanwhile", Unsent(2, false), viewModel.state.value.unsent)
+        assertEquals("written meanwhile", Unsent(2, false), viewModel.state.value.unsent?.copy(names = emptySet()))
 
         messagesApi.beforeAnswer = null
         answer.complete(Unit)
         drain.join()
         messages.drain(groupId)
         advanceUntilIdle()
-        assertEquals("sent", Unsent(0, false), viewModel.state.value.unsent)
+        assertEquals("sent", Unsent(0, false), viewModel.state.value.unsent?.copy(names = emptySet()))
     }
 
     @Test
@@ -2135,12 +2160,12 @@ class GroupConversationsTest {
         messages.send(UUID.randomUUID().toString(), "of another chat")
         val files = MutableStateFlow(mapOf("elsewhere" to listOf(file())))
         val viewModel = shownInfo(files)
-        assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+        assertEquals(Unsent(1, false), viewModel.state.value.unsent?.copy(names = emptySet()))
 
         files.value = mapOf(groupId.lowercase() to listOf(file()))
         advanceUntilIdle()
 
-        assertEquals(Unsent(1, true), viewModel.state.value.unsent)
+        assertEquals(Unsent(1, true), viewModel.state.value.unsent?.copy(names = emptySet()))
     }
 
     /** Not known is not "nothing": the screen warns. The leave does not ask. */
@@ -2181,7 +2206,7 @@ class GroupConversationsTest {
             assertTrue(viewModel.state.value.unsentFailed)
             advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
 
-            assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+            assertEquals(Unsent(1, false), viewModel.state.value.unsent?.copy(names = emptySet()))
             assertFalse(viewModel.state.value.unsentFailed)
         } finally {
             messageDao.observeFailure = null
@@ -2205,7 +2230,7 @@ class GroupConversationsTest {
         messages.send(groupId, "written meanwhile")
         viewModel.watchUnsent(groupId)
         runCurrent()
-        assertEquals(Unsent(2, false), viewModel.state.value.unsent)
+        assertEquals(Unsent(2, false), viewModel.state.value.unsent?.copy(names = emptySet()))
     }
 
     @Test
@@ -2221,7 +2246,7 @@ class GroupConversationsTest {
         messages.send(groupId, "written meanwhile")
         advanceUntilIdle()
 
-        assertEquals(Unsent(0, false), viewModel.state.value.unsent)
+        assertEquals(Unsent(0, false), viewModel.state.value.unsent?.copy(names = emptySet()))
     }
 
     @Test

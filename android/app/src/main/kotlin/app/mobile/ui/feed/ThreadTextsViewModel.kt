@@ -1,0 +1,61 @@
+package app.mobile.ui.feed
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+
+/**
+ * The saved copy of the drafts and open edits in threads (UL-989), for a process that ends: they come back to the sign-in
+ * that wrote them, whether or not their threads are opened. One for the signed-in shell, within the room of [SavedTexts].
+ * Unsent replies are not in it.
+ */
+@HiltViewModel
+class ThreadTextsViewModel @Inject constructor(
+    private val composers: ThreadComposers,
+    private val savedTexts: SavedTexts,
+    private val savedState: SavedStateHandle,
+) : ViewModel() {
+    private var slots = emptySet<String>()
+
+    init {
+        savedState.keys().filter { it.startsWith(PREFIX) }.forEach { key ->
+            val texts = try {
+                savedState.get<String>(key)?.let { Json.decodeFromString(ThreadTexts.serializer(), it) }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            // Written again below, unless it is of another sign-in.
+            savedState.remove<String>(key)
+            texts?.let(composers::restore)
+        }
+        viewModelScope.launch { composers.texts.collect(::save) }
+    }
+
+    private fun save(all: Map<String, ThreadTexts>) {
+        val now = all.mapKeys { PREFIX + it.key }
+        (slots - now.keys).forEach { key ->
+            savedTexts.remove(this to key)
+            savedState.remove<String>(key)
+        }
+        slots = now.keys
+        now.forEach { (key, texts) ->
+            val text = Json.encodeToString(ThreadTexts.serializer(), texts)
+            savedTexts.put(this to key, listOf(texts.draft?.text, texts.draft?.picks, texts.edit?.text, texts.edit?.picks), text.length) { fits ->
+                if (fits) savedState[key] = text else savedState.remove<String>(key)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        slots.forEach { savedTexts.remove(this to it) }
+        super.onCleared()
+    }
+
+    private companion object {
+        const val PREFIX = "thread:"
+    }
+}

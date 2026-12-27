@@ -18,6 +18,8 @@ import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
 import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
+import app.mobile.chats.ThreadWork
+import app.mobile.chats.of
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
 import app.mobile.tasks.TaskRepository
@@ -68,6 +70,7 @@ class RealtimeSync @Inject constructor(
     private val tasks: TaskRepository? = null,
     private val presence: PresenceRepository? = null,
     private val threads: ThreadRepository? = null,
+    private val threadWork: ThreadWork? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -123,7 +126,7 @@ class RealtimeSync @Inject constructor(
     private val listsServed = MutableStateFlow(false)
 
     /** Told whenever the server or Room may answer now. */
-    private val lostChannels = LostChannels(this, messages, conversations, uploads, removals, signIns, scope, connected)
+    private val lostChannels = LostChannels(this, messages, conversations, uploads, threadWork, removals, signIns, scope, connected)
 
     init {
         // Beside the connection, not in it: a slow list must hold up neither the next event nor the
@@ -384,6 +387,7 @@ class RealtimeSync @Inject constructor(
                 counting {
                     val noted = signIns.currentId?.let { removals.note(it, ids) }.orEmpty()
                     uploads?.removeChannels(ids)
+                    ids.forEach { threadWork?.removeChannel(it) }
                     val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
                     if (done { conversations.removeChannels(ids) }) {
                         noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
@@ -500,6 +504,7 @@ class RealtimeSync @Inject constructor(
         counting {
             lateinit var note: PendingRemovals.Note
             var files = emptySet<String>()
+            var replies = emptySet<String>()
             var writings = 0
             // Once the rows are gone, and in one step with what is attached. A leave that takes everything closes in any case.
             fun closes(): Boolean {
@@ -514,10 +519,11 @@ class RealtimeSync @Inject constructor(
                         synchronized(removals) {
                             val now = membership(channelId)
                             if (!isAsNoted() || !isLeft(now)) return@removeChannels false
-                            note = noteFor(cause, channelId, there = unsent + now.uploads) ?: return@removeChannels false
+                            note = noteFor(cause, channelId, there = unsent + now.uploads + threadWork.of(channelId).names) ?: return@removeChannels false
                             writings = now.writings
                             if (cause == RemovalCause.LEAVE) closesChat = note.only == null || closesEmpty
                             files = note.only?.intersect(now.uploads) ?: now.uploads
+                            replies = note.only ?: threadWork.of(channelId).names
                         }
                         if (closesChat) uploads?.removeAll(channelId, files)
                         true
@@ -526,6 +532,8 @@ class RealtimeSync @Inject constructor(
                 )
             }
             if (removed) {
+                // Before the note is done: else a process that ends here would leave them to the next one.
+                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null })
                 removals.finish(note)
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it
@@ -585,7 +593,7 @@ class RealtimeSync @Inject constructor(
         var emptied = false
         counting {
             emptied = conversations.observeListed(channelId).first() == null && !messages.hasStored(channelId) &&
-                uploads?.of(channelId).isNullOrEmpty()
+                uploads?.of(channelId).isNullOrEmpty() && threadWork.of(channelId).names.isEmpty()
         }
         emptied
     }
