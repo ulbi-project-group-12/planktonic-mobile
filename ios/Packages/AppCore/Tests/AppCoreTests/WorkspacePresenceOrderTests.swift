@@ -132,7 +132,7 @@ struct WorkspacePresenceOrderTests {
         for step in 0..<80 {
             switch Int.random(in: 0..<12, using: &random) {
             case 0 where reference.isLive:
-                presence.clear()
+                presence.disconnected()
                 reference.disconnect()
             case 0...2 where !reference.isLive:
                 presence.load()

@@ -518,6 +518,7 @@ public final class RealtimeStore {
         guard catchUps == 0, state == .syncing else { return }
         if complete, listed {
             state = .connected
+            directory.catchUpCompleted()
         } else {
             scheduleCatchUpRetry(attempt: attempt)
         }

@@ -542,10 +542,16 @@ public final class ChannelDirectory {
         presence?.load()
     }
 
+    /// The lists and the open feeds are complete. The first catch-up of a connection ends before
+    /// `followPresence`; after that one, this is a retry that is through.
+    func catchUpCompleted() {
+        if followsPresence { presence?.retry() }
+    }
+
     /// The events stopped.
     func stopFollowingPresence() {
         followsPresence = false
-        presence?.clear()
+        presence?.disconnected()
     }
 
     /// The server says that the reader is not in the workspace.

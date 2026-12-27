@@ -6,8 +6,9 @@ import Observation
 /// `presence:changed`. Known only while the events come; otherwise nobody is said to be online, and
 /// nobody is ever said to be offline.
 ///
-/// What was asked for or heard later wins (`SavedOrder`). A failed read is not repeated before the next
-/// CONNECT; after a 403 or 404 it is, once the server has answered a list that was asked for later.
+/// What was asked for or heard later wins (`SavedOrder`). A failed read is repeated once, when a catch-up that
+/// had failed as well is through, then by the next CONNECT; after a 403 or 404, once the server has answered a
+/// list that was asked for later.
 @MainActor
 @Observable
 final class WorkspacePresence {
@@ -27,6 +28,8 @@ final class WorkspacePresence {
     @ObservationIgnored private var admittedAt = 0
     /// The same of the last refusal, until the workspace is known to be back.
     @ObservationIgnored private var refusedAt: Int?
+    /// The one `retry` of this connection is used up.
+    @ObservationIgnored private var hasRetried = false
 
     private struct Reading {
         let number: Int
@@ -58,6 +61,13 @@ final class WorkspacePresence {
         Task { await read(number) }
     }
 
+    /// The server answers again.
+    func retry() {
+        guard online == nil, reading == nil, refusedAt == nil, !hasRetried else { return }
+        hasRetried = true
+        load()
+    }
+
     private func read(_ number: Int) async {
         // The snapshot may be older than an event that came during the read: it is asked for once more.
         // What comes during that one is applied over it, or a busy workspace would be read without end.
@@ -71,7 +81,7 @@ final class WorkspacePresence {
                 answer = Set(body.onlineUserIds.map { $0.lowercased() })
             } catch {
                 guard isWaited(number) else { return }
-                clear()
+                forget()
                 if ChannelDirectory.isRefusal(error) {
                     refusedAt = askedAt
                     // A list asked for later has said that the reader is in.
@@ -107,14 +117,19 @@ final class WorkspacePresence {
         if new.isOnline { online?.insert(id) } else { online?.remove(id) }
     }
 
-    /// The events stopped: what was known is no longer so.
-    func clear() { (online, reading) = (nil, nil) }
+    /// The connection is over, and what was known with it.
+    func disconnected() {
+        hasRetried = false
+        forget()
+    }
+
+    private func forget() { (online, reading) = (nil, nil) }
 
     /// The server refused the lists asked for at [askedAt]: the events about the workspace's people stop too.
     func listsRefused(askedAt: Int) {
         guard askedAt > admittedAt else { return }
         // A snapshot asked for later may still say that the reader is in.
-        if let reading, reading.askedAt > askedAt { online = nil } else { clear() }
+        if (reading?.askedAt ?? 0) < askedAt { forget() }
         refusedAt = askedAt
     }
 

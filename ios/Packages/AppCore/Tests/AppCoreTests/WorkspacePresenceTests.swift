@@ -22,6 +22,7 @@ private actor Server: ClientTransport {
     private var heldLists: [CheckedContinuation<Void, Never>] = []
     private var holdsLists = false
     private var refusesLists = false
+    private var refusal = 404
     private var peerIsActive = true
 
     func hold() { holdsLists = true }
@@ -30,7 +31,7 @@ private actor Server: ClientTransport {
         for list in heldLists { list.resume() }
         heldLists = []
     }
-    func refuseLists(_ refuses: Bool) { refusesLists = refuses }
+    func refuseLists(_ refuses: Bool, status: Int = 404) { (refusesLists, refusal) = (refuses, status) }
     func setPeer(active: Bool) { peerIsActive = active }
 
     /// Answers read number [index], counted from 0.
@@ -58,7 +59,7 @@ private actor Server: ClientTransport {
         }
         listsAsked += 1
         if holdsLists { await withCheckedContinuation { heldLists.append($0) } }
-        if refusesLists { return Self.json(404, #"{"code":"workspace.not_found"}"#) }
+        if refusesLists { return Self.json(refusal, "{}") }
         let person = #"{"userId":"\#(grace)","name":"Grace","active":\#(peerIsActive)}"#
         let counts = #""lastReadSeq":"0","unreadCount":0,"mentionCount":0"#
         if path.hasSuffix("/direct-messages") {
@@ -409,6 +410,83 @@ struct WorkspacePresenceTests {
         #expect(app.shown() == [grace])
         await quiet()
         #expect(await app.server.asked.count == 1)
+    }
+
+    /// The server was down for the lists and the snapshot, and the connection stayed up.
+    @Test func aServerThatIsBackOnTheSameConnectionIsReadOnce() async {
+        let pause = Flag()
+        let app = await App(
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
+                random: { 0 }))
+        await app.server.refuseLists(true, status: 503)
+        await app.store.start()
+        await app.answer(0, .status(503))
+        await app.server.refuseLists(false)
+        await pause.raise()
+        #expect(await app.server.reads(atLeast: 2) == 2)
+        await app.answer(1, .status(503))
+        // Still failing: one more read was the whole of it, also when later catch-ups complete.
+        app.directory.catchUpCompleted()
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+        // The next connection has its own.
+        app.store.apply(.reconnecting)
+        await app.store.connect()
+        await app.answer(2, .status(503))
+        app.directory.catchUpCompleted()
+        await app.answer(3, .online([grace]))
+        #expect(app.shown() == [grace])
+        await app.store.stop()
+    }
+
+    @Test func aCompletedRetryReadsOnlyWhatIsUnknownAndWaitedForByNobody() async {
+        let app = await App()
+        app.directory.catchUpCompleted()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        app.directory.catchUpCompleted()
+        await app.answer(0, .online([grace]))
+        app.directory.catchUpCompleted()
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+        // Refused: that waits for the lists.
+        await app.server.refuseLists(true)
+        await app.directory.load(workspace: "team")
+        app.directory.catchUpCompleted()
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+        // Not while disconnected.
+        app.store.apply(.reconnecting)
+        await app.server.refuseLists(false)
+        await app.directory.load(workspace: "team")
+        app.directory.catchUpCompleted()
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+    }
+
+    @Test func theAppStoppedDuringACatchUpReadsNothing() async {
+        let app = await App()
+        await app.server.hold()
+        let listed = await app.server.listsAsked
+        let connecting = Task { await app.store.connect() }
+        #expect(await eventually { await app.server.listsAsked > listed })
+        await app.store.stop()
+        await app.server.releaseLists()
+        await connecting.value
+        await quiet()
+        #expect(await app.server.asked.isEmpty)
+    }
+
+    @Test func aLateLossOfTheLastSignInsSocketChangesNothing() async {
+        let app = await App()
+        let old = app.store.socketHooks()
+        await app.store.reset()
+        await app.store.connect()
+        await app.answer(0, .online([grace]))
+        await old.lost()
+        #expect(app.shown() == [grace])
     }
 
     @Test func accessThatReturnsOnTheSameConnectionIsReadAgain() async {
