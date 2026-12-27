@@ -5,6 +5,7 @@ import app.mobile.ui.theme.paintWindow
 import androidx.core.view.WindowCompat
 import java.io.IOException
 import app.mobile.ui.profile.ProfileHome
+import app.mobile.ui.profile.QuietTimeViewModel
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -281,7 +282,10 @@ class EditProfileScreenTest {
         }
         val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
             override val viewModelStore = ViewModelStore()
-            override val defaultViewModelProviderFactory = viewModelFactory { initializer { newViewModel() } }
+            override val defaultViewModelProviderFactory = viewModelFactory {
+                initializer { newViewModel() }
+                initializer { QuietTimeViewModel(quietTime(MemoryTokenStore())) }
+            }
         }
         val auth = authViewModel(repository, MemoryTokenStore(), appLinksFor(), SavedStateHandle())
         runTest { repository.beginSession(Tokens("a1", "r1")) }

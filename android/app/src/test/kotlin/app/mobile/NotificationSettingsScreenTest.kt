@@ -1,0 +1,178 @@
+package app.mobile
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.HasDefaultViewModelProviderFactory
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import app.mobile.auth.AuthRepository
+import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
+import app.mobile.auth.User
+import app.mobile.config.AppConfiguration
+import app.mobile.config.AppEnvironment
+import app.mobile.settings.StoredThemeStore
+import app.mobile.ui.profile.ProfileHome
+import app.mobile.ui.profile.ProfileViewModel
+import app.mobile.ui.profile.QuietTimeViewModel
+import app.mobile.ui.theme.AppTheme
+import app.mobile.version.AppVersion
+import java.io.IOException
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The "Notifications" screen and its row in the profile (UL-675). */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = Application::class)
+class NotificationSettingsScreenTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val store = MemoryTokenStore(Tokens("a1", "r1"))
+    private val dnd = FakeDndApi()
+    private val hours = FakeWorkHoursApi(serverHours(listOf(1, 2)))
+    private val quiet = quietTime(store, dnd, hours)
+    private val auth = AuthRepository(
+        store, FakeCurrentUserDao(), FakeLoginApi { error("unused") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(),
+        FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns,
+    )
+    private val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
+        override val viewModelStore = ViewModelStore()
+        override val defaultViewModelProviderFactory = viewModelFactory {
+            initializer { QuietTimeViewModel(quiet) }
+            initializer {
+                ProfileViewModel(
+                    auth, StoredThemeStore({ null }, {}), FakeAppLanguage(),
+                    AppConfiguration.Ready(AppEnvironment.DEV, "https://app.example.com"), AppVersion(1, 0, 0),
+                )
+            }
+        }
+    }
+    private val viewModel by lazy { authViewModel(auth, store) }
+
+    @Composable
+    private fun Screen() = CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+        AppTheme { ProfileHome(User("ada", "ada@example.com", "Ada", emailVerified = true, locale = "en", timeZone = "Europe/Berlin"), viewModel, onSignOut = {}) }
+    }
+
+    /** Set by this one call also after a rotation: saved state is found by the place it was saved from. */
+    private fun show() {
+        compose.runOnUiThread { compose.activity.setContent { Screen() } }
+        compose.waitForIdle()
+    }
+
+    private fun tap(text: String) {
+        compose.onNodeWithText(text).performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    private fun day(name: String) = compose.onNodeWithContentDescription(name)
+
+    private fun back() {
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun theRowSaysNotificationsWhileNothingIsPaused() {
+        show()
+
+        compose.onNodeWithText("Notifications").assertExists()
+    }
+
+    @Test
+    fun theRowSaysUntilWhenAndTurningOffPutsItBack() {
+        dnd.until = Instant.now().plus(3, ChronoUnit.DAYS)
+        show()
+        compose.onNodeWithText("Do not disturb until", substring = true).performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Paused until", substring = true).assertExists()
+        tap("Turn off")
+
+        compose.onNodeWithText("Do not disturb is off").assertExists()
+        assertEquals(1, dnd.clears)
+        back()
+        compose.onNodeWithText("Notifications").assertExists()
+    }
+
+    @Test
+    fun theDayChipsAreNamedInFullAndSayWhetherTheyAreChosen() {
+        show()
+        tap("Notifications")
+
+        day("Monday").performScrollTo().assertIsSelected()
+        day("Sunday").assertIsNotSelected()
+        day("Sunday").performScrollTo().performClick()
+        compose.waitForIdle()
+        day("Sunday").assertIsSelected()
+        tap("Save")
+
+        assertEquals(listOf(1, 2, 7), hours.sets.single().workHours.value!!.days)
+        compose.onNodeWithText("Working hours saved").assertExists()
+    }
+
+    @Test
+    fun switchingTheHoursOffSavesNull() {
+        show()
+        tap("Notifications")
+
+        tap("Limit notifications to working hours")
+        tap("Save")
+
+        assertEquals(null, hours.sets.single().workHours.value)
+    }
+
+    @Test
+    fun aRotationKeepsUnsavedHoursAndLeavingDropsThem() {
+        show()
+        tap("Notifications")
+        day("Sunday").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.recreate()
+        show()
+        day("Sunday").performScrollTo().assertIsSelected()
+
+        back()
+        tap("Notifications")
+        day("Sunday").performScrollTo().assertIsNotSelected()
+    }
+
+    @Test
+    fun eachSectionShowsItsOwnFailure() {
+        dnd.onGet = { throw IOException() }
+        show()
+        tap("Notifications")
+
+        compose.onNodeWithText("Could not load notifications.").assertExists()
+        day("Monday").performScrollTo().assertIsDisplayed()
+
+        dnd.onGet = {}
+        tap("Try again")
+        compose.onNodeWithText("For 1 hour").assertExists()
+    }
+}

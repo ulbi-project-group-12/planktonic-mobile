@@ -43,6 +43,7 @@ import app.mobile.ui.profile.LinkedAccountsScreen
 import app.mobile.ui.profile.LinkedAccountsViewModel
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.profile.ProfileViewModel
+import app.mobile.ui.profile.QuietTimeViewModel
 import app.mobile.ui.theme.AppTheme
 import app.mobile.version.AppVersion
 import java.io.IOException
@@ -266,6 +267,7 @@ class LinkedAccountsScreenTest {
             override val viewModelStore = ViewModelStore()
             override val defaultViewModelProviderFactory = viewModelFactory {
                 initializer { LinkedAccountsViewModel(accounts) }
+                initializer { QuietTimeViewModel(quietTime(store)) }
                 initializer {
                     ProfileViewModel(
                         auth, StoredThemeStore({ null }, {}), FakeAppLanguage(),
