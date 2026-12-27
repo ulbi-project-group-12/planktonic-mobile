@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** What the Tasks tab shows. `projects` is null until the first project-list answer. */
@@ -162,7 +163,14 @@ class TasksViewModel @Inject constructor(
     private class Sheet(val key: NewTaskKey, val signIn: Int, val controller: NewTaskController, var following: Job? = null)
 
     private var sheet: Sheet? = null
-    private val drafts = NewTaskDrafts(savedState, savedTexts)
+    private val textRoom = TaskTextRoom(savedTexts)
+    private val drafts = NewTaskDrafts(savedState, textRoom) { key, fits ->
+        if (sheet?.key == key) newTaskState.update { it?.copy(keptInFull = fits) }
+    }
+    private val editTexts = TaskEditTexts(savedState, textRoom, tasks.process)
+
+    /** The typed titles and descriptions that would not come back in full after the process ends. */
+    val editsNotKept: StateFlow<Set<TaskEditTexts.Key>> = editTexts.notKept
 
     /** Sheets that went away while their request was out, until its answer or another sheet for the same project. */
     private val unanswered = mutableMapOf<NewTaskKey, Sheet>()
@@ -170,6 +178,14 @@ class TasksViewModel @Inject constructor(
     init {
         // The saved state may outlive the sign-in that wrote it.
         drafts.keepOnly(signIns.currentId)
+        editTexts.former(signIns.currentId).let { former -> signIns.current?.let { tasks.restoreTexts(it, former) } }
+        viewModelScope.launch {
+            combine(tasks.unsavedTexts, signIns.changes) { texts, _ -> texts }.collect { texts ->
+                // The id is asked first: a sign-in that begins in between has typed nothing yet.
+                val owner = signIns.currentId
+                editTexts.keep(owner, texts.filterKeys { it.signIn == signIns.current }.values.flatten())
+            }
+        }
         viewModelScope.launch {
             place.collect { current ->
                 val open = sheet

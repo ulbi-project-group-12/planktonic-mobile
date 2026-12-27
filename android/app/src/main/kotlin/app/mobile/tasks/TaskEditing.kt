@@ -44,12 +44,59 @@ data class TaskEdit(
         }
 }
 
+enum class TaskDraftProblem { TITLE_REQUIRED, TITLE_TOO_LONG, DESCRIPTION_TOO_LONG }
+
+/** The title or the description while it is typed (UL-1048). It outlives the card's screen, a refusal and the process. */
+data class TaskDraft(
+    val field: TaskField,
+    val text: String,
+    /** What the reader saw when the editor opened. */
+    val base: TaskBase,
+    /** Told after a try to save, not while the first words are typed. */
+    val problem: TaskDraftProblem? = null,
+    /** It was put here after a refusal or by a new process, and not typed in since: a read can show that it was saved. */
+    val isPutBack: Boolean = false,
+    /** The end of the text was lost with the last process. */
+    val cut: Boolean = false,
+) {
+    private val isSame: Boolean get() = text.trimmedByApi() == base.value.typed.orEmpty().trimmedByApi()
+
+    /** What Save sends; the base itself, spaces and all, when nothing was changed. */
+    val value: TaskFieldValue get() = if (isSame) base.value else TaskFieldValue.typed(this.field, text.trimmedByApi())
+
+    /** Whether closing the editor would lose something. */
+    val isChanged: Boolean get() = cut || !isSame
+
+    internal fun check(): TaskDraftProblem? {
+        val length = text.trimmedByApi().length
+        return when {
+            field == TaskField.DESCRIPTION -> TaskDraftProblem.DESCRIPTION_TOO_LONG.takeIf { length > NewTaskController.DESCRIPTION_MAX }
+            length == 0 -> TaskDraftProblem.TITLE_REQUIRED
+            else -> TaskDraftProblem.TITLE_TOO_LONG.takeIf { length > NewTaskController.TITLE_MAX }
+        }
+    }
+}
+
+/** `trim()` of the contracts, which is JavaScript's: it takes a byte order mark too, and leaves four control characters. */
+internal fun String.trimmedByApi(): String = trim { (it.isWhitespace() && it !in '\u001C'..'\u001F') || it == '\uFEFF' }
+
 /** What a picker of the card offers, by project. Null items until a read succeeded. */
 data class TaskChoices<T>(val items: List<T>? = null, val failure: TaskFailure? = null)
 
-internal typealias Edits = Map<String, Map<TaskField, TaskEdit>>
+/** A typed text that the server does not have, or not for certain. */
+data class UnsavedText(
+    val slug: String,
+    val taskKey: String,
+    val field: TaskField,
+    val text: String,
+    val base: TaskBase,
+    val cut: Boolean = false,
+)
 
-private fun Edits.put(taskKey: String, field: TaskField, value: TaskEdit?): Edits {
+internal typealias Edits = Map<String, Map<TaskField, TaskEdit>>
+internal typealias Drafts = Map<String, Map<TaskField, TaskDraft>>
+
+private fun <V> Map<String, Map<TaskField, V>>.put(taskKey: String, field: TaskField, value: V?): Map<String, Map<TaskField, V>> {
     val fields = get(taskKey).orEmpty().let { if (value == null) it - field else it + (field to value) }
     return if (fields.isEmpty()) this - taskKey else this + (taskKey to fields)
 }
@@ -68,9 +115,12 @@ class UnsavedTasks internal constructor(
     private val api: SessionApi<TasksApi>,
     private val signIns: SignIns,
     private val scope: CoroutineScope,
+    private val onTexts: (List<UnsavedText>) -> Unit,
 ) {
     internal val lock = Any()
     internal var edits: Edits = emptyMap()
+        private set
+    internal var drafts: Drafts = emptyMap()
         private set
     private val sightings = mutableMapOf<String, TaskSightings>()
 
@@ -84,8 +134,11 @@ class UnsavedTasks internal constructor(
         store = entered
     }
 
+    /** The card may not have said that it closed. */
     internal fun leaveLocked(left: WorkspaceTaskStore) {
-        if (store === left) store = null
+        if (store !== left) return
+        store = null
+        drafts.keys.forEach(::closeUntouchedLocked)
     }
 
     /** [task], or the newer copy that another answer brought, perhaps to a store that is gone. */
@@ -93,6 +146,11 @@ class UnsavedTasks internal constructor(
         val seen = sightingsLocked(task.key)
         seen.note(task)
         return seen.newest ?: task
+    }
+
+    /** An editor in which nothing was typed closes with its card. */
+    internal fun closeUntouchedLocked(taskKey: String) = changeLocked {
+        drafts[taskKey]?.forEach { (field, draft) -> if (!draft.isChanged) drafts = drafts.put(taskKey, field, null) }
     }
 
     /** The server has [task]: what was kept because it was not known to be saved can turn out to be. */
@@ -103,22 +161,52 @@ class UnsavedTasks internal constructor(
             val left = if (task.value(field).isSame(edit.value)) null else edit.copy(mayBeSaved = seen.mayHave(edit.value))
             edits = edits.put(task.key, field, left)
         }
+        drafts[task.key]?.forEach { (field, draft) ->
+            if (draft.isPutBack && !draft.cut && task.value(field).isSame(draft.value)) drafts = drafts.put(task.key, field, null)
+        }
     }
 
-    /** The server took these tasks from the reader, and what was picked goes with them. A save that is out keeps its field locked. */
+    /**
+     * The server took these tasks from the reader, and what was picked goes with them. What was typed is the reader's own:
+     * it waits as a draft, unseen until the task can be read again. A save that is out keeps its field locked.
+     */
     internal fun refuseLocked(isTaken: (String) -> Boolean) = changeLocked {
+        for (key in drafts.keys.filter(isTaken)) closeUntouchedLocked(key)
         for ((key, saves) in edits.filterKeys(isTaken)) {
-            for ((field, edit) in saves) edits = edits.put(key, field, if (edit.isSaving) edit.copy(refused = true) else null)
+            for ((field, edit) in saves) {
+                if (!edit.refused) keepTextLocked(key, edit)
+                edits = edits.put(key, field, if (edit.isSaving) edit.copy(refused = true) else null)
+            }
         }
+    }
+
+    /** A draft that is there already began with this text, or is newer. */
+    private fun keepTextLocked(taskKey: String, edit: TaskEdit) {
+        val text = edit.value.typed ?: return
+        if (drafts[taskKey]?.get(edit.value.field) != null) return
+        drafts = drafts.put(taskKey, edit.value.field, TaskDraft(edit.value.field, text, edit.save.base, isPutBack = true))
     }
 
     private fun sightingsLocked(taskKey: String) = sightings.getOrPut(taskKey, ::TaskSightings)
 
-    /** Every change of what is kept goes through here: the screen follows it. */
+    /** Every change of what is kept goes through here: the screen and the saved state follow it. */
     private fun changeLocked(change: () -> Unit) {
-        val before = edits
+        val before = edits to drafts
         change()
-        if (before != edits) store?.showUnsavedLocked()
+        if (before == edits to drafts) return
+        store?.showUnsavedLocked()
+        onTexts(textsLocked())
+    }
+
+    private fun textsLocked(): List<UnsavedText> = (edits.keys + drafts.keys).flatMap { key ->
+        listOf(TaskField.TITLE, TaskField.DESCRIPTION).mapNotNull { field ->
+            val edit = edits[key]?.get(field)
+            // The text of a refused save is in its draft, unless the reader dropped it there.
+            val draft = drafts[key]?.get(field)?.takeIf { it.isChanged }
+                ?: edit?.takeIf { !it.refused }?.let { TaskDraft(field, it.value.typed.orEmpty(), it.save.base) }
+                ?: return@mapNotNull null
+            UnsavedText(place.slug, key, field, draft.text, draft.base, draft.cut)
+        }
     }
 
     // For the screen
@@ -127,15 +215,24 @@ class UnsavedTasks internal constructor(
     internal fun end() = synchronized(lock) {
         store = null
         edits = emptyMap()
+        drafts = emptyMap()
         sightings.clear()
+    }
+
+    /** A text of the former process. Nothing is sent by itself. */
+    internal fun restore(saved: UnsavedText) = synchronized(lock) {
+        changeLocked {
+            drafts = drafts.put(saved.taskKey, saved.field, TaskDraft(saved.field, saved.text, saved.base.copy(isRestored = true), isPutBack = true, cut = saved.cut))
+        }
     }
 
     /**
      * Saves [value] over what the reader saw, [base]. When it is what they saw nothing is sent, and what failed before is
-     * settled by it. False when it was not taken: the field has a save out, or the workspace is not on screen any more.
+     * settled by it. False when it was not taken: the field has a save out, or the store on screen does not have the task,
+     * as after a refusal that the card has not followed yet.
      */
     fun save(route: TaskRoute, value: TaskFieldValue, base: TaskBase): Boolean = synchronized(lock) {
-        if (store == null || editLocked(route, value.field)?.isSaving == true) return false
+        if (store?.server(route) == null || editLocked(route, value.field)?.isSaving == true) return false
         if (value.isSame(base.value)) changeLocked { edits = edits.put(route.taskKey, value.field, null) } else beginLocked(route, TaskFieldSave(value, base), null)
         true
     }
@@ -153,6 +250,38 @@ class UnsavedTasks internal constructor(
     /** Forgets the kept value. */
     fun dismiss(route: TaskRoute, field: TaskField) = synchronized(lock) {
         if (editLocked(route, field)?.isSaving == false) changeLocked { edits = edits.put(route.taskKey, field, null) }
+    }
+
+    /**
+     * Opens the editor of the title or the description, on the kept text after a failure. The failure itself stays until
+     * something is saved, so Cancel brings it back.
+     */
+    fun beginTyping(route: TaskRoute, field: TaskField, seen: TaskBase): Unit = synchronized(lock) {
+        val edit = editLocked(route, field)
+        val text = (edit?.value ?: seen.value).typed
+        if (store == null || edit?.isSaving == true || text == null || drafts[route.taskKey]?.get(field) != null) return
+        changeLocked { drafts = drafts.put(route.taskKey, field, TaskDraft(field, text, seen)) }
+    }
+
+    fun type(route: TaskRoute, field: TaskField, text: String): Unit = synchronized(lock) {
+        val draft = drafts[route.taskKey]?.get(field) ?: return
+        changeLocked { drafts = drafts.put(route.taskKey, field, draft.copy(text = text, problem = null, isPutBack = false, cut = false)) }
+    }
+
+    fun cancelTyping(route: TaskRoute, field: TaskField) = synchronized(lock) {
+        changeLocked { drafts = drafts.put(route.taskKey, field, null) }
+    }
+
+    /** Saves the typed text. One that cannot be saved stays in its editor. */
+    fun saveTyped(route: TaskRoute, field: TaskField): Unit = synchronized(lock) {
+        val draft = drafts[route.taskKey]?.get(field) ?: return
+        val problem = draft.check()
+        changeLocked {
+            when {
+                problem != null -> drafts = drafts.put(route.taskKey, field, draft.copy(problem = problem))
+                save(route, draft.value, draft.base) -> drafts = drafts.put(route.taskKey, field, null)
+            }
+        }
     }
 
     // Saving

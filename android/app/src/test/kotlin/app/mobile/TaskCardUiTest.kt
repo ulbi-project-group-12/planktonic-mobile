@@ -7,9 +7,14 @@ import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
@@ -171,6 +176,65 @@ class TaskCardUiTest {
         assertEquals("a column can be new since", asked + 1, fixture.tasksApi.columnCalls.size)
     }
 
+    /** The typed text is not the screen's: the card can go and come back, also in a new activity (UL-1048). */
+    @Test
+    fun aTypedTitleOutlivesTheCardAndIsSavedFromIt() {
+        val scheduler = TestCoroutineScheduler()
+        val fixture = Fixture(scheduler)
+        val shown = mutableStateOf(true)
+        fun settle() = repeat(5) {
+            compose.waitForIdle()
+            scheduler.advanceUntilIdle()
+        }
+        var server = task(version = 3, title = "Old", description = "words")
+        fixture.tasksApi.byKey = { _, _, _ -> server }
+        fixture.tasksApi.update = { _, _, request -> task(version = 4, title = request.title!!, description = "words").also { server = it } }
+        fixture.workspaceApi.list = { listOf(workspace("team")) }
+        fixture.workspaceApi.projects = { listOf(project("WEB")) }
+        compose.setContent {
+            AppTheme { if (shown.value) TaskCardRoute(TaskRoute("WEB", "WEB-1"), fixture.viewModel, true, {}, {}) }
+        }
+        runBlocking {
+            fixture.workspaces.refresh()
+            fixture.conversations.refresh("team")
+        }
+        settle()
+
+        compose.onNode(hasContentDescription("Edit title")).performClick()
+        val long = "x".repeat(10_001)
+        compose.onNode(hasSetTextAction()).performTextReplacement(long)
+        settle()
+        compose.onNodeWithText("There is no room to keep all of this text if the app closes.", useUnmergedTree = true).assertExists()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Mine")
+        settle()
+        compose.onNodeWithText("There is no room to keep all of this text if the app closes.", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { shown.value = false }
+        settle()
+        compose.runOnIdle { shown.value = true }
+        settle()
+        compose.onNode(hasSetTextAction()).assertTextContains("Mine")
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
+        settle()
+        assertEquals(listOf("Mine" to 3), fixture.tasksApi.updates.map { it.title to it.version })
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Edit title")).assertExists()
+
+        // An untouched editor goes with its card.
+        compose.onNode(hasContentDescription("Edit title")).performClick()
+        settle()
+        compose.runOnIdle { shown.value = false }
+        settle()
+        compose.runOnIdle { shown.value = true }
+        settle()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Edit title")).performClick()
+        settle()
+        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        settle()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        assertEquals(1, fixture.tasksApi.updates.size)
+    }
+
     @Test
     fun openInChannelOpensTheSourceChannel() {
         val channelId = idOf("general").toString()
@@ -191,7 +255,7 @@ class TaskCardUiTest {
             }
         }
 
-        compose.onNodeWithText("Open in channel", useUnmergedTree = true).performScrollTo()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Open in channel"))
         compose.waitForIdle()
         compose.onNode(hasClickAction() and hasAnyDescendant(hasText("Open in channel")), useUnmergedTree = true).performClick()
 

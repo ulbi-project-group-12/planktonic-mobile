@@ -77,6 +77,10 @@ class TaskEditorsUiTest {
         override fun retry(field: TaskField, seen: TaskBase) { calls += "retry $field ${seen.version}" }
         override fun dismiss(field: TaskField) { calls += "dismiss $field" }
         override fun readChoices() { calls += "choices" }
+        override fun beginTyping(field: TaskField, seen: TaskBase) = Unit
+        override fun type(field: TaskField, text: String) = Unit
+        override fun cancelTyping(field: TaskField) = Unit
+        override fun saveTyped(field: TaskField) = Unit
     }
     private val toDo = TaskColumn(idOf("column:WEB:To do").toString(), "To do", "TODO")
     private val done = TaskColumn("done", "Done", "DONE")
@@ -86,7 +90,7 @@ class TaskEditorsUiTest {
     private val editing = mutableStateOf(editing())
 
     private fun editing(vararg edits: TaskEdit, columns: TaskChoices<TaskColumn> = TaskChoices(listOf(toDo, done, custom))) =
-        TaskEditing(actions, edits.associateBy { it.value.field }, columns, TaskChoices(listOf(ada)))
+        TaskEditing(actions, edits.associateBy { it.value.field }, columns = columns, people = TaskChoices(listOf(ada)))
 
     private fun edit(value: TaskFieldValue, trouble: TaskTrouble? = null, isSaving: Boolean = false, mayBeSaved: Boolean = false) =
         TaskEdit(TaskFieldSave(value, TaskBase(3, value)), isSaving = isSaving, trouble = trouble, mayBeSaved = mayBeSaved)
