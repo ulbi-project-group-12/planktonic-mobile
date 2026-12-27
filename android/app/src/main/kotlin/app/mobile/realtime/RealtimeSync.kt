@@ -2,6 +2,8 @@ package app.mobile.realtime
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -13,6 +15,8 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
 import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
+import app.mobile.chats.ThreadChange
+import app.mobile.chats.ThreadRepository
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
 import app.mobile.workspace.WorkspaceRepository
@@ -59,6 +63,7 @@ class RealtimeSync @Inject constructor(
     private val uploads: AttachmentUploads? = null,
     private val random: Random = Random.Default,
     private val removals: PendingRemovals = PendingRemovals(),
+    private val threads: ThreadRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -241,6 +246,7 @@ class RealtimeSync @Inject constructor(
     /** Here and not from a screen: what a drop makes doubtful is doubtful for every channel and every feed. */
     override fun onState(state: ConnectionState) {
         messages.noteConnection(state)
+        threads?.noteConnection(state)
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
@@ -287,7 +293,7 @@ class RealtimeSync @Inject constructor(
     private fun noteChannelEvent(name: String, data: JsonObject) {
         if (name == CHANNEL_REMOVED) return
         if (name == PROJECT_ADDED) projectsJoined.incrementAndGet()
-        val id = text(data, "channelId") ?: (data["message"] as? JsonObject)?.let { text(it, "channelId") } ?: return
+        val id = text(data, "channelId") ?: ((data["message"] ?: data["reply"]) as? JsonObject)?.let { text(it, "channelId") } ?: return
         (if (name in LIST_EVENTS) channelNotices else channelEvents).merge(id.lowercase(), 1, Int::plus)
     }
 
@@ -351,6 +357,8 @@ class RealtimeSync @Inject constructor(
                 }
             }
             REACTION_CHANGED -> reactionChange(data)?.let { messages.applyReaction(it) }
+            // No message of the channel: it counts nowhere, and waits for nothing that those wait for.
+            THREAD_REPLY_NEW, THREAD_REPLY_UPDATED, THREAD_REPLY_DELETED -> threadChange(data, isNew = name == THREAD_REPLY_NEW)?.let { threads?.apply(it) }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 var failure: Exception? = null
@@ -803,6 +811,9 @@ class RealtimeSync @Inject constructor(
         const val FILE_READY = "file:ready"
         const val REACTION_CHANGED = "reaction:changed"
         const val PROJECT_ADDED = "project:added"
+        const val THREAD_REPLY_NEW = "thread:reply:new"
+        const val THREAD_REPLY_UPDATED = "thread:reply:updated"
+        const val THREAD_REPLY_DELETED = "thread:reply:deleted"
 
         /** They say that a list changed, also to somebody who is not in the channel. */
         private val LIST_EVENTS = setOf(DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED)
@@ -846,6 +857,19 @@ class RealtimeSync @Inject constructor(
                 actorReacted = (data["actorReacted"] as? JsonPrimitive)?.booleanOrNull ?: return null,
                 counts = counts.filter { it.count > 0 },
             )
+        }
+
+        /** `{ reply, thread }` of a new reply, `{ reply }` of a changed one. Null for a payload of another shape. */
+        private fun threadChange(data: JsonObject, isNew: Boolean): ThreadChange? = try {
+            val json = Serializer.kotlinxSerializationJson
+            data["reply"]?.let { reply ->
+                ThreadChange(
+                    json.decodeFromJsonElement(ThreadsList200ResponseRepliesInner.serializer(), reply),
+                    data["thread"]?.takeIf { isNew }?.let { json.decodeFromJsonElement(MessagesList200ResponseMessagesInnerThread.serializer(), it) },
+                )
+            }
+        } catch (_: IllegalArgumentException) {
+            null
         }
 
         /** `MessageResponse`, read with the generated client's JSON setup (UUID, dates). */

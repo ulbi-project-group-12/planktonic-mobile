@@ -308,6 +308,32 @@
     <string name="feed_reaction_mine_label">%1$s — %2$s, включая вашу</string>
     <string name="feed_reaction_failed">Реакция не сохранилась. Попробуйте ещё раз.</string>
     <string name="feed_reaction_forbidden">В этом канале нельзя ставить реакции.</string>
+
+    <!-- Threads (UL-600) -->
+    <string name="thread_title">Ветка</string>
+    <string name="thread_close">Закрыть ветку</string>
+    <string name="thread_reply_in">Ответить в ветке</string>
+    <string name="thread_loading">Загружаем ветку</string>
+    <string name="thread_load_failed">Не удалось загрузить ветку.</string>
+    <string name="thread_not_available">Это сообщение недоступно.</string>
+    <string name="thread_load_more">Показать ещё ответы</string>
+    <string name="thread_empty">Ответов пока нет</string>
+    <string name="thread_just_now">только что</string>
+    <string name="thread_last_reply">Последний ответ %s</string>
+    <string name="thread_line">%1$s, последний ответ %2$s. Открыть ветку</string>
+    <string name="thread_line_closed">%1$s, последний ответ %2$s</string>
+    <plurals name="thread_replies">
+        <item quantity="one">%d ответ</item>
+        <item quantity="few">%d ответа</item>
+        <item quantity="many">%d ответов</item>
+        <item quantity="other">%d ответа</item>
+    </plurals>
+    <plurals name="thread_new_replies">
+        <item quantity="one">%d новый ответ</item>
+        <item quantity="few">%d новых ответа</item>
+        <item quantity="many">%d новых ответов</item>
+        <item quantity="other">%d нового ответа</item>
+    </plurals>
     <string name="connection_connecting">Подключение…</string>
     <string name="connection_syncing">Догружаем пропущенное…</string>
     <string name="connection_reconnecting">Связь потеряна. Переподключаемся…</string>

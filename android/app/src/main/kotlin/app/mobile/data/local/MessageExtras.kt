@@ -1,6 +1,7 @@
 package app.mobile.data.local
 
 import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -36,13 +37,36 @@ fun MessageEntity.reactions(): List<Reaction> {
 internal fun <T> encodeWire(serializer: KSerializer<T>, value: T?): String? =
     value?.let { Serializer.kotlinxSerializationJson.encodeToString(serializer, it) }
 
+/** What the row of a message with replies says about its thread (`ThreadSummarySchema` in packages/contracts/src/message.ts). */
+data class ThreadSummary(
+    /** Deleted replies count too, so it only grows. */
+    val replyCount: Int,
+    /** Epoch milliseconds. */
+    val lastReplyAt: Long,
+    /** Who answered last, the newest first. */
+    val repliers: List<String>,
+)
+
+/** Null without replies; an unknown or malformed value shows none. */
+fun MessageEntity.thread(): ThreadSummary? {
+    val encoded = threadJson?.takeIf { threadReplyCount > 0 } ?: return null
+    return try {
+        val wire = Serializer.kotlinxSerializationJson.decodeFromString(MessagesList200ResponseMessagesInnerThread.serializer(), encoded)
+        ThreadSummary(threadReplyCount, wire.lastReplyAt.toInstant().toEpochMilli(), wire.recentReplierIds.map { it.toString() })
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/** This copy with the thread of [other] if that has more replies: the count never goes back, whatever the versions. */
+fun MessageEntity.withNewestThread(other: MessageEntity): MessageEntity =
+    if (other.threadReplyCount > threadReplyCount) copy(threadJson = other.threadJson, threadReplyCount = other.threadReplyCount) else this
+
 /**
  * This copy with what only a read of the history has (UL-602) from [known]. Events and the answers to a send, an
- * edit or a deletion come without it, which does not mean that it is gone. A deleted message keeps its thread.
+ * edit or a deletion come without it, which does not mean that it is gone. A deleted message keeps its thread. Of two threads the one with more replies stays.
  */
 fun MessageEntity.withExtrasOf(known: MessageEntity): MessageEntity = copy(
     reactionsJson = known.reactionsJson.takeUnless { deleted },
-    threadJson = known.threadJson,
-    threadReplyCount = known.threadReplyCount,
     tasksJson = known.tasksJson,
-)
+).withNewestThread(known)

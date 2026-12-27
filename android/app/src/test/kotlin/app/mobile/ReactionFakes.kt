@@ -114,9 +114,9 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
     val server = FakeReactionsApi(api)
     val dao = FakeMessageDao()
     val conversationDao = FakeConversationDao()
-    private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
+    private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+    val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, tokens.signIns)
     private val access = ChannelAccess()
     val conversations = ConversationRepository(conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access)
@@ -197,6 +197,9 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
     fun <T> begin(block: suspend () -> T): Deferred<T> = test.backgroundScope.async { block() }.also { test.testScheduler.runCurrent() }
 
     val reads get() = api.listArgs.size
+
+    /** The application scope of this world. */
+    val scope get() = test.backgroundScope
 
     fun reconnect() {
         realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
