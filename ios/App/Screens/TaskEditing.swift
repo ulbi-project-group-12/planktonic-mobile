@@ -20,13 +20,19 @@ struct TaskEditor {
 extension TaskColumn {
     /// The column's name, translated only for a base column of the project.
     var label: String {
-        guard hasBaseName else { return name }
-        return switch statusKind {
+        hasBaseName ? statusKind.label ?? name : name
+    }
+}
+
+extension TaskStatusKind {
+    /// The name of the base column of this category. A plaque under a message tells only the category.
+    var label: String? {
+        switch self {
         case .todo: String(localized: "task.status.todo")
         case .inProgress: String(localized: "In progress")
         case .review: String(localized: "Review")
         case .done: String(localized: "Done")
-        case .unknown: name
+        case .unknown: nil
         }
     }
 }

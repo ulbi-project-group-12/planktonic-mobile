@@ -184,9 +184,9 @@ private struct FeedContent: View {
         .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
             end.moved(atEnd: new.atEnd, growth: new.height - old.height)
         }
-        // A thread line or a reaction that comes under a message pushes the newest row down: a reader at the very end
+        // A thread line, a reaction or a task that comes under a message pushes the newest row down: a reader at the very end
         // stays there. `defaultScrollAnchor` only "may" see to that, and `scrollPosition` holds the top.
-        .onChange(of: FeedRowLines(feed.timeline, reactions: feed.reactions(of:))) { old, new in
+        .onChange(of: FeedRowLines(feed.timeline, reactions: feed.reactions(of:), tasks: feed.tasks(of:))) { old, new in
             if new.grew(since: old), end.following, let last = new.last { proxy.scrollTo(last, anchor: .bottom) }
         }
         // The layout frame leaves out the safe area: the navigation bar, the banner, the composer.
@@ -435,6 +435,8 @@ private struct FeedContent: View {
                 })
                 .contextMenu { messageMenuItems(for: message, forwardSource: forwardSource) }
         } footer: {
+            let tasks = feed.tasks(of: message)
+            if !tasks.isEmpty { MessageTasksView(tasks: tasks) { navigation.open(task: $0) } }
             let reactions = feed.reactions(of: message)
             if !reactions.isEmpty {
                 ReactionChips(
@@ -662,6 +664,14 @@ private struct FeedContent: View {
         }
         pinMenuItems(for: message)
         saveMenuItems(for: message)
+        if directory.offersTask(from: message, in: feed) {
+            Button {
+                navigation.makingTask = NewTask(
+                    directory: directory, feed: feed, message: message, currentUserID: { [userID] in userID })
+            } label: {
+                Label("Create task", systemImage: "checklist")
+            }
+        }
         changeMenuItems(for: message)
     }
 

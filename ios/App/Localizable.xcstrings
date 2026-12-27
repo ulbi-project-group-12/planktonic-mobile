@@ -7194,6 +7194,66 @@
           }
         }
       }
+    },
+    "Task from message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача из сообщения"
+          }
+        }
+      }
+    },
+    "Select a project": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите проект"
+          }
+        }
+      }
+    },
+    "Select a project for the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите проект для задачи"
+          }
+        }
+      }
+    },
+    "There is no project in this workspace where you can create tasks.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этом пространстве нет проекта, где вы можете создавать задачи."
+          }
+        }
+      }
+    },
+    "Task %@ created": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача %@ создана"
+          }
+        }
+      }
+    },
+    "Task %@, %@, %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача %1$@, %2$@, %3$@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
