@@ -48,6 +48,7 @@ src/main/kotlin/app/mobile/api/apis/StandupsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskEventsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskFilesApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskLinkedMessagesApi.kt
+src/main/kotlin/app/mobile/api/apis/TaskPullRequestsApi.kt
 src/main/kotlin/app/mobile/api/apis/TasksApi.kt
 src/main/kotlin/app/mobile/api/apis/TelegramSettingsApi.kt
 src/main/kotlin/app/mobile/api/apis/ThreadsApi.kt
@@ -256,9 +257,13 @@ src/main/kotlin/app/mobile/api/models/GithubGetConnection200Response.kt
 src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseCandidatesInner.kt
 src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseNotifyChannel.kt
 src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseRepository.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseRuleTargets.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseRuleTargetsDone.kt
+src/main/kotlin/app/mobile/api/models/GithubGetConnection200ResponseRules.kt
 src/main/kotlin/app/mobile/api/models/GithubStartConnect200Response.kt
 src/main/kotlin/app/mobile/api/models/GithubStartConnectRequest.kt
 src/main/kotlin/app/mobile/api/models/GithubUpdateConnectionRequest.kt
+src/main/kotlin/app/mobile/api/models/GithubUpdateConnectionRequestRules.kt
 src/main/kotlin/app/mobile/api/models/HealthLive200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200ResponseDetailsValue.kt
@@ -280,6 +285,7 @@ src/main/kotlin/app/mobile/api/models/MessagesList200Response.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerAttachmentsInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerForwarded.kt
+src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerPullRequest.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerReactionsInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerTasksInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerThread.kt
@@ -374,6 +380,9 @@ src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInnerProject.kt
 src/main/kotlin/app/mobile/api/models/TaskMentions200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskMove200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskMoveRequest.kt
+src/main/kotlin/app/mobile/api/models/TaskPullRequestsLinkRequest.kt
+src/main/kotlin/app/mobile/api/models/TaskPullRequestsList200Response.kt
+src/main/kotlin/app/mobile/api/models/TaskPullRequestsList200ResponsePullRequestsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdate409Response.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/TelegramLinkStartResponse.kt
@@ -394,3 +403,4 @@ src/main/kotlin/app/mobile/api/models/WorkspaceGetBySlug200Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceGetPresence200Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceListMembers200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/WorkspaceUpdateRequest.kt

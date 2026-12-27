@@ -436,6 +436,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "workspace.member_changed")
     WORKSPACE_PERIOD_MEMBER_CHANGED("workspace.member_changed"),
 
+    @SerialName(value = "workspace.update_forbidden")
+    WORKSPACE_PERIOD_UPDATE_FORBIDDEN("workspace.update_forbidden"),
+
     @SerialName(value = "workspace.transfer_forbidden")
     WORKSPACE_PERIOD_TRANSFER_FORBIDDEN("workspace.transfer_forbidden"),
 
@@ -568,8 +571,20 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "github.repo_already_connected")
     GITHUB_PERIOD_REPO_ALREADY_CONNECTED("github.repo_already_connected"),
 
+    @SerialName(value = "github.repo_changed")
+    GITHUB_PERIOD_REPO_CHANGED("github.repo_changed"),
+
     @SerialName(value = "github.not_connected")
     GITHUB_PERIOD_NOT_CONNECTED("github.not_connected"),
+
+    @SerialName(value = "github.pull_request_url_invalid")
+    GITHUB_PERIOD_PULL_REQUEST_URL_INVALID("github.pull_request_url_invalid"),
+
+    @SerialName(value = "github.pull_request_other_repo")
+    GITHUB_PERIOD_PULL_REQUEST_OTHER_REPO("github.pull_request_other_repo"),
+
+    @SerialName(value = "github.pull_request_not_found")
+    GITHUB_PERIOD_PULL_REQUEST_NOT_FOUND("github.pull_request_not_found"),
 
     @SerialName(value = "github.notify_channel_invalid")
     GITHUB_PERIOD_NOTIFY_CHANNEL_INVALID("github.notify_channel_invalid"),
