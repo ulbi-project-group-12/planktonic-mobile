@@ -995,9 +995,11 @@ class ThreadComposerTest {
         api.put(serverReply(4, author = ME, body = "old"))
         val model = shown()
         val composer = model.composer.value
+        val gate = holdWrites()
         delete(model, "old")
         model.noteHidden(keeps = false)
         now()
+        releaseWrites(gate)
         assertTrue(shown().composer.value !== composer)
     }
 
