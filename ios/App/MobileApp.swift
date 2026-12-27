@@ -27,9 +27,15 @@ struct MobileApp: App {
                     if session.open(url, host: host) { return }
                     // An invitation (UL-503): answered on the home screen, after a sign-in if
                     // needed. The token is a secret: it stays in memory only.
-                    if case .invite(let token) = AppDestination(url: url, host: host) {
+                    let destination = AppDestination(url: url, host: host)
+                    if case .invite(let token) = destination {
                         workspaces.pendingInvite = PendingInvite(token: token)
                         return
+                    }
+                    // To a private channel (UL-620).
+                    switch destination {
+                    case .channelInvite, .damagedChannelInvite: return workspaces.open(channelInvite: destination)
+                    default: break
                     }
                     // The association file (UL-494) also sends confirmation and invite links here.
                     // Confirm the address in place; anything else the app has no screen for yet

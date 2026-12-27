@@ -93,6 +93,9 @@ public final class ChannelDirectory {
     public private(set) var savedMessagesList: SavedMessagesList?
     /// The current workspace's tasks (UL-634), kept as long as `search`.
     public private(set) var tasks: TaskStore?
+    /// What is not saved of each workspace's tasks, by slug, which never changes (UL-636). It outlives the
+    /// workspace's store, for the sign-in only.
+    @ObservationIgnored private var unsavedTasks: [String: UnsavedTasks] = [:]
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -125,6 +128,9 @@ public final class ChannelDirectory {
     private var lastRemovals: [String: Int] = [:]
     /// How often a list named a channel that was not listed here.
     @ObservationIgnored private var listings: [String: Int] = [:]
+    /// See `changeCount`.
+    private var changeCounts: [String: Int] = [:]
+    private var reconnects = 0
     /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
     /// Every conversation listed so far, in any workspace: one that a list left out is no new one when
@@ -236,7 +242,7 @@ public final class ChannelDirectory {
             search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
             tasks?.retire()
-            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0) }
+            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -507,6 +513,7 @@ public final class ChannelDirectory {
 
     func noteReconnected() {
         disconnected = false
+        reconnects += 1
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
         tasks?.refresh()
@@ -922,6 +929,16 @@ public final class ChannelDirectory {
         return RequestTicket(signIn: signIn, scope: scope, slug: workspaceSlug, client: client)
     }
 
+    private func unsavedTasks(for ticket: RequestTicket) -> UnsavedTasks {
+        for (slug, kept) in unsavedTasks where kept.signIn != ticket.signIn {
+            kept.clear()
+            unsavedTasks[slug] = nil
+        }
+        let kept = unsavedTasks[ticket.slug] ?? UnsavedTasks(signIn: ticket.signIn)
+        unsavedTasks[ticket.slug] = kept
+        return kept
+    }
+
     /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
     func isSameSignIn(_ ticket: RequestTicket) -> Bool { sessionClient.signIn == ticket.signIn }
 
@@ -1105,7 +1122,7 @@ public final class ChannelDirectory {
     }
 
     /// What a leave would delete from this device. A message being sent counts as unsent.
-    func unsent(in channelID: String) -> GroupAbout.Unsent {
+    func unsent(in channelID: String) -> ChannelLeave.Unsent {
         let id = channelID.lowercased()
         let feed = feeds[id]
         let queue = outbox?() ?? feed?.unsent
@@ -1116,25 +1133,66 @@ public final class ChannelDirectory {
             items.formUnion(feed.uploads.items.map { "file \($0.id)" })
             if let edit = feed.changes.edit { items.insert("edit \(edit.token)") }
         }
-        return GroupAbout.Unsent(
+        return ChannelLeave.Unsent(
             ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items)
     }
 
-    /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.
+    /// What opening the workspace [slug] would delete from this device (UL-620): see `MessageFeed.retire`. The
+    /// queued messages and what is written in threads outlive a switch, so they are not among it.
+    func lostBySwitching(to slug: String) -> Set<UnsentItem> {
+        guard slug != workspaceSlug else { return [] }
+        var items: Set<UnsentItem> = []
+        for (id, feed) in feeds {
+            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert(.draft(channel: id)) }
+            items.formUnion(feed.uploads.items.map { .file(channel: id, id: "\($0.id)") })
+            if let edit = feed.changes.edit { items.insert(.edit(channel: id, token: edit.token)) }
+        }
+        return items
+    }
+
+    /// The reader left the channel (UL-624, UL-620): what `channel:removed` removes, and the row at once.
     /// The caller has just compared the `Membership`, with nothing awaited since, and reloads the lists.
-    func leftConversation(_ channelID: String) {
+    func leftChannel(_ channelID: String) {
         savedMessagesList?.forget(channels: [channelID])
         forget(channels: [channelID])
-        conversations.removeAll { $0.id.lowercased() == channelID.lowercased() }
+        let id = channelID.lowercased()
+        conversations.removeAll { $0.id.lowercased() == id }
+        projects = projects.map { project in
+            guard project.channels.contains(where: { $0.id.lowercased() == id }) else { return project }
+            return ProjectChannels(
+                id: project.id, key: project.key, name: project.name,
+                channels: project.channels.filter { $0.id.lowercased() != id },
+                canCreateChannel: project.canCreateChannel)
+        }
     }
+
+    /// A listed channel of a project, an archived one too.
+    public func projectChannel(_ channelID: String) -> ChannelSummary? {
+        let id = channelID.lowercased()
+        return filterChannels.values.joined().first { $0.id.lowercased() == id }
+    }
+
+    /// Grows when something about the channel may have changed for its members (`channel:changed`,
+    /// `channel:updated`, a reconnect): "About channel" reads again.
+    func changeCount(of channelID: String) -> Int { (changeCounts[channelID.lowercased()] ?? 0) + reconnects }
+
+    func noteChanged(_ channelID: String) { changeCounts[channelID.lowercased(), default: 0] += 1 }
 
     /// Also drops the answer of a list asked for before a leave.
     func reload() async {
         if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
-    /// Signed out, or no workspace: nothing to list.
+    /// Signed out.
     public func reset() {
+        leaveWorkspace()
+        for kept in unsavedTasks.values { kept.clear() }
+        unsavedTasks = [:]
+    }
+
+    /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the
+    /// workspace can come back.
+    public func leaveWorkspace() {
         generation += 1
         scope += 1
         lostChannels.reset()

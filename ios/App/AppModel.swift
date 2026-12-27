@@ -40,6 +40,7 @@ enum AppModel {
         sessionReference.session = session
         // The current workspace is kept per build, like the session (UL-503).
         let workspaces = WorkspaceStore(client: authenticated)
+        session.onSignIn = { [weak workspaces] in workspaces?.claimChannelInvite() }
         let directory = ChannelDirectory(client: authenticated, outbox: { session.outbox })
         session.onProfile = { [weak directory] in directory?.askAboutLostChannels() }
         // Live updates (UL-506): the socket takes the access token of the moment; a refused one

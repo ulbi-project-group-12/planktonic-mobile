@@ -125,7 +125,7 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   answer, a 204 too, unless the group itself said that the reader is in: that ends the leave with nothing deleted. The
   deletion compares it once more: the reader can be back since, and no event says so. Without a clear answer then nothing is
   deleted and the screen says "Couldn't leave"; only a 204 followed by nothing but `channel:removed` needs none (the cases are in a
-  table at `GroupAbout.leave`, the same as on Android). What leaves the device is what `channel:removed`
+  table at `ChannelLeave.leave`, the same as on Android). What leaves the device is what `channel:removed`
   removes (the draft and the unsent messages too), plus the row. A direct message has no such screen.
   A `channel:removed` heard before the end has taken what was there. Without a 204 the leave only found that loss: what was
   written after it stays in the open channel, and the screen closes (UL-988). A 204 takes that too.
@@ -133,6 +133,49 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - Both belong to the sign-in they were opened under: after a sign-out, a session end or another sign-in
   a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
   workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
+
+### Members and invitations of a channel
+
+- **About channel** of a project's channel (UL-620; the same button, `ChannelAbout`) shows its members. A public
+  channel has nothing more: nobody leaves one, and the server's "not found" to such a leave would be taken for
+  "you are out". In a private one its admins invite, see and revoke pending invitations and remove members, and
+  everyone can leave. What is offered follows the server's `canInvite` and `canRemove`, never a role: a workspace
+  owner who is a plain member of the channel has no such right.
+- It is read when it opens, after each change made in it, after `channel:changed`, `channel:updated` and a reconnect. The
+  server tells nobody that somebody else joined or was removed; the next read shows it. An answer asked for before
+  a change or a refusal is dropped. A 403 takes the controls and the invitations off at once, a 403 or 404
+  of the channel everything; only an answer asked for later brings them back. After "not found" the lists are
+  read once, and "Lost channels" decides what leaves the device.
+- One change at a time, each sent once. When its answer is lost, the lists say whether it was made; if they cannot
+  be read, the screen says that it may have been, until a later read knows, also when the right to see the invitations went
+  meanwhile. An invitation that turns out to be
+  accepted instead of revoked is said, for as long as that person is in the channel. The next change and a refusal
+  of the channel end every such notice; a good read ends only what it answers.
+- **An invitation is a link** (`https://<host>/channel-invite/<workspace>/<channel>/<invitation>`), and the server
+  tells nobody about it: the inviter shares or copies it, also later from the pending list. Inviting the same
+  person again gives the same invitation. On a dev build the link has the api's address.
+- **Leaving** is the group's (`ChannelLeave`): the same questions, the same rules for what is deleted. When the last admin
+  leaves, the server hands the role to the member who joined first, whose screen follows `channel:changed`.
+- **Accepting** (`ChannelInvitation`). The link opens a sheet, which names no channel: the api has no preview. The
+  workspace changes only once the reader is in the channel, so a dead link leaves them where they are, and one to
+  a workspace that is not theirs sends no request. The server deletes an invitation when it is accepted, so after a
+  404 or a lost answer the channel itself is asked for: a private one that is readable means in, and it opens; a
+  public one says nothing, since the whole project reads it. The sheet
+  can be closed at any time; then a late answer opens nothing, and the list gets the channel.
+- **A switch deletes what is unsent** in the open workspace: drafts, attached files and open edits of its channels, not
+  queued messages or what is written in threads. For a link of another workspace the sheet names that workspace, and
+  what would be lost (`ChannelInvitation.losing`). A workspace that is not in the list gets no name;
+  the press looks for it in a new list and takes only that one from it, since a list without the open workspace would
+  make the app leave it. If the first list never loaded, the whole new one is kept, however the invitation ends.
+  All of it is read again at the press and before the switch. More to lose than was named stops the press, and the
+  sheet says so: at first nothing is accepted yet; what was written during the request finds the invitation accepted
+  already, and then only the switch and the opening wait for another press. A failed accept loses nothing. Neither does a removal known before the switch: at a later press, and after a
+  `channel:removed`, the server is asked whether the reader is still in.
+- A press belongs to the sheet it was made in: once that is closed it opens nothing, also when the same link is
+  opened again. A damaged link opens the sheet too, which says that the invitation is unavailable.
+- A link opened while signed out waits, in memory, for whoever signs in next. From the sign-in on, whatever screen follows it, or when it was
+  opened signed in, it belongs to that sign-in: after a sign-out or the end of the session nobody sees it, and the link has
+  to be opened again. The server lets only the invited account accept.
 
 ## Tasks
 
@@ -152,10 +195,30 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   cards on screen. The realtime handler starts these
   reads and never waits for them. A new task sends no such event, so another device's list shows it at
   its next read.
-- **The card** is read only: title, key, status (the column's name in the colour of its category; an
+- **The card** shows title, key, status (the column's name in the colour of its category; an
   unknown one is neutral), assignee, priority, due date, author, created, description as plain text and
   the source message. "Open in channel" jumps to the message only when the app already holds it: no
   route finds a message by id.
+- **Editing the card** (UL-636): title and description in place, status, assignee and priority from a menu,
+  the due date in a sheet, to the minute in the device's zone. Each field is its own save, one at a time:
+  `PATCH` with the version and that field only (`TaskFieldSave.swift` is the rule, `TaskEditing.swift` the
+  requests). The value is on the card and in the list at once, laid over the server's copy and never written
+  into it, so a rollback only drops it. A 409 where only other fields changed is sent again at the newer
+  version, three times at most; one that already has my value is a success; the reader's own earlier value, stored
+  or perhaps stored, is not a conflict either, unless an answer showed another value after it (`TaskSightings`
+  keeps what the answers told of a task). Any other 409 shows the other person's value and keeps mine with Retry,
+  which saves it over. Another failure keeps the value too; Retry then sends the same version again, so a change
+  made meanwhile still shows as a conflict. There is no Retry where it cannot help (400, 403, 404). After an
+  answer the card is read again, and a read that shows a kept value settles it.
+- **What is not saved stays in memory** until it is saved, dismissed or found on the server: a refused value and
+  a title or description still being typed outlive the closed card (its row says "Not saved") and the
+  background, and are the same in both windows. When the task is refused, picked values go; typed text is kept
+  unseen, the screen says so, and it is back in its editor once the task can be read. It outlives a visit to
+  another workspace too (`UnsavedTasks`, one per workspace and sign-in, kept by `ChannelDirectory`): a save
+  that was out ends there with its answer, and the next visit shows the outcome once the task is read; a 409
+  of other fields is not answered there, it is a failure with Retry. Being left without any workspace keeps it
+  too. Signing out and the end of the app drop everything: nothing is written to disk and there is no offline
+  queue.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
   idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
   reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
@@ -353,7 +416,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - The reader's own reply past the loaded pages stands under "Load more replies" (`ThreadStore.ahead`) while the thread is read up to it. The counter has it at once (`MessageFeed.showOwn`).
   - Edits and deletions are the channel's `MessageChanges` with another `ChangeTarget`; the field is the channel's `Composer` without files, on `ComposerDraft`.
   - A refused write empties the thread as a refused read does, and asks for a read, which decides. Not after a 403 with a `message.` code (no right to write, reading goes on), nor after `message.not_found` for an edit or a deletion, which is about the reply.
-  - Unsent replies, drafts and edits count when the reader leaves a group and when the app asks whether a channel is lost (`Outbox.threadWork`, `Outbox.noteWriting`), also while another workspace is open, and go with a lost channel. The question before a leave covers the drafts, files, edits and unsent messages it was opened with; a new one asks again, more text in a covered one does not (`GroupAbout.Unsent`). In another workspace replies already sent still go out; one that fails there waits as failed.
+  - Unsent replies, drafts and edits count when the reader leaves a group and when the app asks whether a channel is lost (`Outbox.threadWork`, `Outbox.noteWriting`), also while another workspace is open, and go with a lost channel. The question before a leave covers the drafts, files, edits and unsent messages it was opened with; a new one asks again, more text in a covered one does not (`ChannelLeave.Unsent`). In another workspace replies already sent still go out; one that fails there waits as failed.
 - **Reading pauses** under a pushed thread, not beside the column. The way back leaves the feed as it was (`returnToVisit`) and makes up for what the lists brought meanwhile. Another tab, another channel or the list leaves the channel, with or without a thread over it (`AppNavigation.keepsOpen`, `leftUnderThread`): an owed read mark gets its extra try, and coming back begins a new visit.
 - **Following** (`ThreadFollow`). At the end the thread follows new replies; elsewhere a button counts them, without the reader's own among the loaded ones (whose a reply not loaded yet is, is not known). A page the reader asked for never moves them.
 

@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
+import app.mobile.data.local.WorkspaceEntity
 import app.mobile.workspace.InvitePreview
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.Workspace
@@ -139,5 +140,20 @@ class WorkspaceRepositoryTest {
         assertEquals(emptyList<Workspace>(), repository.workspaces.first())
         assertNull(current.slug.value)
         assertEquals(token, pending.token.value)
+    }
+
+    /** UL-621: the first load of the app answers while the list for an invitation is on its way. */
+    @Test
+    fun aListForAnInvitationLeavesTheWorkspaceOpenedMeanwhile() = runTest {
+        workspaceApi.list = {
+            dao.rows.value = listOf(WorkspaceEntity("team", "1", "Team", 0))
+            current.set("team")
+            listOf(workspace("fresh"), workspace("other"))
+        }
+
+        assertEquals(workspace("other").id.toString(), repository.find("other"))
+
+        assertEquals("team", current.slug.value)
+        assertEquals("team", repository.current.first()?.slug)
     }
 }

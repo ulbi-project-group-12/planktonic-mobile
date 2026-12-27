@@ -80,13 +80,14 @@ fun MainScaffold(
     onOpenedHandled: () -> Unit = {},
     departed: Set<String> = emptySet(),
     onDepartedClosed: (Set<String>) -> Unit = {},
-    conversation: (@Composable (channelId: String) -> Unit)? = null,
+    conversation: (@Composable (channelId: String, onOpenThread: (rootId: String) -> Unit) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
     channelInfo: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
     workspaceSlug: String? = null,
     tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, openChannel: (String) -> Unit) -> Unit)? = null,
     openedTask: TaskRoute? = null,
     onOpenedTaskHandled: () -> Unit = {},
+    thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -150,9 +151,9 @@ fun MainScaffold(
         CompositionLocalProvider(LocalComposerDrafts provides drafts) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread)
                 } else {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread)
                 }
                 Destination.TASKS -> if (tasks != null) {
                     tasks(tasksBackStack, adaptiveInfo) { channelId ->

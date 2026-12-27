@@ -161,6 +161,71 @@
     </plurals>
     <string name="group_leaving">Leaving…</string>
     <string name="group_leave_failed">Couldn’t leave the group conversation. Try again.</string>
+    <string name="channel_public">Public channel</string>
+    <string name="channel_members">Members</string>
+    <string name="channel_members_failed">Couldn’t load channel members</string>
+    <string name="channel_members_forbidden">Only an admin can do this, and only while the channel is not archived.</string>
+    <string name="channel_role_admin">Channel admin</string>
+    <string name="channel_role_member">Member</string>
+    <string name="channel_remove">Remove</string>
+    <string name="channel_remove_label">Remove %1$s from the channel</string>
+    <string name="channel_remove_question">Remove %1$s from the channel?</string>
+    <string name="channel_remove_description">They will lose access to this private channel and its history. To come back, they will need a new invitation.</string>
+    <string name="channel_remove_failed">Couldn’t remove the member</string>
+    <string name="channel_invitations">Pending invitations</string>
+    <string name="channel_invitations_failed">Could not load invitations</string>
+    <string name="channel_invitations_none">No pending invitations.</string>
+    <string name="channel_invitation_expires">Expires %1$s</string>
+    <string name="channel_revoke">Revoke</string>
+    <string name="channel_revoke_label">Revoke invitation for %1$s</string>
+    <string name="channel_revoke_question">Revoke the invitation for %1$s? The link will stop working.</string>
+    <string name="channel_change_unclear">The server’s answer was lost, so the change may have been made. Read the lists again before another try.</string>
+    <string name="channel_change_unclear_hidden">The server’s answer was lost, so the change may have been made. You can’t see the invitations of this channel any more.</string>
+    <string name="channel_joined_meanwhile">%1$s has already accepted the invitation and is in the channel.</string>
+    <string name="channel_revoke_failed">Could not revoke the invitation</string>
+    <string name="channel_invite">Invite</string>
+    <string name="channel_invite_person">Invite %1$s</string>
+    <string name="channel_inviting">Inviting…</string>
+    <string name="channel_invite_someone">Invite someone</string>
+    <string name="channel_invite_another">Invite someone else</string>
+    <string name="channel_invite_nobody">Everyone in the project is already in this channel.</string>
+    <string name="channel_invite_created">Invitation created. The recipient can join by accepting it.</string>
+    <string name="channel_invite_failed_to_create">Couldn’t create the invitation</string>
+    <string name="channel_invite_not_in_project">This person is no longer in the project.</string>
+    <string name="channel_invite_already_member">This person is already in the channel.</string>
+    <string name="channel_invite_not_possible">%1$s can’t be invited any more: already in the channel or no longer in the project.</string>
+    <string name="channel_share_link">Share link</string>
+    <string name="channel_share_link_label">Share the invitation link for %1$s</string>
+    <string name="channel_copy_link">Copy link</string>
+    <string name="channel_copy_link_label">Copy the invitation link for %1$s</string>
+    <string name="channel_link_copied">Link copied.</string>
+    <string name="channel_link_not_sent">This did not work on this device.</string>
+    <string name="channel_invite_title">Private channel invitation</string>
+    <string name="channel_invite_body">Accept the invitation to join the channel.</string>
+    <string name="channel_invite_switches_unknown">The app will switch to another workspace.</string>
+    <string name="channel_invite_switches">The app will switch to the workspace %1$s.</string>
+    <string name="channel_invite_accept">Accept invitation</string>
+    <string name="channel_invite_accepting">Accepting the invitation…</string>
+    <string name="channel_invite_open">Open channel</string>
+    <string name="channel_invite_joined">You are in the channel now, but it could not be opened. Check the connection and try again.</string>
+    <string name="channel_invite_expired">This invitation has expired. Ask for a new one.</string>
+    <string name="channel_invite_unavailable">This invitation is unavailable. It may have been revoked, or it is for another account.</string>
+    <string name="channel_invite_failed">Couldn’t accept the invitation. Try again.</string>
+    <string name="channel_invite_unclear">The server’s answer was lost: you may already be in the channel. Try again.</string>
+    <string name="channel_leave">Leave channel</string>
+    <string name="channel_leave_title">Are you sure you want to leave this channel?</string>
+    <string name="channel_leave_description">You’ll lose access to the channel and its message history.</string>
+    <string name="channel_leave_failed">Couldn’t leave the channel. Try again.</string>
+    <string name="channel_leave_lost_draft">Your unsent draft in this channel will be deleted.</string>
+    <string name="channel_leave_lost_unknown">Unsent messages and drafts in this channel will be deleted.</string>
+    <plurals name="channel_leave_lost_messages">
+        <item quantity="one">%d unsent message in this channel will be deleted.</item>
+        <item quantity="other">%d unsent messages in this channel will be deleted.</item>
+    </plurals>
+    <plurals name="channel_leave_lost_draft_and_messages">
+        <item quantity="one">Your draft and %d unsent message in this channel will be deleted.</item>
+        <item quantity="other">Your draft and %d unsent messages in this channel will be deleted.</item>
+    </plurals>
     <string name="feed_empty">No messages yet. Write the first one.</string>
     <string name="feed_archived">This channel is archived. Sending messages is disabled.</string>
     <string name="feed_sync_failed">Could not load new messages.</string>
@@ -227,6 +292,29 @@
     <string name="feed_reaction_mine_label">%1$s %2$s, including yours</string>
     <string name="feed_reaction_failed">The reaction was not saved. Try again.</string>
     <string name="feed_reaction_forbidden">You cannot react to messages in this channel.</string>
+
+    <!-- Threads (UL-600) -->
+    <string name="thread_title">Thread</string>
+    <string name="thread_close">Close thread</string>
+    <string name="thread_reply_in">Reply in thread</string>
+    <string name="thread_loading">Loading thread</string>
+    <string name="thread_load_failed">Couldn\'t load the thread.</string>
+    <string name="thread_not_available">This message is not available.</string>
+    <string name="thread_load_more">Load more replies</string>
+    <string name="thread_empty">No replies yet</string>
+    <string name="thread_just_now">just now</string>
+    <string name="thread_last_reply">Last reply %s</string>
+    <!-- "3 replies, last reply 5 minutes ago. Open thread" -->
+    <string name="thread_line">%1$s, last reply %2$s. Open thread</string>
+    <string name="thread_line_closed">%1$s, last reply %2$s</string>
+    <plurals name="thread_replies">
+        <item quantity="one">%d reply</item>
+        <item quantity="other">%d replies</item>
+    </plurals>
+    <plurals name="thread_new_replies">
+        <item quantity="one">%d new reply</item>
+        <item quantity="other">%d new replies</item>
+    </plurals>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_syncing">Catching up…</string>
     <string name="connection_reconnecting">Connection lost. Reconnecting…</string>

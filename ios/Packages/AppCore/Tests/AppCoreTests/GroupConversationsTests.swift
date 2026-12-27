@@ -1106,6 +1106,18 @@ struct NewConversationTests {
     }
 }
 
+/// The group's leave, as its screen asks for it.
+extension GroupAbout {
+    var leaving: Bool { exit.leaving }
+    var leaveFailed: Bool { exit.leaveFailed }
+    var unsentSince: Unsent? { exit.unsentSince }
+    var left: Bool { exit.left }
+    var isGone: Bool { exit.isGone }
+    func unsent() -> Unsent { exit.unsent() }
+    func leave(closing navigation: AppNavigation, told: Unsent) async { await exit.leave(closing: navigation, told: told) }
+    func leave(closing navigation: AppNavigation) async { await exit.leave(closing: navigation) }
+}
+
 @MainActor
 struct GroupAboutTests {
     @Test func itShowsTheOtherParticipants() async throws {

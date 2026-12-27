@@ -61,10 +61,12 @@ import app.mobile.auth.PasskeyPrompts
 import app.mobile.auth.Session
 import app.mobile.auth.User
 import app.mobile.ui.chats.ChannelInfoRoute
+import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.feed.ChannelFeedRoute
+import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.hasComposerDraft
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
@@ -105,7 +107,8 @@ fun SessionRoot(
                 onOpenedHandled = host.onOpenedHandled,
                 departed = host.departed,
                 onDepartedClosed = host.onDepartedClosed,
-                conversation = { channelId -> ChannelFeedRoute(channelId) },
+                conversation = { channelId, onOpenThread -> ChannelFeedRoute(channelId, onOpenThread) },
+                thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
                 notice = { NotificationPrompt() },
                 channelInfo = { channelId, title, onBack ->
                     ChannelInfoRoute(channelId, title, onBack, draft = hasComposerDraft(channelId))
@@ -140,6 +143,8 @@ fun SessionRoot(
                 )
             }
         }
+        // Also without a workspace on screen: the link may be of one that was joined since.
+        ChannelInviteHost()
     },
 ) {
     val session by viewModel.session.collectAsStateWithLifecycle()

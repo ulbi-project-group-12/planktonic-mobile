@@ -34,6 +34,7 @@ import app.mobile.files.UploadState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
+import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -245,11 +246,13 @@ class MessageFilesTest {
         return Composer(viewModel(messages, uploads, scope, conversationDao), uploads, messages)
     }
 
+    private val currentWorkspace = MemoryCurrentWorkspaceStore()
+
     private suspend fun viewModel(
         messages: MessageRepository, uploads: AttachmentUploads, scope: CoroutineScope, conversationDao: FakeConversationDao = FakeConversationDao(),
     ): FeedViewModel {
         val workspaces = WorkspaceRepository(
-            FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
+            FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
         ).also { it.refresh() }
         val conversations = ConversationRepository(
             conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
@@ -287,6 +290,31 @@ class MessageFilesTest {
         assertEquals("in the order picked", listOf("1.txt", "2.txt"), row.attachments().map { it.name })
         assertTrue(composer.viewModel.uploads.value.isEmpty())
         assertFalse("nothing is left to send", composer.viewModel.send(""))
+    }
+
+    /** An invitation to a channel of another workspace promises nothing about them, since nothing goes (UL-621). */
+    @Test
+    fun aWorkspaceSwitchKeepsTheDraftTheFilesAndAnOpenEdit() = runTest {
+        workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        currentWorkspace.set("team")
+        api.server += serverMessage(1, ME, "mine")
+        val composer = composer()
+        val feed = composer.viewModel
+        advanceUntilIdle()
+        feed.composer(channel).set(ComposerText("half a thought"))
+        feed.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        feed.startEdit(feed.items.value!!.single())
+        feed.setEditText("mine, better")
+
+        currentWorkspace.set("other")
+        advanceUntilIdle()
+        currentWorkspace.set("team")
+        advanceUntilIdle()
+
+        assertEquals("half a thought", feed.draftOf(channel))
+        assertEquals("1.txt", feed.uploads.value.single().name)
+        assertEquals("mine, better", feed.editing.value?.text)
     }
 
     @Test

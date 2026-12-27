@@ -144,7 +144,7 @@ class ChatsViewModel @Inject constructor(
         // The people and a request that is out belong to the workspace they were asked in (UL-625).
         viewModelScope.launch { slug.drop(1).collect { cancelNewMessage() } }
         // A tapped notification (UL-520): its workspace, then its conversation.
-        viewModelScope.launch { pushOpen.target.filterNotNull().collectLatest { openFromPush() } }
+        viewModelScope.launch { pushOpen.opening.filterNotNull().collectLatest { openFromPush() } }
         // The activity keeps this model across accounts: the last one's sheet and errors go.
         viewModelScope.launch {
             signIns.changes.drop(1).collect {
@@ -156,8 +156,20 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun openFromPush() = signIns.boundOr(Unit) {
-        val target = pushOpen.take() ?: return@boundOr
+    /** What [openedState] shows, when that came from [pushOpen]. */
+    private var fromPush: PendingPushOpen.Opening? = null
+
+    private suspend fun openFromPush() {
+        val opening = pushOpen.take() ?: return
+        try {
+            open(opening)
+        } finally {
+            opening.isOpen.complete(false)
+        }
+    }
+
+    private suspend fun open(opening: PendingPushOpen.Opening) = signIns.boundOr(Unit) {
+        val target = opening.target
         pushTaps++
         val slugOfTarget = workspaces.slugOf(target.workspaceId) ?: run {
             // A workspace joined since the list was stored.
@@ -179,7 +191,10 @@ class ChatsViewModel @Inject constructor(
             refresh()
         }
         ensureCurrent()
+        fromPush = opening
         openedState.value = target.channelId
+        // Taken back before the screen opened it.
+        if (!opening.isOpen.await() && fromPush === opening) openedState.compareAndSet(target.channelId, null)
     }
 
     fun refresh() {
@@ -303,6 +318,8 @@ class ChatsViewModel @Inject constructor(
     fun consumeDeparted(channelIds: Set<String>) = departedChats.closed(channelIds)
 
     fun consumeOpened() {
+        fromPush?.let { it.isOpen.complete(it.target.channelId == openedState.value) }
+        fromPush = null
         openedState.value = null
     }
 

@@ -364,12 +364,25 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         messages.value = messages.value.map { if (it.channelId == channelId && it.id == messageId) it.copy(reactionsJson = json) else it }
     }
 
-    override suspend fun reactedIds(channelId: String): List<String> =
-        messages.value.filter { it.channelId == channelId && it.reactionsJson != null }.mapNotNull { it.id }
+    override suspend fun idsWithExtras(channelId: String): List<String> =
+        messages.value.filter { it.channelId == channelId && (it.reactionsJson != null || it.threadReplyCount > 0) }.mapNotNull { it.id }
 
-    override suspend fun clearReactions(messageIds: List<String>) {
+    override suspend fun clearExtras(messageIds: List<String>) {
         reactionsFailure?.let { throw it }
-        messages.value = messages.value.map { if (it.id in messageIds) it.copy(reactionsJson = null) else it }
+        messages.value = messages.value.map { if (it.id in messageIds) it.copy(reactionsJson = null, threadJson = null, threadReplyCount = 0) else it }
+    }
+
+    /** Thrown instead of writing a thread's summary: nothing of it is stored. */
+    var threadFailure: Exception? = null
+
+    override suspend fun mergeThread(messageId: String, json: String?, count: Int) {
+        threadFailure?.let { throw it }
+        messages.value = messages.value.map { if (it.id == messageId && it.threadReplyCount <= count) it.copy(threadJson = json, threadReplyCount = count) else it }
+    }
+
+    override suspend fun clearThread(messageId: String) {
+        threadFailure?.let { throw it }
+        messages.value = messages.value.map { if (it.id == messageId) it.copy(threadJson = null, threadReplyCount = 0) else it }
     }
 
     override suspend fun failPending(channelId: String) {

@@ -33,6 +33,24 @@ public struct PendingInvite: Equatable, Identifiable, Sendable {
     }
 }
 
+/// An invitation to a private channel (UL-620), as its link names it. Only the invited account can accept it.
+public struct PendingChannelInvite: Equatable, Identifiable, Sendable {
+    public let workspaceSlug: String
+    public let channelID: String
+    public let inviteID: String
+    /// The link names no invitation: the sheet says so and asks for nothing.
+    var isDamaged = false
+    /// The sheet of this opening. What was pressed in one that is closed is not taken for a press in the
+    /// next, also when that has the same link.
+    public let id = UUID()
+    /// The sign-in it was opened under; nil while nobody was signed in.
+    fileprivate(set) var signIn: Int?
+
+    fileprivate func isSameLink(as other: Self) -> Bool {
+        (workspaceSlug, channelID, inviteID) == (other.workspaceSlug, other.channelID, other.inviteID)
+    }
+}
+
 /// Why a workspace action failed, by status and `code` (packages/contracts/src/workspace.ts, invite.ts).
 public enum WorkspaceFailure: Error, Equatable, Sendable {
     case slugTaken
@@ -132,7 +150,10 @@ public final class WorkspaceStore {
     /// An invitation link opened (or returned by a sign-in) and not answered yet.
     public var pendingInvite: PendingInvite?
 
-    private let sessionClient: SessionClient
+    /// See `channelInvite`: also one of another sign-in.
+    private var openedChannelInvite: PendingChannelInvite?
+
+    let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
     private let defaults: UserDefaults
@@ -140,6 +161,8 @@ public final class WorkspaceStore {
     /// Bumped by every load and reset: an answer to an older one is dropped (a list of the user
     /// before a sign-out, or one from before an invitation was accepted).
     private var generation = 0
+    /// `generation` before the newest search that changed the list: a load from then or earlier knows less.
+    private var outdated = 0
     /// Bumped by reset only: a workspace created or joined before a sign-out is not the next user's.
     private var scope = 0
 
@@ -154,20 +177,83 @@ public final class WorkspaceStore {
         workspaces.first { $0.slug == currentSlug }
     }
 
+    /// The channel invitation to show. One opened while signed out waits for whoever signs in next; after
+    /// that it is of that sign-in alone, and nobody else sees it.
+    public var channelInvite: PendingChannelInvite? {
+        guard let invite = openedChannelInvite, invite.signIn == nil || invite.signIn == sessionClient.signIn
+        else { return nil }
+        return invite
+    }
+
+    public func open(channelInvite destination: AppDestination) {
+        var invite = PendingChannelInvite(workspaceSlug: "", channelID: "", inviteID: "", isDamaged: true)
+        switch destination {
+        case .channelInvite(let slug, let channelID, let inviteID):
+            if UUID(uuidString: channelID) != nil, UUID(uuidString: inviteID) != nil {
+                invite = PendingChannelInvite(workspaceSlug: slug, channelID: channelID, inviteID: inviteID)
+            }
+        case .damagedChannelInvite: break
+        default: return
+        }
+        // Tapped again while its sheet is open: that one goes on, with what is on its way.
+        if let shown = channelInvite, shown.isSameLink(as: invite) { return }
+        invite.signIn = sessionClient.signIn
+        openedChannelInvite = invite
+    }
+
+    /// Somebody has signed in: a link opened before that is theirs from now on, also when their session ends
+    /// before the app's screens show.
+    public func claimChannelInvite() {
+        if openedChannelInvite?.signIn == nil { openedChannelInvite?.signIn = sessionClient.signIn }
+    }
+
+    public func closeChannelInvite(_ id: PendingChannelInvite.ID) {
+        if openedChannelInvite?.id == id { openedChannelInvite = nil }
+    }
+
     /// Loads the list and settles the current workspace.
     public func load() async {
         generation += 1
         let started = generation
         do {
             let list = try await client.workspaceList().ok.body.json
-            guard started == generation else { return }
+            guard started == generation, started > outdated else { return }
             workspaces = list.map { Workspace(id: $0.id, name: $0.name, slug: $0.slug) }
             loaded = true
             loadFailure = nil
             settleCurrent()
         } catch {
-            guard started == generation else { return }
+            guard started == generation, started > outdated else { return }
             loadFailure = WorkspaceFailure(error)
+        }
+    }
+
+    /// Looks for [slug] in a new list and adds only that workspace, joined since the last one. The rest waits
+    /// for the next `load`: without the current workspace the list would choose another one, which deletes
+    /// what is unsent, and nobody asked for that. `workspaceNotFound`: the reader is not in it.
+    ///
+    /// Until a first list has loaded this one stands in for it, whole. It does not count as loaded when the
+    /// open workspace is not in it: only a `load` leaves that one.
+    func find(_ slug: String) async -> WorkspaceFailure? {
+        let (started, before) = (scope, generation)
+        do {
+            let list = try await client.workspaceList().ok.body.json
+                .map { Workspace(id: $0.id, name: $0.name, slug: $0.slug) }
+            guard started == scope else { return .unavailable }
+            let found = list.first { $0.slug == slug }
+            if !loaded {
+                workspaces = list
+                if currentSlug == nil || current != nil {
+                    (loaded, loadFailure, outdated) = (true, nil, before)
+                    settleCurrent()
+                }
+            } else if let found, !workspaces.contains(where: { $0.slug == slug }) {
+                workspaces.append(found)
+                outdated = before
+            }
+            return found == nil ? .workspaceNotFound : nil
+        } catch {
+            return error.isOffline ? .offline : .unavailable
         }
     }
 
@@ -224,8 +310,9 @@ public final class WorkspaceStore {
     }
 
     /// Signed out: forget the list and the current workspace. A pending invitation stays, to be
-    /// answered after the next sign-in.
+    /// answered after the next sign-in; one to a channel only if nobody has seen it.
     public func reset() {
+        if openedChannelInvite?.signIn != nil { openedChannelInvite = nil }
         generation += 1
         scope += 1
         workspaces = []

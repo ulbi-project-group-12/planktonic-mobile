@@ -81,7 +81,7 @@ class NewConversationShellTest {
                 onOpenedHandled = host.onOpenedHandled,
                 departed = host.departed,
                 onDepartedClosed = host.onDepartedClosed,
-                conversation = { Text("feed of $it") },
+                conversation = { id, _ -> Text("feed of $id") },
             )
         }
         compose.waitForIdle()

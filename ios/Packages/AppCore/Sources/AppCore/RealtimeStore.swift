@@ -661,6 +661,7 @@ public final class RealtimeStore {
             directory.forget(channels: removed.channelIds)
             await reloadLists()
         case "direct-messages:changed", "channel:updated", "channel:changed":
+            if let channelID { directory.noteChanged(channelID) }
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()
