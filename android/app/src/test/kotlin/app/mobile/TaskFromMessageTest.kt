@@ -90,12 +90,12 @@ class TaskFromMessageTest {
     fun theSheetDoesNotOpenForAnotherWorkspaceOrReader() = runTest {
         for (way in listOf("workspace", "account")) {
             val process = process()
-            process.conversationDao.beforeChannelRows = {
-                process.conversationDao.beforeChannelRows = {}
-                if (way == "workspace") process.currentWorkspace.set("other") else process.tokens.save(Tokens("another", "account"))
-                runCurrent()
-            }
+            val room = CompletableDeferred<Unit>()
+            process.conversationDao.beforeChannelRows = { room.await() }
             process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "private")
+            if (way == "workspace") process.currentWorkspace.set("other") else process.tokens.save(Tokens("another", "account"))
+            runCurrent()
+            room.complete(Unit)
             advanceUntilIdle()
             assertNull(way, process.sheet)
             assertEquals(way, "", process.savedText())
