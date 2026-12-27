@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
+import app.mobile.chats.ReactionDoubt
 import app.mobile.data.local.MessageTask
 import app.mobile.data.local.encodeTasks
 import app.mobile.data.local.tasks
@@ -144,6 +145,23 @@ class TaskPlaquesFeedTest {
         assertBoth(3, "")
         api.listFailure = null
         comeBack()
+        messages.refreshLatest(channel)
+        now()
+        assertBoth(3, "WEB-1:v1")
+    }
+
+    /** The channel is back, and only one message of it was read alone. */
+    @Test
+    fun oneMessageReadAloneBringsBackNothingOfTheOthers() = reactionWorld {
+        messages.noteRefused(channel, messages.reactions.asking())
+        api.listFailure = { httpError(503) }
+        settle()
+        messages.plaques.refuse(listOf(channel))
+        messages.plaques.hearCreated("team", ref(3), plaque("WEB-1"), 1)
+        api.listFailure = null
+        messages.readAgain(channel, ReactionDoubt(ref(2).messageId, 2))
+        assertEquals("", messages.plaques.shown(dao.messages.value.first { it.seq == 3L }).text())
+        put(3, "WEB-1")
         messages.refreshLatest(channel)
         now()
         assertBoth(3, "WEB-1:v1")

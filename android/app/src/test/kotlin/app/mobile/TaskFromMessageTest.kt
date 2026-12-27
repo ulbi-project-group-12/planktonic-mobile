@@ -3,13 +3,16 @@ package app.mobile
 import app.mobile.auth.Tokens
 import app.mobile.chats.LiveMessageKind
 import app.mobile.tasks.MessageRef
+import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.NewTaskState
 import app.mobile.tasks.TaskSourceState
 import java.io.IOException
 import java.net.UnknownHostException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -323,6 +326,33 @@ class TaskFromMessageTest {
             assertNull(way, process.viewModel.madeTask.value)
             process.end()
         }
+    }
+
+    /** The list of the project does not answer: that is not waited for. */
+    @Test
+    fun aMessageThatIsGoneIsSaidAtOnce() = runTest {
+        val process = process()
+        process.taskApi.list = { _, _ -> awaitCancellation() }
+        opened(process)
+        process.viewModel.pickNewTaskProject("CORE")
+        process.tasks.plaques.noteDeleted(source.messageId)
+        press(process)
+        assertEquals(listOf(false, NewTaskFailure.SOURCE_GONE), process.sheet?.run { listOf(waiting, failure) })
+    }
+
+    @Test
+    fun aTaskThatCannotBeShownIsNotToldOf() = runTest {
+        val process = process()
+        val gate = CompletableDeferred<Unit>()
+        process.taskApi.create = { _, key, _ -> gate.await(); task(project = key) }
+        val told = mutableListOf<String>()
+        val controller = NewTaskController(process.tasks, process.signIn, "team", null, initialState = NewTaskState("title", projectKey = "WEB"), source = source) { null }
+        val pressed = async { controller.submit { told += it.taskKey } }
+        runCurrent()
+        process.tasks.projectRemoved("team", "WEB")
+        gate.complete(Unit)
+        assertTrue("the sheet closes", pressed.await())
+        assertEquals(emptyList<String>(), told)
     }
 
     /** Its project is lost while the task is being made: it exists, and nothing of it is for the reader. */

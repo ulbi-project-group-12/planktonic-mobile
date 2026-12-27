@@ -112,6 +112,19 @@ class TaskPlaquesTest {
         assertEquals(listOf("general"), doubts)
     }
 
+    /** The same, and the page comes in last. */
+    @Test
+    fun aPageThatSaysSomethingElseThanAnAnswerThatCameWhileItWasOutIsReadOnce() {
+        val list = plaques.asking()
+        val asked = plaques.asking()
+        plaques.learn("team", listOf(item("WEB-1", 2)), list)
+        page(row("m", plaque("WEB-1", "v1")), askedAt = asked)
+        assertEquals(listOf("general"), doubts)
+        page(row("m", plaque("WEB-1", "v2")))
+        assertEquals("WEB-1:v2", shown())
+        assertEquals(listOf("general"), doubts)
+    }
+
     /** The creation is answered with version 1 after a page that has version 2: an event of version 3 may be lost. */
     @Test
     fun anAnswerToTheCreationThatIsOlderThanThePageHasTheChannelReadOnce() {
@@ -219,9 +232,9 @@ class TaskPlaquesTest {
 
     @Test
     fun anOlderListOfProjectsTellsNothing() {
+        page(row("m", plaque("WEB-1")))
         val early = plaques.asking()
         plaques.listed("team", setOf("WEB"), plaques.asking())
-        page(row("m", plaque("WEB-1")))
         plaques.listed("team", emptySet(), early)
         assertEquals("WEB-1:v1", shown())
     }

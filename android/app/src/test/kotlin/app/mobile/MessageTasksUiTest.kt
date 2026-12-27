@@ -1,10 +1,13 @@
 package app.mobile
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -22,6 +25,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
 import app.mobile.tasks.NewTaskFailure
@@ -123,21 +127,21 @@ class MessageTasksUiTest {
     @Test
     fun theTitleHasRoomAtTheLargestFont() {
         val key = "LONGPROJECT-123456"
-        val tasks = listOf(MessageTask(key, "LONGPROJECT", "Title of the task", "A_VERY_LONG_STATUS_OF_A_COLUMN"))
+        val tasks = listOf(MessageTask(key, "LONGPROJECT", "A title that is long enough for a second line", "A_VERY_LONG_STATUS_OF_A_COLUMN"))
         val scale = mutableStateOf(1f)
         compose.setContent {
             AppTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale.value)) {
-                    MessageTasks(tasks) {}
+                    Box(Modifier.width(260.dp)) { MessageTasks(tasks) {} }
                 }
             }
         }
         for (one in listOf(1f, 1.3f, 1.31f, 2f)) {
             scale.value = one
             compose.waitForIdle()
-            val title = compose.onNodeWithText("Title of the task", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            assertTrue("$one: ${title.width}", title.width >= 48)
-            assertTrue("$one: ${title.right}", title.right <= 360)
+            val title = compose.onNodeWithText("A title that is long enough for a second line", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue("$one: ${title.width}", title.width >= if (one > 1.3f) 200 else 40)
+            assertTrue("$one: ${title.right}", title.right <= 260)
         }
     }
 

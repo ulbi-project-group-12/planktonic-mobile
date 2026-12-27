@@ -313,15 +313,12 @@ class TasksViewModel @Inject constructor(
         openSheet(current, NewTaskKey(owner, current.slug, project))
     }
 
-    private var starting: Job? = null
-
     /** "Create task" on a message (UL-643): what was typed for it before, or its own words. */
     fun startTaskFromMessage(channelId: String, messageId: String, body: String) {
-        if (sheet != null || starting?.isActive == true) return
         val current = place.value ?: return
         val owner = signIns.currentId ?: return
         val source = MessageRef(channelId.lowercase(), messageId.lowercase())
-        starting = viewModelScope.launch {
+        viewModelScope.launch {
             val project = try {
                 conversations.projectOf(source.channelId)
             } catch (cancelled: CancellationException) {
@@ -330,6 +327,7 @@ class TasksViewModel @Inject constructor(
                 // Room failed: the reader picks one.
                 null
             }
+            // Another one may have been opened meanwhile, or the reader is elsewhere.
             if (sheet != null || place.value != current || signIns.currentId != owner) return@launch
             val (title, details) = taskDraftFromMessage(body)
             openSheet(current, NewTaskKey(owner, current.slug, projectKey = "", source), NewTaskState(title, details, projectKey = project))
@@ -363,9 +361,8 @@ class TasksViewModel @Inject constructor(
     private fun tellOfMadeTask(stay: Stay, route: TaskRoute) {
         forgetMadeTask()
         telling = viewModelScope.launch {
-            combine(place, tasks.state(stay.signIn, stay.slug)) { here, state -> here == stay && state.cards[route.taskKey]?.item != null }
-                .takeWhile { it }
-                .collect { madeTaskState.value = route }
+            // The workspace's tasks are forgotten when it is left, and with the sign-in.
+            tasks.state(stay.signIn, stay.slug).map { it.cards[route.taskKey]?.item != null }.takeWhile { it }.collect { madeTaskState.value = route }
             madeTaskState.value = null
         }
     }

@@ -168,7 +168,7 @@ class NewTaskController(
         val projectKey = mutableState.value.projectKey ?: return false
         val rows = store.state.value.lists[projectKey]?.items ?: awaitedRows(projectKey) ?: return false
         // The form stayed open for typing while the list was waited for.
-        if (!isValid() || mutableState.value.projectKey != projectKey) return false
+        if (!isValid()) return false
         val title = mutableState.value.title.trim()
         val details = mutableState.value.details.trim()
         val highest = rows.maxOfOrNull { it.number } ?: 0
