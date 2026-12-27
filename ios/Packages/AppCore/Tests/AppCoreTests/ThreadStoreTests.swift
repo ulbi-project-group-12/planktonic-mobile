@@ -166,10 +166,12 @@ struct ThreadStoreTests {
     @Test func aNewerRootReachesThePins() async {
         let world = await ThreadWorld(replies: 1)
         let old = world.feed.messages[0]
-        world.feed.pins.applyPinAdded(
-            ChannelPin(channelID: channel, messageID: old.id, pinnedByID: ada, pinnedAt: .now, message: old))
         await world.server.set(root: wireMessage(1, body: "edited", version: 2))
         _ = await world.opened()
+        await world.feed.pins.load()
+        // Of an event that is late.
+        world.feed.pins.applyPinAdded(
+            ChannelPin(channelID: channel, messageID: old.id, pinnedByID: ada, pinnedAt: .now, message: old))
         #expect(world.feed.pins.pins?.first?.message.body == "edited")
     }
 
