@@ -34,6 +34,7 @@ import app.mobile.data.local.encodeReactions
 import app.mobile.data.local.encodeWire
 import app.mobile.data.local.toLocal
 import app.mobile.data.local.withExtrasOf
+import app.mobile.data.local.withNewestThread
 import app.mobile.files.MESSAGE_ATTACHMENTS_MAX
 import app.mobile.files.UploadApiException
 import app.mobile.realtime.ConnectionState
@@ -317,6 +318,12 @@ class MessageRepository @Inject constructor(
 
     /** What is known of reactions beside the rows; it lies over every row a screen gets. */
     val reactions = ReactionLedger()
+
+    /** The same for the threads under the rows. */
+    val threads = ThreadSummaries(isHidden = reactions::isHidden)
+
+    /** [row] with the last word on what no `version` tells: its chips and its thread. */
+    private fun lastWordOn(row: MessageEntity): MessageEntity = threads.over(reactions.over(row))
 
     /** Written in this process and never asked to be sent: the server cannot have them yet, also after a sign-out. */
     private val neverSent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -752,8 +759,9 @@ class MessageRepository @Inject constructor(
             // Here no reactions means that there are none.
             val rows = page.messages.map(::entityFromWire).map { row -> if (row.deleted) row else row.copy(reactionsJson = row.reactionsJson ?: NO_REACTIONS) }
             reactions.take(channelId.lowercase(), rows, askedAt)
+            threads.read(rows.mapNotNull { it.id }, askedAt)
             // A page asked for later may have been answered before.
-            return History(rows.map(reactions::over), page.hasMore, page.hasMoreAfter)
+            return History(rows.map(::lastWordOn), page.hasMore, page.hasMoreAfter)
         } finally {
             reactions.answered(askedAt)
         }
@@ -787,7 +795,7 @@ class MessageRepository @Inject constructor(
     private suspend fun storeReactions() {
         try {
             for ((channelId, at) in reactions.uncleared()) {
-                reactions.hidden(channelId, dao.reactedIds(channelId)).chunked(CLEAR_CHUNK).forEach { dao.clearReactions(it) }
+                reactions.hidden(channelId, dao.idsWithExtras(channelId)).chunked(CLEAR_CHUNK).forEach { dao.clearExtras(it) }
                 reactions.cleared(channelId, at)
             }
             for ((id, at) in reactions.unsaved()) {
@@ -801,6 +809,54 @@ class MessageRepository @Inject constructor(
             // What the server said stands.
         }
     }
+
+    /**
+     * The thread under the message [rootId], from `thread:reply:new` or from a read of the thread asked for at [askedAt]
+     * (UL-600), which also ends a refusal when there are no replies: [thread] is null then. A reply is no message of the channel: nothing else changes for it. When Room fails the screens have
+     * it all the same, and the row gets it with its next write.
+     */
+    suspend fun noteThread(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread?, askedAt: Long? = null) = signIns.boundOr(Unit) {
+        write {
+            if (askedAt != null) threads.read(listOf(rootId), askedAt)
+            if (thread != null) runMutex.withLock {
+                threads.note(threadOf(channelId, rootId, thread))
+                storing {
+                    val row = dao.findById(rootId)?.let(threads::over) ?: return@storing
+                    if (row.threadReplyCount == 0) return@storing
+                    dao.mergeThread(rootId, row.threadJson, row.threadReplyCount)
+                    threads.stored(rootId)
+                }
+            }
+        }
+    }
+
+    /** The server has no message [rootId] in the channel. Its rows on screen are read again, which tells what is there. */
+    suspend fun refuseThread(channelId: String, rootId: String) = signIns.boundOr(Unit) {
+        write {
+            if (threads.refuse(channelId, rootId, reactions.nextMoment())) doubt(channelId)
+            runMutex.withLock { storing { dao.clearThread(rootId) } }
+        }
+    }
+
+    /** What the server said stands, also while Room fails. */
+    private suspend fun storing(write: suspend () -> Unit) {
+        try {
+            withContext(NonCancellable) { write() }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Only its id, its channel and its thread say something. */
+    private fun threadOf(channelId: String, rootId: String, thread: MessagesList200ResponseMessagesInnerThread) = MessageEntity(
+        authorId = "", clientMsgId = "", channelId = channelId, id = rootId, seq = null, body = "", createdAt = 0, editedAt = null,
+        deleted = false, deletedByModerator = false, version = 0, status = MessageStatus.SENT,
+        threadJson = encodeWire(MessagesList200ResponseMessagesInnerThread.serializer(), thread), threadReplyCount = thread.replyCount,
+    )
+
+    private val answersFlow = MutableSharedFlow<MessageEntity>(extraBufferCapacity = 64)
+
+    /** The server's copies after the user's own edits and deletions, for an open thread of the message. */
+    val answers: SharedFlow<MessageEntity> = answersFlow
 
     /** One message as it is now, also in an open window. When no page has it, its [ReactionDoubt] is over as well. */
     suspend fun readAgain(channelId: String, doubt: ReactionDoubt) = signIns.bound {
@@ -899,7 +955,7 @@ class MessageRepository @Inject constructor(
                 // First load, also below an own message sent meanwhile, or a page that does not reach
                 // the run: start from it. Live messages newer than the page stay, and so do newer
                 // copies of its own messages.
-                val newest = rows.map { row -> newerStored(row)?.withExtrasOf(row) ?: withStoredSettlements(row) }.map(reactions::over)
+                val newest = rows.map { row -> newerStored(row)?.withExtrasOf(row) ?: withStoredThread(withStoredSettlements(row)) }.map(::lastWordOn)
                 dao.replaceSentUpTo(top, newest, ChannelHistoryEntity(channelId, hasMoreBefore))
             }
             // An answer older than the run that replaced what it was asked for.
@@ -1471,6 +1527,7 @@ class MessageRepository @Inject constructor(
                 else -> null
             }
             // Nothing here suspends, so a cancelled caller cannot leave its change on screen.
+            answer?.let(answersFlow::tryEmit)
             ownChangesState.update { it.ended(before, change, answer) }
             change.result.complete(result)
         }
@@ -1722,6 +1779,7 @@ class MessageRepository @Inject constructor(
         }
         verified.forget(ids)
         reactions.forget(ids)
+        threads.forget(ids)
         liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
         for (state in listOf(behindState, failingState, refusedState)) state.update { it.without(ids) }
         synchronized(connections) { caughtUpState.update { it - (it.keys - it.keys.without(ids)) } }
@@ -1742,10 +1800,10 @@ class MessageRepository @Inject constructor(
             when {
                 stored == null -> row
                 isStaleCopy(stored, row) -> if (isRead) stored.withExtrasOf(row).takeIf { it != stored } else null
-                isRead -> row
+                isRead -> row.withNewestThread(stored)
                 else -> row.withExtrasOf(stored)
             }
-        }.map { reactions.over(withStoredSettlements(it)) }
+        }.map { lastWordOn(withStoredSettlements(it)) }
         if (history != null) dao.upsertWithHistory(fresh, history) else if (fresh.isNotEmpty()) dao.upsert(fresh)
     }
 
@@ -1784,6 +1842,10 @@ class MessageRepository @Inject constructor(
         val settled = storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }?.attachments().orEmpty().filter { it.status != ATTACHMENT_PENDING }
         return withFileSettlements(row, settled.associate { it.fileId.lowercase() to FileSettlement(it.status, it.width, it.height) })
     }
+
+    /** Under [runMutex]: a page asked for before the last reply has fewer of them. */
+    private suspend fun withStoredThread(row: MessageEntity): MessageEntity =
+        storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }?.let(row::withNewestThread) ?: row
 
     private suspend fun storedCopy(row: MessageEntity): MessageEntity? =
         row.id?.let { dao.findById(it) } ?: dao.find(row.authorId, row.clientMsgId)
@@ -1844,6 +1906,7 @@ class MessageRepository @Inject constructor(
                 signOuts += 1
                 verified.clear()
                 reactions.clear()
+                threads.clear()
                 stored()
                 newestLive.clear()
                 failedCatchUps.clear()

@@ -160,10 +160,17 @@ class ReactionLedger(private val limit: Int = 1_000) {
 
     private fun List<Reaction>.with(taps: List<ReactionToggle>) = taps.fold(this) { chips, tap -> toggleReaction(chips, tap.emoji, tap.on) }
 
-    private fun isHidden(channelId: String, id: String) = refusals[channelId]?.let { id !in it.readBack } == true
+    /** The server refused the channel, and no read asked for later has had the message. */
+    fun isHidden(channelId: String, id: String): Boolean = synchronized(lock) { refusals[channelId]?.let { id !in it.readBack } == true }
 
     /** The server does not let the reader into the channel, by the last that is known. */
     fun isRefused(channelId: String): Boolean = synchronized(lock) { refusals[channelId]?.over == false }
+
+    /** The moment of the channel's last refusal, 0 without one: an answer asked for before it proves nothing. */
+    fun refusedAt(channelId: String): Long = synchronized(lock) { refusals[channelId]?.at ?: 0 }
+
+    /** A request that is no read of the history goes out now, or something was refused. */
+    fun nextMoment(): Long = synchronized(lock) { ++moment }
 
     // The reader's taps.
 

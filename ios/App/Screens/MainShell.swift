@@ -54,6 +54,7 @@ struct MainShell: View {
             WindowEnd { [weak session, weak directory, id = navigation.windowID] in
                 session?.attachments?.windowClosed(id)
                 directory?.windowClosed(id)
+                session?.quietTime?.windowClosed(id)
             }
         }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
@@ -244,7 +245,8 @@ private struct TabShell: View {
                 NavigationStack { MessageSearchView(directory: directory, navigation: navigation) }
             }
             Tab("Profile", systemImage: "person.crop.circle", value: AppSection.profile) {
-                ProfileView(configuration: configuration, session: session, user: user)
+                ProfileView(
+                    configuration: configuration, session: session, user: user, window: navigation.windowID)
             }
         }
         .modifier(MinimizeTabBarOnScroll())
@@ -296,7 +298,8 @@ private struct SplitShell: View {
             case .search:
                 MessageSearchView(directory: directory, navigation: navigation)
             case .profile:
-                ProfileView(configuration: configuration, session: session, user: user)
+                ProfileView(
+                    configuration: configuration, session: session, user: user, window: navigation.windowID)
             }
         } detail: {
             if navigation.section == .chats {

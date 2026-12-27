@@ -46,6 +46,23 @@ class MessageDaoTransactionTest {
         assertEquals(listOf(1L), runBlocking { dao.seqs("general") })
     }
 
+    /** The count of a thread's replies only grows; a refusal of the channel takes it with the reactions (UL-600). */
+    @Test
+    fun aThreadIsReplacedByOneWithMoreRepliesOnly() = runBlocking {
+        suspend fun threads() = dao.observe("general").first().sortedBy { it.seq }.map { it.threadReplyCount to it.threadJson }
+        dao.upsert(listOf(row(1).copy(reactionsJson = "[]"), row(2), row(3)))
+        for (count in listOf(3, 2)) dao.mergeThread("m1", "$count", count)
+        dao.mergeThread("m2", "1", 1)
+        assertEquals(listOf(3 to "3", 1 to "1", 0 to null), threads())
+        dao.mergeThread("m1", "newer", 3)
+        assertEquals(setOf("m1", "m2"), dao.idsWithExtras("general").toSet())
+        dao.clearThread("m2")
+        assertEquals(listOf(3 to "newer", 0 to null, 0 to null), threads())
+        dao.clearExtras(listOf("m1"))
+        assertEquals(listOf(0 to null, 0 to null, 0 to null), threads())
+        assertEquals(emptyList<String>(), dao.idsWithExtras("general"))
+    }
+
     /** What `LostChannels` looks for; messages kept for their author are of no channel here (UL-889). */
     @Test
     fun theChannelsOnTheDeviceAreThoseOfMessagesAndFeeds() = runBlocking {

@@ -175,14 +175,11 @@ class ReactionReadsTest {
 
     @Test
     fun aHistoryReadWithoutReactionsClearsThem() = reactionWorld(before = { react(BOB, "👍", 3) }) {
-        withThread(3)
         messages.refreshLatest(channel)
         server.react(BOB, "👍", 3, on = false)
-        api.server[2] = api.server[2].copy(thread = null)
         messages.refreshLatest(channel)
         testAdvance(1)
-        assertEquals(listOf("", "", 0), listOf(chips(3), stored(3), row(3).threadReplyCount))
-        assertNull(row(3).threadJson)
+        assertEquals(listOf("", ""), listOf(chips(3), stored(3)))
     }
 
     /** The page is older than the edit, but its reactions and thread are the last that anybody told. */

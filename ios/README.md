@@ -177,6 +177,41 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   opened signed in, it belongs to that sign-in: after a sign-out or the end of the session nobody sees it, and the link has
   to be opened again. The server lets only the invited account accept.
 
+## Notification settings
+
+The profile's "Notifications" row opens the quiet-time settings (UL-674): first "Do not disturb", then
+"Working hours". `QuietTimeStore` (AppCore) belongs to one sign-in, is made with the profile's account id and
+is retired at sign-out, a session end or another sign-in; a late answer of the old account changes nothing.
+
+- The two sections are read when the screen opens, when the profile or the screen returns to the foreground, and
+  on pull-to-refresh, and neither waits for the other: each shows its answer as soon as it has one. A failed read
+  keeps what was already shown and offers Retry; a 403 or 404 hides only that section until a later read succeeds.
+- Within a section the newest read wins. A write drops the answers of the reads already out, and a read asked for
+  until the write has settled is made after it. A second DnD choice or a second save sends nothing while the first
+  is out; a DnD write and a save can overlap.
+- Nothing is optimistic. A DnD choice locks its controls until the server's answer; after a failed or lost write
+  one authoritative read decides. After a lost answer that read also decides what is said: the wanted state (off, or
+  an end close to the expected one) counts as done, and what cannot be told is "may have been changed". The end is
+  shown in the profile time zone and expires on the injected clock, without polling. Working hours use the web's form (weekdays 09:00–18:00 behind a switch that is off), send
+  sorted days and send an explicit JSON `null` when switched off. Malformed times make only that section a
+  retryable load failure; an unparseable DnD end reads as off.
+- `WorkHoursFormState` is the working-hours form as a state machine, separate from the stored value: null only
+  turns the switch off, another device's read replaces only a clean form (under edits the screen says that the
+  hours were changed elsewhere), and a save answer cannot overwrite newer typing. A lost answer whose read
+  finds the sent hours stored counts as saved. The save ends only with a read asked for after it; if that one
+  fails too, the screen says that the hours may have been saved, until a later read knows. A request that never
+  left the device is only offline.
+- Unsaved hours last as long as a settings screen is open, as on the web. Each screen reports itself with
+  `screenOpened`/`screenClosed` and its window's end with `windowClosed`; when the last one closes (another tab
+  counts, the background does not) edits go, except the form a save is sending. The end of such a save is silent
+  on the next visit, unless a read shows that the stored hours differ: then the failure is shown once.
+- VoiceOver gets its news from the store (`newsCount`, `takeNews()`): the first window to ask takes it, so two
+  windows say it once, and nothing is said after the last screen closed or the sign-in ended. The outcome of a DnD change
+  made on an earlier visit settles without news.
+- These settings are only stored and shown here. Delivery does not wait for them until UL-724, and the app adds
+  no client-side notification mute (D9/D10). The texts are the web's, which already say that Telegram and push
+  wait, so that both read alike.
+
 ## Tasks
 
 - **The Tasks tab** (UL-634): a project picked in the title (`toolbarTitleMenu`, projects without

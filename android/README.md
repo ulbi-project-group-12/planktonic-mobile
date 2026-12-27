@@ -157,6 +157,40 @@ Versions without a path in their filter leave its links to the browser.
   invitation link (`/invite/<token>`, from an App Link once UL-494 lands, or pasted) waits in memory
   through sign-in and is accepted right after; the token is a secret and is never persisted or
   logged.
+- **Project tasks** (UL-635): the Tasks tab picks a project in a row under its top bar — the in-memory
+  `ProjectRepository` is filled from the same project-list answer as the chats, so projects without
+  channels are there too — and shows that project's tasks by number: key, title, status, assignee and
+  due date. The choice is kept per workspace for the sign-in, in memory. `openTask` is the one way to a
+  task: it switches to Tasks and puts `TaskKey(projectKey, taskKey)` on that tab's own Navigation 3 back
+  stack, which a workspace switch resets to its root. The card is read-only in this ticket: head, plain
+  selectable description and the source message, whose "Open in channel" opens the channel (there is no
+  route by message id). New task takes a title (80 UTF-16 units) and description (1000); the
+  POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
+  without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
+  new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request
+  made it. Text typed meanwhile is never thrown away.
+  `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
+  drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
+  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. The beginnings (200 of the title, 1,000 of
+  the description) are always saved and counted first; the rest goes to the texts changed last. Of a text over 10,000
+  characters, or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
+  created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet
+  restored without its list waits for it when Create is pressed; nothing is sent without a press.
+  The project list's failure is its own: it is stored when that list was read, whatever becomes of the chats
+  read with it, and only the newest request says whether it failed.
+  `tasks/TaskRepository.kt` belongs to one sign-in and workspace and keeps tasks in memory only: they are
+  not stored for offline use. What is loaded stays on screen, also when a refresh fails; a 403 or 404
+  takes the project or task off the screen until a read asked later succeeds, also a task that an older list
+  answer still has. This is the deliberate exception
+  to Room as the source of truth: the API hands out one unpaged project list whose membership and versions
+  only the server knows, there is no offline task write to reconcile, and a stale copied list must never
+  stand in for access the server has since taken away. Reads of one list or card never overlap (one out,
+  one waiting). `task:updated`, `project:added`, `project:removed` and a reconnect start the matching
+  reads without the realtime handler awaiting them; a project missing from a later project list loses its
+  tasks at once, and a lost channel takes the source block off its cards until they are read again, whether or not
+  Room could delete the channel. A deadline turns overdue on the minute (`TasksViewModel.now`, one clock for the list
+  and the card, still while no screen shows it), as on the web and in iOS. Task
+  links from outside the app are UL-994; assignee, priority and due date at creation are UL-995.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
   `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the
@@ -462,8 +496,27 @@ Versions without a path in their filter leave its links to the browser.
   a later read has the message; Room is cleared of them, again with the next write if it failed. `reactionsJson` is null while the reader's own marks are not known (then no chips
   show, or a tap could do the opposite of what its chip says) and `[]` for none. In an archived channel, or a direct message whose person left, chips are only labels.
   Room 10 has columns for reactions, the thread line, a forwarded message's source and tasks; all but the forwarded
-  one come only with history reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
+  one come only with reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
   the server's copies, which are read again, and keeps every unsent and kept message.
+- **Threads** (UL-600, reading only; writing is UL-989). The line under a message (`ThreadLine`) has the last three repliers,
+  the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
+  column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message
+  without replies stays hidden until a thread has a text field (UL-989 passes `MessageActions.onStartThread`).
+  A deleted message keeps its line and its thread. A reply is no channel message: it has no `seq`, so it is not in the
+  feed, the unread count or the read mark, and seeing only the line does not read the message above it.
+  - The count never goes back. The greater `replyCount` wins in every writer of a row, whatever the message's version
+    (`withNewestThread`, `mergeThread`), and `chats/ThreadSummaries.kt` lies over the rows with what was heard live.
+  - `chats/OpenThread.kt` is one open thread, in memory only: the replies from the first on, 50 a page behind "Load more
+    replies". One request is out at a time and `nextRead` alone picks it, so a burst of events or reconnects costs the
+    read under way and one after it. A live reply is added only when the end is loaded and it is the next number; one further
+    on is read from the hole. Changes during a read are kept for its page, 200 at most, else the page is read again. After a
+    reconnect everything here is read again in pages of 100, then at most 5 pages of what followed; a failure repeats after
+    a second, doubled up to a minute, and not before the server's `retryAfterMs`. A page the reader asked for waits for the reader.
+  - A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` also hides the line of that message, any
+    other one everything the channel's reactions hide, until a later history read. A refusal older than a reconnect, an access
+    or a reply heard since is asked for again, three times at most.
+  - `ThreadViewModel` holds it while a screen shows it, also over a rotation, and starts it anew after a change of the workspace. At the
+    end the thread follows new replies; elsewhere a button counts them (`ThreadFollow`).
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
   Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the

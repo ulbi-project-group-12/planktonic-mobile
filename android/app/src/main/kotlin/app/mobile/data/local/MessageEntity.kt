@@ -70,9 +70,10 @@ data class MessageEntity(
     val signInId: String? = null,
     /** Serialized [Reaction]s; null while they, or which of them are the reader's, are not known. `version` says nothing of them, see `ReactionLedger`. */
     val reactionsJson: String? = null,
-    /** The thread, the forwarded message and the tasks as the api sent them (UL-602); no screen reads them yet. */
+    /** The thread as the api sent it (UL-600), see `thread`; the one with more replies is the newer one, whatever the `version`. */
     val threadJson: String? = null,
     @ColumnInfo(defaultValue = "0") val threadReplyCount: Int = 0,
+    /** The forwarded message and the tasks as the api sent them (UL-602); no screen reads them yet. */
     val forwardedJson: String? = null,
     val tasksJson: String? = null,
 ) {
@@ -145,12 +146,24 @@ abstract class MessageDao {
     @Query("UPDATE messages SET reactionsJson = :json WHERE channelId = :channelId AND id = :messageId")
     abstract suspend fun setReactions(channelId: String, messageId: String, json: String?)
 
-    @Query("SELECT id FROM messages WHERE channelId = :channelId AND id IS NOT NULL AND reactionsJson IS NOT NULL")
-    abstract suspend fun reactedIds(channelId: String): List<String>
+    /** Those with chips or a thread. */
+    @Query(
+        "SELECT id FROM messages WHERE channelId = :channelId AND id IS NOT NULL" +
+            " AND (reactionsJson IS NOT NULL OR threadReplyCount > 0)",
+    )
+    abstract suspend fun idsWithExtras(channelId: String): List<String>
 
-    /** The server refused their channel: the chips are not shown again before each message is read. */
-    @Query("UPDATE messages SET reactionsJson = NULL WHERE id IN (:messageIds)")
-    abstract suspend fun clearReactions(messageIds: List<String>)
+    /** The server refused their channel: neither shows again before each message is read. */
+    @Query("UPDATE messages SET reactionsJson = NULL, threadJson = NULL, threadReplyCount = 0 WHERE id IN (:messageIds)")
+    abstract suspend fun clearExtras(messageIds: List<String>)
+
+    /** Only the thread, and never fewer replies than the row has. */
+    @Query("UPDATE messages SET threadJson = :json, threadReplyCount = :count WHERE id = :messageId AND threadReplyCount <= :count")
+    abstract suspend fun mergeThread(messageId: String, json: String?, count: Int)
+
+    /** The server refused this thread. */
+    @Query("UPDATE messages SET threadJson = NULL, threadReplyCount = 0 WHERE id = :messageId")
+    abstract suspend fun clearThread(messageId: String)
 
     /** Before its first request: from then on the server may have it. */
     @Query(

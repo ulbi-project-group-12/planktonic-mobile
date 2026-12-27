@@ -292,6 +292,29 @@
     <string name="feed_reaction_mine_label">%1$s %2$s, including yours</string>
     <string name="feed_reaction_failed">The reaction was not saved. Try again.</string>
     <string name="feed_reaction_forbidden">You cannot react to messages in this channel.</string>
+
+    <!-- Threads (UL-600) -->
+    <string name="thread_title">Thread</string>
+    <string name="thread_close">Close thread</string>
+    <string name="thread_reply_in">Reply in thread</string>
+    <string name="thread_loading">Loading thread</string>
+    <string name="thread_load_failed">Couldn\'t load the thread.</string>
+    <string name="thread_not_available">This message is not available.</string>
+    <string name="thread_load_more">Load more replies</string>
+    <string name="thread_empty">No replies yet</string>
+    <string name="thread_just_now">just now</string>
+    <string name="thread_last_reply">Last reply %s</string>
+    <!-- "3 replies, last reply 5 minutes ago. Open thread" -->
+    <string name="thread_line">%1$s, last reply %2$s. Open thread</string>
+    <string name="thread_line_closed">%1$s, last reply %2$s</string>
+    <plurals name="thread_replies">
+        <item quantity="one">%d reply</item>
+        <item quantity="other">%d replies</item>
+    </plurals>
+    <plurals name="thread_new_replies">
+        <item quantity="one">%d new reply</item>
+        <item quantity="other">%d new replies</item>
+    </plurals>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_syncing">Catching up…</string>
     <string name="connection_reconnecting">Connection lost. Reconnecting…</string>
@@ -497,4 +520,68 @@
     <string name="upload_error_completing">The file is still being checked. Try again in a moment.</string>
     <string name="upload_error_failed">The upload failed. Retry.</string>
     <string name="feed_failed_files">The files of this message can no longer be sent. Delete it and attach them again.</string>
+
+    <!-- Project tasks (UL-635); the texts are the web's task.json where it has them. -->
+    <string name="tasks_no_projects">No projects yet</string>
+    <string name="tasks_select">Select a task</string>
+    <string name="task_project_picker">Project</string>
+    <string name="task_create_open">New task</string>
+    <string name="task_create_title">New task</string>
+    <string name="task_create_submit">Create task</string>
+    <string name="task_create_submitting">Creating…</string>
+    <string name="task_create_failed">Couldn’t create the task</string>
+    <string name="task_create_forbidden">You can’t create tasks in this project</string>
+    <string name="task_create_unknown">The task may have been created. Check the list.</string>
+    <string name="task_create_lookalike">%1$s has the same text and may be this task.</string>
+    <string name="task_create_text_cut">Only the beginning of your text was kept when the app closed.</string>
+    <string name="task_create_text_not_kept">This text is too long to be kept in full if the app closes.</string>
+    <string name="task_create_title_placeholder">What needs to be done</string>
+    <string name="task_create_description_placeholder">Details, links or acceptance criteria</string>
+    <string name="task_form_title">Title</string>
+    <string name="task_form_description">Description</string>
+    <string name="task_form_counter">%1$d of %2$d characters</string>
+    <string name="task_validation_title_required">Enter a task title</string>
+    <string name="task_validation_title_too_long">Title must be %1$d characters or fewer</string>
+    <string name="task_validation_description_too_long">Description must be %2$d characters or fewer</string>
+    <string name="task_projects_load_failed">Couldn’t load the projects</string>
+    <string name="task_list_loading">Loading tasks</string>
+    <string name="task_list_empty">No tasks yet</string>
+    <string name="task_list_load_failed">Couldn’t load tasks</string>
+    <string name="task_list_refresh_failed">Couldn’t refresh the tasks</string>
+    <string name="task_list_refresh_failed_hint">Showing the last loaded list. Check your connection and try again.</string>
+    <string name="task_list_forbidden">You can’t see the tasks of this project</string>
+    <string name="task_project_not_found">Project not found</string>
+    <string name="task_status_todo">To do</string>
+    <string name="task_status_in_progress">In progress</string>
+    <string name="task_status_review">Review</string>
+    <string name="task_status_done">Done</string>
+    <string name="task_assignee_none">Unassigned</string>
+    <string name="task_due_none">No due date</string>
+    <string name="task_due_overdue">Overdue</string>
+    <string name="task_priority_low">Low</string>
+    <string name="task_priority_medium">Medium</string>
+    <string name="task_priority_high">High</string>
+    <string name="task_priority_urgent">Urgent</string>
+    <string name="task_row_label">%1$s, %2$s, %3$s, %4$s, due %5$s</string>
+    <string name="task_row_overdue_label">%1$s, %2$s, %3$s, %4$s, overdue, due %5$s</string>
+    <string name="task_view_loading">Loading the task</string>
+    <string name="task_view_not_found">Task not found</string>
+    <string name="task_view_not_found_hint">The task was deleted or the key in the address is wrong.</string>
+    <string name="task_view_forbidden">You can’t see the tasks of this project</string>
+    <string name="task_view_forbidden_hint">Only project members can open its tasks. Ask a project admin to add you.</string>
+    <string name="task_view_load_failed">Couldn’t load the task</string>
+    <string name="task_view_refresh_failed">Couldn’t refresh the task</string>
+    <string name="task_view_refresh_failed_hint">Showing the last loaded copy. Check your connection and try again.</string>
+    <string name="task_view_back">Back to tasks</string>
+    <string name="task_view_assignee">Assignee</string>
+    <string name="task_view_priority">Priority</string>
+    <string name="task_view_due">Due</string>
+    <string name="task_view_author">Author</string>
+    <string name="task_view_created">Created</string>
+    <string name="task_view_description">Description</string>
+    <string name="task_view_no_description">No description</string>
+    <string name="task_source_title">Source message</string>
+    <string name="task_source_open">Open in channel</string>
+    <string name="task_source_deleted">The message was deleted.</string>
+    <string name="task_source_no_access">You can’t read the channel of this message.</string>
 </resources>

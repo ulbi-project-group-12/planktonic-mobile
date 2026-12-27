@@ -2,6 +2,7 @@ package app.mobile.chats
 
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.withExtrasOf
+import app.mobile.data.local.withNewestThread
 
 /** The first and last server seq of Room's gapless newest run. */
 data class SeqRange(val first: Long, val last: Long) {
@@ -23,7 +24,7 @@ data class HistoryWindow(
     val firstSeq: Long? get() = messages.firstOrNull()?.seq
     val endSeq: Long? get() = messages.lastOrNull()?.seq
 
-    /** Union by message id and by (author, clientMsgId), oldest first; newer versions win. */
+    /** Union by message id and by (author, clientMsgId), oldest first; newer versions win, and the thread with more replies. */
     fun merged(incoming: List<MessageEntity>): HistoryWindow {
         if (incoming.isEmpty()) return this
         val byId = mutableMapOf<String, MessageEntity>()
@@ -34,9 +35,12 @@ data class HistoryWindow(
             val clientKey = message.authorId to message.clientMsgId
             val keyedId = idByClientKey[clientKey]
             val known = byId[mapKey] ?: keyedId?.let(byId::get)
-            if (known != null && MessageRepository.isStaleCopy(known, message)) return
+            if (known != null && MessageRepository.isStaleCopy(known, message)) {
+                byId[if (mapKey in byId) mapKey else keyedId ?: mapKey] = known.withNewestThread(message)
+                return
+            }
             if (keyedId != null && keyedId != mapKey) byId.remove(keyedId)
-            byId[mapKey] = message
+            byId[mapKey] = known?.let(message::withNewestThread) ?: message
             idByClientKey[clientKey] = mapKey
         }
 

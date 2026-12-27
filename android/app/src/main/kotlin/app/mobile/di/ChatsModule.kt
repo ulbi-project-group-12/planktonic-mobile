@@ -4,12 +4,14 @@ import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.ReactionsApi
 import app.mobile.api.apis.ReadStateApi
+import app.mobile.api.apis.ThreadsApi
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ReactionRepository
+import app.mobile.chats.ThreadRepository
 import app.mobile.chats.SendScheduler
 import app.mobile.chats.WorkManagerSendScheduler
 import app.mobile.data.local.AppDatabase
@@ -48,6 +50,9 @@ object ChatsProvidersModule {
     fun reactionsApi(retrofit: SessionRetrofit): SessionApi<ReactionsApi> = retrofit.create(ReactionsApi::class.java)
 
     @Provides
+    fun threadsApi(retrofit: SessionRetrofit): SessionApi<ThreadsApi> = retrofit.create(ThreadsApi::class.java)
+
+    @Provides
     fun readStateApi(retrofit: SessionRetrofit): SessionApi<ReadStateApi> = retrofit.create(ReadStateApi::class.java)
 }
 
@@ -65,6 +70,10 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun reactionSignOut(repository: ReactionRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun threadSignOut(repository: ThreadRepository): SignOutHook
 
     @Binds
     fun sendScheduler(scheduler: WorkManagerSendScheduler): SendScheduler

@@ -7,6 +7,8 @@ struct ProfileView: View {
     let configuration: AppConfiguration
     let session: SessionStore
     let user: CurrentUser?
+    let window: UUID
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showsSettings = false
     @State private var showsEditor = false
     @State private var signingOut = false
@@ -27,6 +29,20 @@ struct ProfileView: View {
                         if !user.emailVerified {
                             ConfirmEmailCard(session: session, email: user.email)
                         }
+                    }
+                    if let quietTime = session.quietTime {
+                        NavigationLink {
+                            NotificationSettingsView(quietTime: quietTime, user: user, window: window)
+                        } label: {
+                            Label {
+                                Text(verbatim: notificationRowTitle(quietTime, user: user))
+                            } icon: {
+                                Image(systemName: "bell")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Shows do-not-disturb and working-hours settings")
                     }
                     if let devices = session.deviceSessions {
                         NavigationLink {
@@ -68,7 +84,16 @@ struct ProfileView: View {
                 .frame(maxWidth: .infinity)
             }
             .navigationTitle("Profile")
-            .refreshable { await session.refreshProfile() }
+            .task(id: session.quietTime?.accountID) {
+                await session.quietTime?.load()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await session.quietTime?.load() } }
+            }
+            .refreshable {
+                await session.refreshProfile()
+                await session.quietTime?.load()
+            }
             .toolbar {
                 if user != nil {
                     ToolbarItem(placement: .topBarLeading) {
@@ -91,6 +116,15 @@ struct ProfileView: View {
             }
         }
     }
+}
+
+/// The profile row is plain "Notifications" before the first successful read; after one an active
+/// period carries its end in the profile zone.
+@MainActor private func notificationRowTitle(_ quietTime: QuietTimeStore, user: CurrentUser?) -> String {
+    guard let until = quietTime.activeUntil else { return String(localized: "Notifications") }
+    let zone = QuietTimeZone.zone(user?.tz ?? TimeZone.current.identifier)
+    let end = QuietTimeEndFormat.text(for: until, now: Date.now, zone: zone)
+    return String(localized: "Do not disturb until \(end)")
 }
 
 /// A language by its code, one this version does not offer included.
@@ -305,5 +339,6 @@ extension AppEnvironment {
             client: APIFactory.authenticatedClient(
                 configuration: configuration, tokens: tokens, onSessionEnded: {}, onUpdateRequired: { _ in }),
             tokens: tokens),
-        user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: false))
+        user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: false),
+        window: UUID())
 }
