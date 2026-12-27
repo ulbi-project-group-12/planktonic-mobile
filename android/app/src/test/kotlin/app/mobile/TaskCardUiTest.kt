@@ -1,0 +1,171 @@
+package app.mobile
+
+import android.app.Application
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.SavedStateHandle
+import app.mobile.auth.SessionApi
+import app.mobile.chats.ConversationRepository
+import app.mobile.tasks.ProjectRepository
+import app.mobile.tasks.ProjectTasks
+import app.mobile.tasks.TaskFailure
+import app.mobile.tasks.TaskItem
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.TaskRoute
+import app.mobile.tasks.TaskSource
+import app.mobile.ui.tasks.TaskCard
+import app.mobile.ui.tasks.TaskCardRoute
+import app.mobile.ui.tasks.TasksViewModel
+import app.mobile.ui.theme.AppTheme
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import java.time.OffsetDateTime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = Application::class)
+class TaskCardUiTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private class Fixture(scheduler: TestCoroutineScheduler) {
+        val tokens = signedInStore()
+        val workspaceApi = FakeWorkspaceApi()
+        val tasksApi = FakeTasksApi()
+        val workspaces = WorkspaceRepository(
+            FakeWorkspaceDao(),
+            MemoryCurrentWorkspaceStore(),
+            PendingInvite(),
+            SessionApi(workspaceApi),
+            SessionApi(FakeInviteApi()),
+            tokens.signIns,
+        )
+        val tasks = TaskRepository(
+            SessionApi(tasksApi),
+            SessionApi(tasksApi),
+            tokens.signIns,
+            CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler)),
+        )
+        val projects = ProjectRepository()
+        val conversations = ConversationRepository(
+            FakeConversationDao(),
+            SessionApi(FakeChannelsApi()),
+            SessionApi(workspaceApi),
+            FakeCurrentUserDao(),
+            SessionApi(FakeReadStateApi()),
+            tokens.signIns,
+            projects = projects,
+            tasks = tasks,
+        )
+        val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime(), SavedStateHandle())
+    }
+
+    @Test
+    fun aRestoredCardIsReadWhenTheWorkspaceArrives() {
+        val scheduler = TestCoroutineScheduler()
+        val fixture = Fixture(scheduler)
+        fixture.tasksApi.byKey = { _, _, _ -> task(project = "CORE", number = 4, title = "restored card") }
+        compose.setContent {
+            AppTheme {
+                TaskCardRoute(TaskRoute("CORE", "CORE-4"), fixture.viewModel, true, {}, {})
+            }
+        }
+        compose.waitForIdle()
+        runBlocking {
+            fixture.workspaceApi.list = { listOf(workspace("team")) }
+            fixture.workspaces.refresh()
+            fixture.workspaceApi.projects = { listOf(project("WEB"), project("CORE")) }
+            fixture.conversations.refresh("team")
+        }
+        repeat(5) {
+            compose.waitForIdle()
+            scheduler.advanceUntilIdle()
+        }
+
+        assertEquals(1, fixture.tasksApi.cardCalls.size)
+    }
+
+    @Test
+    fun openInChannelOpensTheSourceChannel() {
+        val channelId = idOf("general").toString()
+        var opened: String? = null
+        compose.setContent {
+            AppTheme {
+                TaskCard(
+                    route = TaskRoute("WEB", "WEB-1"),
+                    item = TaskItem(task()),
+                    now = OffsetDateTime.now(),
+                    source = TaskSource(channelId, idOf("message").toString(), readable = true, deleted = false, authorName = "Me", preview = "words"),
+                    failure = null,
+                    showBack = true,
+                    onBack = {},
+                    onRetry = {},
+                    onOpenChannel = { opened = it },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Open in channel", useUnmergedTree = true).performScrollTo()
+        compose.waitForIdle()
+        compose.onNode(hasClickAction() and hasAnyDescendant(hasText("Open in channel")), useUnmergedTree = true).performClick()
+
+        assertEquals(channelId, opened)
+    }
+
+    @Test
+    fun aFailedRefreshIsShownOnALoadedCard() {
+        compose.setContent {
+            AppTheme {
+                TaskCard(
+                    route = TaskRoute("WEB", "WEB-1"),
+                    item = TaskItem(task()),
+                    now = OffsetDateTime.now(),
+                    source = null,
+                    failure = TaskFailure.UNAVAILABLE,
+                    showBack = true,
+                    onBack = {},
+                    onRetry = {},
+                    onOpenChannel = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Couldn’t refresh the task").assertIsDisplayed()
+    }
+
+    @Test
+    fun aCardTurnsOverdueWhenItsDeadlinePasses() {
+        val due = OffsetDateTime.parse("2026-01-02T10:00:00Z")
+        val now = mutableStateOf(due.minusMinutes(1))
+        compose.setContent {
+            AppTheme {
+                TaskCard(TaskRoute("WEB", "WEB-1"), TaskItem(task(dueAt = due)), now.value, null, null, true, {}, {}, {})
+            }
+        }
+        compose.onNodeWithText("Overdue").assertDoesNotExist()
+        compose.runOnIdle { now.value = due.plusSeconds(1) }
+        compose.onNodeWithText("Overdue").assertExists()
+    }
+}

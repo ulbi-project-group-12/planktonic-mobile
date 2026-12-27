@@ -125,6 +125,61 @@ final class DeviceStorage: OutboxStorage {
     }
 }
 
+/// The same for the drafts (UL-611).
+final class DeviceDrafts: DraftStorage {
+    struct Faults: Sendable {
+        var save = false
+        /// The write reports a failure after the record is there.
+        var saveLate = false
+        var delete = false
+        var saveMarks = false
+        var readMarks = false
+        /// No record can be read for now.
+        var hide = false
+    }
+
+    let files: DraftFiles
+    let life: Life
+    let faults = Mutex(Faults())
+    /// The texts written, in order.
+    let written = Mutex<[String]>([])
+
+    init(_ directory: URL, life: Life) { (files, self.life) = (DraftFiles(directory: directory), life) }
+
+    private func check(_ fault: KeyPath<Faults, Bool>, steps: Bool = true) throws {
+        guard !steps || life.step(), !faults.withLock({ $0[keyPath: fault] }) else { throw DeviceStorage.Broken() }
+    }
+
+    func scan() -> (records: [StoredDraft], complete: Bool) {
+        faults.withLock { $0.hide } ? ([], false) : files.scan()
+    }
+    func save(_ draft: StoredDraft) throws {
+        try check(\.save)
+        try files.save(draft)
+        written.withLock { $0.append(draft.text) }
+        try check(\.saveLate, steps: false)
+    }
+    func delete(_ draft: StoredDraft) throws {
+        try check(\.delete)
+        try files.delete(draft)
+    }
+    func deleteAll(of accountID: String, in channelID: String?) throws {
+        try check(\.delete)
+        try files.deleteAll(of: accountID, in: channelID)
+    }
+    func hasMore(than known: Set<DraftPlace>, of accountID: String, in channelID: String) throws -> Bool {
+        try files.hasMore(than: known, of: accountID, in: channelID)
+    }
+    func loadMarks() throws -> DraftMarks? {
+        try check(\.readMarks, steps: false)
+        return try files.loadMarks()
+    }
+    func saveMarks(_ marks: DraftMarks?) throws {
+        try check(\.saveMarks)
+        try files.saveMarks(marks)
+    }
+}
+
 /// The Keychain: what a run writes is there for the next one, unless the run was over by then.
 final class DeviceTokens: TokenStore {
     private let inner: InMemoryTokenStore
@@ -527,6 +582,7 @@ final class Device {
     final class Run {
         let life: Life
         let storage: DeviceStorage
+        let drafts: DeviceDrafts
         let tokens: DeviceTokens
         let session: SessionStore
         let directory: ChannelDirectory
@@ -538,10 +594,12 @@ final class Device {
             life = Life(stepsLeft: stepsLeft)
             storage = DeviceStorage(device.directory, life: life, chaos: device.chaos)
             storage.faults.withLock { $0 = device.startFaults }
+            drafts = DeviceDrafts(device.draftsDirectory, life: life)
+            drafts.faults.withLock { $0 = device.startDraftFaults }
             tokens = DeviceTokens(device.keychain, life: life)
             let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
             self.api = api
-            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, uploadsRoot: device.uploadsRoot, clock: device.clock)
+            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, draftStorage: drafts, uploadsRoot: device.uploadsRoot, clock: device.clock)
             self.session = session
             directory = ChannelDirectory(
                 client: api, outbox: { session.outbox },
@@ -581,18 +639,21 @@ final class Device {
     let clock = ManualClock()
     let keychain = DeviceTokens.Keychain()
     nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
+    nonisolated let draftsDirectory = FileManager.default.temporaryDirectory.appending(path: "drafts-\(UUID().uuidString)")
     nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
     let uploadNetwork = FakeUploadNetwork()
     /// Of the storage of the next runs, from its first access.
     var chaos: DeviceStorage.Chaos?
     /// Of the storage of the next run, from its first access.
     var startFaults = DeviceStorage.Faults()
+    var startDraftFaults = DeviceDrafts.Faults()
     private(set) var app: Run!
 
     init() { app = Run(self, stepsLeft: nil) }
 
     deinit {
         try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.removeItem(at: draftsDirectory)
         try? FileManager.default.removeItem(at: uploadsRoot)
     }
 
@@ -619,6 +680,9 @@ final class Device {
     var files: [StoredMessage] {
         OutboxFiles(directory: directory).load().sorted { $0.createdAt < $1.createdAt }
     }
+
+    /// The texts on the device, whoever wrote them.
+    var drafts: [String] { DraftFiles(directory: draftsDirectory).scan().records.map(\.text).filter { !$0.isEmpty }.sorted() }
 
     /// Until nothing is on its way, except answers the server holds. Pauses pass at once.
     func settle() async {

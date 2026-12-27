@@ -123,6 +123,8 @@ public final class ChannelDirectory {
     /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
     /// again.
     private var removed: Set<String> = []
+    /// Removed while there was no outbox to take their messages and drafts from.
+    @ObservationIgnored private var lostBeforeProfile: Set<String> = []
     /// The number of each channel's last removal, kept when the channel comes back and over a
     /// workspace switch: a request that was out tells by it that one came meanwhile.
     private var lastRemovals: [String: Int] = [:]
@@ -586,13 +588,13 @@ public final class ChannelDirectory {
     }
 
     /// Sends the draft of [feed] with its attached files, unless its composer is closed. The draft
-    /// itself stays: the caller clears it once the message is queued. [evenIfNotStored] is the draft the
+    /// goes once the message is queued. [evenIfNotStored] is the draft the
     /// user agreed to send although it cannot be saved; a changed one is not sent that way.
     public func sendDraft(
         of feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
     ) -> MessageFeed.SendOutcome {
         guard composerBlock(for: feed) == nil, feed.changes.edit == nil else { return .refused }
-        return feed.send(feed.prepareDraftForSend(), evenIfNotStored: reviewed == feed.reviewedDraft)
+        return feed.sendDraft(evenIfNotStored: reviewed == feed.reviewedDraft)
     }
 
     /// Sends the draft of a thread in [feed], unless its composer is closed. Returns the id of its row;
@@ -826,7 +828,8 @@ public final class ChannelDirectory {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
         tasks?.channelsLost(lost)
-        outbox?()?.forget(channels: lost)
+        // Before the profile nobody has what is unsent: `askAboutLostChannels` does it then.
+        if let outbox = outbox?() { outbox.forget(channels: lost) } else { lostBeforeProfile.formUnion(lost) }
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
         search?.keepFilters(within: filterChannels)
@@ -873,7 +876,13 @@ public final class ChannelDirectory {
     func retryNotes() { outbox?()?.retryNotes() }
 
     /// The profile has been answered: there is a connection, and what is unsent is known.
-    public func askAboutLostChannels() { lostChannels.askNow() }
+    public func askAboutLostChannels() {
+        if !lostBeforeProfile.isEmpty, let outbox = outbox?() {
+            outbox.forget(channels: lostBeforeProfile)
+            lostBeforeProfile = []
+        }
+        lostChannels.askNow()
+    }
 
     /// The answer counts only for the membership it was asked about, as in a leave.
     func askWhetherLost(_ id: String) async -> LostChannels.Answer {
@@ -1112,10 +1121,10 @@ public final class ChannelDirectory {
         let queue = outbox?() ?? feed?.unsent
         let unsent = queue?.messages(in: id) ?? []
         let edit = feed?.changes.edit
-        let draft = feed?.reviewedDraft
         return Membership(
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
-            draft: draft?.body ?? "", files: draft?.files ?? [],
+            draft: queue?.drafts.body(at: DraftPlace(channelID: id)) ?? "",
+            files: feed?.uploads.items.map(\.id) ?? [],
             writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text,
             threads: queue?.threadWork(in: id) ?? .init(),
             sightings: sessionClient.sightings.count(in: id))
@@ -1126,24 +1135,26 @@ public final class ChannelDirectory {
         let id = channelID.lowercased()
         let feed = feeds[id]
         let queue = outbox?() ?? feed?.unsent
+        // First: it reads the drafts once more.
+        let unread = queue?.drafts.hasUnread(in: id) ?? false
         let threads = queue?.threadWork(in: id) ?? .init()
         var items = threads.items
+        if queue?.drafts.body(at: DraftPlace(channelID: id)) != nil { items.insert("draft") }
         if let feed {
-            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert("draft") }
             items.formUnion(feed.uploads.items.map { "file \($0.id)" })
             if let edit = feed.changes.edit { items.insert("edit \(edit.token)") }
         }
         return ChannelLeave.Unsent(
-            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items)
+            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items,
+            unread: unread)
     }
 
     /// What opening the workspace [slug] would delete from this device (UL-620): see `MessageFeed.retire`. The
-    /// queued messages and what is written in threads outlive a switch, so they are not among it.
+    /// queued messages, the drafts and what is written in threads outlive a switch, so they are not among it.
     func lostBySwitching(to slug: String) -> Set<UnsentItem> {
         guard slug != workspaceSlug else { return [] }
         var items: Set<UnsentItem> = []
         for (id, feed) in feeds {
-            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert(.draft(channel: id)) }
             items.formUnion(feed.uploads.items.map { .file(channel: id, id: "\($0.id)") })
             if let edit = feed.changes.edit { items.insert(.edit(channel: id, token: edit.token)) }
         }
@@ -1186,6 +1197,7 @@ public final class ChannelDirectory {
     /// Signed out.
     public func reset() {
         leaveWorkspace()
+        lostBeforeProfile = []
         for kept in unsavedTasks.values { kept.clear() }
         unsavedTasks = [:]
     }

@@ -140,6 +140,8 @@ public final class SessionStore {
     /// The signed-in account's linked external accounts (UL-720), with the same lifetime as its
     /// devices: one store per sign-in, retired before another account can use this client.
     public private(set) var linkedAccounts: LinkedAccounts?
+    /// The signed-in account's "do not disturb" period and working hours (UL-674), with the same lifetime.
+    public private(set) var quietTime: QuietTimeStore?
     /// The signed-in account's unsent messages (UL-809), with the same lifetime. Made together with the
     /// first `user` of a sign-in, so there is never a user without it.
     public private(set) var outbox: Outbox?
@@ -173,6 +175,8 @@ public final class SessionStore {
     private let tokens: any TokenStore
     /// nil: unsent messages stay in memory (tests, previews).
     private let outboxStorage: (any OutboxStorage)?
+    /// The same for the drafts (UL-611).
+    private let draftStorage: (any DraftStorage)?
     /// `StoredSession.key` of the current sign-in, or of the last one once it is over.
     private var signInKey: String?
     /// The user its token names, kept beside the token: a rejected refresh removes that first.
@@ -199,12 +203,14 @@ public final class SessionStore {
 
     public init(
         client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
-        attachmentsRoot: URL = AttachmentStore.defaultCacheRoot, uploadsRoot: URL = UploadFiles.defaultRoot,
+        draftStorage: (any DraftStorage)? = nil, attachmentsRoot: URL = AttachmentStore.defaultCacheRoot,
+        uploadsRoot: URL = UploadFiles.defaultRoot,
         clock: any PauseClock = SystemPauseClock()
     ) {
         sessionClient = client
         self.tokens = tokens
         self.outboxStorage = outboxStorage
+        self.draftStorage = draftStorage
         self.attachmentsRoot = attachmentsRoot
         self.uploadsRoot = uploadsRoot
         self.clock = clock
@@ -214,6 +220,7 @@ public final class SessionStore {
         if !tokens.isUnreadable {
             // The app may have ended before it had dealt with the last end of a session.
             outboxStorage?.settle(signIn: signInKey)
+            draftStorage?.settle(signIn: signInKey)
             // A sign-out that could not remove its downloads, or ended with the app, is made good here.
             if tokens.tokens == nil { AttachmentStore.removeFiles(at: attachmentsRoot) }
         }
@@ -573,6 +580,10 @@ public final class SessionStore {
             linkedAccounts?.retire()
             linkedAccounts = LinkedAccounts(client: client, accountID: me.id)
         }
+        if quietTime?.accountID != me.id {
+            quietTime?.retire()
+            quietTime = QuietTimeStore(client: client, accountID: me.id, clock: clock)
+        }
         if let locale = me.locale {
             // A language this version does not know stays as it is, here and on the server: the
             // user chose it in a newer app or on the web.
@@ -591,7 +602,7 @@ public final class SessionStore {
             outbox?.retire()
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
-                clock: clock)
+                draftStorage: draftStorage, clock: clock)
             outbox?.onStoredLate = { [weak self] in self?.outbox?.confirm([$0], in: $1) }
             // "Sign out" was pressed before the profile came: nothing is sent or shown any more.
             if signingOut { forgetUnsent() } else { outbox?.resume() }
@@ -609,22 +620,25 @@ public final class SessionStore {
 
     /// Nothing unsent is shown or sent after its sign-in. A sign-out by the person deletes their messages,
     /// even if no profile was ever loaded. If the server ended the session, they wait for the same person
-    /// (UL-875). Another person's stay either way.
+    /// (UL-875). Another person's stay either way. The drafts do the same: the last words are written first, as of
+    /// the sign-in that ends here.
     private func endOutbox() {
-        if signingOut { forgetUnsent() }
+        if signingOut { forgetUnsent() } else { outbox?.saveDrafts() }
         outbox?.retire(awaitingAnswers: !signingOut)
         outbox = nil
         signingOut = false
         outboxStorage?.settle(signIn: nil)
+        draftStorage?.settle(signIn: nil)
     }
 
-    /// The person who signs out loses their unsent messages, and writes no new ones.
+    /// The person who signs out loses their unsent messages and drafts, and writes no new ones.
     private func forgetUnsent() {
         guard let signInKey else { return }
-        let known = outbox?.clientMsgIds ?? []
+        let accountID = outbox?.accountID ?? signInUser
+        let (known, drafts) = (outbox?.clientMsgIds ?? [], outbox?.drafts.ids ?? [])
         outbox?.retire()
-        outboxStorage?.forget(
-            signIn: signInKey, accountID: outbox?.accountID ?? signInUser, known: known, isOver: tokens.isOver)
+        outboxStorage?.forget(signIn: signInKey, accountID: accountID, known: known, isOver: tokens.isOver)
+        draftStorage?.forget(signIn: signInKey, accountID: accountID, known: drafts, isOver: tokens.isOver)
     }
 
     /// Nothing downloaded or decoded for one account may be there for the next. The files go even if
@@ -703,6 +717,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        quietTime?.retire()
+        quietTime = nil
         twoFactorRecovery = nil
         tokens.save(nil)
         endOutbox()
@@ -753,6 +769,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        quietTime?.retire()
+        quietTime = nil
         twoFactorRecovery = nil
         endOutbox()
         endAttachments()
@@ -778,6 +796,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        quietTime?.retire()
+        quietTime = nil
         // Before the new pair: the app may have ended between the last sign-out and its wipe.
         endOutbox()
         endAttachments()

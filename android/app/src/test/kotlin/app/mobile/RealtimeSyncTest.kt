@@ -22,6 +22,8 @@ import app.mobile.data.local.attachments
 import app.mobile.data.local.reactions
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.TaskRoute
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
@@ -81,6 +83,8 @@ class RealtimeSyncTest {
     private val channelsApi = FakeChannelsApi()
     private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
     private val channel = CHANNEL.toString()
+    private lateinit var taskApi: FakeTasksApi
+    private lateinit var tasks: TaskRepository
 
     private val threadsApi = FakeThreadsApi(api)
     private lateinit var threads: ThreadRepository
@@ -88,8 +92,10 @@ class RealtimeSyncTest {
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
+        taskApi = FakeTasksApi()
+        tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, scope)
         threads = ThreadRepository(messages, conversations, SessionApi(threadsApi), tokens.signIns, scope)
-        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, threads = threads)
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, tasks = tasks, threads = threads)
         // An event comes on a live connection only.
         sync.onState(ConnectionState.CONNECTED)
         try {
@@ -165,6 +171,147 @@ class RealtimeSyncTest {
         during()
         release.complete(Unit)
         refresh.await()
+    }
+
+
+
+    private fun taskEvent(slug: String = "team", projectKey: String = "WEB", key: String = "WEB-1") = buildJsonObject {
+        put("workspaceSlug", slug)
+        put(
+            "task",
+            buildJsonObject {
+                put("key", key)
+                put("projectKey", projectKey)
+                put("title", "Task")
+                put("status", "TODO")
+            },
+        )
+        put("version", 2)
+    }
+
+    private fun projectEvent(name: String, slug: String = "team", projectKey: String = "WEB") = buildJsonObject {
+        put("workspaceSlug", slug)
+        put("projectKey", projectKey)
+    }
+
+    @Test
+    fun aMalformedTaskEventIsIgnored() = runSyncTest { sync ->
+        workspaces.refresh()
+        sync.onEvent("task:updated", buildJsonObject { put("workspaceSlug", "team") })
+        sync.onEvent("task:updated", buildJsonObject {
+            put("workspaceSlug", "team")
+            put("task", buildJsonObject { put("key", "WEB-1") })
+        })
+        sync.onEvent("task:updated", JsonPrimitive("no"))
+        runCurrent()
+        assertEquals(0, taskApi.listCalls.size)
+        assertEquals(0, taskApi.cardCalls.size)
+    }
+
+    /** The account changes while the event of the former one asks which workspace is open. */
+    @Test
+    fun aTaskEventOfTheFormerAccountChangesNothingForTheNext() = runSyncTest { sync ->
+        val events = listOf("project:removed" to projectEvent("project:removed"), "project:added" to projectEvent("project:added"), "task:updated" to taskEvent())
+        for ((index, event) in events.withIndex()) {
+            val (name, payload) = event
+            workspaces.refresh()
+            taskApi.list = { _, _ -> listOf(task()) }
+            var reads = -1
+            onWorkspaces = {
+                onWorkspaces = {}
+                tasks.onSignOut()
+                tokens.save(Tokens("access of $index", "refresh of $index"))
+                tasks.readList("team", "WEB")
+                runCurrent()
+                reads = taskApi.listCalls.size
+            }
+            assertTrue(name, runCatching { sync.onEvent(name, payload) }.exceptionOrNull() is SignInChangedException)
+            assertEquals(name, 1, tasks.current(tokens.current.signIn, "team").lists["WEB"]?.items?.size)
+            runCurrent()
+            assertEquals(name, reads, taskApi.listCalls.size)
+        }
+    }
+
+    @Test
+    fun aTaskEventDoesNotHoldUpMessages() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(1)
+        tasks.readList("team", "WEB")
+        runCurrent()
+        val firstReads = taskApi.listCalls.size
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        taskApi.list = { _, _ ->
+            if (!entered.isCompleted) entered.complete(Unit)
+            release.await()
+            emptyList()
+        }
+
+        repeat(3) { sync.onEvent("task:updated", taskEvent()) }
+        runCurrent()
+        entered.await()
+        assertEquals(firstReads + 1, taskApi.listCalls.size)
+
+        val live = serverMessage(2)
+        api.server += live
+        sync.onEvent("message:new", json(live))
+        assertEquals(listOf("m1", "m2"), bodies())
+
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(firstReads + 2, taskApi.listCalls.size)
+    }
+
+    @Test
+    fun aTaskReadThatDoesNotAnswerHoldsNoReconnect() = runSyncTest { sync ->
+        workspaces.refresh()
+        workspaceApi.projects = { listOf(project("WEB")) }
+        channelsApi.channels = { emptyList() }
+        tasks.readList("team", "WEB")
+        tasks.show("team", TaskRoute("WEB", "WEB-1"))
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        taskApi.list = { _, _ ->
+            gate.await()
+            emptyList()
+        }
+        val connected = async { sync.onConnected() }
+        runCurrent()
+
+        assertTrue(connected.isCompleted)
+        assertTrue(taskApi.listCalls.size >= 2)
+        assertEquals(1, taskApi.cardCalls.size)
+    }
+
+    @Test
+    fun aProjectEventReadsTheProjectsAgain() = runSyncTest { sync ->
+        workspaces.refresh()
+        var projectReads = 0
+        workspaceApi.projects = {
+            projectReads += 1
+            listOf(project("WEB"))
+        }
+        channelsApi.channels = { emptyList() }
+
+        sync.onEvent("project:added", projectEvent("project:added"))
+        runCurrent()
+        assertEquals(1, projectReads)
+        assertEquals(0, taskApi.listCalls.size)
+
+        tasks.readList("team", "WEB")
+        runCurrent()
+        val reads = taskApi.listCalls.size
+        sync.onEvent("project:added", projectEvent("project:added"))
+        runCurrent()
+        assertEquals(reads + 1, taskApi.listCalls.size)
+
+        sync.onEvent("project:removed", projectEvent("project:removed"))
+        runCurrent()
+        assertEquals(reads + 2, taskApi.listCalls.size)
+        val afterRemoval = projectReads
+        sync.onEvent("project:removed", projectEvent("project:removed", slug = "other"))
+        runCurrent()
+        assertEquals(afterRemoval, projectReads)
     }
 
     @Test

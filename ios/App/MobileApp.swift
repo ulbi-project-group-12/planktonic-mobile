@@ -51,7 +51,10 @@ struct MobileApp: App {
                     }
                 }
         }
-        .commands { NavigationCommands() }
+        .commands {
+            NavigationCommands()
+            FormattingCommands()
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             // Live updates (UL-506) follow the app as a whole, not one window: the app's phase is
             // background only when every scene is. In the background iOS would freeze the socket,
@@ -60,6 +63,7 @@ struct MobileApp: App {
             if case .ready(_, _, let session, _, _, let realtime) = model {
                 switch phase {
                 case .background:
+                    session.outbox?.saveDrafts()
                     Task { await realtime.stop() }
                 case .active:
                     if case .signedIn = session.state { Task { await realtime.start() } }
