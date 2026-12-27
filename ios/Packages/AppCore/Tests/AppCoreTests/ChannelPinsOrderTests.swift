@@ -247,6 +247,11 @@ private final class PinWorld {
         Task { if on { await pins.pin(messageID: messageID(seq)) } else { await pins.unpin(messageID: messageID(seq)) } }
     }
 
+    func expectNoneOut(at location: SourceLocation = #_sourceLocation) async {
+        await quiet(rounds: 15)
+        #expect(await server.names() == [], sourceLocation: location)
+    }
+
     /// No more requests about pins than there are now.
     func expectQuiet(at location: SourceLocation = #_sourceLocation) async {
         let asked = await server.asked.count
@@ -396,6 +401,55 @@ struct ChannelPinsOrderTests {
         }
         await world.pins.idle()
         #expect(await eventually { await world.server.lists() == before + 8 })
+    }
+
+    @Test func theFeedHearsOfEachRefusalOnce() async {
+        let world = await PinWorld()
+        let refusal = PinServer.Failure.answer(403, "channel.forbidden")
+        for _ in 0..<2 {
+            await world.server.fail(refusal, refusal)
+            world.pins.refetch()
+            await world.expectOut("list")
+            await world.answer()
+            #expect(world.feed.accessRefused)
+            // Its page can be read, the list still cannot.
+            await world.feed.loadLatest()
+            await world.expectOut("list")
+            await world.answer()
+            #expect(world.pins.pins == nil)
+            #expect(!world.feed.accessRefused)
+            // An event brings a list that can be read; the next refusal is news again.
+            await world.store.handle(await world.server.pin(4))
+            await world.expectOut("list")
+            await world.answer()
+            #expect(world.shown == [4, 3])
+            await world.server.fail(refusal)
+            await world.store.handle(await world.server.pin(4))
+            await world.expectOut("list")
+            await world.answer()
+            #expect(world.feed.accessRefused)
+            await world.feed.loadLatest()
+            await world.expectOut("list")
+            await world.answer()
+            #expect(world.shown == [4, 3])
+        }
+    }
+
+    /// The channel came back after the press was made: its own read decides.
+    @Test func aRefusalFromBeforeAReturnAsksOnceMore() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(404, "channel.not_found"), .answer(500, "internal"))
+        world.press(4)
+        await world.expectOut("pin 4")
+        await world.store.connect()
+        await world.expectOut("pin 4", "list")
+        await world.answer(1)
+        await world.answer(0)
+        #expect(!world.feed.accessRefused)
+        #expect(world.pins.pins == nil)
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.shown == [3])
     }
 
     @Test func anOlderRefusalDoesNotHide() async {
@@ -620,8 +674,9 @@ struct ChannelPinsOrderTests {
         await world.expectOut("list")
         await world.store.handle(await world.server.pin(4))
         await world.answer()
-        await world.expectQuiet()
-        world.clock.advance(by: .seconds(10))
+        world.clock.advance(by: .seconds(9))
+        await world.expectNoneOut()
+        world.clock.advance(by: .seconds(1))
         await world.expectOut("list")
     }
 
@@ -696,7 +751,7 @@ struct ChannelPinsOrderTests {
         world.feed.endVisit(leaving: false, on: screen)
         world.clock.advance(by: .seconds(60))
         #expect(await eventually { await !world.pins.isWaiting })
-        await world.expectQuiet()
+        await world.expectNoneOut()
         #expect(await world.feed.returnToVisit(unread: nil, on: screen))
         await world.expectOut("list")
     }
@@ -735,6 +790,33 @@ struct ChannelPinsOrderTests {
         world.pins.applyMessageUpdated(FeedMessage(
             id: messageID(5), clientMsgId: messageID(5), seq: 5, authorId: grace, body: "v9", createdAt: .now, version: 9))
         await world.answer()
+        #expect(world.pins.pins?.first?.message.body == "v2")
+        #expect(world.pins.copies.count <= 1)
+    }
+
+    @Test func theTextShownIsNeverReplacedByAnOlderOne() async {
+        let world = await PinWorld()
+        let old = world.pins.pins![0]
+        world.pins.copiesLimit = 1
+        for late in [{ $0.applyPinAdded(old) }, { $0.applyMessageUpdated(old.message) }] as [@MainActor (ChannelPins) -> Void] {
+            await world.store.handle(await world.server.edit(3))
+            let body = world.pins.pins?.first?.message.body
+            world.pins.applyMessageUpdated(FeedMessage(
+                id: messageID(5), clientMsgId: messageID(5), seq: 5, authorId: grace, body: "v9", createdAt: .now,
+                version: 9))
+            #expect(world.pins.copies[old.messageID] == nil)
+            late(world.pins)
+            #expect(world.pins.pins?.first?.message.body == body)
+        }
+    }
+
+    @Test func theTextOfAPinTakenAwayIsRemembered() async {
+        let world = await PinWorld()
+        let late = await world.server.pin(4)
+        _ = await world.server.edit(4)
+        let newer = await world.server.pin(4)
+        let removed = await world.server.unpin(4)
+        for event in [newer, removed, late] { await world.store.handle(event) }
         #expect(world.pins.pins?.first?.message.body == "v2")
     }
 
@@ -781,9 +863,17 @@ struct ChannelPinsOrderTests {
         await world.answer()
         #expect(world.pins.notice == .pinFailed)
         await world.store.handle(await world.server.pin(5))
-        await world.expectQuiet()
+        await world.expectNoneOut()
         world.clock.advance(by: .seconds(60))
         await world.expectOut("list")
+        await world.answer()
+        // By itself it asks for no list.
+        await world.server.fail(.limited(60_000))
+        world.press(2)
+        await world.expectOut("pin 2")
+        await world.answer()
+        world.clock.advance(by: .seconds(60))
+        await world.expectNoneOut()
         #expect(await world.server.asked.count { $0.name == "pin 4" } == 1)
     }
 
@@ -796,6 +886,17 @@ struct ChannelPinsOrderTests {
         // The other wish is a press of its own.
         world.press(4, on: false)
         await world.expectOut("pin 4", "unpin 4")
+    }
+
+    @Test func aPressCanBeRepeatedOnceItsEventCame() async {
+        let world = await PinWorld()
+        world.press(4)
+        await world.expectOut("pin 4")
+        await world.store.handle(await world.server.pin(4))
+        await world.store.handle(await world.server.unpin(4))
+        await world.expectOut("pin 4", "list")
+        world.press(4)
+        await world.expectOut("pin 4", "list", "pin 4")
     }
 
     @Test func anAnswerNeverOverridesALaterEvent() async {
@@ -868,7 +969,7 @@ struct ChannelPinsOrderTests {
         await world.expectOut("unpin 3")
         await world.answer()
         #expect(world.pins.notice == .unpinFailed)
-        await world.expectQuiet()
+        await world.expectNoneOut()
     }
 
     fileprivate struct Lost: Sendable {
@@ -912,6 +1013,22 @@ struct ChannelPinsOrderTests {
         await world.answer()
         #expect(world.pins.notice == lost.notice)
         await world.expectQuiet()
+    }
+
+    @Test func anOlderListThatFailsDoesNotSettleALostAnswer() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(500, "internal"), .lost(stored: true))
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.press(4)
+        await world.expectOut("list", "pin 4")
+        await world.answer(1)
+        await world.answer(0)
+        #expect(world.pins.notice == nil)
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.pins.notice == nil)
+        #expect(world.shown == [4, 3])
     }
 
     @Test func anEventDoesNotSettleALostAnswer() async {

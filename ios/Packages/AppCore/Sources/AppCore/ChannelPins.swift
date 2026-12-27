@@ -106,7 +106,7 @@ public final class ChannelPins {
     @ObservationIgnored private var triesAfterRefusal = 0
     @ObservationIgnored private var heard: [String: Heard] = [:]
     /// The newest copy of every message that came here, whatever brought it: an older one must not take its place.
-    @ObservationIgnored private var copies: [String: (message: FeedMessage, order: Int)] = [:]
+    @ObservationIgnored private(set) var copies: [String: (message: FeedMessage, order: Int)] = [:]
     @ObservationIgnored private var copyCount = 0
     @ObservationIgnored private var deleted: Set<String> = []
     @ObservationIgnored private var presses: [String: Press] = [:]
@@ -257,11 +257,11 @@ public final class ChannelPins {
     private func waitForThePause() {
         guard timer == nil else { return }
         timer = Task { [weak self, pause, clock] in
-            // Another 429 can make it longer.
-            while let end = pause.end(after: clock.now), !Task.isCancelled { await clock.pause(until: end) }
+            if let end = pause.end(after: clock.now) { await clock.pause(until: end) }
             guard !Task.isCancelled, let self else { return }
             timer = nil
             // Off screen it waits for the return, or every channel opened so far would ask at once.
+            // Another 429 can have made the pause longer: then `want` waits again.
             if isWanted, reading == nil, feed?.isOnScreen ?? true { want() }
         }
     }
@@ -288,7 +288,6 @@ public final class ChannelPins {
     /// The server refused the channel to its feed, a mark, a reaction or a thread. Nobody knows here when that was
     /// asked for: a list that is out or shown may be newer, so one more read decides.
     func noteChannelRefused() {
-        guard !retired else { return }
         let mayBeNewer = reading != nil || pins != nil
         drop()
         hide(.workspaceNotFound)
@@ -363,7 +362,6 @@ public final class ChannelPins {
     }
 
     private func done(_ press: Press, _ pin: ChannelPin?) {
-        guard !retired else { return }
         end(press)
         answeredAt = max(answeredAt, press.at)
         // Of a list asked for or an event heard since the press nobody knows whether it came before; the read tells.
@@ -420,13 +418,13 @@ public final class ChannelPins {
     /// `pin:added` for this channel. The patch makes the change instant, the refetch makes it right. The socket
     /// hands events over one at a time, so nothing here waits for the read.
     public func applyPinAdded(_ pin: ChannelPin) {
-        guard !retired, pin.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return }
+        guard pin.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return }
         applyEvent(pin.messageID, pin)
     }
 
     /// `pin:removed` for this channel.
     public func applyPinRemoved(messageID: String) {
-        if !retired { applyEvent(messageID, nil) }
+        applyEvent(messageID, nil)
     }
 
     private func applyEvent(_ messageID: String, _ pin: ChannelPin?) {
@@ -451,14 +449,12 @@ public final class ChannelPins {
     /// `message:deleted`: the server removes the pin in the delete transaction and sends no
     /// `pin:removed`, so the list drops it here and refetches.
     public func applyMessageDeleted(messageID: String) {
-        guard !retired else { return }
         deleted.insert(messageID)
         showNewestCopies(of: [messageID])
     }
 
     /// Copies the server gave of messages of this channel: a page of the feed, an event, an answer.
     func learn(_ messages: [FeedMessage]) {
-        guard !retired else { return }
         for message in messages { keep(message) }
         showNewestCopies(of: Set(messages.map(\.id)))
     }
