@@ -586,13 +586,13 @@ public final class ChannelDirectory {
     }
 
     /// Sends the draft of [feed] with its attached files, unless its composer is closed. The draft
-    /// itself stays: the caller clears it once the message is queued. [evenIfNotStored] is the draft the
+    /// goes once the message is queued. [evenIfNotStored] is the draft the
     /// user agreed to send although it cannot be saved; a changed one is not sent that way.
     public func sendDraft(
         of feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
     ) -> MessageFeed.SendOutcome {
         guard composerBlock(for: feed) == nil, feed.changes.edit == nil else { return .refused }
-        return feed.send(feed.prepareDraftForSend(), evenIfNotStored: reviewed == feed.reviewedDraft)
+        return feed.sendDraft(evenIfNotStored: reviewed == feed.reviewedDraft)
     }
 
     /// Sends the draft of a thread in [feed], unless its composer is closed. Returns the id of its row;
@@ -1112,10 +1112,10 @@ public final class ChannelDirectory {
         let queue = outbox?() ?? feed?.unsent
         let unsent = queue?.messages(in: id) ?? []
         let edit = feed?.changes.edit
-        let draft = feed?.reviewedDraft
         return Membership(
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
-            draft: draft?.body ?? "", files: draft?.files ?? [],
+            draft: queue?.drafts.body(at: DraftPlace(channelID: id)) ?? "",
+            files: feed?.uploads.items.map(\.id) ?? [],
             writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text,
             threads: queue?.threadWork(in: id) ?? .init(),
             sightings: sessionClient.sightings.count(in: id))
@@ -1128,8 +1128,8 @@ public final class ChannelDirectory {
         let queue = outbox?() ?? feed?.unsent
         let threads = queue?.threadWork(in: id) ?? .init()
         var items = threads.items
+        if queue?.drafts.body(at: DraftPlace(channelID: id)) != nil { items.insert("draft") }
         if let feed {
-            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert("draft") }
             items.formUnion(feed.uploads.items.map { "file \($0.id)" })
             if let edit = feed.changes.edit { items.insert("edit \(edit.token)") }
         }
@@ -1138,12 +1138,11 @@ public final class ChannelDirectory {
     }
 
     /// What opening the workspace [slug] would delete from this device (UL-620): see `MessageFeed.retire`. The
-    /// queued messages and what is written in threads outlive a switch, so they are not among it.
+    /// queued messages, the drafts and what is written in threads outlive a switch, so they are not among it.
     func lostBySwitching(to slug: String) -> Set<UnsentItem> {
         guard slug != workspaceSlug else { return [] }
         var items: Set<UnsentItem> = []
         for (id, feed) in feeds {
-            if !feed.draft.allSatisfy(\.isWhitespace) { items.insert(.draft(channel: id)) }
             items.formUnion(feed.uploads.items.map { .file(channel: id, id: "\($0.id)") })
             if let edit = feed.changes.edit { items.insert(.edit(channel: id, token: edit.token)) }
         }

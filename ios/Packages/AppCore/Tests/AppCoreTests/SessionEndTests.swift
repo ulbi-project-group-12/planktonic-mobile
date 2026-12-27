@@ -384,7 +384,9 @@ struct SessionEndTests {
         await device.app.endSession(forced: true)
         await device.app.signIn("grace")
         #expect(device.app.directory.sendDraft(of: old) == .refused)
-        #expect(old.draft == "hers alone")
+        // It is on the device, for her (UL-611).
+        #expect(old.draft.isEmpty)
+        #expect(device.drafts == ["hers alone"])
         #expect(device.files.isEmpty)
         device.app.signedOut()
         await device.app.directory.load(workspace: "team")

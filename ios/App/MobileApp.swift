@@ -63,6 +63,7 @@ struct MobileApp: App {
             if case .ready(_, _, let session, _, _, let realtime) = model {
                 switch phase {
                 case .background:
+                    session.outbox?.saveDrafts()
                     Task { await realtime.stop() }
                 case .active:
                     if case .signedIn = session.state { Task { await realtime.start() } }

@@ -377,17 +377,15 @@ struct ChannelInviteSheet: View {
 
     /// What goes with the switch: the reader can close the sheet and send it first.
     private var warning: String? {
-        var (draft, file, edit) = (false, false, false)
+        var (file, edit) = (false, false)
         for item in model.losing {
             switch item {
-            case .draft: draft = true
             case .file: file = true
             case .edit: edit = true
             }
         }
-        guard draft || file || edit else { return nil }
+        guard file || edit else { return nil }
         return [
-            draft ? String(localized: "Your unsent message text will be lost.") : nil,
             file ? String(localized: "Your attached files that are not sent will be lost.") : nil,
             edit ? String(localized: "Your unsaved edit of a message will be lost.") : nil,
             model.asksAgain

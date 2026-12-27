@@ -133,8 +133,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
 /// so the server never stores it twice (the POST is idempotent on it).
 ///
 /// The outbox is this channel's part of the sign-in's `Outbox`, which stores and sends it (UL-809).
-/// The draft lives in memory, until the sign-out, another workspace or the channel's removal
-/// (`ChannelDirectory` keeps the feeds).
+/// So does the draft (`DraftStore`, UL-611): it outlives the feed, which ends with its workspace.
 @MainActor
 @Observable
 public final class MessageFeed: ComposerDraft {
@@ -185,10 +184,17 @@ public final class MessageFeed: ComposerDraft {
     /// Names by user id (the channel's members), for the author line.
     public private(set) var names: [String: String] = [:]
     /// What is typed in the composer, kept across a layout switch or a trip to another channel.
-    public var draft = ""
+    public var draft: String {
+        get { retired ? "" : unsent.drafts.text(at: place) }
+        set { if !retired { unsent.drafts.setText(newValue, at: place) } }
+    }
     /// The mentions picked from the `@` suggestions while this draft was written (UL-595). Only
     /// these labels encode on send; a hand-typed look-alike stays text.
-    public var mentionPicks: [MentionPick] = []
+    public var mentionPicks: [MentionPick] {
+        get { retired ? [] : unsent.drafts.picks(at: place) }
+        set { if !retired { unsent.drafts.setPicks(newValue, at: place) } }
+    }
+    private var place: DraftPlace { DraftPlace(channelID: channelID) }
 
     public let channelID: String
     /// The channel's pins, loaded beside the feed so the rows can carry their marks.
@@ -489,7 +495,7 @@ public final class MessageFeed: ComposerDraft {
 
     public var reviewedDraft: ReviewedDraft {
         ReviewedDraft(
-            body: encodeMentions(draft, picks: keepPresentPicks(draft, picks: mentionPicks)),
+            body: draftBody,
             files: uploads.items.map(\.id))
     }
 
@@ -1431,6 +1437,7 @@ public final class MessageFeed: ComposerDraft {
             // Nobody would see where its answer leads.
             if windowLoadInProgress { beginNavigation() }
             if leaving {
+                unsent.saveDrafts()
                 endDestination()
                 readTracker?.leave()
                 leaves += 1
@@ -1478,7 +1485,7 @@ public final class MessageFeed: ComposerDraft {
     /// read and not marked yet gets one last attempt, since another workspace does not undo the
     /// reading: the client sends it only while its own sign-in lasts, and a channel that is gone
     /// (`suspend`) gets none. No later mark goes out, and a late answer says nothing about the next
-    /// user's lists. The unsent messages are the `Outbox`'s: another workspace does not stop them.
+    /// user's lists. The unsent messages and the draft are the `Outbox`'s: another workspace does not end them.
     func retire() {
         if let owed = readTracker?.dispose(), canSend {
             Task { [client, channelID] in
@@ -1495,8 +1502,6 @@ public final class MessageFeed: ComposerDraft {
         uploads.retire()
         changes.retire()
         reactions.retire()
-        draft = ""
-        mentionPicks = []
         endCheck?.cancel()
         endCheck = nil
         cancelVerification()
@@ -2151,12 +2156,28 @@ public final class MessageFeed: ComposerDraft {
         return outcome
     }
 
+    /// Sends the draft with the attached files. It leaves the composer, and the device, only once the message is in
+    /// the outbox, whose record names it: the app can end in between.
+    func sendDraft(evenIfNotStored: Bool) -> SendOutcome {
+        let text = prepareDraftForSend()
+        let outcome = put(text, evenIfNotStored: evenIfNotStored, draft: unsent.drafts.id(at: place))
+        switch outcome {
+        case .queued:
+            unsent.drafts.clear(place)
+            unsent.startSending(in: channelID)
+        case .notStored: unsent.drafts.renew(place)
+        case .refused: break
+        }
+        return outcome
+    }
+
     /// Puts [text] and the attached files into the outbox as "sending". `send` then delivers it. The
-    /// files leave the composer only once the message is there.
-    func put(_ text: String, evenIfNotStored: Bool = false) -> SendOutcome {
+    /// files leave the composer only once the message is there. [draft]: as in `Outbox.add`.
+    func put(_ text: String, evenIfNotStored: Bool = false, draft: String? = nil) -> SendOutcome {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let files = uploads.ready, Self.fits(body, hasFiles: !files.isEmpty) else { return .refused }
-        let outcome = unsent.add(body, files: files, to: channelID, evenIfNotStored: evenIfNotStored)
+        let outcome = unsent.add(
+            body, files: files, draft: draft, to: channelID, evenIfNotStored: evenIfNotStored)
         if case .queued(let id) = outcome {
             uploads.clear()
             destination?.written.insert(id.lowercased())

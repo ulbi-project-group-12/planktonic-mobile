@@ -1072,7 +1072,7 @@ struct ChannelInvitationTests {
             let gate = await world.server.hold(sideAccept)
             let work = Task { await model.accept(opening: world.navigation) }
             await gate.arrived.untilRaised()
-            _ = try await write(.draft, world)
+            _ = try await write(.file, world)
             await gate.release.raise()
             await work.value
             #expect(model.isIn)
@@ -1197,7 +1197,7 @@ struct ChannelInvitationTests {
     @Test func theSameLinkOpenedAgainIsNotAcceptedByTheClosedSheet() async throws {
         let world = ChannelWorld()
         let model = try await world.invited("side")
-        let feed = try await write(.draft, world)
+        let feed = try await write(.file, world)
         model.look()
         await world.server.set(sideAccept, accepted)
         let gate = await world.server.hold(sideAccept)
@@ -1213,7 +1213,7 @@ struct ChannelInvitationTests {
         await work.value
         #expect(world.workspaces.channelInvite?.id == second.id)
         #expect(world.workspaces.currentSlug == "team")
-        #expect(feed.draft == "half a thought")
+        #expect(feed.uploads.items.count == 1)
         #expect(world.navigation.channelID == nil)
         // The sheet that went tells of its closing late.
         world.workspaces.closeChannelInvite(first.id)
@@ -1263,7 +1263,7 @@ struct ChannelInvitationTests {
         let gate = await world.server.hold(sideAccept)
         let work = Task { await model.accept(opening: world.navigation) }
         await gate.arrived.untilRaised()
-        let feed = try await write(.draft, world)
+        let feed = try await write(.file, world)
         await gate.release.raise()
         await work.value
         #expect(model.isIn)
@@ -1274,7 +1274,7 @@ struct ChannelInvitationTests {
         #expect(model.failure == (isOut ? .unavailable : .notOpened))
         #expect(model.isIn == !isOut)
         #expect(world.workspaces.currentSlug == "team")
-        #expect(feed.draft == "half a thought")
+        #expect(feed.uploads.items.count == 1)
         guard !isOut else { return }
         await world.server.set(sideBase, (200, "{\(theChannel),\"canManageChannel\":false}"))
         await model.accept(opening: world.navigation)
@@ -1287,7 +1287,7 @@ struct ChannelInvitationTests {
     func aRemovalDuringTheRequestIsAskedAboutBeforeTheSwitch(isBack: Bool) async throws {
         let world = ChannelWorld()
         let model = try await world.invited("side")
-        let feed = try await write(.draft, world)
+        let feed = try await write(.file, world)
         model.look()
         await world.server.set(sideAccept, accepted)
         await world.server.set(sideBase, isBack ? (200, "{\(theChannel),\"canManageChannel\":false}") : channelGone)
@@ -1299,7 +1299,7 @@ struct ChannelInvitationTests {
         await work.value
         #expect(world.workspaces.currentSlug == (isBack ? "side" : "team"))
         #expect(model.failure == (isBack ? nil : .unavailable))
-        if !isBack { #expect(feed.draft == "half a thought") }
+        if !isBack { #expect(feed.uploads.items.count == 1) }
     }
 
     /// The answer "in" is older than the removal that came while it was on its way.
@@ -1351,7 +1351,7 @@ struct ChannelInvitationTests {
         switch writing {
         case .nothing: break
         case .blank: feed.draft = " \n"
-        // These outlive a switch.
+        // These outlive a switch, as the draft does (UL-611).
         case .sending: _ = try #require(feed.enqueue("on its way"))
         case .thread:
             world.outbox.openComposer(of: ownID, in: feed)
@@ -1373,7 +1373,7 @@ struct ChannelInvitationTests {
         _ = try await write(writing, world)
         model.look()
         #expect(model.switchesTo == (sameWorkspace ? nil : .init(name: "Side")))
-        #expect(model.losing.count == (!sameWorkspace && [.draft, .file, .edit].contains(writing) ? 1 : 0))
+        #expect(model.losing.count == (!sameWorkspace && [.file, .edit].contains(writing) ? 1 : 0))
         // Named before the press: one press is enough.
         await world.server.set(sideAccept, accepted)
         await world.server.set("POST \(acceptPath)", accepted)
@@ -1388,27 +1388,28 @@ struct ChannelInvitationTests {
         let model = try await world.invited("side")
         await world.server.set(sideAccept, accepted)
         model.look()
-        let feed = try await write(.draft, world)
+        let feed = try await write(.edit, world)
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 0)
-        #expect(model.losing == [.draft(channel: open)])
+        #expect(model.losing == [.edit(channel: open, token: try #require(feed.changes.edit).token)])
         #expect(model.asksAgain)
         #expect(model.failure == nil)
         #expect(!model.accepting)
-        // More text in the draft that was named is nothing new; a file is.
-        feed.draft += ", and more"
+        // More text in the edit that was named is nothing new; a file is. A draft outlives the switch (UL-611).
+        feed.setComposerText("edited, and more", editing: feed.changes.edit?.token)
+        feed.draft = "half a thought"
         feed.uploads.attach([.bytes("a.txt")])
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 0)
         #expect(model.losing.count == 2)
-        // Another draft makes no other words: the sheet has to say that the press did nothing.
-        try #require(world.directory.feed(for: secret, authorID: me)).draft = "another"
+        // Another file makes no other words: the sheet has to say that the press did nothing.
+        feed.uploads.attach([.bytes("b.txt")])
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 0)
         #expect(model.losing.count == 3)
         #expect(model.asksAgain)
         #expect(model.stops == 3)
-        #expect(feed.draft == "half a thought, and more")
+        #expect(feed.composerText == "edited, and more")
         await model.accept(opening: world.navigation)
         #expect(await world.server.count(sideAccept) == 1)
         #expect(!model.asksAgain)
@@ -1427,7 +1428,7 @@ struct ChannelInvitationTests {
         let gate = await world.server.hold("GET \(workspacesPath)")
         let work = Task { await model.accept(opening: world.navigation) }
         await gate.arrived.untilRaised()
-        _ = try await write(.draft, world)
+        _ = try await write(.file, world)
         await gate.release.raise()
         await work.value
         #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
@@ -1446,18 +1447,18 @@ struct ChannelInvitationTests {
         await world.server.set("GET \(workspacesPath)", (200, #"[{"id":"3","name":"Late","slug":"late"}]"#))
         let lateAccept = "POST /api/workspaces/late/channels/\(secret)/invites/\(inviteID)/accept"
         await world.server.set(lateAccept, accepted)
-        var feed = written == .beforeThePress ? try await write(.draft, world) : nil
+        var feed = written == .beforeThePress ? try await write(.file, world) : nil
         let gate = await world.server.hold("GET \(workspacesPath)")
         let work = Task { await model.accept(opening: world.navigation) }
         await gate.arrived.untilRaised()
-        if written == .duringTheList { feed = try await write(.draft, world) }
+        if written == .duringTheList { feed = try await write(.file, world) }
         await gate.release.raise()
         await work.value
         #expect(world.workspaces.currentSlug == "team")
         #expect(world.workspaces.workspaces.map(\.slug) == ["team", "side", "late"])
         #expect(world.directory.keptFeed(open) === feed)
-        #expect(feed?.draft == "half a thought")
-        #expect(model.losing == [.draft(channel: open)])
+        #expect(feed?.uploads.items.count == 1)
+        #expect(model.losing.count == 1)
         #expect(model.asksAgain)
         #expect(await world.server.count(lateAccept) == 0)
         // Named now, so the next press may.
@@ -1592,13 +1593,13 @@ struct ChannelInvitationTests {
         let gate = await world.server.hold(sideAccept)
         let work = Task { await model.accept(opening: world.navigation) }
         await gate.arrived.untilRaised()
-        let feed = try await write(.draft, world)
+        let feed = try await write(.file, world)
         await gate.release.raise()
         await work.value
         #expect(model.isIn)
         #expect(model.losing.count == 1)
         #expect(world.workspaces.currentSlug == "team")
-        #expect(feed.draft == "half a thought")
+        #expect(feed.uploads.items.count == 1)
         #expect(world.workspaces.channelInvite != nil)
         await world.server.set(sideBase, (200, "{\(theChannel),\"canManageChannel\":false}"))
         await model.accept(opening: world.navigation)
@@ -1624,7 +1625,7 @@ struct ChannelInvitationTests {
         #expect(feed.draft == "half a thought")
         #expect(feed.uploads.items.count == 1)
         #expect(feed.changes.edit != nil)
-        #expect(model.losing.count == 3)
+        #expect(model.losing.count == 2)
     }
 
     // MARK: Whose invitation it is

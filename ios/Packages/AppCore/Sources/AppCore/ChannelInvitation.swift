@@ -2,9 +2,8 @@ import APIClient
 import Foundation
 import Observation
 
-/// Something written in a channel's composer and not sent. More text in the same draft is the same item.
+/// Something in a channel's composer that another workspace deletes. More text in the same edit is the same item.
 public enum UnsentItem: Hashable, Sendable {
-    case draft(channel: String)
     case file(channel: String, id: String)
     case edit(channel: String, token: Int)
 }

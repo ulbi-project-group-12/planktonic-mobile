@@ -52,6 +52,9 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     private(set) var attachments: [StoredAttachment]? = nil
     /// The server will never take the message with these files (`message.attachment_invalid`).
     private(set) var filesRefused: Bool? = nil
+    /// `StoredDraft.id` of the draft this was made of (UL-611): sent now, so it never shows in a composer again,
+    /// also when the app ended before that draft was erased.
+    var draft: String? = nil
 
     /// The record of a message with [files]; unchanged without any.
     func withFiles(_ files: [FeedAttachment], refused: Bool) -> StoredMessage {
@@ -293,18 +296,61 @@ extension ComparisonResult {
     fileprivate var isSame: Bool { self == .orderedSame }
 }
 
-/// One small JSON file per message, replaced atomically. Encrypted by the system until the first
+/// What the person wrote, in small files replaced atomically. Encrypted by the system until the first
 /// unlock after a start, like the session in the Keychain: an answer may come while the device is
 /// locked again. Never in a backup.
+struct PrivateFolder: Sendable {
+    let directory: URL
+
+    func file(_ name: String) -> URL { directory.appending(path: name, directoryHint: .notDirectory) }
+
+    func files() throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    func write(_ data: Data, to file: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Every time: the app can end between making the directory and marking it.
+        var marked = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try marked.setResourceValues(values)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// Nil when there is no such file.
+    func stored<Content: Decodable>(_ type: Content.Type, in file: URL) throws -> Content? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    /// Succeeds also when it is not there.
+    func remove(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {}
+    }
+}
+
+/// One file per message.
 public struct OutboxFiles: OutboxStorage {
-    private let directory: URL
+    private let folder: PrivateFolder
 
     public init(directory: URL = .applicationSupportDirectory.appending(path: "outbox", directoryHint: .isDirectory)) {
-        self.directory = directory
+        folder = PrivateFolder(directory: directory)
     }
 
     private func file(_ clientMsgId: String) -> URL {
-        directory.appending(path: "\(clientMsgId).json", directoryHint: .notDirectory)
+        folder.file("\(clientMsgId).json")
     }
 
     private enum Content {
@@ -313,14 +359,6 @@ public struct OutboxFiles: OutboxStorage {
         case unknown
         /// No record, or none that anybody could ever see.
         case damaged
-    }
-
-    private func files() throws -> [URL] {
-        do {
-            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        } catch CocoaError.fileReadNoSuchFile {
-            return []
-        }
     }
 
     private static func content(of file: URL) -> Content {
@@ -341,7 +379,7 @@ public struct OutboxFiles: OutboxStorage {
     }
 
     public func scan() -> (records: [StoredMessage], complete: Bool) {
-        guard let files = try? files() else { return ([], false) }
+        guard let files = try? folder.files() else { return ([], false) }
         var records: [StoredMessage] = []
         var complete = true
         for file in files {
@@ -355,44 +393,24 @@ public struct OutboxFiles: OutboxStorage {
     }
 
     public func save(_ message: StoredMessage) throws {
-        try write(JSONEncoder().encode(message), to: file(message.clientMsgId))
-    }
-
-    private func write(_ data: Data, to file: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Every time: the app can end between making the directory and marking it.
-        var marked = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try marked.setResourceValues(values)
-        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try folder.write(JSONEncoder().encode(message), to: file(message.clientMsgId))
     }
 
     public func delete(_ clientMsgId: String) throws {
-        try remove(file(clientMsgId))
+        try folder.remove(file(clientMsgId))
     }
 
     /// Not `.json`: `load` never reads it as a message.
-    private var revokedFile: URL { directory.appending(path: "revoked.marks", directoryHint: .notDirectory) }
+    private var revokedFile: URL { folder.file("revoked.marks") }
 
-    public func loadRevoked() throws -> RevokedMessages? { try stored(RevokedMessages.self, in: revokedFile) }
-
-    private func stored<Content: Decodable>(_ type: Content.Type, in file: URL) throws -> Content? {
-        let data: Data
-        do {
-            data = try Data(contentsOf: file)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        }
-        return try JSONDecoder().decode(type, from: data)
-    }
+    public func loadRevoked() throws -> RevokedMessages? { try folder.stored(RevokedMessages.self, in: revokedFile) }
 
     public func saveRevoked(_ revoked: RevokedMessages) throws {
-        try write(JSONEncoder().encode(revoked), to: revokedFile)
+        try folder.write(JSONEncoder().encode(revoked), to: revokedFile)
     }
 
     /// Not `.json` either.
-    private var limitFile: URL { directory.appending(path: "limit.wait", directoryHint: .notDirectory) }
+    private var limitFile: URL { folder.file("limit.wait") }
 
     public func loadLimit() -> SendLimit? {
         guard let data = try? Data(contentsOf: limitFile) else { return nil }
@@ -400,39 +418,33 @@ public struct OutboxFiles: OutboxStorage {
     }
 
     public func saveLimit(_ limit: SendLimit) throws {
-        try write(JSONEncoder().encode(limit), to: limitFile)
+        try folder.write(JSONEncoder().encode(limit), to: limitFile)
     }
 
     /// Not `.json` either.
-    private var notesFile: URL { directory.appending(path: "leaves.notes", directoryHint: .notDirectory) }
+    private var notesFile: URL { folder.file("leaves.notes") }
 
     public func loadLeaveNotes() throws -> StoredLeaveNotes? {
-        try stored(StoredLeaveNotes.self, in: notesFile)
+        try folder.stored(StoredLeaveNotes.self, in: notesFile)
     }
 
     public func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
-        guard let notes else { return try remove(notesFile) }
-        try write(JSONEncoder().encode(notes), to: notesFile)
+        guard let notes else { return try folder.remove(notesFile) }
+        try folder.write(JSONEncoder().encode(notes), to: notesFile)
     }
 
     public func tidy() throws {
         var left = false
         var failure: (any Error)?
-        for file in try files() where file.lastPathComponent != revokedFile.lastPathComponent {
+        for file in try folder.files() where file.lastPathComponent != revokedFile.lastPathComponent {
             guard case .damaged = Self.content(of: file) else {
                 left = true
                 continue
             }
-            do { try remove(file) } catch { (left, failure) = (true, error) }
+            do { try folder.remove(file) } catch { (left, failure) = (true, error) }
         }
         // The marks are of use only while a record is there.
-        if !left { try remove(directory) }
+        if !left { try folder.remove(folder.directory) }
         if let failure { throw failure }
-    }
-
-    private func remove(_ url: URL) throws {
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch CocoaError.fileNoSuchFile {}
     }
 }

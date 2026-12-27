@@ -9,7 +9,7 @@ public let hereMentionToken = "<!here>"
 public let userMentionPattern = #"<@([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>"#
 
 /// A mention picked from the suggestion list: what the composer shows after `@`, and whom.
-public struct MentionPick: Equatable, Sendable {
+public struct MentionPick: Codable, Equatable, Sendable {
     public let label: String
     public let userId: String
 
@@ -331,7 +331,7 @@ private let triggerExpression: NSRegularExpression = {
 }()
 
 /// The mention being typed at `caret` (a UTF-16 offset), if any; nil in code or when the caret is
-/// elsewhere. SwiftUI's text field does not expose its caret, so the caller passes the draft end.
+/// elsewhere. The caller passes the end of the text while the field has not told its caret.
 public func findMentionTrigger(_ text: String, caret: Int) -> MentionTrigger? {
     let units = utf16(text)
     let caret = max(0, min(caret, units.count))

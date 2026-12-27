@@ -36,7 +36,8 @@ enum AppModel {
             onSessionEnded: { await sessionReference.ended() },
             onUpdateRequired: { requirement in await reference.require(requirement) }
         )
-        let session = SessionStore(client: authenticated, tokens: tokens, outboxStorage: OutboxFiles())
+        let session = SessionStore(
+            client: authenticated, tokens: tokens, outboxStorage: OutboxFiles(), draftStorage: DraftFiles())
         sessionReference.session = session
         // The current workspace is kept per build, like the session (UL-503).
         let workspaces = WorkspaceStore(client: authenticated)

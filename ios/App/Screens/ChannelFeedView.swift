@@ -1610,8 +1610,6 @@ struct Composer: View {
         }
         switch directory.sendDraft(of: feed, evenIfNotStored: reviewed) {
         case .queued(let id):
-            feed.draft = ""
-            feed.mentionPicks = []
             onSent(id)
         case .notStored:
             notStoredDraft = feed.reviewedDraft

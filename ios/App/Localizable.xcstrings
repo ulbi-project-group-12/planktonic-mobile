@@ -481,16 +481,6 @@
         }
       }
     },
-    "Your unsent message text will be lost.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Неотправленный текст сообщения пропадёт."
-          }
-        }
-      }
-    },
     "Your attached files that are not sent will be lost.": {
       "localizations": {
         "ru": {

@@ -29,6 +29,8 @@ public final class Outbox {
         var afterSeq: Int64? = nil
         var searchUntil: Date? = nil
         var keptSince: Date? = nil
+        /// As in `StoredMessage`.
+        var draft: String? = nil
         /// The ended sign-in that wrote it, while the marks that may name it cannot be read; nil: this one.
         var writtenIn: String? = nil
     }
@@ -57,6 +59,8 @@ public final class Outbox {
     @ObservationIgnored private var retired = false
     /// The channels the reader may be out of (UL-945).
     @ObservationIgnored let notes: LeaveNotes
+    /// What is typed and not sent, in every channel and thread of the sign-in (UL-611).
+    let drafts: DraftStore
     /// Messages held back at the start for a note, that the device could not store as not sent.
     @ObservationIgnored private var unsaved: Set<String> = []
     /// The messages whose records were read at the start or written since; nil: there are no others.
@@ -112,7 +116,7 @@ public final class Outbox {
 
     public init(
         client: Client, accountID: String, signIn: String = "", storage: (any OutboxStorage)? = nil,
-        clock: any PauseClock = SystemPauseClock()
+        draftStorage: (any DraftStorage)? = nil, clock: any PauseClock = SystemPauseClock()
     ) {
         self.client = client
         self.accountID = accountID
@@ -123,6 +127,10 @@ public final class Outbox {
         if let storage { (records, complete, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         if !complete { seen = Set(records.map(\.clientMsgId)) }
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
+        let own = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
+        drafts = DraftStore(
+            storage: draftStorage, signIn: signIn, accountID: accountID, sent: Set(own.compactMap(\.draft)),
+            clock: clock)
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -130,9 +138,8 @@ public final class Outbox {
                 restoreServerTime(until, savedAt: limit.savedAt, of: channelID)
             }
         }
-        for record in records.sorted(by: { $0.createdAt < $1.createdAt }) {
-            // Another person's: it waits for them, unseen (UL-875).
-            guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame else { continue }
+        // Another person's wait for them, unseen (UL-875).
+        for record in own.sorted(by: { $0.createdAt < $1.createdAt }) {
             var entry = Entry(
                 channelID: record.channelId,
                 message: FeedMessage(
@@ -140,7 +147,7 @@ public final class Outbox {
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
                     attachments: record.files),
                 restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil,
-                keptSince: record.keptSince)
+                keptSince: record.keptSince, draft: record.draft)
             entry.message.filesRefused = record.filesRefused == true
             guard (record.signIn ?? "") == signIn else {
                 // The server ended the sign-in that wrote it: only the user sends it now. From here on it
@@ -195,17 +202,23 @@ public final class Outbox {
         if !notes.owed.isEmpty { retryNotes() }
     }
 
-    /// What the reader writes in threads (UL-988), by channel and root. In memory only, for this sign-in: it
-    /// outlives the feeds, which end with their workspace.
+    /// What the reader writes in threads (UL-988), by channel and root. For this sign-in: it outlives the feeds,
+    /// which end with their workspace. In memory only, but for the drafts.
     private(set) var threadComposers: [String: [String: ThreadComposer]] = [:]
 
     func openComposer(of rootID: String, in feed: MessageFeed) {
         guard !retired, threadComposers[feed.channelID]?[rootID] == nil else { return }
         threadComposers[feed.channelID, default: [:]][rootID] = ThreadComposer(
-            client: client, rootID: rootID, authorID: accountID, feed: feed)
+            client: client, rootID: rootID, authorID: accountID, feed: feed, drafts: drafts)
     }
 
-    func threadWork(in channelID: String) -> ThreadWork { ThreadWork(threadComposers[channelID] ?? [:]) }
+    /// Also a draft whose thread has not been opened since the start.
+    func threadWork(in channelID: String) -> ThreadWork {
+        ThreadWork(threadComposers[channelID] ?? [:], drafts: drafts.replies(in: channelID))
+    }
+
+    /// Writes the drafts now: the app goes to the background, or the reader leaves the channel.
+    public func saveDrafts() { drafts.flush() }
 
     /// The channel is lost, or the sign-in over: nothing of it shows or goes out.
     func endThreads(in channelID: String, cancelling: Bool = false) {
@@ -239,9 +252,11 @@ public final class Outbox {
     }
 
     /// Stores [body] with its uploaded [files] as "sending"; `startSending` then sends it. While its channel is paused and the
-    /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824).
+    /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824). [draft]: the
+    /// `StoredDraft.id` of the text it was made of.
     func add(
-        _ body: String, files: [FeedAttachment] = [], to channelID: String, evenIfNotStored: Bool
+        _ body: String, files: [FeedAttachment] = [], draft: String? = nil, to channelID: String,
+        evenIfNotStored: Bool
     ) -> MessageFeed.SendOutcome {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
@@ -252,7 +267,7 @@ public final class Outbox {
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
                 delivery: .sending, attachments: files),
-            restored: false, afterSeq: knownSeq(in: channelID))
+            restored: false, afterSeq: knownSeq(in: channelID), draft: draft)
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
             entry.message.delivery = .failed
             (entry.retryAt, entry.attempts) = (date(wait.deadline), attempts[channelID, default: 0])
@@ -281,8 +296,7 @@ public final class Outbox {
     private func save(_ entry: Entry) throws {
         let serverUntil = serverTime(of: entry.channelID)
         let savedAt: Date? = entry.retryAt == nil && serverUntil == nil ? nil : .now
-        try storage?.save(
-            StoredMessage(
+        var record = StoredMessage(
                 clientMsgId: entry.message.clientMsgId, channelId: entry.channelID, authorId: accountID,
                 signIn: entry.writtenIn ?? signIn, body: entry.message.body, createdAt: entry.message.createdAt,
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
@@ -290,7 +304,9 @@ public final class Outbox {
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
                 serverUntil: serverUntil.map(date), savedAt: savedAt, afterSeq: entry.afterSeq,
                 searchUntil: entry.searchUntil, keptSince: entry.keptSince
-            ).withFiles(entry.message.attachments, refused: entry.message.filesRefused))
+            ).withFiles(entry.message.attachments, refused: entry.message.filesRefused)
+        record.draft = entry.draft
+        try storage?.save(record)
     }
 
     /// The channel's own server time, while it is ahead.
@@ -408,6 +424,8 @@ public final class Outbox {
     /// The server has these messages. A record that can be neither deleted nor marked now is sent again
     /// after a restart, gets the same answer and goes then.
     func confirm(_ clientMsgIds: Set<String>, in channelID: String) {
+        // The record may be all that says that its draft is sent.
+        drafts.retry()
         remove { $0.channelID == channelID && clientMsgIds.contains($0.message.clientMsgId) }
         dropIdlePause(channelID)
     }
@@ -418,8 +436,9 @@ public final class Outbox {
     /// both fail, the record is stored as failed without an automatic retry (UL-823). Only if the notes and
     /// the record cannot be written either may it go out after a restart, once the access is back: nothing
     /// on the device can stop that when no write works. The server's time for the channel stays: it is not
-    /// about these messages.
+    /// about these messages. The drafts there go too, those of threads included (UL-611).
     func forget(channels: Set<String>) {
+        drafts.forget(channels: channels)
         retryNotes()
         for channelID in channels {
             endThreads(in: channelID)
@@ -458,6 +477,7 @@ public final class Outbox {
     func retryNotes() {
         // The entries are gone then, but not because their messages were forgotten.
         guard !retired else { return }
+        drafts.retry()
         unsaved = unsaved.filter { id in
             // As it is now, not to be sent.
             if let entry = entries.first(where: { $0.message.clientMsgId == id }) { return (try? save(entry)) == nil }
@@ -503,9 +523,14 @@ public final class Outbox {
         if isOver { noteReadable([id], askedAt: SavedOrder.next()) }
     }
 
-    /// The channels with unsent messages.
+    /// The channels with unsent messages. A draft in a thread not opened since the start is none: a stored draft is
+    /// no reason to ask the server about a channel.
     var channels: Set<String> {
-        Set(entries.map(\.channelID)).union(threadComposers.keys.filter { threadWork(in: $0) != ThreadWork() })
+        Set(entries.map(\.channelID)).union(
+            threadComposers.filter { id, composers in
+                let open = drafts.replies(in: id).filter { composers[$0.key] != nil }
+                return ThreadWork(composers, drafts: open) != ThreadWork()
+            }.keys)
     }
 
     enum Reading: Equatable {
@@ -820,6 +845,7 @@ public final class Outbox {
         retired = true
         for channelID in threadComposers.keys { endThreads(in: channelID, cancelling: !awaitingAnswers) }
         notes.retire()
+        drafts.retire()
         for open in feeds.values { open.feed?.uploads.retire() }
         entries = []
         search?.cancel()
