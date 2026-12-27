@@ -1,6 +1,7 @@
 package app.mobile.data.local
 
 import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -36,6 +37,16 @@ fun MessageEntity.reactions(): List<Reaction> {
 /** A part of a message in the api's own JSON, for the columns that keep it as it came. */
 internal fun <T> encodeWire(serializer: KSerializer<T>, value: T?): String? =
     value?.let { Serializer.kotlinxSerializationJson.encodeToString(serializer, it) }
+
+/** The text that stands for the message in a list (`previewBody` of iOS): one forwarded without a comment has only the original's. */
+fun MessageEntity.previewBody(): String {
+    val encoded = forwardedJson?.takeIf { body.isBlank() } ?: return body
+    return try {
+        Serializer.kotlinxSerializationJson.decodeFromString(MessagesList200ResponseMessagesInnerForwarded.serializer(), encoded).body
+    } catch (_: IllegalArgumentException) {
+        body
+    }
+}
 
 /** What the row of a message with replies says about its thread (`ThreadSummarySchema` in packages/contracts/src/message.ts). */
 data class ThreadSummary(

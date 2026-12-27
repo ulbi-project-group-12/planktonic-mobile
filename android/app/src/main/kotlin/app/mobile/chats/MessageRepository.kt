@@ -902,7 +902,7 @@ class MessageRepository @Inject constructor(
 
     private val answersFlow = MutableSharedFlow<MessageEntity>(extraBufferCapacity = 64)
 
-    /** The server's copies after the user's own edits and deletions, for an open thread of the message. */
+    /** The server's copies after the user's own edits and deletions, for an open thread of the message and the pins. */
     val answers: SharedFlow<MessageEntity> = answersFlow
 
     /** One message as it is now, also in an open window. When no page has it, its [ReactionDoubt] is over as well. */
@@ -1488,7 +1488,7 @@ class MessageRepository @Inject constructor(
     suspend fun readMessage(known: MessageEntity): MessageEntity? {
         return try {
             val seq = known.seq ?: storedCopy(known)?.seq ?: return null
-            readWindowAfter(known.channelId, seq - 1, 1).messages.firstOrNull { it.id == known.id }
+            readWindowAfter(known.channelId, seq - 1, 1).messages.firstOrNull { it.id == known.id }?.also(answersFlow::tryEmit)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1573,8 +1573,8 @@ class MessageRepository @Inject constructor(
                 is WindowChangeResult.Conflict -> result.current
                 else -> null
             }
-            // Nothing here suspends, so a cancelled caller cannot leave its change on screen.
-            answer?.let(answersFlow::tryEmit)
+            // Nothing here suspends, so a cancelled caller cannot leave its change on screen. The copy of a conflict is told by [readMessage].
+            (result as? WindowChangeResult.Done)?.message?.let(answersFlow::tryEmit)
             ownChangesState.update { it.ended(before, change, answer) }
             change.result.complete(result)
         }

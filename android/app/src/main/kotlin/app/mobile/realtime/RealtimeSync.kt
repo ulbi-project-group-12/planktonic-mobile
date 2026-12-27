@@ -3,6 +3,7 @@ package app.mobile.realtime
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.api.models.PinsList200ResponsePinsInner
 import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
@@ -13,6 +14,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.PinRepository
 import app.mobile.chats.PresenceRepository
 import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
@@ -71,6 +73,7 @@ class RealtimeSync @Inject constructor(
     private val presence: PresenceRepository? = null,
     private val threads: ThreadRepository? = null,
     private val threadWork: ThreadWork? = null,
+    private val pins: PinRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -176,6 +179,7 @@ class RealtimeSync @Inject constructor(
             keepCollecting {
                 workspaces.current.collectLatest { workspace ->
                     presence?.open(workspace?.slug)
+                    pins?.openWorkspace(workspace?.slug)
                     if (workspace == null) return@collectLatest
                     // Its debt could not be paid while another workspace was open.
                     if (owesList(workspace.slug)) settlements.trySend(Unit)
@@ -200,7 +204,10 @@ class RealtimeSync @Inject constructor(
         connected.first { it }
         // A read that began before belongs to an earlier connection.
         if (missed.list != null) answeredReads.first { (it[missed.slug] ?: 0) > missed.list } else combine(messages.failing, messages.refused) { failing, refused -> failing - refused }.first { it.isEmpty() }
+        // The connection may have ended just now, and another one be up.
+        if (this.missed.value !== missed) return
         presence?.recovered(missed.slug)
+        pins?.recovered(missed.slug)
     }
 
     private enum class Repair { NONE, BEHIND, REFUSED }
@@ -277,6 +284,7 @@ class RealtimeSync @Inject constructor(
         if (state != ConnectionState.CONNECTED) missed.value = null
         // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
+        if (state == ConnectionState.CONNECTED) pins?.connected() else pins?.disconnected()
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
@@ -329,7 +337,7 @@ class RealtimeSync @Inject constructor(
     private fun noteChannelEvent(name: String, data: JsonObject) {
         if (name == CHANNEL_REMOVED) return
         if (name == PROJECT_ADDED) projectsJoined.incrementAndGet()
-        val id = text(data, "channelId") ?: ((data["message"] ?: data["reply"]) as? JsonObject)?.let { text(it, "channelId") } ?: return
+        val id = text(data, "channelId") ?: ((data["message"] ?: data["reply"] ?: data["pin"]) as? JsonObject)?.let { text(it, "channelId") } ?: return
         (if (name in LIST_EVENTS) channelNotices else channelEvents).merge(id.lowercase(), 1, Int::plus)
     }
 
@@ -355,10 +363,13 @@ class RealtimeSync @Inject constructor(
             }
             MESSAGE_UPDATED, MESSAGE_DELETED -> {
                 (data["message"] as? JsonObject)?.let {
+                    val decoded = runCatching { decodeMessage(it) }
+                    // First: Room may fail below, and the pins are not in it.
+                    decoded.getOrNull()?.let { message -> pins?.applyMessage(message) }
                     // An edit can remove a mention and a deletion always does: the list has the count. One
                     // more doubt, so that edits without end are no requests without end.
                     uuid(it, "channelId")?.let { id -> write { conversations.doubtCount(id) } }
-                    val message = decodeMessage(it)
+                    val message = decoded.getOrThrow()
                     val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
                     val seq = message.seq.toLongOrNull()
                     if (kind == LiveMessageKind.DELETED && seq != null) {
@@ -393,6 +404,8 @@ class RealtimeSync @Inject constructor(
                 }
             }
             REACTION_CHANGED -> reactionChange(data)?.let { messages.applyReaction(it) }
+            PIN_ADDED -> pinAdded(data)?.let { pins?.applyAdded(it) }
+            PIN_REMOVED -> pins?.applyRemoved(uuid(data, "channelId") ?: return, uuid(data, "messageId") ?: return)
             // No message of the channel: it counts nowhere, and waits for nothing that those wait for.
             THREAD_REPLY_NEW, THREAD_REPLY_UPDATED, THREAD_REPLY_DELETED -> threadChange(data, isNew = name == THREAD_REPLY_NEW)?.let { threads?.apply(it) }
             CHANNEL_REMOVED -> {
@@ -878,6 +891,8 @@ class RealtimeSync @Inject constructor(
         const val TASK_UPDATED = "task:updated"
         const val PRESENCE_CHANGED = "presence:changed"
         private const val ONLINE = "online"
+        const val PIN_ADDED = "pin:added"
+        const val PIN_REMOVED = "pin:removed"
         const val THREAD_REPLY_NEW = "thread:reply:new"
         const val THREAD_REPLY_UPDATED = "thread:reply:updated"
         const val THREAD_REPLY_DELETED = "thread:reply:deleted"
@@ -924,6 +939,13 @@ class RealtimeSync @Inject constructor(
                 actorReacted = (data["actorReacted"] as? JsonPrimitive)?.booleanOrNull ?: return null,
                 counts = counts.filter { it.count > 0 },
             )
+        }
+
+        /** `{ pin }`; null for a payload of another shape. */
+        private fun pinAdded(data: JsonObject): PinsList200ResponsePinsInner? = try {
+            data["pin"]?.let { Serializer.kotlinxSerializationJson.decodeFromJsonElement(PinsList200ResponsePinsInner.serializer(), it) }
+        } catch (_: IllegalArgumentException) {
+            null
         }
 
         /** `{ reply, thread }` of a new reply, `{ reply }` of a changed one. Null for a payload of another shape. */

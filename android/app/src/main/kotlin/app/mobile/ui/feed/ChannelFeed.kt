@@ -81,6 +81,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -162,6 +163,8 @@ data class MessageActions(
     val onOpenThread: ((FeedItem) -> Unit)? = null,
     /** "Reply in thread" on a message without replies; null hides it. */
     val onStartThread: ((FeedItem) -> Unit)? = null,
+    /** Pins a message, or takes the pin away (UL-604); null where there are no pins. */
+    val onPin: ((FeedItem, Boolean) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -259,6 +262,7 @@ fun ChannelFeedRoute(channelId: String, onOpenThread: ((rootId: String) -> Unit)
             onReact = viewModel::react,
             onOpenThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onStartThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
+            onPin = viewModel::setPinned,
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
             onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
@@ -386,6 +390,7 @@ fun ChannelFeed(
                         onAddReaction = { reactingKey = it.key },
                         onOpenThread = actions.onOpenThread,
                         onStartThread = actions.onStartThread,
+                        onPin = actions.onPin,
                         attachmentActions = attachmentActions,
                         onOpenImage = { item, fileId ->
                             openedImageMessageKey = item.key
@@ -612,6 +617,7 @@ private fun MessageList(
     onAddReaction: (FeedItem) -> Unit,
     onOpenThread: ((FeedItem) -> Unit)?,
     onStartThread: ((FeedItem) -> Unit)?,
+    onPin: ((FeedItem, Boolean) -> Unit)?,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -871,6 +877,7 @@ private fun MessageList(
                         onReact,
                         onAddReaction,
                         onStartThread?.takeIf { item.canStartThread },
+                        onPin?.takeIf { item.canPin },
                         state.attachmentLinks,
                         state.attachmentDownloads,
                         attachmentActions,
@@ -1056,6 +1063,8 @@ internal fun MessageView(
     onAddReaction: (FeedItem) -> Unit = {},
     /** Null: its thread has a line to tap, or none can be opened. */
     onStartThread: ((FeedItem) -> Unit)? = null,
+    /** Null where nothing can be pinned, as in a thread. */
+    onPin: ((FeedItem, Boolean) -> Unit)? = null,
     attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
@@ -1067,12 +1076,13 @@ internal fun MessageView(
     // One edit at a time, and its message stays while its text is not saved.
     val canEdit = item.canEdit && editing == null
     val canDelete = item.canDelete && editing?.key != item.key
-    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null
+    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
     val reactLabel = stringResource(R.string.feed_add_reaction)
     val threadLabel = stringResource(R.string.thread_reply_in)
+    val pinLabel = stringResource(if (item.pinned) R.string.pins_unpin else R.string.pins_pin)
     Box {
         Column(
             Modifier
@@ -1091,6 +1101,7 @@ internal fun MessageView(
                     customActions = buildList {
                         if (item.canReact) add(CustomAccessibilityAction(reactLabel) { onAddReaction(item); true })
                         if (onStartThread != null) add(CustomAccessibilityAction(threadLabel) { onStartThread(item); true })
+                        if (onPin != null) add(CustomAccessibilityAction(pinLabel) { onPin(item, !item.pinned); true })
                         if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
                         if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
                     }
@@ -1144,6 +1155,12 @@ internal fun MessageView(
                     onStartThread(item)
                 })
             }
+            if (onPin != null) {
+                DropdownMenuItem(text = { Text(pinLabel) }, onClick = {
+                    menu = false
+                    onPin(item, !item.pinned)
+                })
+            }
             if (canEdit) {
                 DropdownMenuItem(text = { Text(editLabel) }, onClick = {
                     menu = false
@@ -1172,6 +1189,15 @@ internal fun MessageContent(
     onLongPress: (() -> Unit)? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // First, so that a long name or a large text does not push it out.
+        if (item.pinned) {
+            Icon(
+                painterResource(R.drawable.ic_pin),
+                contentDescription = stringResource(R.string.pins_mark),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(with(LocalDensity.current) { 14.sp.toDp() }),
+            )
+        }
         Text(
             item.authorName ?: stringResource(R.string.feed_unknown_author),
             style = MaterialTheme.typography.labelLarge,
@@ -1331,6 +1357,10 @@ private fun noticeText(notice: FeedNotice): Int = when (notice) {
     FeedNotice.UNAVAILABLE -> R.string.error_unavailable
     FeedNotice.REACTION_FAILED -> R.string.feed_reaction_failed
     FeedNotice.REACTION_FORBIDDEN -> R.string.feed_reaction_forbidden
+    FeedNotice.PIN_FAILED -> R.string.pins_pin_failed
+    FeedNotice.UNPIN_FAILED -> R.string.pins_unpin_failed
+    FeedNotice.PIN_FORBIDDEN -> R.string.pins_forbidden
+    FeedNotice.PINS_UNCLEAR -> R.string.pins_unclear
 }
 
 /** Longer than the pause within a double tap. */
@@ -1339,7 +1369,7 @@ private const val SEND_AFTER_EDIT_MS = 500L
 /** The counter shows in the last 200 characters before the limit. */
 private const val COUNTER_FROM = 200
 
-private fun time(epochMillis: Long): String {
+internal fun time(epochMillis: Long): String {
     val zone = ZoneId.systemDefault()
     val instant = Instant.ofEpochMilli(epochMillis)
     val today = LocalDate.now(zone) == instant.atZone(zone).toLocalDate()
