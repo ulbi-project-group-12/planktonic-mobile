@@ -61,6 +61,16 @@
         }
       }
     },
+    "A saved draft here could not be read. It will be deleted too.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранённый здесь черновик не удалось прочитать. Он тоже будет удалён."
+          }
+        }
+      }
+    },
     "About": {
       "localizations": {
         "ru": {
@@ -81,6 +91,46 @@
         }
       }
     },
+    "Bold": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Жирный"
+          }
+        }
+      }
+    },
+    "Formatting": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Форматирование"
+          }
+        }
+      }
+    },
+    "Formatting added": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Форматирование добавлено"
+          }
+        }
+      }
+    },
+    "Formatting removed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Форматирование убрано"
+          }
+        }
+      }
+    },
     "Leave channel": {
       "localizations": {
         "ru": {
@@ -97,6 +147,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вы уверены, что хотите выйти из канала?"
+          }
+        }
+      }
+    },
+    "Link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылка"
+          }
+        }
+      }
+    },
+    "List": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Список"
           }
         }
       }
@@ -417,16 +487,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открыть канал"
-          }
-        }
-      }
-    },
-    "Your unsent message text will be lost.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Неотправленный текст сообщения пропадёт."
           }
         }
       }

@@ -8,7 +8,8 @@ import OpenAPIRuntime
 ///
 /// The outbox has it, for the sign-in: closing the thread, another channel, a refusal or another workspace
 /// loses nothing. It works through the channel's feed of the moment and has none while another workspace is
-/// open. In memory only, so it ends with the sign-in, the channel's removal and the app.
+/// open. In memory only, so it ends with the sign-in, the channel's removal and the app. The draft is also on
+/// the device (`DraftStore`).
 ///
 /// A reply keeps its `clientMsgId` for every try, so the server stores it once. Its row goes when the
 /// server's copy is known, whoever brings it first: the answer, the live event or a read. The user retries;
@@ -16,8 +17,14 @@ import OpenAPIRuntime
 @MainActor
 @Observable
 public final class ThreadComposer: ComposerDraft {
-    public var draft = ""
-    public var mentionPicks: [MentionPick] = []
+    public var draft: String {
+        get { retired ? "" : drafts.text(at: place) }
+        set { if !retired { drafts.setText(newValue, at: place) } }
+    }
+    public var mentionPicks: [MentionPick] {
+        get { retired ? [] : drafts.picks(at: place) }
+        set { if !retired { drafts.setPicks(newValue, at: place) } }
+    }
     /// Not confirmed yet, in the order written; `id` is the `clientMsgId`.
     public private(set) var unsent: [FeedMessage] = []
     public let changes: MessageChanges
@@ -26,6 +33,8 @@ public final class ThreadComposer: ComposerDraft {
     private let channelID: String
     private let rootID: String
     private let authorID: String
+    private let drafts: DraftStore
+    private let place: DraftPlace
     private weak var feed: MessageFeed?
     /// Without a feed: whether the replies already sent still go out one after another, as the channel's
     /// messages do in another workspace. Not if the lists had lost the channel or had it archived.
@@ -42,11 +51,13 @@ public final class ThreadComposer: ComposerDraft {
     @ObservationIgnored private var positions: [String: Int64] = [:]
     @ObservationIgnored private var retired = false
 
-    init(client: Client, rootID: String, authorID: String, feed: MessageFeed) {
+    init(client: Client, rootID: String, authorID: String, feed: MessageFeed, drafts: DraftStore) {
         self.client = client
         channelID = feed.channelID
         self.rootID = rootID
         self.authorID = authorID
+        self.drafts = drafts
+        place = DraftPlace(channelID: feed.channelID, rootID: rootID)
         self.feed = feed
         changes = MessageChanges(inThreadOf: feed.changes)
         changes.target = self
@@ -68,7 +79,8 @@ public final class ThreadComposer: ComposerDraft {
             FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: authorID, body: body, createdAt: .now,
                 delivery: .sending))
-        (draft, mentionPicks) = ("", [])
+        // Before the request: the reply is in memory only, and once it may be sent its text is no draft.
+        drafts.clear(place)
         rearm()
         startSending()
         return key
@@ -178,7 +190,6 @@ public final class ThreadComposer: ComposerDraft {
         retired = true
         if cancelling { sender?.cancel() }
         unsent = []
-        (draft, mentionPicks) = ("", [])
         changes.retire()
     }
 }
@@ -194,13 +205,13 @@ struct ThreadWork: Equatable {
 
 extension ThreadWork {
     @MainActor
-    init(_ composers: [String: ThreadComposer]) {
+    init(_ composers: [String: ThreadComposer], drafts: [String: String]) {
+        for (id, body) in drafts.sorted(by: { $0.key < $1.key }) {
+            typed.append("\(id) \(body)")
+            items.insert("draft \(id)")
+        }
         for (id, composer) in composers.sorted(by: { $0.key < $1.key }) {
             unsent.formUnion(composer.unsent.map(\.id))
-            if !composer.draft.allSatisfy(\.isWhitespace) {
-                typed.append("\(id) \(composer.draftBody)")
-                items.insert("draft \(id)")
-            }
             if let edit = composer.changes.edit {
                 typed.append("\(id) \(edit.token) \(edit.body)")
                 items.insert("edit \(id) \(edit.token)")
