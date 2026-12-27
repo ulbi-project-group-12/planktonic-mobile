@@ -147,6 +147,8 @@ public final class ChannelInvitation {
         }
         close()
         navigation.open(channel: channelID)
+        // The workspace that kept the first list from counting is left.
+        if !workspaces.loaded { await workspaces.load() }
     }
 
     private var isListed: Bool { workspaces.workspaces.contains { $0.slug == invite.workspaceSlug } }

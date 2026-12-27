@@ -165,14 +165,16 @@ private struct ChannelWorld {
     let outbox: Outbox
     let navigation = AppNavigation()
 
-    init(signedIn: Bool = true) {
+    /// [current]: the workspace kept from an earlier launch.
+    init(signedIn: Bool = true, current: String? = nil) {
         tokens = InMemoryTokenStore(signedIn ? SessionTokens(accessToken: "a1", refreshToken: "r1") : nil)
         let session: SessionClient = client(MethodTransport(server: server), tokens)
         let outbox = Outbox(client: session.current, accountID: me, clock: ManualClock())
         self.outbox = outbox
         directory = ChannelDirectory(client: session, outbox: { outbox }, clock: ManualClock())
-        workspaces = WorkspaceStore(
-            client: session, defaults: UserDefaults(suiteName: "channel-about-\(UUID().uuidString)")!)
+        let defaults = UserDefaults(suiteName: "channel-about-\(UUID().uuidString)")!
+        defaults.set(current, forKey: "workspace.current")
+        workspaces = WorkspaceStore(client: session, defaults: defaults)
     }
 
     func load() async {
@@ -1465,8 +1467,108 @@ struct ChannelInvitationTests {
         #expect(world.navigation.channelID == secret)
     }
 
-    @Test func aSignOutDuringTheListAddsNothingToIt() async throws {
+    private func list(_ slugs: String...) -> (Int, String) {
+        (200, "[\(slugs.map { #"{"id":"\#($0)","name":"\#($0)","slug":"\#($0)"}"# }.joined(separator: ","))]")
+    }
+
+    /// Asked for before the search, answered after it: the search knows better.
+    @Test(arguments: [false, true])
+    func anOlderListDoesNotUndoTheFoundWorkspace(failed: Bool) async throws {
         let world = ChannelWorld()
+        let model = try await world.invited("late")
+        if failed { await world.server.set("GET \(workspacesPath)", refusal(500)) }
+        let old = await world.server.hold("GET \(workspacesPath)")
+        let load = Task { await world.workspaces.load() }
+        await old.arrived.untilRaised()
+        await world.server.set("GET \(workspacesPath)", list("late"))
+        let lateAccept = "POST /api/workspaces/late/channels/\(secret)/invites/\(inviteID)/accept"
+        await world.server.set(lateAccept, accepted)
+        let accept = await world.server.hold(lateAccept)
+        let work = Task { await model.accept(opening: world.navigation) }
+        await accept.arrived.untilRaised()
+        await old.release.raise()
+        await load.value
+        #expect(world.workspaces.workspaces.map(\.slug) == ["team", "side", "late"])
+        #expect(world.workspaces.loadFailure == nil)
+        #expect(world.workspaces.currentSlug == "team")
+        await accept.release.raise()
+        await work.value
+        #expect(model.failure == nil)
+        #expect(world.workspaces.currentSlug == "late")
+        #expect(world.navigation.channelID == secret)
+    }
+
+    /// The app's own load is newer than the search: it still says which workspaces there are, and which are lost.
+    @Test func aNewerListDuringTheSearchCounts() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited("late")
+        await world.server.set("GET \(workspacesPath)", list("team", "late"))
+        let search = await world.server.hold("GET \(workspacesPath)")
+        let work = Task { await model.accept(opening: world.navigation) }
+        await search.arrived.untilRaised()
+        await world.server.set("GET \(workspacesPath)", list("side", "late"))
+        let newer = await world.server.hold("GET \(workspacesPath)")
+        let load = Task { await world.workspaces.load() }
+        await newer.arrived.untilRaised()
+        await search.release.raise()
+        await work.value
+        #expect(world.workspaces.currentSlug == "team")
+        await newer.release.raise()
+        await load.value
+        #expect(world.workspaces.workspaces.map(\.slug) == ["side", "late"])
+        #expect(world.workspaces.currentSlug == "side")
+    }
+
+    private enum End: CaseIterable { case opened, refused, unknown }
+
+    /// The first list never came: the search brings it whole, however the invitation ends.
+    @Test(arguments: [nil, "side", "gone"], End.allCases)
+    private func theSearchStandsInForAFirstListThatFailed(kept: String?, end: End) async throws {
+        let world = ChannelWorld(current: kept)
+        await world.server.set("GET \(workspacesPath)", refusal(500))
+        await world.workspaces.load()
+        let slug = end == .unknown ? "strange" : "late"
+        world.workspaces.open(channelInvite: .channelInvite(workspaceSlug: slug, channelId: secret, inviteId: inviteID))
+        let model = try world.invitation()
+        await world.server.set("GET \(workspacesPath)", list("team", "side", "late"))
+        await world.server.set(
+            "POST /api/workspaces/late/channels/\(secret)/invites/\(inviteID)/accept",
+            end == .opened ? accepted : refusal(410, "invite.expired"))
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == (end == .opened ? nil : end == .refused ? .expired : .unavailable))
+        #expect(world.workspaces.workspaces.map(\.slug) == ["team", "side", "late"])
+        // One that is lost stays open until the app's own load: what is unsent there was not asked about.
+        #expect(world.workspaces.currentSlug == (end == .opened ? "late" : kept ?? "team"))
+        let isSettled = kept != "gone" || end == .opened
+        #expect(world.workspaces.loaded == isSettled)
+        #expect((world.workspaces.loadFailure == nil) == isSettled)
+        guard kept == "gone", end != .opened else { return }
+        await world.workspaces.load()
+        #expect(world.workspaces.loaded)
+        #expect(world.workspaces.currentSlug == "team")
+    }
+
+    /// Nothing else would settle a lost workspace, or end the wait for the first list.
+    @Test func theFirstListStillCountsWhenTheOpenWorkspaceIsLost() async throws {
+        let world = ChannelWorld(current: "gone")
+        await world.server.set("GET \(workspacesPath)", list("team", "late"))
+        let first = await world.server.hold("GET \(workspacesPath)")
+        let load = Task { await world.workspaces.load() }
+        await first.arrived.untilRaised()
+        world.workspaces.open(
+            channelInvite: .channelInvite(workspaceSlug: "strange", channelId: secret, inviteId: inviteID))
+        await (try world.invitation()).accept(opening: world.navigation)
+        #expect(world.workspaces.currentSlug == "gone")
+        await first.release.raise()
+        await load.value
+        #expect(world.workspaces.loaded)
+        #expect(world.workspaces.currentSlug == "team")
+    }
+
+    @Test(arguments: [false, true])
+    func aSignOutDuringTheListAddsNothingToIt(first: Bool) async throws {
+        let world = ChannelWorld()
+        if first { await world.server.set("GET \(workspacesPath)", refusal(500)) }
         let model = try await world.invited("late")
         await world.server.set("GET \(workspacesPath)", (200, #"[{"id":"3","name":"Late","slug":"late"}]"#))
         let gate = await world.server.hold("GET \(workspacesPath)")
@@ -1477,6 +1579,8 @@ struct ChannelInvitationTests {
         await gate.release.raise()
         await work.value
         #expect(world.workspaces.workspaces.isEmpty)
+        #expect(!world.workspaces.loaded)
+        #expect(world.workspaces.currentSlug == nil)
         #expect(model.failure == nil)
         #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
     }

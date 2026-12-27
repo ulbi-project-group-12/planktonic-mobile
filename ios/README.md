@@ -166,7 +166,7 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   queued messages or what is written in threads. For a link of another workspace the sheet names that workspace, and
   what would be lost (`ChannelInvitation.losing`). A workspace that is not in the list gets no name;
   the press looks for it in a new list and takes only that one from it, since a list without the open workspace would
-  make the app leave it.
+  make the app leave it. If the first list never loaded, the whole new one is kept, however the invitation ends.
   All of it is read again at the press and before the switch. More to lose than was named stops the press, and the
   sheet says so: at first nothing is accepted yet; what was written during the request finds the invitation accepted
   already, and then only the switch and the opening wait for another press. A failed accept loses nothing. Neither does a removal known before the switch: at a later press, and after a
