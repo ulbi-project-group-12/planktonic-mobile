@@ -1,6 +1,7 @@
 package app.mobile.ui.tasks
 
 import androidx.lifecycle.SavedStateHandle
+import app.mobile.tasks.MessageRef
 import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.NewTaskState
 import app.mobile.ui.feed.SavedTexts
@@ -8,8 +9,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
-/** Whose text it is and where it belongs: [owner] is the id of the sign-in, which survives the process. */
-data class NewTaskKey(val owner: String, val slug: String, val projectKey: String)
+/**
+ * Whose text it is and where it belongs: [owner] is the id of the sign-in, which survives the process. A task from a
+ * [source] belongs to that message, and [projectKey] is empty: the one picked is in its state.
+ */
+data class NewTaskKey(val owner: String, val slug: String, val projectKey: String, val source: MessageRef? = null)
 
 @Serializable
 private data class SavedNewTask(
@@ -21,7 +25,12 @@ private data class SavedNewTask(
     val mayExist: Boolean,
     val open: Boolean,
     val cut: Boolean,
-)
+    val channelId: String? = null,
+    val messageId: String? = null,
+    val picked: String? = null,
+) {
+    fun source(): MessageRef? = if (channelId != null && messageId != null) MessageRef(channelId, messageId) else null
+}
 
 /**
  * The texts of the "New task" sheets that were neither sent nor dismissed (UL-635), one for each workspace
@@ -55,13 +64,13 @@ class NewTaskDrafts(
     private var released = false
 
     init {
-        saved().forEach { put(NewTaskKey(it.owner, it.slug, it.projectKey), restored(it), it.open) }
+        saved().forEach { put(NewTaskKey(it.owner, it.slug, it.projectKey, it.source()), restored(it), it.open) }
     }
 
     /** What a sheet opened again starts with. Whether an unanswered request made a task is not known. */
     fun find(key: NewTaskKey): NewTaskState? = drafts[key]?.state?.let {
         val mayExist = it.mayExist || it.submitting
-        NewTaskState(it.title, it.details, failure = if (mayExist) NewTaskFailure.MAY_HAVE_BEEN_CREATED else null, mayExist = mayExist, cut = it.cut)
+        NewTaskState(it.title, it.details, failure = if (mayExist) NewTaskFailure.MAY_HAVE_BEEN_CREATED else null, mayExist = mayExist, cut = it.cut, projectKey = it.projectKey)
     }
 
     /** The sheet that was on screen in this workspace when the process ended. */
@@ -122,6 +131,9 @@ class NewTaskDrafts(
                 mayExist = state.mayExist || state.submitting,
                 open = draft.open,
                 cut = state.cut || !draft.fits,
+                channelId = key.source?.channelId,
+                messageId = key.source?.messageId,
+                picked = state.projectKey.takeIf { key.source != null },
             )
         }
         savedState[SAVED] = Json.encodeToString(ListSerializer(SavedNewTask.serializer()), rows)
@@ -135,7 +147,7 @@ class NewTaskDrafts(
         }
     }.orEmpty()
 
-    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist, cut = saved.cut)
+    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist, cut = saved.cut, projectKey = saved.picked)
 
     companion object {
         const val SAVED = "tasks.newTask"

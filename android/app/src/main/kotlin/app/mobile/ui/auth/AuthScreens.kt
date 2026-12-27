@@ -77,6 +77,7 @@ import app.mobile.ui.tasks.NewTaskSheet
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksListDetail
 import app.mobile.ui.tasks.TasksViewModel
+import app.mobile.ui.tasks.MadeTaskNotice
 import app.mobile.ui.push.NotificationPrompt
 import app.mobile.ui.workspace.WorkspaceGate
 import kotlin.math.min
@@ -104,6 +105,8 @@ fun SessionRoot(
             val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
             val openedTask by tasksViewModel.openedTask.collectAsStateWithLifecycle()
             val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
+            val taskProjects by tasksViewModel.taskProjects.collectAsStateWithLifecycle()
+            val madeTask by tasksViewModel.madeTask.collectAsStateWithLifecycle()
             MainScaffold(
                 chats = host.chats,
                 profile = { ProfileHome(user, viewModel, onSignOut) },
@@ -114,7 +117,14 @@ fun SessionRoot(
                 onOpenedHandled = host.onOpenedHandled,
                 departed = host.departed,
                 onDepartedClosed = host.onDepartedClosed,
-                conversation = { channelId, onOpenThread -> ChannelFeedRoute(channelId, onOpenThread) },
+                conversation = { channelId, onOpenThread ->
+                    ChannelFeedRoute(
+                        channelId,
+                        onOpenThread,
+                        onMakeTask = { item -> item.id?.let { tasksViewModel.startTaskFromMessage(channelId, it, item.body) } },
+                        onOpenTask = { tasksViewModel.openTask(it.projectKey, it.key) },
+                    )
+                },
                 thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
                 pins = { channelId -> PinsRoute(channelId) },
                 notice = { NotificationPrompt() },
@@ -141,6 +151,7 @@ fun SessionRoot(
                 openedTask = openedTask,
                 onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
             )
+            madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
             NewMessageHost(chatsViewModel)
             newTask?.let { state ->
                 NewTaskSheet(
@@ -149,6 +160,8 @@ fun SessionRoot(
                     onDetails = tasksViewModel::updateNewTaskDetails,
                     onSubmit = tasksViewModel::submitNewTask,
                     onDismiss = tasksViewModel::dismissNewTask,
+                    projects = taskProjects,
+                    onProject = { tasksViewModel.pickNewTaskProject(it) },
                 )
             }
         }

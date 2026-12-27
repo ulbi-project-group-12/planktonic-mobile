@@ -636,4 +636,19 @@
     <string name="task_due_clear">Remove</string>
     <string name="task_due_time">Choose the time</string>
     <string name="task_due_invalid">This date and time can’t be saved. Check it and try again.</string>
+
+    <!-- A task from a message and its plaque (UL-643). -->
+    <string name="task_from_message">Create task</string>
+    <string name="task_from_message_title">Task from message</string>
+    <string name="task_from_message_pick">Select a project</string>
+    <string name="task_from_message_project_required">Select a project for the task</string>
+    <string name="task_from_message_no_projects">There is no project in this workspace where you can create tasks.</string>
+    <string name="task_from_message_gone">This message is not available.</string>
+    <string name="task_from_message_archived">This channel is archived: no tasks are created from its messages.</string>
+    <string name="task_from_message_hidden">You can’t read its channel now. Your text is back when you can, unless you close this.</string>
+    <string name="task_project_option">%1$s — %2$s</string>
+    <string name="task_made">Task %1$s created</string>
+    <string name="task_made_open">Open</string>
+    <string name="task_plaque_label">Task %1$s, %2$s, %3$s</string>
+    <string name="task_plaque_open">open the task</string>
 </resources>

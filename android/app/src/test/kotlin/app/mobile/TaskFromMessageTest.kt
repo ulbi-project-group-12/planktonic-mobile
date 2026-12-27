@@ -1,0 +1,413 @@
+package app.mobile
+
+import app.mobile.auth.Tokens
+import app.mobile.chats.LiveMessageKind
+import app.mobile.tasks.MessageRef
+import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.TaskSourceState
+import java.io.IOException
+import java.net.UnknownHostException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** The table of the sheet "Task from message" and of the word that the task is there (UL-643). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class TaskFromMessageTest {
+    private val source = MessageRef("$CHANNEL", "${idOf("message:1")}")
+
+    @Before
+    fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
+    private suspend fun TasksProcess.arrive() {
+        channelsApi.channels = { key -> if (key == "WEB") listOf(channel("general").copy(id = CHANNEL)) else emptyList() }
+        signedInto("team", "other")
+        loadProjects("other", "SHOP")
+        loadProjects("team", "WEB", "CORE")
+    }
+
+    private suspend fun TestScope.process(): TasksProcess {
+        val process = TasksProcess(testScheduler)
+        process.currentWorkspace.set("team")
+        process.arrive()
+        process.messagesApi.seed(3)
+        process.messages.refreshLatest("$CHANNEL")
+        advanceUntilIdle()
+        return process
+    }
+
+    private fun TestScope.opened(process: TasksProcess, body: String = "**Fix** it\nplease"): TasksProcess {
+        process.viewModel.startTaskFromMessage(source.channelId, source.messageId, body)
+        runCurrent()
+        assertNotNull(process.sheet)
+        return process
+    }
+
+    private fun TasksProcess.plaques() = messageDao.messages.value.first { it.id == source.messageId }.let { row -> tasks.plaques.shown(row).map { it.key } }
+
+    private fun TestScope.press(process: TasksProcess) {
+        process.viewModel.submitNewTask()
+        runCurrent()
+    }
+
+    private suspend fun TasksProcess.channelIsGone() {
+        channelsApi.channels = { emptyList() }
+        conversations.refresh("team")
+    }
+
+    @Test
+    fun itStartsWithTheMessageAndItsProject() = runTest {
+        val process = opened(process())
+        assertEquals(listOf("Fix it", "**Fix** it\nplease", "WEB", TaskSourceState.HERE), process.sheet?.run { listOf(title, details, projectKey, source) })
+        assertEquals(listOf("CORE", "WEB"), process.viewModel.taskProjects.value?.map { it.key }?.sorted())
+    }
+
+    @Test
+    fun onePressIsOnePostWithTheMessageAndTheReaderStays() = runTest {
+        val process = opened(process())
+        repeat(3) { process.viewModel.submitNewTask() }
+        advanceUntilIdle()
+        assertEquals(listOf(Triple("team", "WEB", idOf("message:1"))), process.taskApi.createCalls.map { (slug, key, request) -> Triple(slug, key, request.sourceMessageId) })
+        assertNull(process.sheet)
+        assertNull(process.viewModel.openedTask.value)
+        assertEquals(listOf("WEB-1"), process.plaques())
+        assertEquals("WEB-1", process.viewModel.madeTask.value?.taskKey)
+        process.viewModel.openMadeTask()
+        runCurrent()
+        assertEquals("WEB-1", process.viewModel.openedTask.value?.taskKey)
+        assertNull(process.viewModel.madeTask.value)
+        assertEquals("", process.savedText())
+    }
+
+    @Test
+    fun anotherProjectCanBePickedAndMustBeWhereThereIsNone() = runTest {
+        val process = process()
+        process.conversationDao.rows.value = process.conversationDao.rows.value.map { it.copy(projectKey = null) }
+        opened(process)
+        assertNull(process.sheet?.projectKey)
+        press(process)
+        assertEquals(NewTaskFailure.PROJECT_REQUIRED, process.sheet?.failure)
+        assertEquals(0, process.taskApi.createCalls.size)
+        process.viewModel.pickNewTaskProject("CORE")
+        assertNull(process.sheet?.failure)
+        press(process)
+        advanceUntilIdle()
+        assertEquals(listOf("CORE"), process.taskApi.createCalls.map { it.second })
+    }
+
+    @Test
+    fun aProjectThatTakesNoTasksIsNotPicked() = runTest {
+        val process = opened(process())
+        process.workspaceApi.projects = { listOf(project("WEB").copy(canCreateChannel = false), project("CORE")) }
+        process.conversations.refresh("team")
+        runCurrent()
+        assertEquals("Fix it" to null, process.sheet?.let { it.title to it.projectKey })
+        process.viewModel.dismissNewTask()
+        opened(process)
+        assertNull(process.sheet?.projectKey)
+    }
+
+    @Test
+    fun theProjectAndTheMessageStayWhileTheTaskIsMade() = runTest {
+        val process = opened(process())
+        val gate = CompletableDeferred<Unit>()
+        process.taskApi.create = { _, key, request -> gate.await(); task(project = key, title = request.title) }
+        press(process)
+        assertTrue(process.sheet!!.isLocked)
+        process.viewModel.pickNewTaskProject("CORE")
+        assertEquals("WEB", process.sheet?.projectKey)
+        // A letter that comes anyway is not lost: the sheet stays with it, and says that the task is there.
+        process.viewModel.updateNewTaskTitle("Fix it!")
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Fix it!", true), process.sheet?.run { listOf(title, mayExist) })
+        assertEquals(listOf("WEB-1"), process.plaques())
+        assertNull(process.viewModel.madeTask.value)
+    }
+
+    @Test
+    fun nothingIsMadeFromAMessageThatIsGone() = runTest {
+        for (way in listOf("deleted", "archived", "lost")) {
+            val process = opened(process())
+            process.viewModel.updateNewTaskTitle("mine")
+            when (way) {
+                "deleted" -> process.messages.receiveLive(LiveMessageKind.DELETED, serverMessage(1).copy(body = "", version = 2, deletedAt = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z")))
+                "archived" -> process.conversationDao.rows.value = process.conversationDao.rows.value.map { it.copy(archived = true) }
+                else -> process.channelIsGone()
+            }
+            runCurrent()
+            val source = mapOf("deleted" to TaskSourceState.GONE, "archived" to TaskSourceState.ARCHIVED, "lost" to TaskSourceState.LOST)[way]
+            assertEquals(way, source, process.sheet?.source)
+            press(process)
+            assertEquals(way, listOf("mine", NewTaskFailure.SOURCE_GONE), process.sheet?.run { listOf(title, failure) })
+            assertEquals(way, 0, process.taskApi.createCalls.size)
+            process.end()
+        }
+    }
+
+    @Test
+    fun aChannelThatIsBackShowsTheTextAgain() = runTest {
+        val process = opened(process())
+        process.channelIsGone()
+        press(process)
+        process.channelsApi.channels = { key -> if (key == "WEB") listOf(channel("general").copy(id = CHANNEL)) else emptyList() }
+        process.conversations.refresh("team")
+        process.messages.refreshLatest("$CHANNEL")
+        advanceUntilIdle()
+        assertEquals(listOf("Fix it", TaskSourceState.HERE, null), process.sheet?.run { listOf(title, source, failure) })
+    }
+
+    /** The press waits for the list, and the message goes meanwhile. */
+    @Test
+    fun aPressThatWaitedAsksForTheMessageAgain() = runTest {
+        val process = process()
+        val gate = CompletableDeferred<Unit>()
+        process.taskApi.list = { _, _ -> gate.await(); emptyList() }
+        process.viewModel.pickProject("CORE")
+        opened(process)
+        process.viewModel.pickNewTaskProject("CORE")
+        press(process)
+        assertTrue(process.sheet!!.waiting)
+        process.tasks.plaques.noteDeleted(source.messageId)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(NewTaskFailure.SOURCE_GONE, process.sheet?.failure)
+        assertEquals(0, process.taskApi.createCalls.size)
+    }
+
+    /** The request waits for a new token, and is written again only if it still may, as in `LeavingInterceptor`. */
+    @Test
+    fun aRepeatAfterA401AsksForTheMessageTheProjectAndTheReaderAgain() = runTest {
+        val table = listOf(
+            "nothing" to null,
+            "deleted" to NewTaskFailure.SOURCE_GONE,
+            "archived" to NewTaskFailure.SOURCE_GONE,
+            "lost" to NewTaskFailure.SOURCE_GONE,
+            "project" to NewTaskFailure.PROJECT_GONE,
+            "account" to null,
+            "archived behind another workspace" to null,
+        )
+        for ((way, failure) in table) {
+            val process = opened(process())
+            val token = CompletableDeferred<Unit>()
+            var left = 0
+            process.taskApi.create = { _, key, request ->
+                val asked = askedNow()
+                token.await()
+                asked.ensureMayLeave()
+                left++
+                task(project = key, title = request.title)
+            }
+            press(process)
+            when (way) {
+                "deleted" -> process.tasks.plaques.noteDeleted(source.messageId)
+                "archived", "archived behind another workspace" -> {
+                    if (way != "archived") process.currentWorkspace.set("other")
+                    runCurrent()
+                    process.conversationDao.rows.value = process.conversationDao.rows.value.map { it.copy(archived = true) }
+                }
+                "lost" -> process.channelIsGone()
+                "project" -> process.tasks.projectRemoved("team", "WEB")
+                "account" -> process.tokens.save(null)
+            }
+            token.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(way, if (way == "nothing") 1 else 0, left)
+            assertEquals(way, failure, process.sheet?.failure)
+            if (failure != null) assertEquals(way, listOf("Fix it", false), process.sheet?.run { listOf(title, submitting) })
+            process.end()
+        }
+    }
+
+    @Test
+    fun aRefusalKeepsTheTextAndSaysWhy() = runTest {
+        val table = listOf(
+            httpError(403, """{"code":"task.source_message_forbidden"}""") to NewTaskFailure.SOURCE_GONE,
+            httpError(403, """{"code":"task.write_forbidden"}""") to NewTaskFailure.FORBIDDEN,
+            httpError(404) to NewTaskFailure.PROJECT_GONE,
+            httpError(422) to NewTaskFailure.REFUSED,
+            httpError(429) to NewTaskFailure.REFUSED,
+            UnknownHostException() to NewTaskFailure.OFFLINE,
+        )
+        for ((error, failure) in table) {
+            val process = opened(process())
+            val reads = process.messagesApi.listArgs.size
+            process.taskApi.create = { _, _, _ -> throw error }
+            press(process)
+            advanceUntilIdle()
+            assertEquals("$failure", listOf("Fix it", failure, false), process.sheet?.run { listOf(title, this.failure, mayExist) })
+            assertEquals(1, process.taskApi.createCalls.size)
+            assertNull(process.viewModel.madeTask.value)
+            assertTrue(process.messagesApi.listArgs.size >= reads)
+            process.end()
+        }
+    }
+
+    @Test
+    fun withoutAnAnswerTheTaskIsOnlyNamedAndItsPlaqueShows() = runTest {
+        for (error in listOf(IOException("reset"), httpError(503), null)) {
+            val process = opened(process())
+            process.taskApi.create = { _, key, request ->
+                val made = task(project = key, number = 4, title = request.title, description = request.description.orEmpty())
+                process.taskApi.list = { _, _ -> listOf(made) }
+                throw error ?: awaitCancellation()
+            }
+            press(process)
+            // Its event comes, or the channel's page has it.
+            process.tasks.plaques.hearCreated("team", source, app.mobile.data.local.MessageTask("WEB-4", "WEB", "Fix it", "TODO"), 1)
+            advanceTimeBy(31_000)
+            runCurrent()
+            assertEquals("$error", listOf("Fix it", NewTaskFailure.MAY_HAVE_BEEN_CREATED, "WEB-4", false), process.sheet?.run { listOf(title, failure, lookalike, submitting) })
+            assertEquals(1, process.taskApi.createCalls.size)
+            assertEquals(listOf("WEB-4"), process.plaques())
+            assertNull(process.viewModel.madeTask.value)
+            process.end()
+        }
+    }
+
+    @Test
+    fun theTaskIsNotToldOfInAnotherWorkspace() = runTest {
+        val process = opened(process())
+        val gate = CompletableDeferred<Unit>()
+        process.taskApi.create = { _, key, request -> gate.await(); task(project = key, title = request.title) }
+        press(process)
+        process.currentWorkspace.set("other")
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(process.viewModel.madeTask.value)
+        assertNull(process.sheet)
+        assertEquals(listOf("WEB-1"), process.plaques())
+        process.currentWorkspace.set("team")
+        advanceUntilIdle()
+        assertNull(process.viewModel.madeTask.value)
+        assertEquals("the text is in the task", "", process.savedText())
+    }
+
+    @Test
+    fun theWordOfTheTaskGoesWithItsProjectTheWorkspaceAndTheReader() = runTest {
+        for (way in listOf("project", "workspace", "account", "closed")) {
+            val process = opened(process())
+            press(process)
+            assertEquals(way, "WEB-1", process.viewModel.madeTask.value?.taskKey)
+            when (way) {
+                "project" -> process.tasks.projectRemoved("team", "WEB")
+                "workspace" -> process.currentWorkspace.set("other")
+                "account" -> process.tokens.save(null)
+                else -> process.viewModel.forgetMadeTask()
+            }
+            runCurrent()
+            assertNull(way, process.viewModel.madeTask.value)
+            process.currentWorkspace.set("team")
+            runCurrent()
+            assertNull(way, process.viewModel.madeTask.value)
+            process.end()
+        }
+    }
+
+    /** Its project is lost while the task is being made: it exists, and nothing of it is for the reader. */
+    @Test
+    fun aTaskOfAProjectThatWasLostMeanwhileIsNotToldOf() = runTest {
+        val process = opened(process())
+        val gate = CompletableDeferred<Unit>()
+        process.taskApi.create = { _, key, request -> gate.await(); task(project = key, title = request.title) }
+        press(process)
+        process.taskApi.list = { _, _ -> throw httpError(404) }
+        process.tasks.projectRemoved("team", "WEB")
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(process.sheet)
+        assertNull(process.viewModel.madeTask.value)
+        assertEquals(emptyList<String>(), process.plaques())
+    }
+
+    @Test
+    fun theProcessEndsAndTheSheetIsBackWithItsProjectAndMessage() = runTest {
+        val process = opened(process())
+        process.viewModel.updateNewTaskTitle("mine")
+        process.viewModel.pickNewTaskProject("CORE")
+        runCurrent()
+        process.end()
+        val next = process.reborn()
+        next.arrive()
+        advanceUntilIdle()
+        assertEquals(listOf("mine", "CORE", TaskSourceState.HERE), next.sheet?.run { listOf(title, projectKey, source) })
+        assertEquals(0, next.taskApi.createCalls.size)
+        press(next)
+        advanceUntilIdle()
+        assertEquals(listOf("CORE" to idOf("message:1")), next.taskApi.createCalls.map { it.second to it.third.sourceMessageId })
+    }
+
+    @Test
+    fun aProcessThatEndsWithThePostOutWarns() = runTest {
+        val process = opened(process())
+        process.taskApi.create = { _, _, _ -> awaitCancellation() }
+        press(process)
+        process.end()
+        val next = process.reborn()
+        next.arrive()
+        advanceUntilIdle()
+        assertEquals(listOf("Fix it", true, false), next.sheet?.run { listOf(title, mayExist, submitting) })
+        assertEquals(0, next.taskApi.createCalls.size)
+    }
+
+    @Test
+    fun eachMessageHasItsOwnTextAndTheProjectsSheetAnother() = runTest {
+        val process = opened(process())
+        process.viewModel.updateNewTaskTitle("of the first")
+        process.currentWorkspace.set("other")
+        advanceUntilIdle()
+        process.currentWorkspace.set("team")
+        advanceUntilIdle()
+        assertNull(process.sheet)
+        assertEquals("of the first", opened(process).sheet?.title)
+        // The sheet of one is open: another one does not take its place.
+        process.viewModel.startTaskFromMessage(source.channelId, "${idOf("message:2")}", "second")
+        runCurrent()
+        assertEquals("of the first", process.sheet?.title)
+        process.viewModel.dismissNewTask()
+        process.viewModel.startTaskFromMessage(source.channelId, "${idOf("message:2")}", "second")
+        runCurrent()
+        assertEquals("second", process.sheet?.title)
+        process.viewModel.dismissNewTask()
+        process.viewModel.startNewTask()
+        assertEquals("" to null, process.sheet?.let { it.title to it.source })
+    }
+
+    @Test
+    fun theSignOutErasesTheTextAndSendsNothing() = runTest {
+        val process = process()
+        process.taskApi.list = { _, _ -> awaitCancellation() }
+        opened(process)
+        process.viewModel.pickNewTaskProject("CORE")
+        press(process)
+        process.tokens.save(null)
+        advanceUntilIdle()
+        assertNull(process.sheet)
+        assertEquals("", process.savedText())
+        process.tokens.save(Tokens("another", "account"))
+        advanceUntilIdle()
+        assertEquals(0, process.taskApi.createCalls.size)
+        assertFalse(process.savedText().contains("Fix it"))
+    }
+}

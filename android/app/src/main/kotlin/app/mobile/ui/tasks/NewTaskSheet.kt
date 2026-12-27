@@ -8,7 +8,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -18,7 +23,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -32,8 +40,13 @@ import app.mobile.R
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.NewTaskState
+import app.mobile.tasks.Project
+import app.mobile.tasks.TaskSourceState
 
-/** "New task": title and description only; assignee, priority and due date are UL-995. */
+/**
+ * "New task": title and description only; assignee, priority and due date are UL-995. Also "Task from message" (UL-643),
+ * which offers [projects], and shows no text once the reader lost the channel that it quotes.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewTaskSheet(
@@ -42,6 +55,8 @@ fun NewTaskSheet(
     onDetails: (String) -> Unit,
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
+    projects: List<Project>? = null,
+    onProject: (String) -> Unit = {},
 ) {
     val locked by rememberUpdatedState(state.submitting)
     val sheet = rememberBottomSheetState(SheetValue.Hidden, confirmValueChange = { !(locked && it == SheetValue.Hidden) })
@@ -56,19 +71,26 @@ fun NewTaskSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(R.string.task_create_title),
+                stringResource(if (state.source == null) R.string.task_create_title else R.string.task_from_message_title),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
             )
-            state.failure?.let { Message(stringResource(newTaskFailureText(it), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)) }
+            if (state.isSourceGone) Message(stringResource(if (state.source == TaskSourceState.ARCHIVED) R.string.task_from_message_archived else R.string.task_from_message_gone))
+            state.failure?.takeUnless { state.isSourceGone && it == NewTaskFailure.SOURCE_GONE }?.let { Message(stringResource(newTaskFailureText(it), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)) }
             // Another failure does not take back that an earlier press may have made the task.
             if (state.mayExist && state.failure != NewTaskFailure.MAY_HAVE_BEEN_CREATED) Message(stringResource(R.string.task_create_unknown))
             state.lookalike?.let { Message(stringResource(R.string.task_create_lookalike, it)) }
             if (state.cut) Message(stringResource(R.string.task_create_text_cut))
             if (!state.keptInFull) Message(stringResource(R.string.task_create_text_not_kept))
+            if (state.source == TaskSourceState.LOST) {
+                Text(stringResource(R.string.task_from_message_hidden), style = MaterialTheme.typography.bodyMedium)
+                return@Column
+            }
+            if (state.source != null) ProjectField(state.projectKey, projects, enabled = !state.isLocked, onProject)
             OutlinedTextField(
                 value = state.title,
                 onValueChange = onTitle,
+                enabled = !state.isLocked,
                 label = { Text(stringResource(R.string.task_form_title)) },
                 placeholder = { Text(stringResource(R.string.task_create_title_placeholder)) },
                 singleLine = true,
@@ -79,6 +101,7 @@ fun NewTaskSheet(
             OutlinedTextField(
                 value = state.details,
                 onValueChange = onDetails,
+                enabled = !state.isLocked,
                 label = { Text(stringResource(R.string.task_form_description)) },
                 placeholder = { Text(stringResource(R.string.task_create_description_placeholder)) },
                 supportingText = { Counter(state.details.length, NewTaskController.DESCRIPTION_MAX) },
@@ -86,8 +109,43 @@ fun NewTaskSheet(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
             )
             val busy = state.submitting || state.waiting
-            Button(onClick = onSubmit, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onSubmit, enabled = !busy && !state.isSourceGone, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(if (busy) R.string.task_create_submitting else R.string.task_create_submit))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProjectField(picked: String?, projects: List<Project>?, enabled: Boolean, onPick: (String) -> Unit) {
+    if (projects?.isEmpty() == true) {
+        Text(stringResource(R.string.task_from_message_no_projects), style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+    var open by remember { mutableStateOf(false) }
+    val project = projects?.firstOrNull { it.key == picked }
+    ExposedDropdownMenuBox(expanded = open && enabled, onExpandedChange = { open = it && enabled && projects != null }) {
+        OutlinedTextField(
+            value = project?.let { stringResource(R.string.task_project_option, it.key, it.name) } ?: picked.orEmpty(),
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text(stringResource(R.string.task_project_picker)) },
+            placeholder = { Text(stringResource(R.string.task_from_message_pick)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open && enabled) },
+            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+        )
+        ExposedDropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+            projects.orEmpty().forEach { one ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.task_project_option, one.key, one.name)) },
+                    onClick = {
+                        open = false
+                        onPick(one.key)
+                    },
+                )
             }
         }
     }
@@ -112,6 +170,8 @@ private fun Counter(length: Int, max: Int) {
 }
 
 private fun newTaskFailureText(failure: NewTaskFailure): Int = when (failure) {
+    NewTaskFailure.PROJECT_REQUIRED -> R.string.task_from_message_project_required
+    NewTaskFailure.SOURCE_GONE -> R.string.task_from_message_gone
     NewTaskFailure.TITLE_REQUIRED -> R.string.task_validation_title_required
     NewTaskFailure.TITLE_TOO_LONG -> R.string.task_validation_title_too_long
     NewTaskFailure.DESCRIPTION_TOO_LONG -> R.string.task_validation_description_too_long
