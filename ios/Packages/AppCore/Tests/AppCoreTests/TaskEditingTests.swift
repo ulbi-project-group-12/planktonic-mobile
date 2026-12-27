@@ -1279,7 +1279,8 @@ struct TaskEditingTests {
         await older.arrived.untilRaised()
         let lists = await world.reads("\(projectPath)/tasks")
         await gate.release.raise()
-        #expect(await until { world.shown == nil })
+        // Not `shown == nil`: the list's answer can bring the row back before a poll sees it gone.
+        #expect(await until { await world.reads("\(projectPath)/tasks") == lists + 1 })
         await world.server.update { if !back { ($0.card, $0.list) = ((500, "{}"), (500, "{}")) } }
         await older.release.raise()
         await later.arrived.untilRaised()
