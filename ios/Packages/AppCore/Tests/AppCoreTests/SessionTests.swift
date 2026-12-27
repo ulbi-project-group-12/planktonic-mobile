@@ -671,7 +671,7 @@ struct SessionStoreTests {
         let first = try #require(store.quietTime)
 
         let writing = Task { await first.setDnd(.hour) }
-        while await transport.count(dndPath) == 0 { await Task.yield() }
+        while !(await gate.isHolding) { await Task.yield() }
         await store.signOut()
         #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
         let second = try #require(store.quietTime)
