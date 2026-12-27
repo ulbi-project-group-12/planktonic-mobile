@@ -1003,6 +1003,40 @@ class ThreadComposerTest {
         assertTrue(shown().composer.value !== composer)
     }
 
+    /** A composer that is let go leaves nothing with the app, and what it still does goes on to its end. */
+    @Test
+    fun aComposerThatIsLetGoEndsWithItsWork() = threadWorld {
+        fun jobs() = base.scope.coroutineContext[kotlinx.coroutines.Job]!!.children.count()
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = shown()
+        val item = model.ui.value.replies.last()
+        model.noteHidden(keeps = false)
+        now()
+        val before = jobs()
+        repeat(3) { composers.close(composers.open(base.channel, rootId)!!) }
+        assertEquals(before, jobs())
+
+        api.put(serverReply(4, author = ME, body = "old", version = 2))
+        val composer = composers.open(base.channel, rootId)!!
+        fail(httpError(409))
+        api.failures += offline()
+        composer.editor.start(base.channel, item, 4)
+        composer.editor.save(ComposerText("new"))
+        now()
+        val reads = hold()
+        composer.editor.readLatest()
+        now()
+        composer.editor.cancel()
+        composers.close(composer)
+        assertEquals("the newer text is still read", before + 1, jobs())
+        release(reads)
+        assertEquals(before, jobs())
+
+        composers.open(base.channel, rootId)
+        composers.onSignOut()
+        assertEquals(before, jobs())
+    }
+
     /** Else the reply would be back without a word. */
     @Test
     fun aDeletionThatFailsWithItsThreadClosedSaysSo() {

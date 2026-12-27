@@ -37,7 +37,8 @@ fun ThreadWork?.of(channelId: String): ThreadItems = this?.items?.value?.get(cha
 /**
  * What removals took from the threads of each channel, for a saved copy of their texts that is older (UL-989): the copy is
  * the system's, so a removal cannot reach it, and the process may end, or its note be done, before a new copy is saved.
- * Outside Room, as [PendingRemovals]. For one sign-in. [file] null: for this process only.
+ * Outside Room and in the file of [PendingRemovals], so when a write fails here, the commit that takes the removal's note
+ * off the disk brings it: until then the next process has the note, and removes again. For one sign-in. [file] null: for this process only.
  */
 @Singleton
 class ThreadRemovals(private val file: SecretFile? = null) {

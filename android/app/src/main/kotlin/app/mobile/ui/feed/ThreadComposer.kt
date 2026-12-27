@@ -123,7 +123,8 @@ class ThreadComposer internal constructor(
     }
 
     private val asked = CopyOnWriteArrayList<Asked>()
-    private val work = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate + SupervisorJob(scope.coroutineContext[Job]))
+    private val workJob = SupervisorJob(scope.coroutineContext[Job])
+    private val work = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate + workJob)
     private var sender: Job? = null
 
     /** Grows when everything here goes: a late answer is not for what is written since. */
@@ -518,7 +519,12 @@ class ThreadComposer internal constructor(
     /** The sign-in is over. [givesUp]: the user signed out, and what is on its way ends too. */
     internal fun end(givesUp: Boolean) {
         remove(only = null)
-        if (givesUp) work.cancel()
+        if (givesUp) work.cancel() else letGo()
+    }
+
+    /** Nobody gets it again. What it still does goes on to its end, and then nothing of it is left with the app. */
+    internal fun letGo() {
+        workJob.complete()
     }
 
     private companion object {
@@ -592,7 +598,7 @@ class ThreadComposers @Inject constructor(
     }
 
     private fun refresh() {
-        composers.values.removeAll { it.screens <= 0 && it.isIdle }
+        composers.values.removeAll { composer -> (composer.screens <= 0 && composer.isIdle).also { if (it) composer.letGo() } }
         val signInId = signIns.currentId
         itemsState.value = composers.values.groupBy { it.channelId }
             .mapValues { (_, all) -> all.map { it.items }.reduce { a, b -> ThreadItems(a.unsent + b.unsent, a.drafts + b.drafts, a.edits + b.edits) } }
