@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -243,18 +244,38 @@ class ConversationRepository @Inject constructor(
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
+        val load = currentCoroutineContext().job
         fun returned(channelIds: List<UUID>) {
+            // One that outlives its failed load may be older than what the server was asked since (`LostChannels`).
+            if (!load.isActive) return
             // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
             channelIds.forEach { access.note(it.toString()) }
             removals.returned(noted, channelIds.map { it.toString() })
         }
-        // The other person of each direct message, null for one who left the workspace; and everybody who left it.
+        // Also at once, and by when the list was asked for.
+        suspend fun left(people: List<UUID>) {
+            if (people.isNotEmpty()) write { presence?.peopleLeft(slug, asked, people.map { it.toString() }) }
+        }
+        // The other person of each direct message, null for one who left the workspace.
         val people = mutableMapOf<String, String?>()
-        val left = mutableSetOf<String>()
         val rows = coroutineScope {
             // Their failure waits: the project list is told whatever becomes of the chats.
-            val directs = beside.async { outcome { hearing(slug, asked) { channelsApi { channelListDirectMessages(slug) } }.also { list -> returned(list.map { it.channelId }) } } }
-            val groups = beside.async { outcome { hearing(slug, asked) { channelsApi { channelListGroupConversations(slug) } }.also { list -> returned(list.map { it.channelId }) } } }
+            val directs = beside.async {
+                outcome {
+                    hearing(slug, asked) { channelsApi { channelListDirectMessages(slug) } }.also { list ->
+                        returned(list.map { it.channelId })
+                        left(list.map { it.peer }.filterNot { it.active }.map { it.userId })
+                    }
+                }
+            }
+            val groups = beside.async {
+                outcome {
+                    hearing(slug, asked) { channelsApi { channelListGroupConversations(slug) } }.also { list ->
+                        returned(list.map { it.channelId })
+                        left(list.flatMap { it.participants }.filterNot { it.active }.map { it.userId })
+                    }
+                }
+            }
             val projectRows = readProjects(slug, request, asked)
             for (read in listOf(directs, groups)) if (read.isCompleted) read.await().getOrThrow()
             val channels = projectRows
@@ -279,14 +300,12 @@ class ConversationRepository @Inject constructor(
             val dms = directs.await().getOrThrow().map { dm ->
                 val peerId = dm.peer.userId.toString()
                 people[dm.channelId.toString()] = peerId.takeIf { dm.peer.active }
-                if (!dm.peer.active) left += peerId
                 Conversation(
                     dm.channelId.toString(), ConversationKind.DIRECT, dm.peer.name, active = dm.peer.active,
                     lastReadSeq = readSeq(dm.lastReadSeq), unreadCount = dm.unreadCount, mentionCount = dm.mentionCount,
                 )
             }
             val groupRows = groups.await().getOrThrow().map { group ->
-                group.participants.filterNot { it.active }.mapTo(left) { it.userId.toString() }
                 Conversation(
                     group.channelId.toString(), ConversationKind.GROUP, group.participants.joinToString(", ") { it.name },
                     lastReadSeq = readSeq(group.lastReadSeq), unreadCount = group.unreadCount, mentionCount = group.mentionCount,
@@ -295,7 +314,7 @@ class ConversationRepository @Inject constructor(
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
         write {
-            presence?.listAnswered(slug, asked, left)
+            presence?.listAnswered(slug, asked)
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock

@@ -35,9 +35,6 @@ class PresenceRepository @Inject constructor(
         /** The place of its last request in [questions]. */
         var asked = 0L
         var isSecond = false
-
-        /** [recovered] came meanwhile: it counts if this read fails. */
-        var isServerBack = false
     }
 
     /** What is known of one person beside the snapshots, of the place [at] in [questions]. */
@@ -58,6 +55,9 @@ class PresenceRepository @Inject constructor(
     /** By lower case id. It goes over the snapshots that were asked for before. */
     private val news = mutableMapOf<String, News>()
 
+    /** [recovered] came for this workspace on this connection: a read that fails is made once more. */
+    private var isServerBack = false
+
     /** The one read more of this connection is used up. */
     private var hasRecovered = false
 
@@ -70,10 +70,11 @@ class PresenceRepository @Inject constructor(
     private var refused: Long? = null
 
     /** The workspace on screen; null when there is none. */
-    fun open(slug: String?) = synchronized(lock) {
+    fun open(slug: String?): Unit = synchronized(lock) {
         if (slug == this.slug) return
         this.slug = slug
         answered = 0
+        isServerBack = false
         read()
     }
 
@@ -85,19 +86,24 @@ class PresenceRepository @Inject constructor(
     /** The events stopped: what was known is no longer so. */
     fun disconnected() = synchronized(lock) {
         live = false
+        isServerBack = false
         hasRecovered = false
         forget()
     }
 
-    /** The server answers again on this connection, after a failure. A read that is out answers first. */
-    fun recovered() = synchronized(lock) {
-        val out = reading
-        if (out != null) {
-            out.isServerBack = true
-        } else if (live && mutableOnline.value == null && refused == null && !hasRecovered) {
-            hasRecovered = true
-            read()
-        }
+    /** The server answers again for the workspace [slug], which the connect found failing. */
+    fun recovered(slug: String): Unit = synchronized(lock) {
+        // [live]: one that lands just before CONNECTED must not use up the one read of the new connection.
+        if (!live || slug != this.slug) return
+        isServerBack = true
+        readOnceMore()
+    }
+
+    /** Under [lock]. A read that is out answers first, and after a refusal only a list starts one. */
+    private fun readOnceMore() {
+        if (!isServerBack || hasRecovered || reading != null || mutableOnline.value != null || refused != null) return
+        hasRecovered = true
+        read()
     }
 
     /** `presence:changed`. Nothing is learned from it while the rest is unknown. */
@@ -117,23 +123,27 @@ class PresenceRepository @Inject constructor(
     fun listAsked(): Long = synchronized(lock) { ++questions }
 
     /**
-     * The list of [asked] was read. The events about the people [gone] from the workspace no longer come, so what is
-     * known of them would be out of date if they returned.
+     * One list of those of [asked] says that [people] left the workspace, whatever becomes of the others. The events
+     * about them no longer come, so what is known of them would be out of date if they returned.
      */
-    fun listAnswered(slug: String, asked: Long, gone: Set<String>) = synchronized(lock) {
+    fun peopleLeft(slug: String, asked: Long, people: List<String>): Unit = synchronized(lock) {
+        if (slug == this.slug) people.forEach { learn(it, News(isOnline = false, at = asked, isEvent = false)) }
+    }
+
+    /** The lists of [asked] were read, all of them. */
+    fun listAnswered(slug: String, asked: Long): Unit = synchronized(lock) {
         if (slug != this.slug) return
         answered = maxOf(answered, asked)
-        gone.forEach { learn(it, News(isOnline = false, at = asked, isEvent = false)) }
         if (refused.let { it != null && it < asked }) read()
     }
 
     /** The server refused the list of [asked]: the events about the workspace's people stop too. */
-    fun listRefused(slug: String, asked: Long) = synchronized(lock) {
+    fun listRefused(slug: String, asked: Long): Unit = synchronized(lock) {
         if (slug != this.slug || asked < answered) return
         mutableOnline.value = null
         // A snapshot asked for later may still say that the user is in.
         if (reading.let { it != null && it.asked < asked }) reading = null
-        refused = asked
+        refused = maxOf(refused ?: 0, asked)
     }
 
     override suspend fun onSignOut() = synchronized(lock) { forget() }
@@ -184,7 +194,7 @@ class PresenceRepository @Inject constructor(
             refused = refusal
             // A list asked for later has said that the user is in.
             if (isRefusal && answered > reading.asked) read()
-            if (reading.isServerBack) recovered()
+            readOnceMore()
             return false
         }
         answered = maxOf(answered, reading.asked)

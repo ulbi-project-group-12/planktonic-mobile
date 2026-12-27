@@ -852,6 +852,32 @@ class LostChannelsTest {
         }
     }
 
+    /** Its list was asked for before the loss, and nobody waits for it any more (UL-598). */
+    @Test
+    fun aListThatOutlivesItsFailedLoadDuringTheQuestionIsNoReturn() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        val held = CompletableDeferred<Unit>()
+        channelsApi.groups = { held.await().let { listOf(groupConversation("Ada").copy(channelId = CHANNEL)) } }
+        workspaceApi.projects = { throw httpError(503) }
+        assertTrue(runCatching { app.conversations.refresh("team") }.isFailure)
+        runCurrent()
+        channelsApi.groups = { emptyList() }
+        workspaceApi.projects = { listOf(project("CORE")) }
+        val question = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { question.await().let { refusal(404, "channel.not_found") } }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+
+        held.complete(Unit)
+        runCurrent()
+        question.complete(Unit)
+        runCurrent()
+
+        assertGone(app)
+    }
+
     /** The leave has its own answer to wait for, and its own way to close the chat. */
     @Test
     fun aLeaveThatIsOutIsNotOvertakenByAQuestion() {

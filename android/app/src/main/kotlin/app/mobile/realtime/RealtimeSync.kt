@@ -110,11 +110,11 @@ class RealtimeSync @Inject constructor(
     /** List reads in the order they started. */
     private val listReads = AtomicLong()
 
-    /** The newest of them that was answered. */
-    private val answeredRead = MutableStateFlow(0L)
+    /** The newest of them that was answered, per workspace. */
+    private val answeredReads = MutableStateFlow<Map<String, Long>>(emptyMap())
 
-    /** What the catch-up of a connect could not read: the list, whose read comes after number [list], or else feeds. */
-    private class Missed(val list: Long?)
+    /** What the catch-up of a connect could not read with [slug] open: its list, whose read comes after number [list], or else feeds. */
+    private class Missed(val slug: String, val list: Long?)
 
     /** That of this connection. */
     private val missed = MutableStateFlow<Missed?>(null)
@@ -199,8 +199,8 @@ class RealtimeSync @Inject constructor(
     private suspend fun noteRecovery(missed: Missed) {
         connected.first { it }
         // A read that began before belongs to an earlier connection.
-        if (missed.list != null) answeredRead.first { it > missed.list } else combine(messages.failing, messages.refused) { failing, refused -> failing - refused }.first { it.isEmpty() }
-        presence?.recovered()
+        if (missed.list != null) answeredReads.first { (it[missed.slug] ?: 0) > missed.list } else combine(messages.failing, messages.refused) { failing, refused -> failing - refused }.first { it.isEmpty() }
+        presence?.recovered(missed.slug)
     }
 
     private enum class Repair { NONE, BEHIND, REFUSED }
@@ -295,29 +295,31 @@ class RealtimeSync @Inject constructor(
         }
         step { messages.resumeSending() }
         val before = listReads.get()
-        step { readListOfConnect() }
-        val missesList = answeredRead.value <= before
+        var slug: String? = null
+        step { slug = readListOfConnect() }
+        val missesList = (answeredReads.value[slug] ?: 0) <= before
         step { currentSlug()?.let { tasks?.refresh(it) } }
         listsServed.value = true
         // Also when that list could not be read.
         lostChannels.noteConnected()
         step { messages.catchUpAll() }
         step { flushPendingMessages() }
-        if (missesList || (messages.failing.value - messages.refused.value).isNotEmpty()) missed.value = Missed(before.takeIf { missesList })
+        if (missesList || (messages.failing.value - messages.refused.value).isNotEmpty()) missed.value = slug?.let { Missed(it, before.takeIf { missesList }) }
         failure?.let { throw it }
     }
 
-    /** Channel lists may have changed while away (joined, left, renamed): reads the current one. */
-    private suspend fun readListOfConnect() {
+    /** Channel lists may have changed while away (joined, left, renamed): reads the current one, and says of which workspace. */
+    private suspend fun readListOfConnect(): String? {
         val slug = try {
             currentSlug()
         } catch (error: Exception) {
             // Room could not say which list it is: the reload asks again, with a pause.
             askForList()
             throw error
-        } ?: return
+        } ?: return null
         coverRequests(listRequests.value)
         readList(slug)
+        return slug
     }
 
     /** An event belongs to the account of its connection, and may still be in hand when that changes. */
@@ -710,7 +712,7 @@ class RealtimeSync @Inject constructor(
         val read = listReads.incrementAndGet()
         return try {
             conversations.refresh(slug)
-            answeredRead.update { maxOf(it, read) }
+            answeredReads.update { it + (slug to maxOf(it[slug] ?: 0, read)) }
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
             true
         } catch (cancelled: CancellationException) {

@@ -479,10 +479,10 @@ Versions without a path in their filter leave its links to the browser.
   another workspace opens; `presence:changed` is applied over it. An event during the read asks for one more, and what
   comes during that one is applied over its answer, so a busy workspace is not read without end. Nothing is known while
   the connection is not up (so also in the background) and after a failed read. That is repeated by the next connect,
-  and once on the same connection if the catch-up had missed the list too, or else feeds, and they have been read since. After
+  and once on the same connection if the catch-up had missed the list of that workspace too, or else feeds, and they have been read since. After
   a 403 or 404, of any of the lists or of this read, it is read again once lists that were asked for later are answered;
   the chat lists are heard to their end also when another list has already failed the load. Somebody whom a list calls
-  inactive is forgotten, since no event tells of them any more, unless one came after that list was asked for. The dots read the
+  inactive is forgotten, whatever becomes of the other lists, since no event tells of them any more, unless one came after that list was asked for. The dots read the
   state themselves (`ui/chats/OnlinePeople.kt`), so somebody who comes or goes recomposes no list and no feed. The app's own
   presence needs nothing: the socket closes in the background, and the server waits 10 seconds before it says "offline",
   as for a closed tab.

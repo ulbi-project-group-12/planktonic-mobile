@@ -19,6 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -808,11 +809,14 @@ class PresenceRepositoryTest {
     }
 
     @Test
-    fun aRecoveryWhileDisconnectedUsesNothingUp() = runPresenceTest {
-        presence.recovered()
-        connect()
+    fun aRecoveryJustBeforeTheConnectionIsUpUsesNothingUp() = runPresenceTest {
+        sync.onState(ConnectionState.SYNCING)
+        catchUp()
+        presence.recovered("team")
+        sync.onState(ConnectionState.CONNECTED)
+        test.runCurrent()
         fail(0, httpError(503))
-        presence.recovered()
+        presence.recovered("team")
         test.runCurrent()
         assertEquals(2, asked.size)
     }
@@ -842,10 +846,10 @@ class PresenceRepositoryTest {
     fun aConnectionHasOneReadMore() = runPresenceTest {
         connect()
         fail(0, httpError(503))
-        presence.recovered()
+        presence.recovered("team")
         test.runCurrent()
         fail(1, httpError(503))
-        presence.recovered()
+        presence.recovered("team")
         test.runCurrent()
         assertEquals(2, asked.size)
     }
@@ -865,6 +869,127 @@ class PresenceRepositoryTest {
         held.complete(Unit)
         list.join()
         assertEquals(setOf(grace, linus), online)
+    }
+
+    /** One list names them, another fails before or after it, or hangs. */
+    @Test
+    fun somebodyWhoLeftIsForgottenThoughAnotherListFails() {
+        for (inGroup in listOf(true, false)) for (isKnown in listOf(true, false)) for (failsFirst in listOf(true, false)) runPresenceTest {
+            connect()
+            if (isKnown) answer(0, ada, grace)
+            readLists()
+            val listed = conversations.observe("team").first()
+            val peers = conversations.peers.value
+            val gates = List(2) { CompletableDeferred<Unit>() }
+            val (names, fails) = gates
+            val group = groupConversation("Grace").let { all -> all.copy(participants = all.participants.map { it.copy(active = false) }) }
+            channelsApi.directMessages = { if (inGroup) emptyList() else names.await().let { listOf(directMessage("Grace", active = false)) } }
+            channelsApi.groups = { if (inGroup) names.await().let { listOf(group) } else emptyList() }
+            workspaceApi.projects = { fails.await().let { throw httpError(503) } }
+            val list = test.launch { runCatching { conversations.refresh("team") } }
+            test.runCurrent()
+            for (gate in if (failsFirst) gates.reversed() else gates) {
+                gate.complete(Unit)
+                test.runCurrent()
+                if (isKnown) assertEquals(if (names.isCompleted) setOf(ada) else setOf(ada, grace), online)
+            }
+            list.join()
+            if (!isKnown) answer(0, ada, grace)
+            assertEquals(setOf(ada), online)
+            assertEquals("The stored lists are replaced as a whole", listed, conversations.observe("team").first())
+            assertEquals(peers, conversations.peers.value)
+        }
+    }
+
+    @Test
+    fun aListOfAnotherWorkspaceIsNoReturnToThisOne() = runPresenceTest {
+        connectedWith(grace)
+        refuse(true)
+        readLists()
+        refuse(false)
+        readLists("other")
+        assertEquals(1, asked.size)
+        readLists()
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun somebodyWhoLeftIsForgottenByAListOfTheWorkspaceOnScreenOnly() = runPresenceTest {
+        connectedWith(ada, grace)
+        channelsApi.directMessages = { listOf(directMessage("Grace", active = false)) }
+        workspaceApi.projects = { throw httpError(503) }
+        readLists("other")
+        assertEquals(setOf(ada, grace), online)
+    }
+
+    /** Asked for in the order A, B, C: C is refused, then A, and B says nothing of what came after it. */
+    @Test
+    fun anOlderRefusalDoesNotReplaceANewerOne() = runPresenceTest {
+        connectedWith(grace)
+        val (a, b, c) = List(3) { CompletableDeferred<Boolean>() }
+        for (gate in listOf(a, b, c)) {
+            channelsApi.directMessages = { if (gate.await()) listOf(directMessage("Grace")) else throw httpError(404) }
+            test.launch { runCatching { conversations.refresh("team") } }
+            test.runCurrent()
+        }
+        for ((gate, isIn) in listOf(c to false, a to false, b to true)) {
+            gate.complete(isIn)
+            test.runCurrent()
+        }
+        assertNull(online)
+        assertEquals(1, asked.size)
+        refuse(false)
+        readLists()
+        assertEquals(2, asked.size)
+    }
+
+    /** The one read more is for the workspace whose list the connect missed. */
+    @Test
+    fun aRecoveryOfAnotherWorkspaceIsNotThisOnes() = runPresenceTest {
+        connectWithFailure()
+        switchTo("other")
+        fail(1, httpError(503))
+        // A list of the other one is read, for an event.
+        refuse(false)
+        sync.askForList()
+        test.runCurrent()
+        assertEquals(2, asked.size)
+        assertNull(online)
+        switchTo("team")
+        fail(2, httpError(503))
+        assertEquals(3, asked.size)
+        listsRecover()
+        assertEquals(4, asked.size)
+        answer(3, grace)
+        assertEquals(setOf(grace), online)
+    }
+
+    @Test
+    fun aRecoveryThatWasRememberedIsNotForTheNextWorkspace() = runPresenceTest {
+        connectWithFailure()
+        listsRecover()
+        switchTo("other")
+        fail(1, httpError(503))
+        assertEquals(2, asked.size)
+        presence.recovered("team")
+        test.runCurrent()
+        assertEquals(2, asked.size)
+    }
+
+    /** The refusal drops the read that would have used it. */
+    @Test
+    fun aRememberedRecoveryOutlivesARefusal() = runPresenceTest {
+        connectWithFailure()
+        listsRecover()
+        refuse(true)
+        readLists()
+        refuse(false)
+        readLists()
+        assertEquals(2, asked.size)
+        fail(1, httpError(503))
+        assertEquals(3, asked.size)
+        fail(2, httpError(503))
+        assertEquals(3, asked.size)
     }
 
     @Test
@@ -978,8 +1103,8 @@ class PresenceRepositoryTest {
         for (seed in 0 until 500) runPresenceTest {
             class Read(val then: Set<String>, val second: Boolean, val isRefused: Boolean) {
                 var isCurrent = true
-                var sawEvent = false
-                var isServerBack = false
+                /** Whom events told of since it was asked for. */
+                val told = mutableSetOf<String>()
             }
             val random = Random(seed)
             val people = listOf(ada, grace, linus)
@@ -995,19 +1120,17 @@ class PresenceRepositoryTest {
             var slug = "team"
             // The workspaces whose list a connect could not read, and whether that was this connect.
             val owed = mutableSetOf<String>()
-            var isMissed = false
+            var missed: String? = null
+            var isServerBack = false
             var hasRecovered = false
             // The requests made before the last list that was read.
             var listedAt = 0
-            fun ask(second: Boolean = false, isServerBack: Boolean = false) {
-                reads[requests++] = Read(truth, second, isRefused = !isIn).also { it.isServerBack = isServerBack }
-                isRefused = false
+            fun ask(second: Boolean = false) {
+                reads[requests++] = Read(truth, second, isRefused = !isIn)
+                if (!second) isRefused = false
             }
             fun recover() {
-                val out = reads.values.find { it.isCurrent }
-                if (out != null) {
-                    out.isServerBack = true
-                } else if (!isKnown && !isRefused && !hasRecovered) {
+                if (isServerBack && reads.values.none { it.isCurrent } && !isKnown && !isRefused && !hasRecovered) {
                     hasRecovered = true
                     recoveries++
                     ask()
@@ -1026,18 +1149,20 @@ class PresenceRepositoryTest {
             }
             repeat(120) { step ->
                 val where = "seed $seed, step $step"
-                when (val op = random.nextInt(27)) {
+                when (val op = random.nextInt(29)) {
                     0, 1 -> if (isConnected) {
                         if (op == 0) {
                             sync.onState(listOf(ConnectionState.RECONNECTING, ConnectionState.OFFLINE).random(random))
                             isConnected = false
-                            isMissed = false
+                            missed = null
+                            isServerBack = false
                             hasRecovered = false
                             events.clear()
                             forget()
                         } else {
                             slug = if (slug == "team") "other" else "team"
                             switchTo(slug)
+                            isServerBack = false
                             forget()
                             ask()
                         }
@@ -1073,6 +1198,58 @@ class PresenceRepositoryTest {
                             }
                         }
                     }
+                    // Somebody left the workspace, and is back offline: no event tells of it, but one list does, whatever becomes of the others.
+                    27 -> if (isIn && events.none { it.first == grace }) {
+                        truth = truth - grace
+                        val fails = mix()
+                        channelsApi.directMessages = { listOf(directMessage("Grace", active = false)) }
+                        readLists(slug)
+                        refuse(false)
+                        reads.values.forEach { it.told -= grace }
+                        if (!fails) {
+                            listedAt = requests
+                            if (isConnected && isRefused) {
+                                forget()
+                                ask()
+                            }
+                        }
+                    }
+                    // Three loads at once, answered in any order.
+                    28 -> {
+                        mix()
+                        workspaceApi.projects = { emptyList() }
+                        channelsApi.groups = { emptyList() }
+                        val before = requests
+                        val gates = List(3) { CompletableDeferred<Boolean>() }
+                        for (gate in gates) {
+                            channelsApi.directMessages = { if (gate.await()) listOf(directMessage("Grace")) else throw httpError(404) }
+                            test.launch { runCatching { conversations.refresh(slug) } }
+                            test.runCurrent()
+                        }
+                        var answered = -1
+                        var refusal = if (isRefused) -1 else null
+                        for (load in gates.indices.shuffled(random)) {
+                            val says = random.nextBoolean()
+                            gates[load].complete(says)
+                            test.runCurrent()
+                            if (says) {
+                                answered = maxOf(answered, load)
+                                listedAt = before
+                                if (isConnected && refusal.let { it != null && it < load }) {
+                                    forget()
+                                    ask()
+                                    refusal = null
+                                }
+                            } else if (load > answered) {
+                                refusal = maxOf(refusal ?: -1, load)
+                                isKnown = false
+                                // One that was asked for since goes on.
+                                reads.filterKeys { it < before }.values.forEach { it.isCurrent = false }
+                            }
+                        }
+                        isRefused = refusal != null
+                        refuse(!isIn)
+                    }
                     // Time passes, and the lists that are owed are read.
                     in 24..26 -> {
                         workspaceApi.projects = { emptyList() }
@@ -1087,8 +1264,11 @@ class PresenceRepositoryTest {
                                     forget()
                                     ask()
                                 }
-                                if (isMissed) recover()
-                                isMissed = false
+                                if (missed == slug) {
+                                    missed = null
+                                    isServerBack = true
+                                    recover()
+                                }
                             } else {
                                 forget()
                                 isRefused = true
@@ -1103,7 +1283,7 @@ class PresenceRepositoryTest {
                     }
                     in 12..19 -> events.removeFirstOrNull()?.let { (id, comes) ->
                         changed(id, if (comes) "online" else "offline")
-                        reads.values.forEach { it.sawEvent = true }
+                        reads.values.forEach { it.told += id }
                     }
                     else -> (if (random.nextInt(3) == 0) reads.keys.randomOrNull(random) else reads.keys.maxOrNull())?.let { index ->
                         val read = reads.remove(index)!!
@@ -1115,17 +1295,19 @@ class PresenceRepositoryTest {
                         }
                         when {
                             !read.isCurrent -> Unit
-                            // The lists have said since that the user is in again.
-                            read.isRefused && isIn && index < listedAt -> ask(isServerBack = read.isServerBack)
+                            // A list asked for since has said that the user is in.
+                            read.isRefused && index < listedAt -> ask()
                             read.isRefused -> isRefused = true
-                            fails -> if (read.isServerBack) {
-                                remembered++
+                            fails -> {
+                                read.isCurrent = false
+                                if (isServerBack && !hasRecovered) remembered++
                                 recover()
                             }
-                            read.sawEvent && !read.second -> ask(second = true, isServerBack = read.isServerBack)
+                            read.told.isNotEmpty() && !read.second -> ask(second = true)
                             else -> {
                                 isKnown = true
-                                if (read.sawEvent) overAnswer++
+                                isRefused = false
+                                if (read.told.isNotEmpty()) overAnswer++
                             }
                         }
                     }
@@ -1134,8 +1316,8 @@ class PresenceRepositoryTest {
                     val fails = mix()
                     connect()
                     isConnected = true
-                    isMissed = fails || !isIn
-                    if (isMissed) owed += slug else owed -= slug
+                    missed = slug.takeIf { fails || !isIn }
+                    if (missed != null) owed += slug else owed -= slug
                     ask()
                 }
                 if (!isKnown) assertNull(where, online) else if (events.isEmpty()) assertEquals(where, truth, online)
