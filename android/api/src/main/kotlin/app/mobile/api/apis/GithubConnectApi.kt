@@ -45,7 +45,7 @@ interface GithubConnectApi {
     /**
      * GET api/workspaces/{slug}/projects/{key}/github
      * Get the GitHub connection of a project
-     * 
+     * &#x60;disconnected&#x60; also when the caller may not see the connected repository. Those who manage the connection always see it.
      * Responses:
      *  - 200: The connection; the repositories to choose from only for the admin who went through GitHub
      *  - 400: Invalid workspace slug or project key

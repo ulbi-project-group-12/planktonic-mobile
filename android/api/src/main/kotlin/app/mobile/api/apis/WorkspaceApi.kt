@@ -27,6 +27,7 @@ import app.mobile.api.models.WorkspaceGetBySlug200Response
 import app.mobile.api.models.WorkspaceGetPresence200Response
 import app.mobile.api.models.WorkspaceList200ResponseInner
 import app.mobile.api.models.WorkspaceListMembers200ResponseInner
+import app.mobile.api.models.WorkspaceUpdateRequest
 
 interface WorkspaceApi {
     /**
@@ -365,5 +366,23 @@ interface WorkspaceApi {
      */
     @DELETE("api/workspaces/{slug}/members/{userId}")
     suspend fun workspaceRemoveMember(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID)
+
+    /**
+     * PATCH api/workspaces/{slug}
+     * Update a workspace
+     * 
+     * Responses:
+     *  - 200: Updated workspace
+     *  - 400: Invalid workspace slug or name
+     *  - 401: Authentication required
+     *  - 403: Workspace update forbidden
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @param workspaceUpdateRequest 
+     * @return [WorkspaceList200ResponseInner]
+     */
+    @PATCH("api/workspaces/{slug}")
+    suspend fun workspaceUpdate(@Path("slug") slug: kotlin.String, @Body workspaceUpdateRequest: WorkspaceUpdateRequest): WorkspaceList200ResponseInner
 
 }

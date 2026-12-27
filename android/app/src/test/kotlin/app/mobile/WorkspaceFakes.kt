@@ -21,6 +21,7 @@ import app.mobile.api.models.WorkspaceGetBySlug200Response
 import app.mobile.api.models.WorkspaceGetPresence200Response
 import app.mobile.api.models.WorkspaceList200ResponseInner
 import app.mobile.api.models.WorkspaceListMembers200ResponseInner
+import app.mobile.api.models.WorkspaceUpdateRequest
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import app.mobile.workspace.CurrentWorkspaceStore
@@ -116,6 +117,8 @@ class FakeWorkspaceApi : WorkspaceApi {
 
     override suspend fun projectUpdate(slug: String, key: String, projectUpdateRequest: ProjectUpdateRequest): ProjectList200ResponseInner =
         unused()
+
+    override suspend fun workspaceUpdate(slug: String, workspaceUpdateRequest: WorkspaceUpdateRequest): WorkspaceList200ResponseInner = unused()
 
     override suspend fun workspaceChangeMemberRole(
         slug: String,

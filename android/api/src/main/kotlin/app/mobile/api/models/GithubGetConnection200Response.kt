@@ -26,6 +26,8 @@ package app.mobile.api.models
 import app.mobile.api.models.GithubGetConnection200ResponseCandidatesInner
 import app.mobile.api.models.GithubGetConnection200ResponseNotifyChannel
 import app.mobile.api.models.GithubGetConnection200ResponseRepository
+import app.mobile.api.models.GithubGetConnection200ResponseRuleTargets
+import app.mobile.api.models.GithubGetConnection200ResponseRules
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -37,7 +39,10 @@ import kotlinx.serialization.Contextual
  * @param candidates
  * @param notifyChannel
  * @param repository
+ * @param ruleTargets
+ * @param rules
  * @param truncated
+ * @param visibility
  */
 @Serializable
 
@@ -58,8 +63,17 @@ data class GithubGetConnection200Response (
     @SerialName(value = "repository")
     val repository: GithubGetConnection200ResponseRepository? = null,
 
+    @SerialName(value = "ruleTargets")
+    val ruleTargets: GithubGetConnection200ResponseRuleTargets? = null,
+
+    @SerialName(value = "rules")
+    val rules: GithubGetConnection200ResponseRules? = null,
+
     @SerialName(value = "truncated")
-    val truncated: kotlin.Boolean? = null
+    val truncated: kotlin.Boolean? = null,
+
+    @SerialName(value = "visibility")
+    val visibility: kotlin.String? = null
 
 ) {
 
