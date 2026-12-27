@@ -705,7 +705,7 @@ public final class RealtimeStore {
             // A status of a newer server does not say "online".
             directory.presence?.apply(userID: changed.userId, isOnline: changed.status == "online")
         // Not awaited: a slow task read must not hold up the messages behind it.
-        case "task:updated":
+        case "task:created", "task:updated":
             directory.tasks?.handle(event)
         case "project:added", "project:removed":
             directory.tasks?.handle(event)

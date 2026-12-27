@@ -41,23 +41,25 @@ public struct ThreadFollow: Equatable, Sendable {
     }
 }
 
-/// What stands under each message of a feed: its thread line and its reactions.
+/// What stands under each message of a feed: its thread line, its reactions and its tasks.
 public struct FeedRowLines: Equatable, Sendable {
     private struct Lines: Equatable {
         var threads = 0
         /// Each may begin another row of them.
         var reactions = 0
+        var tasks = 0
     }
 
     public let last: String?
     private let first: String?
     private var lines: [String: Lines] = [:]
 
-    public init(_ rows: [FeedMessage], reactions: (FeedMessage) -> [Reaction]) {
+    public init(_ rows: [FeedMessage], reactions: (FeedMessage) -> [Reaction], tasks: (FeedMessage) -> [MessageTask] = { _ in [] }) {
         first = rows.first?.id
         last = rows.last?.id
         for row in rows {
-            let under = Lines(threads: (row.thread?.replyCount ?? 0) > 0 ? 1 : 0, reactions: reactions(row).count)
+            let under = Lines(
+                threads: (row.thread?.replyCount ?? 0) > 0 ? 1 : 0, reactions: reactions(row).count, tasks: tasks(row).count)
             if under != Lines() { lines[row.id] = under }
         }
     }
@@ -67,7 +69,7 @@ public struct FeedRowLines: Equatable, Sendable {
         guard first == old.first, last == old.last else { return false }
         return lines.contains { id, now in
             let before = old.lines[id] ?? Lines()
-            return now.threads > before.threads || now.reactions > before.reactions
+            return now.threads > before.threads || now.reactions > before.reactions || now.tasks > before.tasks
         }
     }
 }

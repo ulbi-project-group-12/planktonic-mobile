@@ -80,6 +80,7 @@ public final class AppNavigation {
         moves += 1
         section = .tasks
         tasksPath = [route]
+        madeTask = nil
         showsChannelSwitcher = false
     }
 
@@ -88,6 +89,10 @@ public final class AppNavigation {
     private(set) var moves = 0
     /// The message being forwarded (UL-607): its sheet stands over the window.
     public var forwarding: ForwardMessage?
+    /// The task being made from a message (UL-642): the same.
+    public var makingTask: NewTask?
+    /// The task just made from a message. The reader stays where they are, and the window offers to open it.
+    public var madeTask: TaskRoute?
     /// Why "Open original" of a forwarded message opened nothing, and whether that is being said. The
     /// reason stays after it was: the alert's title must not change while it closes.
     public private(set) var originalOutcome = ChannelDirectory.OriginalOutcome.unavailable
@@ -221,6 +226,8 @@ public final class AppNavigation {
         messageTarget = nil
         tasksPath = []
         forwarding = nil
+        makingTask = nil
+        madeTask = nil
         showsOriginalOutcome = false
     }
 

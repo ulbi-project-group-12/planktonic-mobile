@@ -576,7 +576,7 @@ struct TaskEditingTests {
             ($0.card, $0.list) = ((500, "{}"), (500, "{}"))
             $0.patches = [(timeout, ""), ServerTask(version: 4, title: "B").conflict, ServerTask(version: 5, title: "C").ok]
         }
-        store.add(TaskItem(version: 3, title: "A"), to: "WEB")
+        store.add(TaskItem(version: 3, title: "A"), to: "WEB", asked: 0)
         await store.save(.title("B"), of: web, seen: try #require(store.item(web)))?.value
         #expect(store.edit(of: .title, web)?.trouble == .failed(.noAnswer))
         await store.save(.title("C"), of: web, seen: try #require(store.item(web)))?.value
@@ -588,7 +588,7 @@ struct TaskEditingTests {
 
     @Test func theAnswerToTheCreationDoesNotReplaceANewerRead() async throws {
         let world = try await EditWorld(ServerTask(version: 4, title: "X"), listed: false)
-        world.store.add(TaskItem(version: 3, title: "A"), to: "WEB")
+        world.store.add(TaskItem(version: 3, title: "A"), to: "WEB", asked: 0)
         #expect(world.shown?.title == "X")
     }
 
@@ -627,6 +627,19 @@ struct TaskEditingTests {
         #expect(sightings.newest.version == 6)
         #expect(!sightings.isNoChange(.title("A"), since: base))
         #expect(sightings.isNoChange(.title("A"), since: .init(version: 5, value: .title("A"))))
+    }
+
+    /// An answer from before all that is known does not make a later change of the value forgotten.
+    @Test func aMuchOlderAnswerDoesNotHideALaterChange() {
+        func task(_ version: Int, _ title: String) -> TaskItem { TaskItem(version: version, title: title) }
+        var sightings = TaskSightings(task(6, "A"))
+        sightings.note(task(8, "X"))
+        sightings.note(task(10, "A"))
+        let base = TaskFieldSave.Base(version: 6, value: .title("A"))
+        #expect(!sightings.isNoChange(.title("A"), since: base))
+        sightings.note(task(4, "Y"))
+        #expect(!sightings.isNoChange(.title("A"), since: base))
+        #expect(sightings.isNoChange(.title("A"), since: .init(version: 8, value: .title("A"))))
     }
 
     @Test func aRenamedColumnOrPersonIsTheSameValue() {

@@ -265,7 +265,7 @@ private final class TaskModel {
         case ..<42 where !away && access == .open && !isGone && (hasCard || hasRow):
             // The 409 of another field, answered by a repeat: known here, and nothing has shown it.
             log.append("\(now) another field's answer: \(version) is \(history[version]!.value)")
-            store.unsaved.note(try currentTask())
+            store.unsaved.note(try currentTask(), asked: 0)
             learn((version, history[version]!.value))
         case ..<58 where !away: person()
         case ..<76:
