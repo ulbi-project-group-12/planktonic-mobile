@@ -212,6 +212,20 @@ Versions without a path in their filter leave its links to the browser.
   Room could delete the channel. A deadline turns overdue on the minute (`TasksViewModel.now`, one clock for the list
   and the card, still while no screen shows it), as on the web and in iOS. Task
   links from outside the app are UL-994; assignee, priority and due date at creation are UL-995.
+- **Tasks from messages** (UL-643): "Create task" in a message's menu (and as a TalkBack action) opens the New task sheet
+  with the message's first line as the title and all of it as the description (`tasks/TaskSourceText.kt`, the web's
+  `source-text.ts`), the channel's project picked if the reader can create tasks there. The sheet's text belongs to that
+  message, and is kept, lost and warned of as in the other one. While the request is out nothing in it changes. It does
+  not leave when the message was deleted, its channel archived or lost, or the project lost; that is asked again after a wait
+  for a new token. The texts quote the message, so they are hidden while the reader is out of the channel. The reader stays
+  in the feed: "Task WEB-12 created" offers "Open" in that workspace only.
+  Under the message are the tasks made from it. `tasks/TaskPlaques.kt` lies over every row as `ReactionLedger` does,
+  wherever the row is: in Room, in a window or on screen. A history page has all tasks of its messages; `task:created`,
+  `task:updated` and the answers about tasks add to the page asked for last, the newest version wins, and each request
+  counts from the moment it went out. An answer that contradicts a page asked for later has the channel read once more.
+  After a project, a task or a channel is lost nothing of it shows until a history page asked for later has it: no other
+  answer brings back what only an event told of. Events of every workspace are taken, since the stored rows of all of them
+  count as current while the connection is up; task keys are unique per workspace only.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
   `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the
