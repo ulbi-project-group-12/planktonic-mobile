@@ -88,7 +88,8 @@ Versions without a path in their filter leave its links to the browser.
 - The workspace is found in the stored list, or else in the server's, which then adds only that workspace and never leaves the open one (without a stored list the whole one is stored); it is switched only after
   the user is in the channel; the dialog says so before the press, with the name if the workspace is a stored one. The switch costs nothing written: a draft,
   chosen files and an open edit belong to their channel (`FeedViewModel`, `AttachmentUploads`) and wait there. The channel opens the way a tapped notification does. When the list of chats fails after
-  the join, the dialog says that the user is in, and trying again reads only the list.
+  the join, or the chats do not open the channel within 10 seconds (another invitation covers them, the switch does not take),
+  the dialog says that the user is in, and trying again sends no second accept. A press counts only for the opening and the sign-in that the dialog showed.
 
 ### Password reset
 

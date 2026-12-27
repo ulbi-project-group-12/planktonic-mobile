@@ -91,7 +91,7 @@ class ChannelMembersViewModel @Inject constructor(
     private var visits = 0
 
     /** After a 429, for the reads that nobody pressed for. */
-    private var waitMs = 0L
+    private var rest: Job? = null
 
     /** A change without an answer, until a read tells what became of it. */
     private var doubt: MemberTarget? = null
@@ -105,7 +105,7 @@ class ChannelMembersViewModel @Inject constructor(
             signIns.changes.drop(1).collect {
                 leave()
                 changeJob?.cancel()
-                waitMs = 0
+                rest?.cancel()
                 mutableState.value = ChannelMembersState()
             }
         }
@@ -119,8 +119,9 @@ class ChannelMembersViewModel @Inject constructor(
         watchJob?.cancel()
         watchJob = viewModelScope.launch {
             conversations.storedLists.filter { channelId in it }.conflate().collect {
+                while (rest?.isActive == true) rest?.join()
                 load(isAsked = false)?.join()
-                delay(maxOf(PAUSE_MS, waitMs))
+                delay(PAUSE_MS)
             }
         }
     }
@@ -252,7 +253,8 @@ class ChannelMembersViewModel @Inject constructor(
     private fun show(read: MembersRead.Loaded) {
         val asked = doubt
         val isIn = { invitation: PendingInvitation -> read.roster.people.any { it.userId == invitation.userId } }
-        val joined = unsettled.filter(isIn)
+        // The server takes an accepted invitation away together with letting the person in.
+        val joined = unsettled.filter { asked -> isIn(asked) && read.invitations?.any { it.id == asked.id } != true }
         val notice = asked?.let { noticeAfter(it, read, joined) }
         if (notice != asked?.unclear) doubt = null
         // Who is not in now had not accepted, unless it is still unknown whether the revocation came through.
@@ -271,7 +273,9 @@ class ChannelMembersViewModel @Inject constructor(
 
     private suspend fun read(isAsked: Boolean): MembersRead {
         val read = members.read(slug, channelId)
-        waitMs = (read as? MembersRead.Failed)?.waitMs ?: 0
+        rest?.cancel()
+        val waitMs = (read as? MembersRead.Failed)?.waitMs ?: (read as? MembersRead.Loaded)?.waitMs
+        rest = waitMs?.let { viewModelScope.launch { delay(it) } }
         when (read) {
             is MembersRead.Loaded -> show(read)
             is MembersRead.Refused -> refuse(isLost = read.lost && isAsked)

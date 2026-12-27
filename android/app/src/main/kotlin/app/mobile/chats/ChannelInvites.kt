@@ -125,10 +125,10 @@ class PendingChannelInvite @Inject constructor(configuration: AppConfiguration, 
 }
 
 enum class AcceptResult {
-    /** The user is in, and the channel is about to open. */
+    /** The user is in, and the channel is open. */
     OPENED,
 
-    /** The user is in, but the list that shows the channel could not be read. */
+    /** The user is in, but the list that shows the channel could not be read, or the chats did not open it. */
     JOINED,
 
     EXPIRED,
@@ -158,7 +158,7 @@ class ChannelInvites @Inject constructor(
      *
      * The workspace is switched only once the user is in: an invitation that does not work leaves them where they are.
      */
-    suspend fun accept(link: ChannelInviteLink): AcceptResult = signIns.boundOr(AcceptResult.SIGN_IN_ENDED) {
+    suspend fun accept(link: ChannelInviteLink, signIn: Int?): AcceptResult = signIns.boundOr(AcceptResult.SIGN_IN_ENDED, signIn) {
         val workspaceId = try {
             // Joined since the list was stored.
             workspaces.idOf(link.slug) ?: workspaces.find(link.slug)
@@ -173,7 +173,7 @@ class ChannelInvites @Inject constructor(
     }
 
     /** After [AcceptResult.JOINED]: only the list is read again. */
-    suspend fun enter(link: ChannelInviteLink): AcceptResult = signIns.boundOr(AcceptResult.SIGN_IN_ENDED) {
+    suspend fun enter(link: ChannelInviteLink, signIn: Int?): AcceptResult = signIns.boundOr(AcceptResult.SIGN_IN_ENDED, signIn) {
         workspaces.idOf(link.slug)?.let { enter(link, it) } ?: AcceptResult.UNAVAILABLE
     }
 
@@ -220,7 +220,18 @@ class ChannelInvites @Inject constructor(
         }
         // Out again by now.
         if (conversations.observeListed(link.channelId).first() == null) return AcceptResult.UNAVAILABLE
-        write { open.set(PushTarget(workspaceId, link.channelId)) }
-        return AcceptResult.OPENED
+        val opening = write { open.set(PushTarget(workspaceId, link.channelId)) }
+        try {
+            // Another invitation may cover the chats, or the workspace may not switch.
+            val isOpen = withTimeoutOrNull(OPEN_TIMEOUT_MS) { opening.isOpen.await() }
+            return if (isOpen == true) AcceptResult.OPENED else AcceptResult.JOINED
+        } finally {
+            open.withdraw(opening)
+        }
+    }
+
+    private companion object {
+        /** Longer than the chats wait for a switch. */
+        const val OPEN_TIMEOUT_MS = 10_000L
     }
 }

@@ -26,7 +26,7 @@ import app.mobile.chats.AcceptResult
 fun ChannelInviteHost(viewModel: ChannelInviteViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val switchesTo by viewModel.switchesTo.collectAsStateWithLifecycle()
-    state?.let { ChannelInviteDialog(it, onAccept = viewModel::accept, onDismiss = viewModel::dismiss, switchesTo = switchesTo) }
+    state?.let { shown -> ChannelInviteDialog(shown, onAccept = { viewModel.accept(shown) }, onDismiss = { viewModel.dismiss(shown) }, switchesTo = switchesTo) }
 }
 
 /** No name of the channel: the server gives none before the invitation is accepted. */

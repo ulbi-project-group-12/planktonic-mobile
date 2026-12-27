@@ -27,8 +27,8 @@ data class Roster(val canInvite: Boolean, val candidates: List<Member>, val peop
 data class PendingInvitation(val id: String, val userId: String, val name: String, val expiresAt: Instant, val link: String)
 
 sealed interface MembersRead {
-    /** [invitations] is null when they could not be read; empty for somebody who may not see them. */
-    data class Loaded(val roster: Roster, val invitations: List<PendingInvitation>?) : MembersRead
+    /** [invitations] is null when they could not be read, [waitMs] as in [Failed]; empty for somebody who may not see them. */
+    data class Loaded(val roster: Roster, val invitations: List<PendingInvitation>?, val waitMs: Long? = null) : MembersRead
 
     /** 403 or 404. [lost]: the server said that the reader is not in the channel. */
     data class Refused(val lost: Boolean) : MembersRead
@@ -102,7 +102,7 @@ class ChannelMembers @Inject constructor(
             when (val failure = failure(error)) {
                 // Not an admin any more since the roster was read.
                 is MembersRead.Refused -> if (error is HttpException && error.code() == 403) MembersRead.Loaded(roster.withoutRights(), emptyList()) else failure
-                else -> MembersRead.Loaded(roster, null)
+                else -> MembersRead.Loaded(roster, null, (failure as? MembersRead.Failed)?.waitMs)
             }
         }
     }

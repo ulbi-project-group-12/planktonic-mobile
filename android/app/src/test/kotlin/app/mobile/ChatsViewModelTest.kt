@@ -210,7 +210,42 @@ class ChatsViewModelTest {
 
         assertEquals("other", currentWorkspace.slug.value)
         assertEquals(idOf("general").toString(), viewModel.opened.value)
-        assertNull(pushOpen.target.value)
+        assertNull(pushOpen.opening.value)
+    }
+
+    /** UL-621: an accepted invitation waits for the answer. */
+    @Test
+    fun whoAskedToOpenLearnsWhatBecameOfIt() = runTest {
+        signedInto("team")
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        advanceUntilIdle()
+        val here = PushTarget(idOf("team").toString(), idOf("general").toString())
+
+        val opened = pushOpen.set(here)
+        advanceUntilIdle()
+        assertFalse("the screen has not opened it yet", opened.isOpen.isCompleted)
+        viewModel.consumeOpened()
+        assertTrue(opened.isOpen.await())
+
+        val unknown = pushOpen.set(PushTarget(idOf("gone").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+        assertFalse(unknown.isOpen.await())
+
+        val withdrawn = pushOpen.set(here)
+        advanceUntilIdle()
+        pushOpen.withdraw(withdrawn)
+        advanceUntilIdle()
+        assertNull("it does not open later", viewModel.opened.value)
+
+        val older = pushOpen.set(here)
+        advanceUntilIdle()
+        val newer = pushOpen.set(PushTarget(idOf("team").toString(), "newer"))
+        advanceUntilIdle()
+        assertFalse(older.isOpen.await())
+        assertEquals("newer", viewModel.opened.value)
+        viewModel.consumeOpened()
+        assertTrue(newer.isOpen.await())
     }
 
     @Test

@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
         // Reopened from Recents, the task's first intent comes again: that tap was handled.
         if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val extras = intent.extras ?: return
-        PushExtras.target { key -> extras.getString(key) }?.let(pendingPushOpen::set)
+        PushExtras.target { key -> extras.getString(key) }?.let { pendingPushOpen.set(it) }
         PushExtras.KEYS.forEach(intent::removeExtra)
     }
 

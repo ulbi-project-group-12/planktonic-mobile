@@ -17,6 +17,8 @@ import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -67,6 +69,8 @@ class ChannelInviteTest {
     private val open = PendingPushOpen()
     private val pending = pendingChannelInvite(tokens.signIns)
     private val link = ChannelInviteLink("other", idOf("secret").toString(), idOf("invite").toString())
+    private var isShellThere = true
+    private var went: PushTarget? = null
     private val target = PushTarget(workspace("other").id.toString(), link.channelId)
 
     @Before
@@ -79,7 +83,19 @@ class ChannelInviteTest {
 
     private fun notFound(code: String) = httpError(404, """{"code":"$code"}""")
 
+    private fun ChannelInviteViewModel.accept() = state.value?.let(::accept)
+
+    private fun ChannelInviteViewModel.dismiss() = state.value?.let(::dismiss)
+
+    /** Takes and opens what is to be opened, as the shell does. */
+    private fun TestScope.shell() = backgroundScope.launch {
+        open.opening.filterNotNull().collect {
+            if (isShellThere) went = open.take()?.also { taken -> taken.isOpen.complete(true) }?.target
+        }
+    }
+
     private suspend fun TestScope.shown(link: ChannelInviteLink? = this@ChannelInviteTest.link): ChannelInviteViewModel {
+        shell()
         workspaces.refresh()
         current.set("team")
         pending.open(link)
@@ -234,7 +250,7 @@ class ChannelInviteTest {
         answer.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(open.target.value)
+        assertNull(went)
         assertNull(viewModel.state.value)
         assertEquals("team", current.slug.value)
     }
@@ -307,7 +323,7 @@ class ChannelInviteTest {
 
         assertEquals(newer, viewModel.state.value?.link)
         assertTrue(viewModel.state.value?.canAccept == true)
-        assertNull(open.target.value)
+        assertNull(went)
     }
 
     @Test
@@ -333,7 +349,7 @@ class ChannelInviteTest {
         val viewModel = accepted()
 
         assertEquals(listOf(Triple("other", idOf("secret"), idOf("invite"))), channelsApi.accepted)
-        assertEquals(target, open.target.value)
+        assertEquals(target, went)
         assertNull(viewModel.state.value)
         assertNull(pending.opened.value)
     }
@@ -346,7 +362,7 @@ class ChannelInviteTest {
 
         accepted()
 
-        assertEquals(target, open.target.value)
+        assertEquals(target, went)
     }
 
     /** T50: anybody in the workspace may read a public channel, and an invitation leads to a private one only. */
@@ -359,7 +375,7 @@ class ChannelInviteTest {
                 channelsApi.accept = { throw failure }
 
                 assertEquals("$type, $failure", AcceptResult.UNAVAILABLE, accepted().result)
-                assertNull(open.target.value)
+                assertNull(went)
                 assertEquals("team", current.slug.value)
             }
         }
@@ -374,7 +390,7 @@ class ChannelInviteTest {
 
         assertEquals(AcceptResult.UNAVAILABLE, viewModel.result)
         assertFalse(viewModel.state.value!!.canAccept)
-        assertNull(open.target.value)
+        assertNull(went)
         assertEquals("team", current.slug.value)
     }
 
@@ -400,7 +416,7 @@ class ChannelInviteTest {
         }
         viewModel.accept()
         advanceUntilIdle()
-        assertEquals(target, open.target.value)
+        assertEquals(target, went)
     }
 
     @Test
@@ -442,7 +458,7 @@ class ChannelInviteTest {
         viewModel.accept()
         advanceUntilIdle()
 
-        assertEquals(target, open.target.value)
+        assertEquals(target, went)
     }
 
     /** T51: only a used invitation leads to another workspace, also when the open one is in the list no more. */
@@ -466,7 +482,7 @@ class ChannelInviteTest {
         assertEquals(AcceptResult.UNAVAILABLE, viewModel.result)
         assertEquals("team", workspaces.current.first()?.slug)
         assertEquals("team", current.slug.value)
-        assertNull(open.target.value)
+        assertNull(went)
     }
 
     /** T51: the switch opens the workspace by the stored list. */
@@ -479,7 +495,7 @@ class ChannelInviteTest {
         viewModel.accept()
         advanceUntilIdle()
 
-        assertEquals("other", workspaces.slugOf(checkNotNull(open.target.value).workspaceId))
+        assertEquals("other", workspaces.slugOf(checkNotNull(went).workspaceId))
         assertEquals(listOf("team", "other"), workspaces.workspaces.first().map { it.slug })
     }
 
@@ -491,6 +507,7 @@ class ChannelInviteTest {
             { throw IOException("lost") } to AcceptResult.FAILED,
             { listed = listOf("secret") } to null,
         )
+        shell()
         for ((answer, result) in answers) {
             workspaces.onSignOut()
             listed = emptyList()
@@ -506,7 +523,7 @@ class ChannelInviteTest {
             assertEquals("$result", listOf("team", "other"), workspaces.workspaces.first().map { it.slug })
             // As after a plain first load; only the opened channel switches.
             assertEquals("$result", "team", current.slug.value)
-            assertEquals(if (result == null) target else null, open.target.value)
+            assertEquals(if (result == null) target else null, went)
         }
     }
 
@@ -543,14 +560,71 @@ class ChannelInviteTest {
         viewModel.accept()
         advanceUntilIdle()
         assertEquals(AcceptResult.JOINED, viewModel.result)
-        assertNull(open.target.value)
+        assertNull(went)
 
         workspaceApi.projects = { listOf(project("WEB")) }
         viewModel.accept()
         advanceUntilIdle()
 
         assertEquals(1, channelsApi.accepted.size)
-        assertEquals(target, open.target.value)
+        assertEquals(target, went)
+    }
+
+    /** T57: the dialog that was pressed showed [link]; another one is there by now. */
+    @Test
+    fun aPressIsForTheInvitationAndTheSignInThatWereShown() = runTest {
+        val viewModel = shown()
+        val seen = checkNotNull(viewModel.state.value)
+        pending.open(link.copy(inviteId = idOf("newer").toString()))
+        viewModel.accept(seen)
+        viewModel.dismiss(seen)
+        advanceUntilIdle()
+        assertTrue(channelsApi.accepted.isEmpty())
+        assertEquals(idOf("newer").toString(), viewModel.state.value?.link?.inviteId)
+
+        // The same link of the same person, after another sign-in.
+        pending.open(link)
+        val before = checkNotNull(viewModel.state.value)
+        tokens.save(null)
+        tokens.signIn(ada)
+        advanceUntilIdle()
+        assertEquals(link, viewModel.state.value?.link)
+        viewModel.accept(before)
+        advanceUntilIdle()
+        assertTrue(channelsApi.accepted.isEmpty())
+    }
+
+    /** T57 */
+    @Test
+    fun anInvitationIsAcceptedInItsOwnSignInOnly() = runTest {
+        shown()
+        val invites = ChannelInvites(SessionApi(channelsApi), conversations, workspaces, open, tokens.signIns)
+        val before = tokens.signIns.current
+        tokens.save(null)
+        tokens.signIn(alan)
+
+        assertEquals(AcceptResult.SIGN_IN_ENDED, invites.accept(link, before))
+        assertEquals(AcceptResult.SIGN_IN_ENDED, invites.enter(link, before))
+        assertTrue(channelsApi.accepted.isEmpty())
+    }
+
+    /** T56: the shell is covered by another invitation, or could not switch. */
+    @Test
+    fun aChannelTheChatsDidNotOpenIsOfferedAgain() = runTest {
+        val viewModel = shown()
+        isShellThere = false
+        viewModel.accept()
+        advanceUntilIdle()
+        assertEquals(AcceptResult.JOINED, viewModel.result)
+        assertNull("not later, out of nowhere", open.opening.value)
+
+        isShellThere = true
+        viewModel.accept()
+        advanceUntilIdle()
+
+        assertEquals(1, channelsApi.accepted.size)
+        assertEquals(target, went)
+        assertNull(viewModel.state.value)
     }
 
     /** T18 */
@@ -559,6 +633,6 @@ class ChannelInviteTest {
         channelsApi.accept = {}
 
         assertEquals(AcceptResult.UNAVAILABLE, accepted().result)
-        assertNull(open.target.value)
+        assertNull(went)
     }
 }

@@ -19,8 +19,17 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** The invitation on screen. [link] is null for a damaged one, whose [result] is [AcceptResult.UNAVAILABLE] from the start. */
-data class ChannelInviteState(val link: ChannelInviteLink?, val busy: Boolean = false, val result: AcceptResult? = null) {
+/**
+ * The invitation on screen. [link] is null for a damaged one, whose [result] is [AcceptResult.UNAVAILABLE] from the start.
+ * A press is for the [opening] and the [signIn] that were shown, never for what came in their place.
+ */
+data class ChannelInviteState(
+    val link: ChannelInviteLink?,
+    val busy: Boolean = false,
+    val result: AcceptResult? = null,
+    val opening: Int = 0,
+    val signIn: Int? = null,
+) {
     /** Pressing again could change something. */
     val canAccept: Boolean get() = !busy && result != AcceptResult.EXPIRED && result != AcceptResult.UNAVAILABLE
 }
@@ -53,38 +62,40 @@ class ChannelInviteViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            var shownIn: Int? = null
+            var openings = 0
             combine(pending.opened, signIns.changes, signIns.user) { _, _, _ -> }.collect {
                 val opened = pending.claim()
                 val shown = mutableState.value
                 // The same link tapped again changes nothing while its screen is open.
-                if (opened != null && shown != null && shown.link == opened.link && shownIn == opened.signIn) return@collect
+                if (opened != null && shown != null && shown.link == opened.link && shown.signIn == opened.signIn) return@collect
                 acceptJob?.cancel()
-                shownIn = opened?.signIn
-                mutableState.value = opened?.let { ChannelInviteState(it.link, result = AcceptResult.UNAVAILABLE.takeIf { _ -> opened.link == null }) }
+                mutableState.value = opened?.let {
+                    ChannelInviteState(it.link, result = AcceptResult.UNAVAILABLE.takeIf { _ -> it.link == null }, opening = ++openings, signIn = it.signIn)
+                }
             }
         }
     }
 
-    fun accept() {
-        val shown = mutableState.value ?: return
+    /** [seen]: the state of the dialog that was pressed. */
+    fun accept(seen: ChannelInviteState) {
+        val shown = mutableState.value?.takeIf { it.opening == seen.opening } ?: return
         val link = shown.link ?: return
         if (!shown.canAccept) return
         mutableState.value = shown.copy(busy = true, result = null)
         acceptJob = viewModelScope.launch {
             // After a list that failed only the list is missing: the invitation is used.
-            val result = if (shown.result == AcceptResult.JOINED) invites.enter(link) else invites.accept(link)
+            val result = if (shown.result == AcceptResult.JOINED) invites.enter(link, shown.signIn) else invites.accept(link, shown.signIn)
             when (result) {
                 AcceptResult.OPENED -> pending.close(link)
                 AcceptResult.SIGN_IN_ENDED -> Unit
-                else -> mutableState.value = ChannelInviteState(link, result = result)
+                else -> mutableState.value = shown.copy(result = result)
             }
         }
     }
 
     /** Not while the answer is out: the channel would open later, out of nowhere. */
-    fun dismiss() {
-        val shown = mutableState.value ?: return
+    fun dismiss(seen: ChannelInviteState) {
+        val shown = mutableState.value?.takeIf { it.opening == seen.opening } ?: return
         if (!shown.busy) pending.close(shown.link)
     }
 }

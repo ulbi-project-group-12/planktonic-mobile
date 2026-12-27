@@ -213,7 +213,7 @@
     <string name="channel_invite_accept">Принять приглашение</string>
     <string name="channel_invite_accepting">Принимаем приглашение…</string>
     <string name="channel_invite_open">Открыть канал</string>
-    <string name="channel_invite_joined">Вы уже в канале, но список каналов не загрузился. Проверьте соединение и попробуйте ещё раз.</string>
+    <string name="channel_invite_joined">Вы уже в канале, но открыть его не удалось. Проверьте соединение и попробуйте ещё раз.</string>
     <string name="channel_invite_expired">Срок действия приглашения истёк. Попросите новое.</string>
     <string name="channel_invite_unavailable">Приглашение недоступно. Возможно, его отозвали или оно для другого аккаунта.</string>
     <string name="channel_invite_failed">Не удалось принять приглашение. Попробуйте ещё раз.</string>

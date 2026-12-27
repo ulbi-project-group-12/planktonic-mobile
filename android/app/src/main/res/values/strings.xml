@@ -207,7 +207,7 @@
     <string name="channel_invite_accept">Accept invitation</string>
     <string name="channel_invite_accepting">Accepting the invitation…</string>
     <string name="channel_invite_open">Open channel</string>
-    <string name="channel_invite_joined">You are in the channel now, but the list of channels could not be loaded. Check the connection and try again.</string>
+    <string name="channel_invite_joined">You are in the channel now, but it could not be opened. Check the connection and try again.</string>
     <string name="channel_invite_expired">This invitation has expired. Ask for a new one.</string>
     <string name="channel_invite_unavailable">This invitation is unavailable. It may have been revoked, or it is for another account.</string>
     <string name="channel_invite_failed">Couldn’t accept the invitation. Try again.</string>

@@ -574,6 +574,20 @@ class ChannelMembersTest {
         viewModel.stop()
     }
 
+    /** T47: in by another way, and the invitation is still there: it was neither accepted nor revoked. */
+    @Test
+    fun whoIsInWithTheInvitationStillThereHadNotAcceptedIt() = runTest {
+        start()
+        api.revoke = { throw IOException("lost") }
+        people += "Grace"
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+
+        assertEquals(MembersNotice.REVOKE_FAILED, state.notice)
+        assertEquals(emptyList<String>(), joined)
+        viewModel.stop()
+    }
+
     // What ends a notice (table D).
 
     /** A lost answer and lists that cannot be read; then [then] happens on the server and the lists are read. */
@@ -956,17 +970,57 @@ class ChannelMembersTest {
         viewModel.stop()
     }
 
+    private fun limited() = retrofit2.HttpException(
+        retrofit2.Response.error<Any>(
+            okhttp3.ResponseBody.Companion.run { "{}".toResponseBody(null) },
+            okhttp3.Response.Builder().code(429).message("").protocol(okhttp3.Protocol.HTTP_1_1).header("Retry-After", "30")
+                .request(okhttp3.Request.Builder().url("https://app.example.com/").build()).build(),
+        ),
+    )
+
+    /** T55: whichever read was refused, a stored list waits. */
+    @Test
+    fun aRateLimitOfAnyReadHoldsTheNextList() = runTest {
+        val invites = api.invites
+        for (refused in listOf({ api.roster = { throw limited() } }, { api.invites = { throw limited() } })) {
+            refused()
+            start()
+            advanceTimeBy(1_000)
+            conversations.refresh("team")
+            val reads = api.membersRead.size
+
+            advanceTimeBy(28_000)
+            assertEquals(reads, api.membersRead.size)
+            api.roster = { answer() }
+            api.invites = invites
+            advanceTimeBy(2_000)
+            assertEquals(reads + 1, api.membersRead.size)
+            assertEquals(listOf("Grace"), invited)
+            viewModel.stop()
+        }
+    }
+
+    /** T55: a read that was pressed for and worked ends the wait. */
+    @Test
+    fun aGoodReadEndsTheWaitAfterARateLimit() = runTest {
+        api.roster = { throw limited() }
+        start()
+        conversations.refresh("team")
+        runCurrent()
+        assertEquals("the list waits", 1, api.membersRead.size)
+
+        api.roster = { answer() }
+        viewModel.load()
+        runCurrent()
+
+        assertEquals(3, api.membersRead.size)
+        viewModel.stop()
+    }
+
     @Test
     fun aRateLimitIsWaitedOut() = runTest {
         start()
-        val limited = retrofit2.HttpException(
-            retrofit2.Response.error<Any>(
-                okhttp3.ResponseBody.Companion.run { "{}".toResponseBody(null) },
-                okhttp3.Response.Builder().code(429).message("").protocol(okhttp3.Protocol.HTTP_1_1).header("Retry-After", "30")
-                    .request(okhttp3.Request.Builder().url("https://app.example.com/").build()).build(),
-            ),
-        )
-        api.roster = { throw limited }
+        api.roster = { throw limited() }
         conversations.refresh("team")
         runCurrent()
         conversations.refresh("team")

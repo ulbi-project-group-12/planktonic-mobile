@@ -6,6 +6,7 @@ import app.mobile.api.apis.WorkspaceApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.InviteAcceptRequest
 import app.mobile.api.models.WorkspaceCreateRequest
+import app.mobile.api.models.WorkspaceList200ResponseInner
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -121,11 +122,13 @@ class WorkspaceRepository @Inject constructor(
     /** Replaces the stored list with the server's; throws when the request fails. */
     suspend fun refresh() = signIns.bound {
         val list = workspaceApi { workspaceList() }
-        write {
-            dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
-            val slug = currentStore.slug.value
-            if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
-        }
+        write { store(list) }
+    }
+
+    private suspend fun store(list: List<WorkspaceList200ResponseInner>) {
+        dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
+        val slug = currentStore.slug.value
+        if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
     }
 
     /**
@@ -134,13 +137,16 @@ class WorkspaceRepository @Inject constructor(
      * stored list no workspace is open, and one alone would pass for all of them: then the whole list is stored.
      */
     suspend fun find(slug: String): String? = signIns.bound {
-        if (workspaces.first().isEmpty()) {
-            refresh()
-            return@bound idOf(slug)
+        val list = workspaceApi { workspaceList() }
+        write {
+            // Looked at after the answer: the app's first load may have opened a workspace meanwhile.
+            if (workspaces.first().isEmpty()) {
+                store(list)
+            } else {
+                list.firstOrNull { it.slug == slug }?.let { dao.upsert(listOf(WorkspaceEntity(it.slug, it.id.toString(), it.name, dao.nextPosition()))) }
+            }
         }
-        val found = workspaceApi { workspaceList() }.firstOrNull { it.slug == slug } ?: return@bound null
-        write { dao.upsert(listOf(WorkspaceEntity(found.slug, found.id.toString(), found.name, dao.nextPosition()))) }
-        found.id.toString()
+        list.firstOrNull { it.slug == slug }?.id?.toString()
     }
 
     /** The stored workspace with server id [id] (a push names it so, UL-520). */
