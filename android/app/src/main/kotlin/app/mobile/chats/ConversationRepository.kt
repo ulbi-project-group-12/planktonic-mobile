@@ -258,8 +258,7 @@ class ConversationRepository @Inject constructor(
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
-                val gone = store(slug, rows, request, requestedAt)
-                if (gone.isNotEmpty()) tasks?.channelsLost(gone, slug)
+                store(slug, rows, request, requestedAt)
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
@@ -287,7 +286,7 @@ class ConversationRepository @Inject constructor(
     }
 
     /** Under [unreadLock]: merges a list answer with the live state and replaces the stored list. */
-    private suspend fun store(slug: String, rows: List<ConversationEntity>, request: Long, requestedAt: Long): List<String> {
+    private suspend fun store(slug: String, rows: List<ConversationEntity>, request: Long, requestedAt: Long) {
         val changes = mutableMapOf<String, UnreadChange>()
         val merged = mutableMapOf<String, UnreadLedger>()
         val listed = rows.filterNot { (removedAt[it.id] ?: -1) > requestedAt }
@@ -306,6 +305,8 @@ class ConversationRepository @Inject constructor(
         val gone = stored.map { it.id } - ids - kept.map { it.id }.toSet()
         // Their ledgers are seeded while Room still has the rows.
         gone.forEach { ledgerFor(it) }
+        // The server has said it: what the cards show of them does not wait for Room, which may fail.
+        if (gone.isNotEmpty()) tasks?.channelsLost(gone, slug)
         dao.replaceWorkspace(slug, list + kept)
         // Without those removed since the list was asked for, see above.
         ids.forEach { access.noteRead(it) }
@@ -323,7 +324,6 @@ class ConversationRepository @Inject constructor(
         }
         gone.forEach { unlist(it) }
         if (hasUnsettled(slug)) settlements.tryEmit(Unit)
-        return gone
     }
 
     /** A live message in a channel whose feed may never have been opened. */
@@ -533,6 +533,7 @@ class ConversationRepository @Inject constructor(
         if (ids.isEmpty()) return true
         return unreadLock.withLock {
             if (!confirm()) return false
+            tasks?.channelsLost(ids)
             withContext(NonCancellable) {
                 // First the rows: a deletion that fails leaves the channels listed and counted.
                 deleteRows()
@@ -546,7 +547,6 @@ class ConversationRepository @Inject constructor(
                     unlist(it)
                 }
             }
-            tasks?.channelsLost(ids)
             true
         }
     }

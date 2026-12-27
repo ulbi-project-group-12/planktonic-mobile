@@ -208,6 +208,30 @@ class RealtimeSyncTest {
         assertEquals(0, taskApi.cardCalls.size)
     }
 
+    /** The account changes while the event of the former one asks which workspace is open. */
+    @Test
+    fun aTaskEventOfTheFormerAccountChangesNothingForTheNext() = runSyncTest { sync ->
+        val events = listOf("project:removed" to projectEvent("project:removed"), "project:added" to projectEvent("project:added"), "task:updated" to taskEvent())
+        for ((index, event) in events.withIndex()) {
+            val (name, payload) = event
+            workspaces.refresh()
+            taskApi.list = { _, _ -> listOf(task()) }
+            var reads = -1
+            onWorkspaces = {
+                onWorkspaces = {}
+                tasks.onSignOut()
+                tokens.save(Tokens("access of $index", "refresh of $index"))
+                tasks.readList("team", "WEB")
+                runCurrent()
+                reads = taskApi.listCalls.size
+            }
+            assertTrue(name, runCatching { sync.onEvent(name, payload) }.exceptionOrNull() is SignInChangedException)
+            assertEquals(name, 1, tasks.current(tokens.current.signIn, "team").lists["WEB"]?.items?.size)
+            runCurrent()
+            assertEquals(name, reads, taskApi.listCalls.size)
+        }
+    }
+
     @Test
     fun aTaskEventDoesNotHoldUpMessages() = runSyncTest { sync ->
         workspaces.refresh()

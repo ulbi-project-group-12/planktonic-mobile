@@ -394,14 +394,15 @@ class RealtimeSync @Inject constructor(
                 val task = data["task"] as? JsonObject ?: return
                 val key = text(task, "key") ?: return
                 val projectKey = text(task, "projectKey") ?: return
-                if (slug == currentSlug()) tasks?.taskUpdated(slug, projectKey, key)
+                // The account may have changed while the workspace was asked for.
+                if (slug == currentSlug()) write { tasks?.taskUpdated(slug, projectKey, key) }
             }
             PROJECT_ADDED, PROJECT_REMOVED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
                 val projectKey = (data["projectKey"] as? JsonPrimitive)?.contentOrNull ?: return
                 if (slug == currentSlug()) {
                     askForList()
-                    if (name == PROJECT_ADDED) tasks?.projectAdded(slug, projectKey) else tasks?.projectRemoved(slug, projectKey)
+                    write { if (name == PROJECT_ADDED) tasks?.projectAdded(slug, projectKey) else tasks?.projectRemoved(slug, projectKey) }
                 }
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
