@@ -410,6 +410,24 @@ class ThreadComposerTest {
         settle()
         assertEquals("the second is not sent", listOf("one"), api.created.map { it.first })
         assertTrue(kept.written.value.unsent.isEmpty() && model.own().isEmpty())
+        assertNull("the late answer is not kept for a return either", threads.reply(rootId, "${stored(5).id}"))
+    }
+
+    /** The shell has not closed the chat yet. */
+    @Test
+    fun afterALeaveNothingIsSent() = threadWorld {
+        val model = shown()
+        val gate = holdWrites()
+        send(model, "one", "two")
+        val composer = model.composer.value!!
+        base.messages.leaveChannel(base.channel) { _, delete ->
+            delete(null)
+            true
+        }
+        base.list()
+        assertFalse(composer.send(ComposerText("three")))
+        releaseWrites(gate)
+        assertEquals(listOf("one"), api.created.map { it.first })
     }
 
     /** What it names goes, and what came since stays. */
