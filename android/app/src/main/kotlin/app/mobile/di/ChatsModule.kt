@@ -10,6 +10,7 @@ import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.PresenceRepository
 import app.mobile.chats.ReactionRepository
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
@@ -64,6 +65,10 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun conversationSignOut(repository: ConversationRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun presenceSignOut(repository: PresenceRepository): SignOutHook
 
     @Binds
     @IntoSet

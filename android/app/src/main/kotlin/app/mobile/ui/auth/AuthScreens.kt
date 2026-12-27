@@ -65,6 +65,7 @@ import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
+import app.mobile.ui.chats.rememberOnlinePeople
 import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadTextsViewModel
@@ -106,6 +107,7 @@ fun SessionRoot(
                 chats = host.chats,
                 profile = { ProfileHome(user, viewModel, onSignOut) },
                 workspaceSwitcher = switcher,
+                online = rememberOnlinePeople(viewModel()),
                 onNewMessage = host.onNewMessage,
                 openedChannel = host.opened,
                 onOpenedHandled = host.onOpenedHandled,

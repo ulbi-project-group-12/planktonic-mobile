@@ -296,7 +296,7 @@ private fun ChannelListItem(channel: ChannelRow, selected: Boolean, onOpen: (Str
     ListItem(
         headlineContent = { Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = supporting?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-        leadingContent = { ChannelIcon(channel) },
+        leadingContent = { WithOnlineDot({ it.isPeerOnline(channel.id) }) { ChannelIcon(channel) } },
         trailingContent = badges,
         colors = if (selected) {
             ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -333,7 +333,12 @@ fun ChannelPane(
             title = {
                 // One node for a screen reader: an archived channel's name and its mark.
                 Column(Modifier.semantics(mergeDescendants = true) {}) {
-                    Text(channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val name = channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found)
+                    if (channel?.kind == ConversationKind.DIRECT) {
+                        NameWithOnlineDot(name) { it.isPeerOnline(channel.id) }
+                    } else {
+                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (channel?.archived == true) {
                         Text(stringResource(R.string.chats_archived), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }

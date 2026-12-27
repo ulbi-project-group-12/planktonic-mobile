@@ -18,18 +18,28 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -106,6 +116,7 @@ class ConversationRepository @Inject constructor(
     private val removals: PendingRemovals = PendingRemovals(),
     private val projects: ProjectRepository? = null,
     private val tasks: TaskRepository? = null,
+    private val presence: PresenceRepository? = null,
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -144,6 +155,11 @@ class ConversationRepository @Inject constructor(
 
     /** The conversations of every list that was stored, whoever asked for it. */
     val storedLists: SharedFlow<Set<String>> = storedListsFlow.asSharedFlow()
+
+    private val peersState = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Who the other person of each direct message is, by channel id: only those still in the workspace, by the lists read since the start. */
+    val peers: StateFlow<Map<String, String>> = peersState.asStateFlow()
 
     /** Whether a list answer of [slug] could still correct a doubtful count. */
     suspend fun needsSettling(slug: String): Boolean = unreadLock.withLock { hasUnsettled(slug) }
@@ -206,22 +222,64 @@ class ConversationRepository @Inject constructor(
      * sign-in changed meanwhile: then the list is another account's, and it is dropped.
      */
     suspend fun refresh(slug: String) = signIns.bound {
+        // No children of this load: the first failure ends it at once, and what the other list then says is still heard.
+        val beside = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
+        try {
+            readList(slug, presence?.listAsked() ?: 0, beside)
+        } catch (cancelled: CancellationException) {
+            beside.cancel()
+            throw cancelled
+        }
+    }
+
+    /** One list of those of [asked]. A refusal is of the whole workspace, and told at once: another list may have failed already. */
+    private suspend fun <T> SignedIn.hearing(slug: String, asked: Long, read: suspend () -> T): T = try {
+        read()
+    } catch (error: HttpException) {
+        if (error.code() in PresenceRepository.REFUSALS) write { presence?.listRefused(slug, asked) }
+        throw error
+    }
+
+    private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
+        val load = currentCoroutineContext().job
         fun returned(channelIds: List<UUID>) {
+            // One that outlives its failed load may be older than what the server was asked since (`LostChannels`).
+            if (!load.isActive) return
             // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
             channelIds.forEach { access.note(it.toString()) }
             removals.returned(noted, channelIds.map { it.toString() })
         }
+        // Also at once, and by when the list was asked for.
+        suspend fun left(people: List<UUID>) {
+            if (people.isNotEmpty()) write { presence?.peopleLeft(slug, asked, people.map { it.toString() }) }
+        }
+        // The other person of each direct message, null for one who left the workspace.
+        val people = mutableMapOf<String, String?>()
         val rows = coroutineScope {
             // Their failure waits: the project list is told whatever becomes of the chats.
-            val directs = async { outcome { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } } }
-            val groups = async { outcome { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } } }
-            val projectRows = readProjects(slug, request)
+            val directs = beside.async {
+                outcome {
+                    hearing(slug, asked) { channelsApi { channelListDirectMessages(slug) } }.also { list ->
+                        returned(list.map { it.channelId })
+                        left(list.map { it.peer }.filterNot { it.active }.map { it.userId })
+                    }
+                }
+            }
+            val groups = beside.async {
+                outcome {
+                    hearing(slug, asked) { channelsApi { channelListGroupConversations(slug) } }.also { list ->
+                        returned(list.map { it.channelId })
+                        left(list.flatMap { it.participants }.filterNot { it.active }.map { it.userId })
+                    }
+                }
+            }
+            val projectRows = readProjects(slug, request, asked)
             for (read in listOf(directs, groups)) if (read.isCompleted) read.await().getOrThrow()
             val channels = projectRows
-                .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
+                .map { project -> async { project to hearing(slug, asked) { channelsApi { channelList(slug, project.key) } }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
                     list.filter { it.type in CHANNEL_TYPES }.map { channel ->
@@ -240,6 +298,8 @@ class ConversationRepository @Inject constructor(
                     }
                 }
             val dms = directs.await().getOrThrow().map { dm ->
+                val peerId = dm.peer.userId.toString()
+                people[dm.channelId.toString()] = peerId.takeIf { dm.peer.active }
                 Conversation(
                     dm.channelId.toString(), ConversationKind.DIRECT, dm.peer.name, active = dm.peer.active,
                     lastReadSeq = readSeq(dm.lastReadSeq), unreadCount = dm.unreadCount, mentionCount = dm.mentionCount,
@@ -254,19 +314,21 @@ class ConversationRepository @Inject constructor(
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
         write {
+            presence?.listAnswered(slug, asked)
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
                 store(slug, rows, request, requestedAt)
+                peersState.update { known -> known - people.keys + people.mapNotNull { (id, peer) -> peer?.let { id to it } } }
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
     }
 
     /** The workspace's projects, stored at once for the Tasks tab (UL-635): the chats read after them may still fail. */
-    private suspend fun SignedIn.readProjects(slug: String, request: Long): List<ProjectList200ResponseInner> {
-        val rows = outcome { workspaceApi { projectList(slug) } }
+    private suspend fun SignedIn.readProjects(slug: String, request: Long, asked: Long): List<ProjectList200ResponseInner> {
+        val rows = outcome { hearing(slug, asked) { workspaceApi { projectList(slug) } } }
         if (projects != null) {
             write {
                 rows.onFailure { projects.noteFailure(signIn, slug, request) }.onSuccess { list ->
@@ -562,6 +624,7 @@ class ConversationRepository @Inject constructor(
             unsettled.clear()
             newestForeign.clear()
             provenSeqs.clear()
+            peersState.value = emptyMap()
             // Before anything that waits here: it would start from the last account's rows again.
             dao.clear()
         }

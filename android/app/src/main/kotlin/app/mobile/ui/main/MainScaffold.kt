@@ -40,6 +40,8 @@ import app.mobile.R
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.LocalOnlinePeople
+import app.mobile.ui.chats.OnlinePeople
 import app.mobile.ui.chats.ThreadKey
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
@@ -79,6 +81,7 @@ fun MainScaffold(
     adaptiveInfo: WindowAdaptiveInfo = currentWindowAdaptiveInfo(),
     initialDestination: Destination = Destination.CHATS,
     workspaceSwitcher: (@Composable () -> Unit)? = null,
+    online: OnlinePeople? = null,
     onNewMessage: () -> Unit = {},
     openedChannel: String? = null,
     onOpenedHandled: () -> Unit = {},
@@ -159,7 +162,7 @@ fun MainScaffold(
             )
         },
     ) {
-        CompositionLocalProvider(LocalComposerDrafts provides drafts) {
+        CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOnlinePeople provides online) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
                     ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread)
