@@ -259,23 +259,29 @@ public final class ChannelDirectory {
         do {
             let client = self.client
             let sightings = sessionClient.sightings
-            async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
-            async let directMessages = answered {
+            // Each keeps its failure until all have answered: a refusal is of the whole workspace, and the
+            // first failure would cancel the list that brings it.
+            // With the moment each came: what it says was read before that.
+            async let projectList = outcome(of: started, askedAt) {
+                let list = try await client.projectList(path: .init(slug: slug)).ok.body.json
+                return (list, await self.noteAnswer())
+            }
+            async let directMessages = outcome(of: started, askedAt) {
                 let list = try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
-                return list
+                return (list, await self.noteAnswer())
             }
-            async let groups = answered {
+            async let groups = outcome(of: started, askedAt) {
                 let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
-                return list
+                return (list, await self.noteAnswer())
             }
 
-            let (listed, projectsAnsweredAt) = try await projectList
-            let channels = try await withThrowingTaskGroup(
+            let projectsOutcome = await projectList
+            let channelsOutcome = await outcome(of: started, askedAt) { try await withThrowingTaskGroup(
                 of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int).self
             ) { group in
-                for (index, project) in listed.enumerated() {
+                for (index, project) in try projectsOutcome.get().0.enumerated() {
                     group.addTask {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
@@ -298,7 +304,10 @@ public final class ChannelDirectory {
                     byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.answeredAt)
                 }
                 return byIndex
-            }
+            } }
+            let (directOutcome, groupsOutcome) = await (directMessages, groups)
+            let (listed, projectsAnsweredAt) = try projectsOutcome.get()
+            let channels = try channelsOutcome.get()
             let loadedProjects = listed.enumerated().map { index, project in
                 ProjectChannels(
                     id: project.id, key: project.key, name: project.name,
@@ -314,7 +323,7 @@ public final class ChannelDirectory {
                 for (channelID, state) in entries.states { unread[channelID.lowercased()] = state }
                 archived.formUnion(entries.archived)
             }
-            let ((dms, directAnsweredAt), (groupList, groupsAnsweredAt)) = try await (directMessages, groups)
+            let ((dms, directAnsweredAt), (groupList, groupsAnsweredAt)) = try (directOutcome.get(), groupsOutcome.get())
             let loadedConversations =
                 dms.map {
                     Conversation(
@@ -435,7 +444,6 @@ public final class ChannelDirectory {
                 return startedScope == scope && answeredGeneration >= started
             }
             oweReload(slug)
-            if Self.isRefusal(error) { presence?.listsRefused(askedAt: askedAt) }
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
             guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
             loadFailure = WorkspaceFailure(error)
@@ -443,12 +451,16 @@ public final class ChannelDirectory {
         }
     }
 
-    /// A list request's answer with the moment it came: what it says was read before that.
-    private func answered<Answer: Sendable>(
-        _ request: @Sendable () async throws -> Answer
-    ) async throws -> (Answer, Int) {
-        let answer = try await request()
-        return (answer, noteAnswer())
+    /// What became of a request of the list load number [load]. A refusal is told at once.
+    private func outcome<Answer: Sendable>(
+        of load: Int, _ askedAt: Int, _ request: @Sendable () async throws -> Answer
+    ) async -> Result<Answer, any Error> {
+        do {
+            return .success(try await request())
+        } catch {
+            if load == generation, Self.isRefusal(error) { presence?.listsRefused(askedAt: askedAt) }
+            return .failure(error)
+        }
     }
 
     private func noteAnswer() -> Int {

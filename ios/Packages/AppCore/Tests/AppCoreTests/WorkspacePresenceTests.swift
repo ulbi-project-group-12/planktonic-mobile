@@ -23,15 +23,22 @@ private actor Server: ClientTransport {
     private var holdsLists = false
     private var refusesLists = false
     private var refusal = 404
+    /// By the end of the path, beside `refuseLists`.
+    private var failures: [String: Int] = [:]
+    private var heldPath: String?
     private var peerIsActive = true
 
-    func hold() { holdsLists = true }
+    func hold() { (holdsLists, heldPath) = (true, nil) }
     func releaseLists() {
         holdsLists = false
         for list in heldLists { list.resume() }
         heldLists = []
     }
+    func releaseFirstList() { heldLists.removeFirst().resume() }
     func refuseLists(_ refuses: Bool, status: Int = 404) { (refusesLists, refusal) = (refuses, status) }
+    func fail(_ statuses: [String: Int]) { failures = statuses }
+    /// Holds only the lists whose path ends so; `releaseLists` lets them go.
+    func hold(only path: String) { (holdsLists, heldPath) = (true, path) }
     func setPeer(active: Bool) { peerIsActive = active }
 
     /// Answers read number [index], counted from 0.
@@ -58,7 +65,12 @@ private actor Server: ClientTransport {
             }
         }
         listsAsked += 1
-        if holdsLists { await withCheckedContinuation { heldLists.append($0) } }
+        if holdsLists, heldPath.map(path.hasSuffix) ?? true {
+            await withCheckedContinuation { heldLists.append($0) }
+            // As the network does.
+            try Task.checkCancellation()
+        }
+        if let status = failures.first(where: { path.hasSuffix($0.key) })?.value { return Self.json(status, "{}") }
         if refusesLists { return Self.json(refusal, "{}") }
         let person = #"{"userId":"\#(grace)","name":"Grace","active":\#(peerIsActive)}"#
         let counts = #""lastReadSeq":"0","unreadCount":0,"mentionCount":0"#
@@ -78,6 +90,39 @@ private actor Server: ClientTransport {
     }
 }
 
+/// A socket whose `close` lasts until the test lets it go.
+private struct SlowToClose: WebSocketConnection {
+    let socket = acceptingSocket()
+    let closing = Flag()
+    let mayClose = Flag()
+
+    func send(_ text: String) async throws { try await socket.send(text) }
+    func receive() async throws -> String { try await socket.receive() }
+    func close() async {
+        await closing.raise()
+        await mayClose.untilRaised()
+        await socket.close()
+    }
+}
+
+/// One socket, and after it (or without one) attempts that get no answer.
+private actor Dialer: WebSocketConnector {
+    private var socket: SlowToClose?
+    private(set) var attempts = 0
+
+    init(_ socket: SlowToClose? = nil) { self.socket = socket }
+
+    func connect(to url: URL) async throws -> any WebSocketConnection {
+        attempts += 1
+        if let socket {
+            self.socket = nil
+            return socket
+        }
+        try await Task.sleep(for: .seconds(3600))
+        throw URLError(.timedOut)
+    }
+}
+
 @MainActor
 private struct App {
     let server = Server()
@@ -86,13 +131,14 @@ private struct App {
     let store: RealtimeStore
 
     init(
-        workspace: String? = "team", connector: FakeConnector = FakeConnector([]), timing: RealtimeSocket.Timing = .live
+        workspace: String? = "team", connector: any WebSocketConnector = FakeConnector([]),
+        timing: RealtimeSocket.Timing = .live, retryAttachments: @escaping () async -> Void = {}
     ) async {
         directory = ChannelDirectory(client: client(server, tokens), clock: ManualClock())
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
             timing: timing,
-            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+            currentUserID: { ada }, retryAttachments: retryAttachments, token: { "a1" }, refreshToken: {})
         if let workspace { await directory.load(workspace: workspace) }
     }
 
@@ -441,6 +487,151 @@ struct WorkspacePresenceTests {
         await app.store.stop()
     }
 
+    @Test func aServerThatIsBackDuringTheReadIsReadOnceMoreWhenItFails() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        app.directory.catchUpCompleted()
+        await app.answer(0, .status(503), asksAgain: true)
+        app.directory.catchUpCompleted()
+        await app.answer(1, .status(503))
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+        // Said of a read that is over: nothing for the next connection's.
+        app.store.apply(.reconnecting)
+        await app.store.connect()
+        await app.answer(2, .status(503))
+        await quiet()
+        #expect(await app.server.asked.count == 3)
+    }
+
+    @Test func aServerThatIsBackDuringTheReadDoesNotLiftARefusal() async {
+        let app = await App()
+        await app.server.refuseLists(true)
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        app.directory.catchUpCompleted()
+        await app.answer(0, .status(503))
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+        app.store.apply(.reconnecting)
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 2)
+        app.directory.catchUpCompleted()
+        await app.answer(1, .status(404))
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+        // Refused, but a newer list has let the reader in: that read is the one more.
+        app.store.apply(.reconnecting)
+        app.directory.followPresence()
+        _ = await app.server.reads(atLeast: 3)
+        app.directory.catchUpCompleted()
+        await app.server.refuseLists(false)
+        await app.directory.load(workspace: "team")
+        await app.answer(2, .status(404), asksAgain: true)
+        await app.directory.load(workspace: "team")
+        await app.answer(3, .status(503))
+        await quiet()
+        #expect(await app.server.asked.count == 4)
+    }
+
+    /// The catch-up of the connection before is still out when this one's fails.
+    @Test func aRetryOfAnEarlierConnectionLeavesThisOneItsOwn() async {
+        let (first, second) = (Flag(), Flag())
+        let (sleeps, attachments, mayFinish) = (Flag(), Flag(), Flag())
+        let app = await App(
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in await (sleeps.raise() == 1 ? first : second).untilRaised() },
+                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }),
+            retryAttachments: { if await attachments.raise() == 2 { await mayFinish.untilRaised() } })
+        await app.server.refuseLists(true, status: 503)
+        await app.store.start()
+        await app.answer(0, .status(503))
+        #expect(await eventually { await sleeps.raised == 1 })
+        await app.server.refuseLists(false)
+        await first.raise()
+        #expect(await eventually { await attachments.raised == 2 })
+
+        app.store.apply(.reconnecting)
+        await app.server.refuseLists(true, status: 503)
+        await app.store.connect()
+        await app.answer(1, .status(503))
+        await mayFinish.raise()
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+        #expect(app.store.state == .syncing)
+        // Its own retry.
+        await app.server.refuseLists(false)
+        await second.raise()
+        await app.answer(2, .online([grace]))
+        #expect(app.shown() == [grace])
+        #expect(app.store.state == .connected)
+        await app.store.stop()
+    }
+
+    /// The network changed: the old socket may take its time to close.
+    @Test func anExplicitReconnectHidesTheDotsBeforeTheSocketIsClosed() async {
+        let socket = SlowToClose()
+        let app = await App(connector: Dialer(socket))
+        await app.store.start()
+        await app.answer(0, .online([grace]))
+        // One more read, out when the network changes.
+        app.directory.followPresence()
+        _ = await app.server.reads(atLeast: 2)
+        #expect(app.shown() == [grace])
+        let reconnecting = Task { await app.store.reconnect() }
+        await socket.closing.untilRaised()
+        #expect(app.shown() == [])
+        await app.server.answer(1, .online([grace]))
+        await quiet()
+        #expect(app.shown() == [])
+        // The line about the connection comes no sooner than before.
+        #expect(app.store.state == .connected)
+        await socket.mayClose.raise()
+        await reconnecting.value
+        #expect(await eventually { await app.store.state == .reconnecting })
+        await app.store.stop()
+    }
+
+    /// One list says that the reader is out, and another fails otherwise.
+    @Test(arguments: ["/projects", "/direct-messages", "/group-conversations"], [false, true])
+    func aRefusalOfOneListCountsWhateverTheOthersSay(refusing: String, isLast: Bool) async {
+        let app = await App.connected(online: [grace])
+        let failing = refusing == "/projects" ? "/direct-messages" : "/projects"
+        await app.server.fail([refusing: 404, failing: 503])
+        await app.server.hold(only: isLast ? refusing : failing)
+        let listed = await app.server.listsAsked
+        let loading = Task { _ = await app.directory.load(workspace: "team") }
+        #expect(await eventually { await app.server.listsAsked >= listed + 3 })
+        await quiet()
+        await release(app, loading)
+        #expect(app.shown() == [])
+        await app.server.fail([:])
+        await app.directory.load(workspace: "team")
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aRefusalOfTheWorkspaceLeftBehindSaysNothingOfThisOne() async {
+        let app = await App.connected(online: [grace])
+        await app.server.fail(["/team/direct-messages": 404])
+        await app.server.hold(only: "/team/direct-messages")
+        let listed = await app.server.listsAsked
+        let loading = Task { _ = await app.directory.load(workspace: "team") }
+        #expect(await eventually { await app.server.listsAsked >= listed + 3 })
+        await app.server.hold(only: "/other/direct-messages")
+        let switching = Task { _ = await app.directory.load(workspace: "other") }
+        #expect(await eventually { await app.server.listsAsked >= listed + 6 })
+        await app.answer(1, .status(503))
+        await app.server.releaseFirstList()
+        await loading.value
+        await release(app, switching)
+        // A refusal would be over with these lists, and the presence read again.
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
     @Test func aCompletedRetryReadsOnlyWhatIsUnknownAndWaitedForByNobody() async {
         let app = await App()
         app.directory.catchUpCompleted()
@@ -671,32 +862,46 @@ struct WorkspacePresenceTests {
             var isCurrent = true
             var isSecond = false
             var sawEvent = false
+            /// A catch-up completed since it began.
+            var sawRecovery = false
         }
         var random = SeededRandom(mixing: seed)
         let people = [ada, grace, linus]
-        let app = await App()
+        // Attempts without an answer: the only word of this socket is the store's own, at a reconnect.
+        let dialer = Dialer()
+        let app = await App(connector: dialer)
+        await app.store.start()
+        #expect(await eventually { await dialer.attempts == 1 })
         var online: Set<String> = []
         var events: [(id: String, isOnline: Bool)] = []
         var reads: [Int: Read] = [:]
         var (isConnected, isKnown, asked, slug) = (false, false, 0, "team")
+        /// The one more read of this connection was made.
+        var hasRetried = false
 
-        func ask(second: Bool = false) async {
-            reads[asked] = Read(then: online, isSecond: second)
+        func ask(second: Bool = false, recovered: Bool = false) async {
+            reads[asked] = Read(then: online, isSecond: second, sawRecovery: recovered)
             asked += 1
             #expect(await app.server.reads(atLeast: asked) == asked)
         }
         func forgetReads() { for index in reads.keys { reads[index]?.isCurrent = false } }
 
         for step in 0..<70 {
-            switch Int.random(in: 0..<12, using: &random) {
+            switch Int.random(in: 0..<14, using: &random) {
             case 0 where isConnected:
-                app.store.apply([.reconnecting, .offline, .stopped].randomElement(using: &random)!)
-                (isConnected, isKnown, events) = (false, false, [])
+                let statuses: [RealtimeSocket.Status] = [.reconnecting, .offline, .stopped]
+                let index = Int.random(in: 0...statuses.count, using: &random)
+                if index < statuses.count {
+                    app.store.apply(statuses[index])
+                } else {
+                    await app.store.reconnect()
+                }
+                (isConnected, isKnown, events, hasRetried) = (false, false, [], false)
                 forgetReads()
             case 1 where isConnected:
                 slug = slug == "team" ? "other" : "team"
                 forgetReads()
-                isKnown = false
+                (isKnown, hasRetried) = (false, false)
                 await app.directory.load(workspace: slug)
                 await ask()
             case 0...3 where !isConnected:
@@ -712,6 +917,14 @@ struct WorkspacePresenceTests {
                 let event = events.removeFirst()
                 await app.changed(event.id, event.isOnline ? "online" : "offline")
                 for index in reads.keys { reads[index]?.sawEvent = true }
+            case 12:
+                app.directory.catchUpCompleted()
+                if let index = reads.first(where: \.value.isCurrent)?.key {
+                    reads[index]?.sawRecovery = true
+                } else if isConnected, !isKnown, !hasRetried {
+                    hasRetried = true
+                    await ask()
+                }
             default:
                 guard let index = reads.keys.sorted().randomElement(using: &random), let read = reads[index] else { continue }
                 reads[index] = nil
@@ -723,7 +936,10 @@ struct WorkspacePresenceTests {
                     break
                 }
                 if !fails, read.sawEvent, !read.isSecond {
-                    await ask(second: true)
+                    await ask(second: true, recovered: read.sawRecovery)
+                } else if fails, read.sawRecovery, !hasRetried {
+                    (isKnown, hasRetried) = (false, true)
+                    await ask()
                 } else {
                     #expect(await eventually { await app.directory.presence?.isReading == false })
                     isKnown = !fails

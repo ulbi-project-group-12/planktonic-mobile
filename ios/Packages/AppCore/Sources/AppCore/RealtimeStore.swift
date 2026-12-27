@@ -281,6 +281,7 @@ public final class RealtimeStore {
     @ObservationIgnored private let messageDeleted: @MainActor (String, String) -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
+    /// The catch-ups of this connection that are out; one of an earlier connection decides nothing here.
     @ObservationIgnored private var catchUps = 0
     /// Between `start` and `stop`: a network change reconnects only a socket that should run.
     @ObservationIgnored private var running = false
@@ -379,6 +380,8 @@ public final class RealtimeStore {
     /// The network changed under a running socket that may be dead without knowing it.
     public func reconnect() async {
         guard running else { return }
+        // Closing the old socket takes its time, and nobody else tells of its end.
+        connectionBroke()
         await socket?.reconnect()
     }
 
@@ -425,6 +428,7 @@ public final class RealtimeStore {
         // "Updating…" (or even "connected") over a socket that is not there.
         if socketUp {
             connections += 1
+            catchUps = 0
             liveConnection = connections
         } else {
             connectionLost()
@@ -483,6 +487,7 @@ public final class RealtimeStore {
         // A retry whose socket dropped meanwhile: the reconnect's own catch-up takes over.
         guard attempt == 1 || socketUp else { return }
         catchUps += 1
+        let connection = connections
         state = .syncing
         var listed = true
         if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
@@ -514,6 +519,7 @@ public final class RealtimeStore {
         if attempt == 1 || (complete && listed) {
             for feed in directory.openFeeds { feed.retryVisibleReads() }
         }
+        guard connection == connections else { return }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
         if complete, listed {

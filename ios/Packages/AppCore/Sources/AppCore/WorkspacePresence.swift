@@ -35,6 +35,8 @@ final class WorkspacePresence {
         let number: Int
         /// When its last request went out.
         var askedAt: Int
+        /// `retry` came meanwhile: it counts if this read fails.
+        var isServerBack = false
     }
 
     private struct News {
@@ -61,9 +63,13 @@ final class WorkspacePresence {
         Task { await read(number) }
     }
 
-    /// The server answers again.
+    /// The server answers again. A read that is out answers first.
     func retry() {
-        guard online == nil, reading == nil, refusedAt == nil, !hasRetried else { return }
+        guard reading == nil else {
+            reading?.isServerBack = true
+            return
+        }
+        guard online == nil, refusedAt == nil, !hasRetried else { return }
         hasRetried = true
         load()
     }
@@ -81,11 +87,14 @@ final class WorkspacePresence {
                 answer = Set(body.onlineUserIds.map { $0.lowercased() })
             } catch {
                 guard isWaited(number) else { return }
+                let isServerBack = reading?.isServerBack == true
                 forget()
                 if ChannelDirectory.isRefusal(error) {
                     refusedAt = askedAt
                     // A list asked for later has said that the reader is in.
                     if admittedAt > askedAt { load() }
+                } else if isServerBack {
+                    retry()
                 }
                 return
             }

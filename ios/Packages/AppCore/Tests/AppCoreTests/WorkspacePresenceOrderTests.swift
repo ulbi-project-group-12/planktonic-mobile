@@ -44,6 +44,8 @@ private struct Reference {
         let index: Int
         let askedAt: Int
         let isSecond: Bool
+        /// A catch-up completed since it began.
+        var sawRecovery = false
     }
 
     private(set) var time = 0
@@ -54,6 +56,7 @@ private struct Reference {
     private var snapshot: (ids: Set<String>, askedAt: Int)?
     private var admittedAt = 0
     private var refusedAt: Int?
+    private var hasRetried = false
 
     mutating func tick() -> Int {
         time += 1
@@ -69,12 +72,21 @@ private struct Reference {
         return Set(people.filter { newest($0, after: snapshot.askedAt)?.isOnline ?? snapshot.ids.contains($0) })
     }
 
-    mutating func ask(second: Bool = false) {
-        read = Read(index: asked, askedAt: tick(), isSecond: second)
+    mutating func ask(second: Bool = false, recovered: Bool = false) {
+        read = Read(index: asked, askedAt: tick(), isSecond: second, sawRecovery: recovered)
         asked += 1
     }
 
-    mutating func disconnect() { (isLive, snapshot, read) = (false, nil, nil) }
+    mutating func disconnect() { (isLive, snapshot, read, hasRetried) = (false, nil, nil, false) }
+
+    mutating func recover() {
+        if read != nil {
+            read?.sawRecovery = true
+        } else if snapshot == nil, refusedAt == nil, !hasRetried {
+            hasRetried = true
+            ask()
+        }
+    }
 
     mutating func hear(_ id: String, _ isOnline: Bool) {
         evidence.append(Evidence(id: id, isOnline: isOnline, at: tick(), isEvent: true))
@@ -103,12 +115,14 @@ private struct Reference {
             if status == 404 {
                 refusedAt = read.askedAt
                 if admittedAt > read.askedAt { ask() }
+            } else if read.sawRecovery {
+                recover()
             }
             return
         }
         admittedAt = max(admittedAt, read.askedAt)
         if !read.isSecond, people.contains(where: { newest($0, after: read.askedAt)?.isEvent == true }) {
-            return ask(second: true)
+            return ask(second: true, recovered: read.sawRecovery)
         }
         (snapshot, refusedAt) = ((ids, read.askedAt), nil)
     }
@@ -130,7 +144,7 @@ struct WorkspacePresenceOrderTests {
         var lists: [(app: Int, reference: Int)] = []
 
         for step in 0..<80 {
-            switch Int.random(in: 0..<12, using: &random) {
+            switch Int.random(in: 0..<13, using: &random) {
             case 0 where reference.isLive:
                 presence.disconnected()
                 reference.disconnect()
@@ -154,6 +168,9 @@ struct WorkspacePresenceOrderTests {
                 let (id, isOnline) = (people.randomElement(using: &random)!, Bool.random(using: &random))
                 presence.apply(userID: id, isOnline: isOnline)
                 reference.hear(id, isOnline)
+            case 9 where reference.isLive:
+                presence.retry()
+                reference.recover()
             default:
                 guard let read = reference.read else { continue }
                 let status = [200, 200, 200, 404, 503].randomElement(using: &random)!
