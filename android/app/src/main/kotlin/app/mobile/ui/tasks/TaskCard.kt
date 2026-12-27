@@ -49,7 +49,7 @@ import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.TaskSource
 import java.time.OffsetDateTime
 
-/** The card of one task, built as sections so checklist, files and history slot in later. Status, assignee, priority and due date are changed in place (UL-637). */
+/** The card of one task, built as sections so checklist, files and history slot in later. Its fields are edited in place (UL-637, UL-1048). */
 @Composable
 fun TaskCardRoute(
     route: TaskRoute,
@@ -70,6 +70,7 @@ fun TaskCardRoute(
     val item = ui.tasks.item(route)
     val card = ui.tasks.cards[route.taskKey]
     val place = ui.tasks.place
+    val notKept by viewModel.editsNotKept.collectAsStateWithLifecycle()
     val actions = remember(viewModel, place, route) { cardActions(viewModel, place, route) }
     TaskCard(
         route = route,
@@ -84,9 +85,12 @@ fun TaskCardRoute(
         editing = TaskEditing(
             actions,
             ui.tasks.edits[route.taskKey].orEmpty(),
+            ui.tasks.drafts[route.taskKey].orEmpty(),
             ui.tasks.columns[route.projectKey] ?: TaskChoices(),
             ui.tasks.people[route.projectKey] ?: TaskChoices(),
+            notKept.filter { it.slug == place?.slug && it.taskKey == route.taskKey }.map { it.field }.toSet(),
         ),
+        hasUnsavedText = ui.tasks.hasUnsavedText(route.taskKey),
     )
 }
 
@@ -97,6 +101,10 @@ internal fun cardActions(viewModel: TasksViewModel, place: Place?, route: TaskRo
     override fun save(value: TaskFieldValue, base: TaskBase) { unsaved?.save(route, value, base) }
     override fun retry(field: TaskField, seen: TaskBase) { unsaved?.retry(route, field, seen) }
     override fun dismiss(field: TaskField) { unsaved?.dismiss(route, field) }
+    override fun beginTyping(field: TaskField, seen: TaskBase) { unsaved?.beginTyping(route, field, seen) }
+    override fun type(field: TaskField, text: String) { unsaved?.type(route, field, text) }
+    override fun cancelTyping(field: TaskField) { unsaved?.cancelTyping(route, field) }
+    override fun saveTyped(field: TaskField) { unsaved?.saveTyped(route, field) }
     override fun readChoices() = viewModel.readChoices(route)
 }
 
@@ -113,6 +121,7 @@ fun TaskCard(
     onRetry: () -> Unit,
     onOpenChannel: (String) -> Unit,
     editing: TaskEditing = TaskEditing(),
+    hasUnsavedText: Boolean = false,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -131,8 +140,8 @@ fun TaskCard(
             modifier = Modifier.fillMaxSize(),
         ) {
             when {
-                failure?.isLoss == true -> CardFailure(failure, onBack)
-                item == null && failure != null -> CardFailure(failure, onBack, retry = onRetry)
+                failure?.isLoss == true -> CardFailure(failure, onBack, hasUnsavedText, editing)
+                item == null && failure != null -> CardFailure(failure, onBack, hasUnsavedText, editing, retry = onRetry)
                 item == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator()
@@ -157,12 +166,14 @@ fun TaskCard(
                     }
                     item(key = "description") {
                         CardSection(stringResource(R.string.task_view_description)) {
-                            SelectionContainer {
-                                Text(
-                                    item.description.ifEmpty { stringResource(R.string.task_view_no_description) },
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (item.description.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                )
+                            TextFieldRows(TaskField.DESCRIPTION, item, editing) {
+                                SelectionContainer {
+                                    Text(
+                                        item.description.ifEmpty { stringResource(R.string.task_view_no_description) },
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (item.description.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -181,7 +192,9 @@ fun TaskCard(
 private fun TaskHead(item: TaskItem, now: OffsetDateTime, editing: TaskEditing) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(item.key, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        Text(item.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        TextFieldRows(TaskField.TITLE, item, editing) {
+            Text(item.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        }
         HorizontalDivider()
         StatusRows(item, editing)
         AssigneeRows(item, editing)
@@ -232,7 +245,7 @@ private fun SourceSection(source: TaskSource, onOpenChannel: (String) -> Unit) {
 }
 
 @Composable
-private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, retry: (() -> Unit)? = null) {
+private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, hasUnsavedText: Boolean, editing: TaskEditing, retry: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -252,6 +265,10 @@ private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, retry: (() -> 
             TaskFailure.TASK_GONE -> Text(stringResource(R.string.task_view_not_found_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TaskFailure.FORBIDDEN -> Text(stringResource(R.string.task_view_forbidden_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else -> Unit
+        }
+        if (hasUnsavedText) {
+            Text(stringResource(R.string.task_edit_text_waits), textAlign = TextAlign.Center)
+            if (editing.notKept.isNotEmpty()) Text(stringResource(R.string.task_edit_not_kept), textAlign = TextAlign.Center)
         }
         if (retry != null) {
             TextButton(onClick = retry) { Text(stringResource(R.string.action_retry)) }

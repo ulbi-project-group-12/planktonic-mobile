@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -22,7 +25,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,7 +36,9 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -39,6 +46,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -48,17 +57,25 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.mobile.R
+import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.TaskBase
 import app.mobile.tasks.TaskChoices
 import app.mobile.tasks.TaskColumn
+import app.mobile.tasks.TaskDraft
+import app.mobile.tasks.TaskDraftProblem
 import app.mobile.tasks.TaskDueInput
 import app.mobile.tasks.TaskEdit
 import app.mobile.tasks.TaskField
@@ -69,6 +86,7 @@ import app.mobile.tasks.TaskPriorityKind
 import app.mobile.tasks.TaskSaveFailure
 import app.mobile.tasks.TaskTrouble
 import app.mobile.tasks.base
+import app.mobile.tasks.trimmedByApi
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -81,15 +99,22 @@ interface TaskEditActions {
     fun save(value: TaskFieldValue, base: TaskBase)
     fun retry(field: TaskField, seen: TaskBase)
     fun dismiss(field: TaskField)
+    fun beginTyping(field: TaskField, seen: TaskBase)
+    fun type(field: TaskField, text: String)
+    fun cancelTyping(field: TaskField)
+    fun saveTyped(field: TaskField)
     fun readChoices()
 }
 
-/** The states of one card's fields (UL-637). Without [actions] the card is read-only. */
+/** The states of one card's fields (UL-637, UL-1048). Without [actions] the card is read-only. */
 class TaskEditing(
     val actions: TaskEditActions? = null,
     val edits: Map<TaskField, TaskEdit> = emptyMap(),
+    val drafts: Map<TaskField, TaskDraft> = emptyMap(),
     val columns: TaskChoices<TaskColumn> = TaskChoices(),
     val people: TaskChoices<TaskPerson> = TaskChoices(),
+    /** The typed texts that a new process would not get in full. */
+    val notKept: Set<TaskField> = emptySet(),
 ) {
     fun isSaving(field: TaskField) = edits[field]?.isSaving == true
 }
@@ -141,6 +166,7 @@ private fun TroubleBox(field: TaskField, item: TaskItem, editing: TaskEditing) {
             ) {
                 Text(stringResource(if (trouble == TaskTrouble.Conflict) R.string.task_edit_conflict else failedTitle(field)), style = MaterialTheme.typography.titleSmall)
                 Text(troubleText(trouble, edit), style = MaterialTheme.typography.bodyMedium)
+                if (field in editing.notKept) Text(stringResource(R.string.task_edit_not_kept), style = MaterialTheme.typography.bodyMedium)
             }
             FlowRow {
                 val colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)
@@ -152,6 +178,8 @@ private fun TroubleBox(field: TaskField, item: TaskItem, editing: TaskEditing) {
 }
 
 private fun failedTitle(field: TaskField): Int = when (field) {
+    TaskField.TITLE -> R.string.task_edit_failed_title
+    TaskField.DESCRIPTION -> R.string.task_edit_failed_description
     TaskField.STATUS -> R.string.task_edit_failed_status
     TaskField.ASSIGNEE -> R.string.task_edit_failed_assignee
     TaskField.PRIORITY -> R.string.task_edit_failed_priority
@@ -182,9 +210,13 @@ private fun failureText(failure: TaskSaveFailure): Int = when (failure) {
     TaskSaveFailure.UNAVAILABLE -> R.string.error_unavailable
 }
 
-/** The value inside a sentence. */
+/** The value inside a sentence; a long text is cut, as on the web. All of it is in the editor. */
 @Composable
 private fun quote(value: TaskFieldValue): String = when (value) {
+    is TaskFieldValue.Title, is TaskFieldValue.Description -> {
+        val words = value.typed.orEmpty().trim().replace(Regex("\\s+"), " ")
+        if (words.isEmpty()) stringResource(R.string.task_edit_empty) else if (words.length > 120) "${NewTaskDrafts.beginning(words, 120)}…" else words
+    }
     is TaskFieldValue.Status -> statusLabel(value.column)
     is TaskFieldValue.Assignee -> value.person?.name ?: stringResource(R.string.task_assignee_none)
     is TaskFieldValue.Priority -> priorityLabel(value.name)
@@ -198,6 +230,109 @@ internal fun priorityLabel(priority: String): String = when (TaskPriorityKind.of
     TaskPriorityKind.HIGH -> stringResource(R.string.task_priority_high)
     TaskPriorityKind.URGENT -> stringResource(R.string.task_priority_urgent)
     TaskPriorityKind.UNKNOWN -> priority
+}
+
+// The title and the description
+
+/**
+ * The title or the description: [shown] with Edit, or its editor. The typed text is not the screen's, so it outlives it;
+ * what is the screen's belongs to one task, since the card beside a list goes from one to the next.
+ */
+@Composable
+internal fun TextFieldRows(field: TaskField, item: TaskItem, editing: TaskEditing, shown: @Composable () -> Unit) = key(item.id) {
+    val draft = editing.drafts[field]
+    val actions = editing.actions
+    // The keyboard comes up for a tap on Edit, not for an editor found open.
+    var isOpened by remember { mutableStateOf(false) }
+    if (draft != null && actions != null) {
+        TextEditor(field, draft, editing, actions, isOpened)
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // At the top: a long description is higher than the window.
+            if (actions == null) shown() else Row {
+                Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { shown() }
+                EditButton(field, editing.isSaving(field)) {
+                    isOpened = true
+                    actions.beginTyping(field, item.base(field))
+                }
+            }
+            TroubleBox(field, item, editing)
+        }
+    }
+}
+
+/** Shows the progress of a save in its own place, so that a save moves nothing. */
+@Composable
+private fun EditButton(field: TaskField, isSaving: Boolean, onClick: () -> Unit) {
+    val saving = stringResource(R.string.task_edit_saving)
+    val label = stringResource(if (field == TaskField.TITLE) R.string.task_edit_title else R.string.task_edit_description)
+    IconButton(
+        onClick = onClick,
+        enabled = !isSaving,
+        modifier = Modifier.semantics {
+            contentDescription = label
+            if (isSaving) stateDescription = saving
+        },
+    ) {
+        if (isSaving) {
+            CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+        } else {
+            Icon(painterResource(R.drawable.ic_edit), contentDescription = null)
+        }
+    }
+}
+
+@Composable
+private fun TextEditor(field: TaskField, draft: TaskDraft, editing: TaskEditing, actions: TaskEditActions, takesFocus: Boolean) {
+    val isTitle = field == TaskField.TITLE
+    val max = if (isTitle) NewTaskController.TITLE_MAX else NewTaskController.DESCRIPTION_MAX
+    val requester = remember { FocusRequester() }
+    // The field's own while it is on screen: a state that comes back a frame later would move the caret.
+    var text by remember { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
+    val problem = draft.problem?.let { problemText(it) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { next ->
+                // A title is one line: a pasted line break becomes a space, so the caret stays where it was.
+                val typed = if (isTitle) next.copy(text = next.text.replace('\n', ' ').replace('\r', ' ')) else next
+                if (typed.text != text.text) actions.type(field, typed.text)
+                text = typed
+            },
+            label = { Text(stringResource(if (isTitle) R.string.task_form_title else R.string.task_form_description)) },
+            singleLine = isTitle,
+            // Scrolls inside itself, so the buttons stay near.
+            minLines = if (isTitle) 1 else 4,
+            maxLines = if (isTitle) 1 else 8,
+            isError = problem != null,
+            supportingText = {
+                Column {
+                    if (problem != null) Text(problem, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    if (draft.cut) Text(stringResource(R.string.task_create_text_cut))
+                    if (field in editing.notKept) Text(stringResource(R.string.task_edit_not_kept))
+                    val length = text.text.trimmedByApi().length
+                    if (length >= max - 20) Text(stringResource(R.string.task_form_counter, length, max))
+                }
+            },
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = if (isTitle) ImeAction.Done else ImeAction.Default),
+            keyboardActions = KeyboardActions(onDone = { actions.saveTyped(field) }),
+            modifier = Modifier.fillMaxWidth().focusRequester(requester),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // A save that began before the task was taken away can still be out.
+            Button(onClick = { actions.saveTyped(field) }, enabled = !editing.isSaving(field)) { Text(stringResource(R.string.action_save)) }
+            TextButton(onClick = { actions.cancelTyping(field) }) { Text(stringResource(R.string.action_cancel)) }
+        }
+    }
+    LaunchedEffect(Unit) { if (takesFocus) requester.requestFocus() }
+}
+
+@Composable
+private fun problemText(problem: TaskDraftProblem): String = when (problem) {
+    TaskDraftProblem.TITLE_REQUIRED -> stringResource(R.string.task_validation_title_required)
+    TaskDraftProblem.TITLE_TOO_LONG -> stringResource(R.string.task_validation_title_too_long, NewTaskController.TITLE_MAX)
+    TaskDraftProblem.DESCRIPTION_TOO_LONG ->
+        stringResource(R.string.task_validation_description_too_long, NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)
 }
 
 // The picked fields

@@ -162,7 +162,12 @@ class TasksViewModel @Inject constructor(
     private class Sheet(val key: NewTaskKey, val signIn: Int, val controller: NewTaskController, var following: Job? = null)
 
     private var sheet: Sheet? = null
-    private val drafts = NewTaskDrafts(savedState, savedTexts)
+    private val textRoom = TaskTextRoom(savedTexts)
+    private val drafts = NewTaskDrafts(savedState, textRoom)
+    private val editTexts = TaskEditTexts(savedState, textRoom, tasks.process)
+
+    /** The typed titles and descriptions that would not come back in full after the process ends. */
+    val editsNotKept: StateFlow<Set<TaskEditTexts.Key>> = editTexts.notKept
 
     /** Sheets that went away while their request was out, until its answer or another sheet for the same project. */
     private val unanswered = mutableMapOf<NewTaskKey, Sheet>()
@@ -170,6 +175,14 @@ class TasksViewModel @Inject constructor(
     init {
         // The saved state may outlive the sign-in that wrote it.
         drafts.keepOnly(signIns.currentId)
+        editTexts.former(signIns.currentId).let { former -> signIns.current?.let { tasks.restoreTexts(it, former) } }
+        viewModelScope.launch {
+            combine(tasks.unsavedTexts, signIns.changes, ::Pair).collect { (texts, account) ->
+                // Asked in this order the id is that of [account], or nobody's.
+                val owner = signIns.currentId.takeIf { signIns.current == account }
+                editTexts.keep(owner, texts.filterKeys { it.signIn == account }.values.flatten())
+            }
+        }
         viewModelScope.launch {
             place.collect { current ->
                 val open = sheet
@@ -197,7 +210,10 @@ class TasksViewModel @Inject constructor(
         }
     }
 
-    override fun onCleared() = drafts.release()
+    override fun onCleared() {
+        editTexts.release()
+        drafts.release()
+    }
 
     fun pickProject(projectKey: String) {
         val current = place.value ?: return

@@ -606,12 +606,16 @@
     <string name="task_source_deleted">Сообщение удалено.</string>
     <string name="task_source_no_access">Вы не можете читать канал этого сообщения.</string>
     <string name="task_edit_not_saved">Не сохранено</string>
+    <string name="task_edit_title">Изменить название</string>
+    <string name="task_edit_description">Изменить описание</string>
     <string name="task_edit_saving">Сохраняем…</string>
     <string name="task_edit_change">Изменить</string>
     <string name="task_edit_retry">Повторить</string>
     <string name="task_edit_dismiss">Скрыть</string>
     <string name="task_edit_conflict">Задачу успели изменить</string>
     <string name="task_edit_conflict_hint">Показано актуальное значение. Ваш вариант: «%1$s». «Повторить» сохранит его поверх.</string>
+    <string name="task_edit_failed_title">Не удалось сохранить название</string>
+    <string name="task_edit_failed_description">Не удалось сохранить описание</string>
     <string name="task_edit_failed_status">Не удалось сохранить статус</string>
     <string name="task_edit_failed_assignee">Не удалось сохранить исполнителя</string>
     <string name="task_edit_failed_priority">Не удалось сохранить приоритет</string>
@@ -624,6 +628,9 @@
     <string name="task_edit_no_column">Такой колонки в проекте нет. Выберите другую.</string>
     <string name="task_edit_invalid">Сервер не принял это значение.</string>
     <string name="task_edit_task_changed">Пока изменение сохранялось, задача поменялась, поэтому оно не сохранено. Попробуйте ещё раз.</string>
+    <string name="task_edit_empty">пусто</string>
+    <string name="task_edit_not_kept">Если приложение закроется, этот текст не сохранится целиком: для него не хватает места.</string>
+    <string name="task_edit_text_waits">Несохранённый текст останется, пока вы не выйдете из аккаунта. Он вернётся, когда задача снова откроется.</string>
     <string name="task_view_status">Статус</string>
     <string name="task_edit_statuses_failed">Не удалось загрузить статусы проекта.</string>
     <string name="task_edit_members_failed">Не удалось загрузить участников проекта</string>

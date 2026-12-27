@@ -12,6 +12,7 @@ import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
 import java.io.IOException
 import java.time.OffsetDateTime
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -156,8 +157,9 @@ data class WorkspaceTasks(
     /** What the card's pickers offer, by project. */
     val columns: Map<String, TaskChoices<TaskColumn>> = emptyMap(),
     val people: Map<String, TaskChoices<TaskPerson>> = emptyMap(),
-    /** The saves that run or failed, by task key (UL-637). */
+    /** The saves that run or failed, and what is typed, by task key (UL-637, UL-1048). */
     val edits: Map<String, Map<TaskField, TaskEdit>> = emptyMap(),
+    val drafts: Map<String, Map<TaskField, TaskDraft>> = emptyMap(),
     /** Whose tasks these are: an edit goes back to the place it was seen in, never to the one open by then. */
     val place: Place? = null,
 ) {
@@ -170,8 +172,11 @@ data class WorkspaceTasks(
     private fun overlaid(task: TaskItem): TaskItem =
         edits[task.key]?.values.orEmpty().filter { it.isSaving && !it.refused }.fold(task) { shown, edit -> shown.with(edit.value) }
 
-    /** A value of the reader's is only here. */
-    fun hasUnsaved(taskKey: String): Boolean = edits[taskKey]?.values.orEmpty().any { it.trouble != null }
+    /** Something the reader typed in this task is only here. */
+    fun hasUnsavedText(taskKey: String): Boolean = drafts[taskKey]?.values.orEmpty().any { it.isChanged }
+
+    /** Something of the reader's is only here: typed and not saved, or refused. */
+    fun hasUnsaved(taskKey: String): Boolean = hasUnsavedText(taskKey) || edits[taskKey]?.values.orEmpty().any { it.trouble != null }
 
     /** As the server sent it: the newer of what the card's own read and the project's list brought. */
     fun server(route: TaskRoute): TaskItem? {
@@ -212,6 +217,13 @@ class TaskRepository @Inject constructor(
 
     /** What is not saved outlives the stores: each visit to a workspace makes a new one. */
     private val unsaved = mutableMapOf<Place, UnsavedTasks>()
+    private val texts = MutableStateFlow<Map<Place, List<UnsavedText>>>(emptyMap())
+
+    /** The typed texts that the server does not have, by workspace, for the saved state of the screen. */
+    val unsavedTexts: StateFlow<Map<Place, List<UnsavedText>>> = texts.asStateFlow()
+
+    /** Tells the texts of a former process from those that are still here. */
+    val process: String = UUID.randomUUID().toString()
     private val reloads = Channel<Unit>(Channel.CONFLATED)
 
     /** A project was found gone: the conversation/project list is read again by RealtimeSync. */
@@ -234,6 +246,11 @@ class TaskRepository @Inject constructor(
 
     /** What the reader changes in the tasks of [place]; null once its sign-in is over. */
     fun unsaved(place: Place): UnsavedTasks? = synchronized(placesLock) { if (place.signIn == signIns.current) unsavedLocked(place) else null }
+
+    /** Texts that a former process of the same sign-in had not saved. A sign-out comes before it or wipes them. */
+    fun restoreTexts(signIn: Int, saved: List<UnsavedText>) = synchronized(placesLock) {
+        if (signIn == signIns.current) saved.forEach { unsavedLocked(Place(signIn, it.slug)).restore(it) }
+    }
 
     /** Reads a project's list. The job ends when an answer that began after this call is in. */
     fun readList(slug: String, projectKey: String): Job? {
@@ -336,7 +353,11 @@ class TaskRepository @Inject constructor(
     private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope, unsavedLocked(place)) { reloads.trySend(Unit) }
 
     /** Its requests are never repeated by the network stack: "never left" has to mean it. */
-    private fun unsavedLocked(place: Place) = unsaved.getOrPut(place) { UnsavedTasks(place, singleShotApi, signIns, scope) }
+    private fun unsavedLocked(place: Place) = unsaved.getOrPut(place) {
+        UnsavedTasks(place, singleShotApi, signIns, scope) { kept ->
+            texts.update { if (kept.isEmpty()) it - place else it + (place to kept) }
+        }
+    }
 
     override suspend fun onSignOut() {
         synchronized(placesLock) {
@@ -344,6 +365,7 @@ class TaskRepository @Inject constructor(
             places.clear()
             unsaved.values.forEach { it.end() }
             unsaved.clear()
+            texts.value = emptyMap()
         }
     }
 }
@@ -444,7 +466,7 @@ class WorkspaceTaskStore internal constructor(
     // For what is not saved, under [lock]
 
     internal fun showUnsavedLocked() {
-        mutableState.value = mutableState.value.copy(edits = unsaved.edits)
+        mutableState.value = mutableState.value.copy(edits = unsaved.edits, drafts = unsaved.drafts)
     }
 
     internal fun server(route: TaskRoute): TaskItem? = mutableState.value.server(route)
@@ -478,8 +500,9 @@ class WorkspaceTaskStore internal constructor(
         if (route != null) shown += route
     }
 
-    fun hide(route: TaskRoute) = synchronized(lock) {
+    fun hide(route: TaskRoute): Unit = synchronized(lock) {
         shown.remove(route)
+        unsaved.closeUntouchedLocked(route.taskKey)
     }
 
     private fun shownRoutes(): Set<TaskRoute> = synchronized(lock) { shown.toSet() }
@@ -644,7 +667,7 @@ class WorkspaceTaskStore internal constructor(
                             mutableState.value = mutableState.value.copy(
                                 lists = mutableState.value.lists + (projectKey to ProjectTasks(items = items)),
                             )
-                            items.forEach { if (it.key in unsaved.edits) unsaved.settleLocked(it) }
+                            items.forEach { if (it.key in unsaved.edits || it.key in unsaved.drafts) unsaved.settleLocked(it) }
                             true
                         }
                     }

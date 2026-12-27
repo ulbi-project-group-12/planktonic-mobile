@@ -49,7 +49,7 @@ class TaskFieldSaveTest {
     private fun save(mine: String, base: String, version: Int) = TaskFieldSave(priority(mine), TaskBase(version, priority(base)))
 
     @Test
-    fun onlyTheFieldAndTheVersionAreSentAndAClearedOneIsNull() {
+    fun onlyTheFieldAndTheVersionAreSent() {
         val ada = idOf("person:Ada").toString()
         val done = idOf("column:WEB:Done").toString()
         assertEquals("""{"version":3,"columnId":"$done"}""", json(TaskFieldValue.Status(TaskColumn(done, "Done", "DONE"))))
@@ -58,6 +58,9 @@ class TaskFieldSaveTest {
         assertEquals("""{"version":3,"priority":"HIGH"}""", json(priority("HIGH")))
         assertEquals("""{"version":3,"dueAt":"2026-12-26T15:30:00Z"}""", json(TaskFieldValue.Due(OffsetDateTime.parse("2026-12-26T09:30:00-06:00"))))
         assertEquals("""{"version":3,"dueAt":null}""", json(TaskFieldValue.Due(null)))
+        assertEquals("""{"version":3,"title":"New"}""", json(TaskFieldValue.Title("New")))
+        assertEquals("""{"version":3,"description":"Line\nline"}""", json(TaskFieldValue.Description("Line\nline")))
+        assertEquals("the contract clears a description with an empty text", """{"version":3,"description":""}""", json(TaskFieldValue.Description("")))
     }
 
     @Test

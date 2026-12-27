@@ -18,8 +18,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import retrofit2.HttpException
 
-/** A field of a task that is picked on its card (UL-637). */
-enum class TaskField { STATUS, ASSIGNEE, PRIORITY, DUE }
+/** A field of a task that its card can change (UL-637, UL-1048). */
+enum class TaskField { TITLE, DESCRIPTION, STATUS, ASSIGNEE, PRIORITY, DUE }
 
 /** A column of the project's board, which is what a task's status is. */
 data class TaskColumn(val id: String, val name: String, val category: String) {
@@ -33,6 +33,8 @@ data class TaskPerson(val id: String, val name: String)
 
 /** One field's value, whole: a column or a person with the name to show it by. */
 sealed class TaskFieldValue(val field: TaskField) {
+    data class Title(val text: String) : TaskFieldValue(TaskField.TITLE)
+    data class Description(val text: String) : TaskFieldValue(TaskField.DESCRIPTION)
     data class Status(val column: TaskColumn) : TaskFieldValue(TaskField.STATUS)
 
     /** Null: nobody. */
@@ -41,6 +43,14 @@ sealed class TaskFieldValue(val field: TaskField) {
 
     /** Null: no due date. */
     data class Due(val at: OffsetDateTime?) : TaskFieldValue(TaskField.DUE)
+
+    /** The words of a typed field, null for a picked one. */
+    val typed: String?
+        get() = when (this) {
+            is Title -> text
+            is Description -> text
+            else -> null
+        }
 
     /** Whether the server would hold the same: a renamed column or person is still that one, and the api keeps milliseconds. */
     fun isSame(other: TaskFieldValue): Boolean = when {
@@ -52,14 +62,23 @@ sealed class TaskFieldValue(val field: TaskField) {
 
     /** The PATCH body: this field and the version, nothing else. A cleared field is sent as null. */
     fun request(version: Int): TaskUpdateRequest = when (this) {
+        is Title -> TaskUpdateRequest(version, title = text)
+        // An empty text clears it: the contract refuses null here.
+        is Description -> TaskUpdateRequest(version, description = text)
         is Status -> TaskUpdateRequest(version, columnId = UUID.fromString(column.id))
         is Assignee -> TaskUpdateRequest(version, assigneeId = Nullable(person?.let { UUID.fromString(it.id) }))
         is Priority -> TaskUpdateRequest(version, priority = TaskUpdateRequest.Priority.valueOf(name))
         is Due -> TaskUpdateRequest(version, dueAt = Nullable(at?.withOffsetSameInstant(ZoneOffset.UTC)))
     }
+
+    companion object {
+        fun typed(field: TaskField, text: String): TaskFieldValue = if (field == TaskField.TITLE) Title(text) else Description(text)
+    }
 }
 
 fun TaskItem.value(field: TaskField): TaskFieldValue = when (field) {
+    TaskField.TITLE -> TaskFieldValue.Title(title)
+    TaskField.DESCRIPTION -> TaskFieldValue.Description(description)
     TaskField.STATUS -> TaskFieldValue.Status(column)
     TaskField.ASSIGNEE -> TaskFieldValue.Assignee(assignee)
     TaskField.PRIORITY -> TaskFieldValue.Priority(priority)
@@ -67,6 +86,8 @@ fun TaskItem.value(field: TaskField): TaskFieldValue = when (field) {
 }
 
 internal fun TaskItem.with(value: TaskFieldValue): TaskItem = when (value) {
+    is TaskFieldValue.Title -> copy(title = value.text)
+    is TaskFieldValue.Description -> copy(description = value.text)
     is TaskFieldValue.Status -> copy(column = value.column)
     is TaskFieldValue.Assignee -> copy(assignee = value.person)
     is TaskFieldValue.Priority -> copy(priority = value.name)
@@ -112,6 +133,8 @@ internal class TaskSightings {
 
     /** An earlier try of [value] may have been stored: no answer said so, and none ruled it out. */
     fun mayHave(value: TaskFieldValue): Boolean = own.any { it.value.isSame(value) }
+
+    fun lastSent(field: TaskField): SentValue? = own.lastOrNull { it.value.field == field }
 
     /**
      * Whether [value] on the server is no change by somebody else since [base]: it is the one the reader saw, or the

@@ -32,6 +32,7 @@ import app.mobile.ui.theme.AppTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import java.time.OffsetDateTime
+import app.mobile.tasks.TaskDraft
 import app.mobile.tasks.TaskEdit
 import app.mobile.tasks.TaskField
 import app.mobile.tasks.TaskFieldSave
@@ -154,6 +155,11 @@ class TasksScreenTest {
         compose.runOnIdle { state.value = state.value.copy(tasks = WorkspaceTasks(lists, edits = mapOf("WEB-1" to mapOf(TaskField.PRIORITY to edit)))) }
         compose.onNodeWithText("Not saved", useUnmergedTree = true).assertIsDisplayed()
         compose.onNode(hasContentDescription("Not saved", substring = true)).assertExists()
+        val draft = TaskDraft(TaskField.TITLE, item.title, item.base(TaskField.TITLE))
+        compose.runOnIdle { state.value = state.value.copy(tasks = WorkspaceTasks(lists, drafts = mapOf("WEB-1" to mapOf(TaskField.TITLE to draft)))) }
+        compose.onNodeWithText("Not saved", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(tasks = WorkspaceTasks(lists, drafts = mapOf("WEB-1" to mapOf(TaskField.TITLE to draft.copy(text = "typed"))))) }
+        compose.onNodeWithText("Not saved", useUnmergedTree = true).assertIsDisplayed()
     }
 
     /** Nothing else changes: the screen stays open while the deadline passes. */

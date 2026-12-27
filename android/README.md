@@ -157,7 +157,7 @@ Versions without a path in their filter leave its links to the browser.
   invitation link (`/invite/<token>`, from an App Link once UL-494 lands, or pasted) waits in memory
   through sign-in and is accepted right after; the token is a secret and is never persisted or
   logged.
-- **Project tasks** (UL-635, UL-637): the Tasks tab picks a project in a row under its top bar — the in-memory
+- **Project tasks** (UL-635, UL-637, UL-1048): the Tasks tab picks a project in a row under its top bar — the in-memory
   `ProjectRepository` is filled from the same project-list answer as the chats, so projects without
   channels are there too — and shows that project's tasks by number: key, title, status, assignee and
   due date. The choice is kept per workspace for the sign-in, in memory. `openTask` is the one way to a
@@ -169,8 +169,7 @@ Versions without a path in their filter leave its links to the browser.
   without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
   new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request
   made it. Text typed meanwhile is never thrown away.
-  The card changes status, assignee, priority and due date one field at a time; the title and the description are still
-  read-only. `tasks/TaskFieldSave.kt` is the rule of one save, without requests, the same as the web's
+  The card changes its fields one at a time. `tasks/TaskFieldSave.kt` is the rule of one save, without requests, the same as the web's
   `use-task-field-mutation.ts`: a version conflict caused by other fields is sent again (three times at most), one in
   this field shows the other's value with the reader's own beside it. `tasks/TaskEditing.kt` keeps the values that run or
   failed for one sign-in and workspace, whichever store shows it, in memory only. Such a value is never written into the
@@ -181,9 +180,18 @@ Versions without a path in their filter leave its links to the browser.
   leave: not after a refusal, and the repeat after a conflict not after a workspace switch either.
   After a lost answer the card says that the change may have been saved until a read tells. `TaskSightings` keeps the
   newest version any answer brought: an older list or card never replaces it.
+  The title and the description are typed in place, as plain text like on the web, and trimmed and limited as the contracts do
+  it (`TaskDraft`); an empty text clears the description. The base is what the reader saw when the editor opened, so a change
+  made meanwhile shows as a conflict and never touches what is typed. A draft lives beside the kept values: it outlives the
+  card and a workspace switch. After a 403/404 what was typed waits unseen, the screen says so, and it is back with the
+  task; a sign-out drops it. An editor in which nothing was typed closes with its card.
+  `ui/tasks/TaskTexts.kt` writes the typed texts, saves that are out included, into the saved state for a process that ends:
+  they come back as drafts over the same base, nothing is sent by itself, and a read that shows the text closes its editor. They share
+  the 20,000 characters below with the new tasks. Of each its base and its beginning are saved (all of a text that the server
+  would take); beyond 8,000 characters of these the texts changed longest ago are in memory only. The card says so.
   `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
   drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
-  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. The beginnings (200 of the title, 1,000 of
+  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all texts of tasks together (`TaskTextRoom`). The beginnings (200 of the title, 1,000 of
   the description) are always saved and counted first; the rest goes to the texts changed last. Of a text over 10,000
   characters, or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
   created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet

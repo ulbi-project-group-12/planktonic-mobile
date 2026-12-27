@@ -26,12 +26,14 @@ private data class SavedNewTask(
 /**
  * The texts of the "New task" sheets that were neither sent nor dismissed (UL-635), one for each workspace
  * and project, also after the process ended. At most [MAX_DRAFTS]: one more drops the text changed longest ago.
- * The saved state shares the bounded room of [SavedTexts], and all of them together take [MAX_TOTAL] characters of it
- * at most, so that parked tasks do not push unsent messages out. The beginning of every text is saved, and counted
- * before anything else; what is left goes to the rest of the texts changed last. A text that is saved only by its
+ * The saved state shares the bounded room of [SavedTexts], and together with the unsaved edits of cards ([TaskTextRoom])
+ * they take [MAX_TOTAL] characters of it at most, so that parked tasks do not push unsent messages out. The beginning of
+ * every text is saved, and counted before anything else; what is left goes to the rest of the texts changed last. A text that is saved only by its
  * beginning has a mark, so what could not be kept is told and never just missing. On the main thread only.
  */
-class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: SavedTexts) {
+class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: TaskTextRoom) {
+    constructor(savedState: SavedStateHandle, texts: SavedTexts) : this(savedState, TaskTextRoom(texts))
+
     private class Draft(val state: NewTaskState, val open: Boolean) {
         val text = state.title to state.details
         val title = beginning(state.title, TITLE_BEGINNING)
@@ -46,7 +48,6 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
     /** The oldest change first. */
     private val drafts = LinkedHashMap<NewTaskKey, Draft>()
     private var released = false
-    private var sharing = false
 
     init {
         saved().forEach { put(NewTaskKey(it.owner, it.slug, it.projectKey), restored(it), it.open) }
@@ -78,14 +79,17 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
             drafts.remove(key)
         }
         drafts[key] = draft
-        share()
+        room.put(key, draft.text, draft.length, draft.least) {
+            draft.fits = it
+            save()
+        }
         return draft.fits
     }
 
     fun remove(key: NewTaskKey) {
         if (drafts.remove(key) == null) return
-        room.remove(this to key)
-        share()
+        room.remove(key)
+        save()
     }
 
     /** Another account never sees a text, and a sign-out wipes it. */
@@ -94,25 +98,7 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
     /** The view model is gone: its texts take no room any more, and what is saved stays. */
     fun release() {
         released = true
-        drafts.keys.forEach { room.remove(this to it) }
-    }
-
-    /** Asks [room] for each text, or only for its beginning, and saves what came of it. */
-    private fun share() {
-        if (released) return
-        sharing = true
-        var left = MAX_TOTAL - drafts.values.sumOf { it.least }
-        for ((key, draft) in drafts.entries.toList().asReversed()) {
-            val more = draft.length - draft.least
-            val whole = draft.length <= MAX_LENGTH && more <= left
-            if (whole) left -= more
-            room.put(this to key, draft.text, if (whole) draft.length else draft.least, draft.least) { fits ->
-                draft.fits = whole && fits
-                if (!sharing) save()
-            }
-        }
-        sharing = false
-        save()
+        room.release()
     }
 
     private fun save() {
@@ -158,7 +144,7 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
         const val DETAILS_BEGINNING = 1_000
 
         /** Never half of a surrogate pair. */
-        private fun beginning(text: String, length: Int): String =
+        internal fun beginning(text: String, length: Int): String =
             text.take(length).let { if (it.length < text.length && it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
     }
 }
