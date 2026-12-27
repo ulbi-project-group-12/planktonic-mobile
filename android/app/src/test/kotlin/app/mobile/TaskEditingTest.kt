@@ -419,6 +419,7 @@ class TaskEditingTest {
         later.complete(Unit)
         runCurrent()
         assertEquals("LOW", tasks.item?.priority)
+        assertEquals("the row is read again too", "LOW", tasks.row?.priority)
     }
 
     @Test
