@@ -229,6 +229,10 @@ private struct ChannelEvent: Decodable {
     let channelId: String
 }
 private struct ProjectEvent: Decodable { let workspaceSlug: String }
+private struct PresenceChangedEvent: Decodable {
+    let userId: String
+    let status: String
+}
 private struct FileReadyEventPayload: Decodable {
     let channelId: String
     let messageId: String
@@ -291,6 +295,8 @@ public final class RealtimeStore {
     @ObservationIgnored private let timing: RealtimeSocket.Timing
     /// The socket's last status was `.connected`: only then may a catch-up end in `.connected`.
     @ObservationIgnored private var socketUp = false
+    /// How often the connection was lost or given up.
+    @ObservationIgnored private var losses = 0
     /// Bumped by `reset`: the hooks of an older socket check it and fall silent.
     @ObservationIgnored private var socketGeneration = 0
 
@@ -440,7 +446,11 @@ public final class RealtimeStore {
         }
         startViewerCheck()
         feedsMissedEvents = true
+        let connection = losses
         await catchUp(attempt: 1)
+        // Only now: until here events wait, and a snapshot would go out of date behind them. When the
+        // connection was lost meanwhile, the next one reads it.
+        if losses == connection { directory.followPresence() }
     }
 
     private static let viewerChecks = 5
@@ -515,6 +525,7 @@ public final class RealtimeStore {
     }
 
     private func connectionLost() {
+        losses += 1
         socketUp = false
         cancelCatchUpTasks()
         feedsMissedEvents = false
@@ -665,6 +676,10 @@ public final class RealtimeStore {
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()
+        case "presence:changed":
+            guard let changed = try? event.argument(PresenceChangedEvent.self) else { return }
+            // A status of a newer server does not say "online".
+            directory.presence?.apply(userID: changed.userId, isOnline: changed.status == "online")
         // Not awaited: a slow task read must not hold up the messages behind it.
         case "task:updated":
             directory.tasks?.handle(event)

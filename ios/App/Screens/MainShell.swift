@@ -133,7 +133,7 @@ struct MainShell: View {
             NewMessageSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
         .sheet(item: $about) { model in
-            GroupAboutSheet(model: model, navigation: navigation).coversFeed(navigation)
+            GroupAboutSheet(model: model, directory: directory, navigation: navigation).coversFeed(navigation)
         }
         .sheet(item: $channelAbout) { model in
             ChannelAboutSheet(model: model, directory: directory, navigation: navigation).coversFeed(navigation)
@@ -390,7 +390,8 @@ private struct ChannelListColumn: View {
                                     ? String(localized: "Only you are left") : conversation.title,
                                 systemImage: conversation.isGroup ? "person.2" : "person",
                                 unreadCount: conversation.unreadCount, mentionCount: conversation.mentionCount, id: conversation.id,
-                                pushes: showsWorkspaceSwitcher, dimmed: !conversation.active)
+                                pushes: showsWorkspaceSwitcher, dimmed: !conversation.active,
+                                online: directory.isPeerOnline(in: conversation.id))
                         }
                     }
                 }
@@ -439,6 +440,8 @@ private struct ChannelRow: View {
     /// Onto the iPhone stack; otherwise the row is a selection of the list.
     let pushes: Bool
     var dimmed = false
+    /// The other person of a direct message is known to be online.
+    var online = false
 
     var body: some View {
         link {
@@ -458,13 +461,21 @@ private struct ChannelRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } icon: {
                 Image(systemName: systemImage)
+                    .overlay(alignment: .bottomTrailing) {
+                        if online { OnlineDot().accessibilityHidden(true) }
+                    }
             }
             .foregroundStyle(dimmed ? .secondary : .primary)
         }
         .badge(unreadCount ?? 0)
-        .accessibilityValue(
-            mentionCount.map { $0 > 0 ? String(localized: "\($0) unread mentions") : "" } ?? "")
+        .accessibilityValue(spokenValue)
         .hoverEffect(.highlight)
+    }
+
+    private var spokenValue: String {
+        var parts = online ? [String(localized: "Online")] : []
+        if let mentionCount, mentionCount > 0 { parts.append(String(localized: "\(mentionCount) unread mentions")) }
+        return parts.joined(separator: ", ")
     }
 
     private func link(@ViewBuilder label: () -> some View) -> some View {

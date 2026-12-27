@@ -294,6 +294,15 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 - When the feed is too far behind, the newest page replaces it.
 - A live message that does not join the feed triggers the same catch-up.
 
+**Who is online** (UL-597, `WorkspacePresence`)
+
+- A green dot marks people known to be online: in the list of direct messages, in the title of one, among the participants of a group and the members of a channel. VoiceOver says "Online". A group's own row has none, as on the web.
+- Without a dot a person is offline, or it is not known; the app never says "offline". Nothing is known while the socket is down, until the snapshot has come, and after the server refused the workspace.
+- The snapshot (`GET /workspaces/:slug/presence`) is read once the catch-up after a CONNECT is through, since events wait for that one, and when another workspace opens. `presence:changed` is applied over it. An event during the read asks for one more; what comes during that one is applied over its answer, so a busy workspace is not read without end.
+- A failed read (503, 429, no answer) leaves it unknown until the next CONNECT.
+- No event tells of somebody who left the workspace, so what was known of them is forgotten once a list calls them inactive.
+- The app's own presence needs nothing: the socket closes in the background, and the server waits 10 s before it says "offline", as for a closed tab.
+
 The banner above a feed shows the state: connecting, updating, reconnecting, or no connection (retrying).
 
 ## Sign-in with GitHub

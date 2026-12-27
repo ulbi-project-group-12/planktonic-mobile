@@ -93,6 +93,10 @@ public final class ChannelDirectory {
     public private(set) var savedMessagesList: SavedMessagesList?
     /// The current workspace's tasks (UL-634), kept as long as `search`.
     public private(set) var tasks: TaskStore?
+    /// Who of the current workspace is online (UL-597), kept as long as `search`.
+    private(set) var presence: WorkspacePresence?
+    /// The socket is up and its events reach `presence`.
+    @ObservationIgnored private var followsPresence = false
     /// What is not saved of each workspace's tasks, by slug, which never changes (UL-636). It outlives the
     /// workspace's store, for the sign-in only.
     @ObservationIgnored private var unsavedTasks: [String: UnsavedTasks] = [:]
@@ -243,6 +247,8 @@ public final class ChannelDirectory {
             workspaceSlug = slug
             tasks?.retire()
             tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
+            presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
+            if followsPresence { presence?.load() }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -412,6 +418,8 @@ public final class ChannelDirectory {
                 publishUnread(id)
             }
             for feed in feeds.values { feed.noteListsLoaded() }
+            let people = dms.map { ($0.peer.userId, $0.peer.active) } + groupList.flatMap { $0.participants.map { ($0.userId, $0.active) } }
+            presence?.listsLoaded(gone: people.filter { !$0.1 }.map(\.0), isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
             return true
@@ -420,6 +428,7 @@ public final class ChannelDirectory {
                 return startedScope == scope && answeredGeneration >= started
             }
             oweReload(slug)
+            if [403, 404].contains(error.apiError?.status) { presence?.refuse() }
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
             guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
             loadFailure = WorkspaceFailure(error)
@@ -507,6 +516,8 @@ public final class ChannelDirectory {
     /// listed again before the socket is back.
     func noteDisconnected() {
         disconnected = true
+        followsPresence = false
+        presence?.clear()
         lostChannels.noteDisconnected()
         for feed in feeds.values { feed.noteDisconnected() }
     }
@@ -517,6 +528,24 @@ public final class ChannelDirectory {
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
         tasks?.refresh()
+    }
+
+    /// Connected, and `presence:changed` is handled from here on.
+    func followPresence() {
+        followsPresence = true
+        presence?.load()
+    }
+
+    /// Known to be online now. False says nothing: the person is offline, or it is not known.
+    public func isOnline(_ userID: String) -> Bool { presence?.isOnline(userID) == true }
+
+    /// The same of the other person in a direct message. A group has no such mark, as on the web, and
+    /// nothing is said of somebody who left the workspace.
+    public func isPeerOnline(in channelID: String) -> Bool {
+        guard let conversation = conversation(for: channelID), !conversation.isGroup, conversation.active,
+            let peer = conversationMembers[conversation.id.lowercased()]?.first
+        else { return false }
+        return isOnline(peer.userId)
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -1209,6 +1238,7 @@ public final class ChannelDirectory {
         search = nil
         tasks?.retire()
         tasks = nil
+        presence = nil
         projects = []
         conversations = []
         workspaceSlug = nil

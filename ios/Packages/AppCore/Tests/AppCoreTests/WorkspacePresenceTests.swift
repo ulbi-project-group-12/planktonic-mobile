@@ -1,0 +1,434 @@
+import APIClient
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import Testing
+
+@testable import AppCore
+
+private let ada = "00000000-0000-4000-8000-000000000001"
+private let grace = "00000000-0000-4000-8000-00000000000a"
+private let linus = "00000000-0000-4000-8000-00000000000b"
+private let direct = "0190f5c4-0000-7000-8000-0000000000d1"
+private let group = "0190f5c4-0000-7000-8000-0000000000d2"
+
+/// Holds every presence read until the test answers it; the lists are answered at once, unless held.
+private actor Server: ClientTransport {
+    enum Answer { case online(Set<String>), status(Int), lost }
+
+    private(set) var asked: [String] = []
+    private(set) var listsAsked = 0
+    private var waiting: [Int: CheckedContinuation<Answer, Never>] = [:]
+    private var heldLists: [CheckedContinuation<Void, Never>] = []
+    private var holdsLists = false
+    private var refusesLists = false
+    private var peerIsActive = true
+
+    func hold() { holdsLists = true }
+    func releaseLists() {
+        holdsLists = false
+        for list in heldLists { list.resume() }
+        heldLists = []
+    }
+    func refuseLists(_ refuses: Bool) { refusesLists = refuses }
+    func setPeer(active: Bool) { peerIsActive = active }
+
+    /// Answers read number [index], counted from 0.
+    func answer(_ index: Int, _ answer: Answer) { waiting.removeValue(forKey: index)?.resume(returning: answer) }
+
+    /// The reads that reached the server, once there are at least [count].
+    func reads(atLeast count: Int) async -> Int {
+        for _ in 0..<12_000 where asked.count < count { try? await Task.sleep(for: .milliseconds(1)) }
+        return asked.count
+    }
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        let path = request.path ?? ""
+        if path.hasSuffix("/presence") {
+            let index = asked.count
+            asked.append(path)
+            switch await withCheckedContinuation({ waiting[index] = $0 }) {
+            case .online(let ids):
+                return Self.json(200, #"{"onlineUserIds":[\#(ids.sorted().map { "\"\($0)\"" }.joined(separator: ","))]}"#)
+            case .status(let status): return Self.json(status, "{}")
+            case .lost: throw URLError(.networkConnectionLost)
+            }
+        }
+        listsAsked += 1
+        if holdsLists { await withCheckedContinuation { heldLists.append($0) } }
+        if refusesLists { return Self.json(404, #"{"code":"workspace.not_found"}"#) }
+        let person = #"{"userId":"\#(grace)","name":"Grace","active":\#(peerIsActive)}"#
+        let counts = #""lastReadSeq":"0","unreadCount":0,"mentionCount":0"#
+        if path.hasSuffix("/direct-messages") {
+            return Self.json(200, #"[{"channelId":"\#(direct)","peer":\#(person),\#(counts)}]"#)
+        }
+        if path.hasSuffix("/group-conversations") {
+            return Self.json(200, #"[{"channelId":"\#(group)","participants":[\#(person)],\#(counts)}]"#)
+        }
+        return Self.json(200, "[]")
+    }
+
+    private static func json(_ status: Int, _ body: String) -> (HTTPResponse, HTTPBody?) {
+        var response = HTTPResponse(status: .init(code: status))
+        response.headerFields[.contentType] = "application/json"
+        return (response, HTTPBody(Data(body.utf8)))
+    }
+}
+
+@MainActor
+private struct App {
+    let server = Server()
+    let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+    let directory: ChannelDirectory
+    let store: RealtimeStore
+
+    init(workspace: String? = "team") async {
+        directory = ChannelDirectory(client: client(server, tokens), clock: ManualClock())
+        store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+        if let workspace { await directory.load(workspace: workspace) }
+    }
+
+    /// Connected, with [online] in the first snapshot.
+    static func connected(online: Set<String>) async -> App {
+        let app = await App()
+        await app.store.connect()
+        await app.answer(0, .online(online))
+        return app
+    }
+
+    /// Answers a read and waits until the app has taken it: the next read is out, or none is.
+    func answer(_ index: Int, _ answer: Server.Answer, asksAgain: Bool = false) async {
+        _ = await server.reads(atLeast: index + 1)
+        await server.answer(index, answer)
+        if asksAgain {
+            #expect(await server.reads(atLeast: index + 2) == index + 2)
+        } else {
+            #expect(await eventually { await directory.presence?.isReading != true })
+        }
+    }
+
+    func changed(_ userID: String, _ status: String) async {
+        await store.handle(SocketEvent(payload: #"["presence:changed",{"userId":"\#(userID)","status":"\#(status)"}]"#)!)
+    }
+
+    func shown(_ people: [String] = [ada, grace, linus]) -> Set<String> { Set(people.filter(directory.isOnline)) }
+}
+
+@MainActor
+struct WorkspacePresenceTests {
+    @Test func theSnapshotAndTheEventsOverItShowWhoIsOnline() async {
+        let app = await App.connected(online: [grace])
+        #expect(app.shown() == [grace])
+        #expect(app.directory.isPeerOnline(in: direct))
+        await app.changed(linus, "online")
+        #expect(app.shown() == [grace, linus])
+        await app.changed(grace, "offline")
+        #expect(app.shown() == [linus])
+        #expect(!app.directory.isPeerOnline(in: direct))
+        #expect(await app.server.asked == ["/api/workspaces/team/presence"])
+    }
+
+    @Test func aGroupHasNoMarkOfItsOwn() async {
+        let app = await App.connected(online: [grace])
+        #expect(!app.directory.isPeerOnline(in: group))
+    }
+
+    @Test func idsAreComparedLowercased() async {
+        let app = await App.connected(online: [grace.uppercased()])
+        #expect(app.shown() == [grace])
+        #expect(app.directory.isOnline(grace.uppercased()))
+        await app.changed(grace.uppercased(), "offline")
+        #expect(app.shown() == [])
+    }
+
+    @Test func nothingIsKnownWithoutASnapshot() async {
+        let app = await App()
+        await app.changed(grace, "online")
+        #expect(app.shown() == [])
+        await app.store.connect()
+        await app.changed(grace, "online")
+        #expect(app.shown() == [])
+    }
+
+    @Test(arguments: [RealtimeSocket.Status.reconnecting, .offline, .stopped, .refused])
+    func noDotsWhileDisconnected(status: RealtimeSocket.Status) async {
+        let app = await App.connected(online: [grace])
+        app.store.apply(status)
+        #expect(app.shown() == [])
+        // An event still on its way does not make the rest known.
+        await app.changed(linus, "online")
+        #expect(app.shown() == [])
+        await app.store.connect()
+        await app.answer(1, .online([linus]))
+        #expect(app.shown() == [linus])
+    }
+
+    @Test func theBackgroundHidesTheDots() async {
+        let app = await App.connected(online: [grace])
+        await app.store.stop()
+        #expect(app.shown() == [])
+    }
+
+    @Test func anEventDuringTheSnapshotLoadsItOnceMore() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        await app.changed(grace, "offline")
+        await app.changed(linus, "online")
+        await app.answer(0, .online([grace]), asksAgain: true)
+        #expect(app.shown() == [])
+        // During the second read: over its answer, and no third one.
+        await app.changed(linus, "offline")
+        await app.changed(ada, "online")
+        await app.answer(1, .online([linus]))
+        #expect(app.shown() == [ada])
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
+    @Test(arguments: [Server.Answer.status(503), .status(429), .status(500), .status(404), .lost])
+    fileprivate func aFailedReadLeavesItUnknownUntilTheNextConnect(answer: Server.Answer) async {
+        let app = await App()
+        await app.store.connect()
+        await app.answer(0, answer)
+        await app.changed(grace, "online")
+        await app.directory.load(workspace: "team")
+        await quiet()
+        #expect(app.shown() == [])
+        #expect(await app.server.asked.count == 1)
+        await app.store.connect()
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aFailedSecondReadShowsNothingOfTheFirst() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        await app.changed(linus, "online")
+        await app.answer(0, .online([grace]), asksAgain: true)
+        await app.answer(1, .status(503))
+        #expect(app.shown() == [])
+    }
+
+    @Test func aSnapshotOfAnEarlierConnectionIsDropped() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        app.store.apply(.reconnecting)
+        await app.server.answer(0, .online([grace]))
+        await quiet()
+        #expect(app.shown() == [])
+
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 2)
+        app.store.apply(.reconnecting)
+        await app.store.connect()
+        await app.answer(2, .online([linus]))
+        await app.server.answer(1, .online([grace]))
+        await quiet()
+        #expect(app.shown() == [linus])
+    }
+
+    @Test func theSnapshotIsReadOnceEventsAreHandledAgain() async {
+        let app = await App()
+        await app.server.hold()
+        let listed = await app.server.listsAsked
+        let connecting = Task { await app.store.connect() }
+        #expect(await eventually { await app.server.listsAsked > listed })
+        await quiet()
+        #expect(await app.server.asked.isEmpty)
+        await app.server.releaseLists()
+        await connecting.value
+        #expect(await app.server.reads(atLeast: 1) == 1)
+    }
+
+    @Test func aConnectionLostDuringItsCatchUpReadsNothing() async {
+        let app = await App()
+        await app.server.hold()
+        let listed = await app.server.listsAsked
+        let connecting = Task { await app.store.connect() }
+        #expect(await eventually { await app.server.listsAsked > listed })
+        app.store.apply(.reconnecting)
+        // Up again, and its own catch-up has not begun.
+        app.store.apply(.connected)
+        await app.server.releaseLists()
+        await connecting.value
+        await quiet()
+        #expect(await app.server.asked.isEmpty)
+    }
+
+    @Test func aWorkspaceOpenedAfterTheConnectIsRead() async {
+        let app = await App(workspace: nil)
+        await app.store.connect()
+        #expect(await app.server.asked.isEmpty)
+        await app.directory.load(workspace: "team")
+        await app.answer(0, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func anotherWorkspaceIsReadAnew() async {
+        let app = await App.connected(online: [grace])
+        await app.directory.load(workspace: "other")
+        #expect(app.shown() == [])
+        #expect(await app.server.reads(atLeast: 2) == 2)
+        #expect(await app.server.asked.last == "/api/workspaces/other/presence")
+        // Back before the answer: that of the workspace left behind says nothing here.
+        await app.directory.load(workspace: "team")
+        await app.answer(2, .online([linus]))
+        await app.server.answer(1, .online([grace]))
+        await quiet()
+        #expect(app.shown() == [linus])
+
+        app.store.apply(.offline)
+        await app.directory.load(workspace: "other")
+        await quiet()
+        #expect(await app.server.asked.count == 3)
+    }
+
+    @Test func aSignOutHidesTheDotsAndDropsALateAnswer() async {
+        let app = await App.connected(online: [grace])
+        // A second CONNECT, whose read is out at the sign-out.
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 2)
+        app.tokens.save(nil)
+        #expect(app.shown() == [])
+        // Another account, before anything here was reset.
+        app.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
+        await app.server.answer(1, .online([linus]))
+        await quiet()
+        #expect(app.shown() == [])
+
+        app.directory.reset()
+        await app.store.reset()
+        #expect(app.directory.presence == nil)
+        await app.directory.load(workspace: "team")
+        #expect(app.shown() == [])
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
+    @Test func aRefusedWorkspaceIsUnknownUntilItsListsAreReadAgain() async {
+        let app = await App.connected(online: [grace])
+        await app.server.refuseLists(true)
+        await app.directory.load(workspace: "team")
+        #expect(app.shown() == [])
+        await app.changed(grace, "online")
+        #expect(app.shown() == [])
+        #expect(await app.server.asked.count == 1)
+        await app.server.refuseLists(false)
+        await app.directory.load(workspace: "team")
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+        // Once.
+        await app.directory.load(workspace: "team")
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
+    @Test func nothingIsSaidOfSomebodyWhoLeftTheWorkspace() async {
+        let app = await App.connected(online: [grace, linus])
+        await app.server.setPeer(active: false)
+        await app.directory.load(workspace: "team")
+        #expect(app.shown() == [linus])
+        // Back: whether they are online the next event or snapshot tells.
+        await app.server.setPeer(active: true)
+        await app.directory.load(workspace: "team")
+        #expect(!app.directory.isPeerOnline(in: direct))
+        await app.changed(grace, "online")
+        #expect(app.directory.isPeerOnline(in: direct))
+        // Not even when an event names them while they are out.
+        await app.server.setPeer(active: false)
+        await app.directory.load(workspace: "team")
+        await app.changed(grace, "online")
+        #expect(!app.directory.isPeerOnline(in: direct))
+    }
+
+    @Test func aStatusOfANewerServerIsNotOnlineAndADamagedEventIsNothing() async {
+        let app = await App.connected(online: [grace, linus])
+        await app.changed(grace, "away")
+        #expect(app.shown() == [linus])
+        await app.store.handle(SocketEvent(payload: #"["presence:changed",{"userId":"\#(linus)"}]"#)!)
+        await app.store.handle(SocketEvent(payload: #"["presence:changed",[1,2]]"#)!)
+        #expect(app.shown() == [linus])
+    }
+
+    /// People come and go, events arrive late, reads are answered late, out of date or not at all, the
+    /// connection drops and the workspace changes. Never a dot without a snapshot of this connection and
+    /// workspace; and once every event has been handled, what is known is the truth.
+    @Test(arguments: 0..<40) func whatIsShownIsTrueWhateverTheOrder(seed: UInt64) async {
+        struct Read {
+            /// Who was online when it was asked.
+            let then: Set<String>
+            var isCurrent = true
+            var isSecond = false
+            var sawEvent = false
+        }
+        var random = SeededRandom(mixing: seed)
+        let people = [ada, grace, linus]
+        let app = await App()
+        var online: Set<String> = []
+        var events: [(id: String, isOnline: Bool)] = []
+        var reads: [Int: Read] = [:]
+        var (isConnected, isKnown, asked, slug) = (false, false, 0, "team")
+
+        func ask(second: Bool = false) async {
+            reads[asked] = Read(then: online, isSecond: second)
+            asked += 1
+            #expect(await app.server.reads(atLeast: asked) == asked)
+        }
+        func forgetReads() { for index in reads.keys { reads[index]?.isCurrent = false } }
+
+        for step in 0..<70 {
+            switch Int.random(in: 0..<12, using: &random) {
+            case 0 where isConnected:
+                app.store.apply([.reconnecting, .offline, .stopped].randomElement(using: &random)!)
+                (isConnected, isKnown, events) = (false, false, [])
+                forgetReads()
+            case 1 where isConnected:
+                slug = slug == "team" ? "other" : "team"
+                forgetReads()
+                isKnown = false
+                await app.directory.load(workspace: slug)
+                await ask()
+            case 0...3 where !isConnected:
+                await app.store.connect()
+                isConnected = true
+                await ask()
+            case 2...5:
+                let id = people.randomElement(using: &random)!
+                let isOnline = online.remove(id) == nil
+                if isOnline { online.insert(id) }
+                if isConnected { events.append((id, isOnline)) }
+            case 6...8 where !events.isEmpty:
+                let event = events.removeFirst()
+                await app.changed(event.id, event.isOnline ? "online" : "offline")
+                for index in reads.keys { reads[index]?.sawEvent = true }
+            default:
+                guard let index = reads.keys.sorted().randomElement(using: &random), let read = reads[index] else { continue }
+                reads[index] = nil
+                let fails = Int.random(in: 0..<5, using: &random) == 0
+                let snapshot = Bool.random(using: &random) ? read.then : online
+                await app.server.answer(index, fails ? .status(503) : .online(snapshot))
+                guard read.isCurrent else {
+                    await quiet(rounds: 2)
+                    break
+                }
+                if !fails, read.sawEvent, !read.isSecond {
+                    await ask(second: true)
+                } else {
+                    #expect(await eventually { await app.directory.presence?.isReading == false })
+                    isKnown = !fails
+                }
+            }
+            let shown = app.shown()
+            if !isKnown { #expect(shown == [], "seed \(seed), step \(step)") }
+            if isKnown, events.isEmpty { #expect(shown == online, "seed \(seed), step \(step)") }
+            #expect(await app.server.asked.count == asked, "seed \(seed), step \(step)")
+        }
+    }
+}

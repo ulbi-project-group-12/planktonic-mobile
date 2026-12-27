@@ -4,6 +4,7 @@ import SwiftUI
 /// "About channel" of a group conversation (UL-624): who else is in it, and leaving it.
 struct GroupAboutSheet: View {
     let model: GroupAbout
+    let directory: ChannelDirectory
     let navigation: AppNavigation
     @Environment(\.dismiss) private var dismiss
 
@@ -38,6 +39,7 @@ struct GroupAboutSheet: View {
             ForEach(participants) { person in
                 HStack {
                     Text(verbatim: person.name)
+                    if person.active, directory.isOnline(person.id) { OnlineDot() }
                     Spacer(minLength: 8)
                     if !person.active {
                         Text("Deactivated").font(.caption)
