@@ -267,7 +267,7 @@ public struct WorkHoursFormState: Equatable, Sendable {
         if failure == .unconfirmed { failure = .general }
         let read = Self.form(for: stored, keepingHoursOf: baseline)
         if read != baseline {
-            let keepsForm = !left && (dirty || (!formDropped && (failure != nil || save != nil)))
+            let keepsForm = (dirty || (!formDropped && (failure != nil || save != nil)))
             baseline = read
             saved = false
             if !keepsForm {
@@ -718,6 +718,7 @@ public final class QuietTimeStore {
     /// their way change nothing, and the expiry timer is cancelled.
     public func retire() {
         retired = true
+        // A generation that no read out has: their answers are dropped as any older one.
         dndTraffic = SectionTraffic()
         hoursTraffic = SectionTraffic()
         changingDnd = false
@@ -775,7 +776,6 @@ public final class QuietTimeStore {
     private func readDnd() async -> Bool {
         let started = dndTraffic.readStarted()
         let outcome = await Self.readDnd(client)
-        guard !retired else { return false }
         dndTraffic.readEnded()
         guard started == dndTraffic.generation else { return false }
         switch outcome {
@@ -796,7 +796,6 @@ public final class QuietTimeStore {
     private func readHours() async -> Bool {
         let started = hoursTraffic.readStarted()
         let outcome = await Self.readWorkHours(client)
-        guard !retired else { return false }
         hoursTraffic.readEnded()
         guard started == hoursTraffic.generation else { return false }
         switch outcome {

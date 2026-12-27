@@ -1475,4 +1475,41 @@ struct QuietTimeTests {
         #expect(await transport.sent.count == requests)
         #expect(!store.saving && !store.changingDnd && !store.loading)
     }
+
+    @Test(arguments: ["dndGet", "hoursGet"])
+    func aReadAnsweredAfterSignOutShowsNothing(key: String) async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T10:30:00.000Z")
+        await backend.setHours(Self.monTue)
+        await backend.hold(key)
+        let (store, _) = quietTimeStore(backend)
+        let loading = Task { await store.load() }
+        while !(await backend.isHolding(key)) { await Task.yield() }
+
+        store.retire()
+        await backend.release(key)
+
+        #expect(!(await loading.value))
+        #expect(!store.dndLoaded && !store.workHoursLoaded && !store.loading)
+        #expect(store.loadFailure == nil)
+    }
+
+    /// Whichever section ends last, the other's outcome stays.
+    @Test(arguments: ["dndGet", "hoursGet"], [false, true])
+    func eachSectionKeepsItsOwnLoadFailure(last: String, lastFails: Bool) async {
+        let backend = QuietTimeBackend()
+        let dndIsLast = last == "dndGet"
+        if lastFails || !dndIsLast { await backend.failDndReads() }
+        if lastFails || dndIsLast { await backend.failHoursReads() }
+        await backend.hold(last)
+        let (store, _) = quietTimeStore(backend)
+        let loading = Task { await store.load() }
+        while !(await backend.isHolding(last)) { await Task.yield() }
+        for _ in 0..<10_000 where store.loadFailure == nil { await Task.yield() }
+        await backend.release(last)
+        #expect(!(await loading.value))
+
+        #expect(store.loadFailure?.dnd == (lastFails || !dndIsLast ? .unavailable : nil))
+        #expect(store.loadFailure?.workHours == (lastFails || dndIsLast ? .unavailable : nil))
+    }
 }
