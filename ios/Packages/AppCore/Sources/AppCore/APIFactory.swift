@@ -84,6 +84,7 @@ public enum APIFactory {
                     headers, APIErrorMiddleware(),
                     AuthMiddleware(tokens: tokens, refresher: refresher, signIn: signIn),
                     ChannelSightingsMiddleware(sightings: sightings), AttachmentRepairMiddleware(),
+                    DepartureMiddleware(),
                 ]
             )
         }

@@ -179,8 +179,10 @@ struct TaskFieldSave: Equatable, Sendable {
         version = base.version
     }
 
-    /// The server has [current], newer than what the last request named and noted in [sightings].
-    mutating func refused(by current: TaskItem, _ sightings: TaskSightings) -> Verdict {
+    /// The server had a newer task than the last request named; it is noted in [sightings]. The answer can be
+    /// late: the newest version known by now decides.
+    mutating func refused(_ sightings: TaskSightings) -> Verdict {
+        let current = sightings.newest
         let theirs = current.value(of: value.field)
         if theirs.isSame(as: value) { return .saved }
         guard sightings.isNoChange(theirs, since: base) else { return .conflict }
@@ -198,7 +200,6 @@ public enum TaskSaveFailure: Equatable, Sendable {
     /// It left, and no answer came: the value may be stored.
     case noAnswer
     case forbidden
-    case gone
     case notAMember
     case noSuchColumn
     case invalid
@@ -209,7 +210,8 @@ public enum TaskSaveFailure: Equatable, Sendable {
 
     init(_ error: any Error) {
         guard let api = error.apiError else {
-            self = error.neverLeft ? .offline : error.isOffline ? .noAnswer : .unavailable
+            // Only a repeat after a conflict of other fields is kept with this: its workspace was left.
+            self = error.isHeldBack ? .taskChanged : error.neverLeft ? .offline : error.isOffline ? .noAnswer : .unavailable
             return
         }
         switch (api.status, api.code) {
@@ -217,7 +219,6 @@ public enum TaskSaveFailure: Equatable, Sendable {
         case (400, "task.column_not_in_project"?): self = .noSuchColumn
         case (400, _): self = .invalid
         case (403, _): self = .forbidden
-        case (404, _): self = .gone
         case (408, _): self = .noAnswer
         case (429, _): self = .tooMany
         default: self = .unavailable
@@ -228,7 +229,7 @@ public enum TaskSaveFailure: Equatable, Sendable {
     public var canRetry: Bool {
         switch self {
         case .offline, .noAnswer, .tooMany, .taskChanged, .unavailable: true
-        case .forbidden, .gone, .notAMember, .noSuchColumn, .invalid: false
+        case .forbidden, .notAMember, .noSuchColumn, .invalid: false
         }
     }
 }

@@ -197,7 +197,7 @@ extension ChannelDirectory {
 extension String {
     /// As JavaScript's `trim()`, which the server applies to a note: its white space and line ends, by code
     /// point. `.whitespacesAndNewlines` differs (it takes U+0085 and leaves U+FEFF).
-    var trimmedAsOnServer: String {
+    public var trimmedAsOnServer: String {
         func isBlank(_ scalar: Unicode.Scalar) -> Bool {
             switch scalar.value {
             case 0x09...0x0D, 0x2028, 0x2029, 0xFEFF: true

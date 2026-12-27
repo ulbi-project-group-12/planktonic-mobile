@@ -158,6 +158,11 @@ public enum TaskFailure: Equatable, Sendable {
 
     /// The server took it from the reader: nothing of it is shown until a read succeeds.
     public var isLoss: Bool { self == .forbidden || self == .projectGone || self == .taskGone }
+
+    /// Whether a loss that an answer about [route] told of is one of the task [key] too.
+    func takes(_ key: String, with route: TaskRoute) -> Bool {
+        self == .taskGone ? key == route.taskKey : key.hasPrefix("\(route.projectKey)-")
+    }
 }
 
 /// The tasks of one workspace for one sign-in, in memory only (UL-634): a list for each project that
@@ -215,6 +220,9 @@ public final class TaskStore {
     /// their messages.
     @ObservationIgnored private var channelLosses: [String: Int] = [:]
     @ObservationIgnored private var lossCount = 0
+    /// The tasks the server said are not there, and when, by the same count: a list asked before says nothing
+    /// of them.
+    @ObservationIgnored private var taskLosses: [String: Int] = [:]
 
     init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket, unsaved: UnsavedTasks) {
         self.directory = directory
@@ -240,6 +248,7 @@ public final class TaskStore {
     var isSameSignIn: Bool { directory?.isSameSignIn(ticket) == true }
     /// For tests.
     var isReading: Bool { !reading.isEmpty }
+    var readsOut: Int { reading.count }
 
     var client: Client { ticket.client }
 
@@ -399,7 +408,7 @@ public final class TaskStore {
         }
     }
 
-    private func read(_ projectKey: String) {
+    func read(_ projectKey: String) {
         if lists[projectKey] != nil { readList(projectKey) }
         for route in shownRoutes where route.projectKey == projectKey { readCard(route) }
     }
@@ -450,11 +459,15 @@ public final class TaskStore {
     private func performList(_ projectKey: String) async {
         guard isLive else { return }
         let epoch = epoch(of: projectKey)
+        let losses = lossCount
         do {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             // The answer says which tasks there are; what is known newer than it stays as it is.
-            lists[projectKey] = ProjectList(items: answer.map { unsaved.newest(TaskItem($0)) })
+            let listed = answer.map { TaskItem($0) }.filter { taskLosses[$0.key, default: 0] <= losses }
+            lists[projectKey] = ProjectList(items: listed.map(unsaved.newest))
+            // A task was lost after the question: whether it is back is for a later answer to say.
+            if listed.count < answer.count { wanted.insert(.list(projectKey)) }
             for key in edits.keys where key.hasPrefix("\(projectKey)-") { settle(key, in: projectKey) }
             forgetRefusals(projectKey)
         } catch {
@@ -494,6 +507,8 @@ public final class TaskStore {
                 path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey)
             ).ok.body.json
             guard isSame(route.projectKey, epoch) else { return }
+            // A save found the task gone after the question: the shown card is asked again already.
+            guard taskLosses[route.taskKey, default: 0] <= losses else { return }
             // It can be older than the answer to a save that went out after it was asked.
             let item = unsaved.newest(TaskItem(answer))
             let source = answer.sourceMessage.map {
@@ -513,13 +528,8 @@ public final class TaskStore {
         } catch {
             guard isSame(route.projectKey, epoch) else { return }
             switch TaskFailure(error) {
-            case .taskGone:
-                refuseEdits { $0 == route.taskKey }
-                cards[route.taskKey] = Card(failure: .taskGone)
-                lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
             case let failure where failure.isLoss:
-                cards[route.taskKey] = Card(failure: failure)
-                drop(route.projectKey, failure: failure)
+                takeAway(route, failure)
             // A refusal stands until a read succeeds: a failed retry says nothing against it.
             case let failure where cards[route.taskKey]?.failure?.isLoss != true:
                 cards[route.taskKey]?.failure = failure
@@ -527,6 +537,16 @@ public final class TaskStore {
                 break
             }
         }
+    }
+
+    /// The server refused the task, or its project with it, to a read or a save.
+    func takeAway(_ route: TaskRoute, _ loss: TaskFailure) {
+        cards[route.taskKey] = Card(failure: loss)
+        guard loss == .taskGone else { return drop(route.projectKey, failure: loss) }
+        lossCount += 1
+        taskLosses[route.taskKey] = lossCount
+        refuseEdits { loss.takes($0, with: route) }
+        lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
     }
 
     /// A task as the server has it, for the card and the row that are not newer. What is not kept is not
@@ -598,8 +618,9 @@ public final class TaskStore {
 
 /// The "New task" sheet of one project.
 ///
-/// The POST has no idempotency key, so it is sent once per press. Without a clear answer the list is
-/// read and searched for the task; when it is not there the sheet says that it may exist.
+/// The POST has no idempotency key, so it is sent once per press. Without a clear answer the sheet says that the
+/// task may exist, and keeps its text. The list is read once and searched for a task that looks like it, but
+/// nothing there says which request made a task (the same one can come from another device), so it is only named.
 @MainActor
 @Observable
 public final class NewTask: Identifiable {
@@ -607,7 +628,7 @@ public final class NewTask: Identifiable {
     /// UTF-16 units.
     public nonisolated static let titleMax = 80
     public nonisolated static let descriptionMax = 1000
-    /// The longest the sheet is held by the POST.
+    /// The longest the sheet is held by the POST, and the longest a list is waited for.
     private static let deadline: Duration = .seconds(30)
 
     public enum Failure: Equatable, Sendable {
@@ -624,6 +645,8 @@ public final class NewTask: Identifiable {
     public var title = ""
     public var details = ""
     public private(set) var submitting = false
+    /// "Create" was pressed before the project's list was here; nothing was sent yet.
+    public private(set) var waiting = false
     public private(set) var failure: Failure?
     public let projectKey: String
 
@@ -631,6 +654,7 @@ public final class NewTask: Identifiable {
     private let currentUserID: () -> String?
     private let clock: any PauseClock
     private var closed = false
+    private var lookalikeFound: (key: String, title: String, details: String)?
     /// An earlier press has no say once there is a later one.
     private var presses = 0
 
@@ -647,32 +671,33 @@ public final class NewTask: Identifiable {
     /// The sheet went away: a late answer opens nothing.
     public func close() { closed = true }
 
+    /// The key of the one new task of the person with the text of an unclear press, while the form holds that
+    /// text: it may be the task of that press.
+    public var lookalike: String? {
+        guard let found = lookalikeFound, holds(title: found.title, details: found.details) else { return nil }
+        return found.key
+    }
+
     /// True when the sheet has nothing left to do: the task exists, was opened, and the form holds
     /// nothing else.
     public func submit(opening navigation: AppNavigation) async -> Bool {
-        guard store.isLive, !submitting else { return false }
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let details = details.trimmingCharacters(in: .whitespacesAndNewlines)
-        if title.isEmpty {
-            failure = .titleRequired
-        } else if title.utf16.count > Self.titleMax {
-            failure = .titleTooLong
-        } else if details.utf16.count > Self.descriptionMax {
-            failure = .descriptionTooLong
-        } else {
-            failure = nil
-        }
-        guard failure == nil else { return false }
-        // Without the list a task made by this press cannot be told from an older one.
-        guard let rows = store.lists[projectKey]?.items else {
-            failure = store.lists[projectKey]?.failure == .forbidden ? .forbidden : .refused
-            return false
-        }
-        let highest = rows.map(\.number).max() ?? 0
-        let epoch = store.epoch(of: projectKey)
-        let moves = navigation.moves
+        guard store.isLive, !submitting, !waiting else { return false }
         presses += 1
         let press = presses
+        lookalikeFound = nil
+        failure = invalid
+        guard failure == nil else { return false }
+        let moves = navigation.moves
+        // Without the list a task made by this press cannot be told from an older one.
+        if store.lists[projectKey]?.items == nil {
+            guard await waitForList() else { return false }
+            // The form stayed open for typing meanwhile.
+            failure = invalid
+            guard failure == nil else { return false }
+        }
+        let (title, details) = (title.trimmedAsOnServer, details.trimmedAsOnServer)
+        let highest = store.lists[projectKey]?.items?.map(\.number).max() ?? 0
+        let epoch = store.epoch(of: projectKey)
         submitting = true
         // Once let go, `submitting` may be of the next press.
         defer { if press == presses { submitting = false } }
@@ -697,14 +722,14 @@ public final class NewTask: Identifiable {
             // The POST is over: the list's read holds nobody.
             failure = .mayHaveBeenCreated
             submitting = false
-            await store.readList(projectKey).value
+            await readList()
             guard store.isLive, press == presses else { return false }
             let me = currentUserID()?.lowercased()
-            let found = store.lists[projectKey]?.items?.first {
+            let found = (store.lists[projectKey]?.items ?? []).filter {
                 $0.number > highest && $0.authorID.lowercased() == me && $0.title == title && $0.description == details
             }
-            guard let found else { return false }
-            made = found
+            if found.count == 1 { lookalikeFound = (found[0].key, title, details) }
+            return false
         }
         guard holdsOnly(title: title, details: details) else { return false }
         if !closed, navigation.moves == moves {
@@ -716,35 +741,69 @@ public final class NewTask: Identifiable {
     /// The form can be typed in while a task is made and looked for. What was typed since is not in that
     /// task: the sheet stays with it, says that a task may exist, and nothing is opened.
     private func holdsOnly(title sentTitle: String, details sentDetails: String) -> Bool {
-        if closed
-            || (title.trimmingCharacters(in: .whitespacesAndNewlines) == sentTitle
-                && details.trimmingCharacters(in: .whitespacesAndNewlines) == sentDetails)
-        {
-            return true
-        }
+        if closed || holds(title: sentTitle, details: sentDetails) { return true }
         failure = .mayHaveBeenCreated
         return false
+    }
+
+    private func holds(title sentTitle: String, details sentDetails: String) -> Bool {
+        title.trimmedAsOnServer == sentTitle && details.trimmedAsOnServer == sentDetails
+    }
+
+    private var invalid: Failure? {
+        if title.trimmedAsOnServer.isEmpty { return .titleRequired }
+        if title.trimmedAsOnServer.utf16.count > Self.titleMax { return .titleTooLong }
+        return details.trimmedAsOnServer.utf16.count > Self.descriptionMax ? .descriptionTooLong : nil
+    }
+
+    /// The project was lost while the sheet was open, say, and is asked again. False when nothing may be sent;
+    /// `failure` says why.
+    private func waitForList() async -> Bool {
+        waiting = true
+        defer { waiting = false }
+        await readList()
+        guard !closed, store.isLive else { return false }
+        let list = store.lists[projectKey]
+        if list?.items != nil { return true }
+        failure =
+            switch list?.failure {
+            case .forbidden: .forbidden
+            case .projectGone: .projectGone
+            case .offline: .offline
+            case .taskGone, .unavailable, nil: .refused
+            }
+        return false
+    }
+
+    /// Ends with the read, or after `deadline`: events can prolong it.
+    private func readList() async {
+        let read = store.readList(projectKey)
+        _ = try? await inTime(Task { await read.value })
     }
 
     /// Sent once, and given up after `deadline`: without an answer the task may exist. The request is not
     /// waited for, as a group's in `NewConversation`: cancelled, it is not sent again after a token refresh.
     private func create(title: String, details: String) async throws -> TaskItem {
-        let (client, slug, key, clock) = (store.client, store.workspaceSlug, projectKey, clock)
-        let end = clock.now + Self.deadline
+        let (client, slug, key) = (store.client, store.workspaceSlug, projectKey)
         let post = Task {
             TaskItem(
                 try await client.taskCreate(
                     path: .init(slug: slug, key: key), body: .json(.init(description: details, title: title))
                 ).created.body.json)
         }
+        defer { post.cancel() }
+        return try await inTime(post)
+    }
+
+    /// What [work] says within `deadline`, else a timeout. The work itself goes on.
+    private func inTime<Value: Sendable, Failure>(_ work: Task<Value, Failure>) async throws -> Value {
+        let clock = clock
+        let end = clock.now + Self.deadline
         let timer = Task { await clock.pause(until: end) }
-        defer {
-            post.cancel()
-            timer.cancel()
-        }
+        defer { timer.cancel() }
         // The first of the two; the other one's word is dropped.
-        let (answers, answer) = AsyncStream<Result<TaskItem, any Error>>.makeStream()
-        Task { answer.yield(await post.result) }
+        let (answers, answer) = AsyncStream<Result<Value, any Error>>.makeStream()
+        Task { answer.yield((await work.result).mapError { $0 }) }
         Task {
             await timer.value
             answer.yield(.failure(URLError(.timedOut)))

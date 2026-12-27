@@ -114,8 +114,13 @@ extension Error {
         return underlying is URLError
     }
 
-    /// Whether the request cannot have reached the server: there was no connection to send it on.
+    /// Whether the request was held back because it may not leave any more (`Departure`).
+    var isHeldBack: Bool { ((self as? ClientError)?.underlyingError ?? self) is NotSentError }
+
+    /// Whether the request cannot have reached the server: it was held back, or there was no connection to
+    /// send it on.
     var neverLeft: Bool {
+        if isHeldBack { return true }
         let underlying = (self as? ClientError)?.underlyingError ?? self
         switch (underlying as? URLError)?.code {
         case .notConnectedToInternet?, .cannotFindHost?, .dnsLookupFailed?, .cannotConnectToHost?: return true

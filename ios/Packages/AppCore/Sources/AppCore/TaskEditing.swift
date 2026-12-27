@@ -45,14 +45,14 @@ public struct TaskDraft: Equatable, Sendable {
     var tried = false
 
     var value: TaskFieldValue {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmedAsOnServer
         return field == .title ? .title(trimmed) : .description(trimmed)
     }
 
     public var problem: Problem? { tried ? invalid : nil }
 
     var invalid: Problem? {
-        let count = text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+        let count = text.trimmedAsOnServer.utf16.count
         if field == .title {
             return count == 0 ? .titleRequired : count > NewTask.titleMax ? .titleTooLong : nil
         }
@@ -91,6 +91,13 @@ final class UnsavedTasks {
     func note(_ task: TaskItem) -> TaskSightings {
         sightings[task.key, default: TaskSightings(task)].note(task)
         return sightings[task.key] ?? TaskSightings(task)
+    }
+
+    /// The same for a task that was taken away since: nothing of it is kept.
+    fileprivate func judged(_ task: TaskItem) -> TaskSightings {
+        var seen = sightings[task.key] ?? TaskSightings(task)
+        seen.note(task)
+        return seen
     }
 
     /// [task], or the newer one that another answer brought, perhaps to a store that is gone.
@@ -254,15 +261,21 @@ extension TaskStore {
     /// Sends until the server has the last word. Nothing is sent under another sign-in. A conflict is
     /// answered by sending again only while the workspace is on screen and the task was not taken away.
     private func send(_ id: UUID, _ field: TaskField, of route: TaskRoute) async {
+        var isRepeat = false
         while isSameSignIn, let save = edit(of: field, route)?.save {
             var problem: (any Error)?
             var current: TaskItem?
             do {
+                let mayLeave: @Sendable () async -> Bool = { [isRepeat] in
+                    await self.mayLeave(id, field, of: route, isRepeat: isRepeat)
+                }
                 current = TaskItem(
-                    try await client.taskUpdate(
-                        path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey),
-                        body: .json(save.value.request(version: save.version))
-                    ).ok.body.json)
+                    try await Departure.$mayLeave.withValue(mayLeave) {
+                        try await client.taskUpdate(
+                            path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey),
+                            body: .json(save.value.request(version: save.version))
+                        ).ok.body.json
+                    })
             } catch {
                 problem = error
             }
@@ -271,15 +284,23 @@ extension TaskStore {
             let store = unsaved.store
             if let problem, let theirs = problem.apiError?.currentTask {
                 // Of a task that was taken away since, nothing is learned.
-                let sightings = edit.refused ? TaskSightings(theirs) : unsaved.note(theirs)
-                switch edit.save.refused(by: theirs, sightings) {
+                let sightings = edit.refused ? unsaved.judged(theirs) : unsaved.note(theirs)
+                switch edit.save.refused(sightings) {
                 case .saved: current = theirs
                 case .again where !edit.refused && store != nil:
                     edits[route.taskKey]?[field] = edit
+                    isRepeat = true
                     continue
                 case .again, .tooOften: return end(edit, of: route, .failed(.taskChanged), showing: theirs)
                 case .conflict: return end(edit, of: route, .conflict, showing: theirs)
                 }
+            }
+            // The server has no such task for the person: nothing of it shows until it is read again.
+            if let loss = problem.map(TaskFailure.init), !edit.refused, loss == .taskGone || loss == .projectGone {
+                edits[route.taskKey]?[field]?.isSaving = false
+                guard let store else { return refuseEdits { loss.takes($0, with: route) } }
+                store.takeAway(route, loss)
+                return store.read(route.projectKey)
             }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
@@ -288,15 +309,23 @@ extension TaskStore {
             edits[route.taskKey]?[field] = nil
             if problem == nil { unsaved.mayHaveStored(save, route.taskKey) }
             if !edit.refused {
-                // A store that has not read the task yet finds it here, once it has.
-                unsaved.note(current)
-                store?.put(current, in: route.projectKey)
+                // Another field's answer can have brought a newer one, which may have decided here. A store that
+                // has not read the task yet finds it here, once it has.
+                let newest = unsaved.newest(current)
+                store?.put(newest, in: route.projectKey)
             }
             // The answer can be older than the card in what has no version (files, checklist), and a
             // refused task shows only what a read brings.
             store?.readAfterSave(edit, of: route)
             return
         }
+    }
+
+    /// Asked as the PATCH goes out. What was picked goes with a task that was taken away. A repeat after a
+    /// conflict is not the person's own act: it does not go out behind their back.
+    private func mayLeave(_ id: UUID, _ field: TaskField, of route: TaskRoute, isRepeat: Bool) -> Bool {
+        guard let edit = edit(of: field, route), edit.id == id, !edit.refused else { return false }
+        return !isRepeat || unsaved.store != nil
     }
 
     /// The value goes off the card and is kept with [trouble], also while another workspace is shown.
@@ -310,7 +339,7 @@ extension TaskStore {
             edits[route.taskKey]?[edit.value.field] = nil
         } else {
             edits[route.taskKey]?[edit.value.field] = edit
-            if let current { store?.put(current, in: route.projectKey) }
+            if let current { store?.put(unsaved.newest(current), in: route.projectKey) }
             store?.settle(route.taskKey, in: route.projectKey)
         }
         switch trouble {
@@ -359,7 +388,8 @@ extension TaskStore {
     }
 
     private func keepText(of edit: TaskEdit, _ taskKey: String) {
-        guard let text = edit.value.typed, drafts[taskKey]?[edit.value.field] == nil else { return }
+        // An open editor without a change holds nothing of the person's.
+        guard let text = edit.value.typed, drafts[taskKey]?[edit.value.field]?.isChanged != true else { return }
         drafts[taskKey, default: [:]][edit.value.field] = TaskDraft(
             field: edit.value.field, text: text, base: edit.save.base)
     }

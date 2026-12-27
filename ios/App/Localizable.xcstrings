@@ -381,6 +381,16 @@
         }
       }
     },
+    "%@ has the same text and may be this task.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У задачи %@ такой же текст: возможно, это она."
+          }
+        }
+      }
+    },
     "Couldn’t create the invitation": {
       "localizations": {
         "ru": {

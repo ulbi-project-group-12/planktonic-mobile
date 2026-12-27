@@ -489,6 +489,7 @@ struct NewTaskSheet: View {
                 if let failure = model.failure {
                     Section {
                         Text(text(failure)).foregroundStyle(.red)
+                        if let key = model.lookalike { Text(lookalike(key)) }
                     }
                 }
                 Section {
@@ -517,7 +518,7 @@ struct NewTaskSheet: View {
                         }
                     } label: {
                         Group {
-                            if model.submitting {
+                            if model.submitting || model.waiting {
                                 ProgressView()
                             } else {
                                 Text("Create task")
@@ -525,7 +526,7 @@ struct NewTaskSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .disabled(model.submitting)
+                    .disabled(model.submitting || model.waiting)
                     .accessibilityLabel("Create task")
                 }
             }
@@ -545,7 +546,12 @@ struct NewTaskSheet: View {
         .onChange(of: model.failure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
         }
+        .onChange(of: model.lookalike) { _, key in
+            if let key { AccessibilityNotification.Announcement(String(localized: lookalike(key))).post() }
+        }
     }
+
+    private func lookalike(_ key: String) -> LocalizedStringResource { "\(key) has the same text and may be this task." }
 
     private func text(_ failure: NewTask.Failure) -> LocalizedStringResource {
         switch failure {

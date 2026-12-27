@@ -266,6 +266,30 @@ struct TasksTests {
         #expect(store.item(web) == nil)
     }
 
+    /// The other rows of that answer are taken, and the list is read once more: only that says what is there now.
+    @Test(arguments: [true, false])
+    func aListAskedBeforeTheTaskWasGoneDoesNotBringItsRowBack(back: Bool) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.tasks = (200, list(taskJSON(1), taskJSON(2))) }
+        let early = await world.server.hold(listPath)
+        let held = store.readList("WEB")
+        await early.arrived.untilRaised()
+        await world.server.update { $0.card = refusal(404, "task.not_found") }
+        await store.readCard(web).value
+        await world.server.update { $0.tasks = (200, back ? list(taskJSON(1), taskJSON(2)) : list(taskJSON(2))) }
+        let later = await world.server.hold(listPath)
+        let before = await world.reads(listPath)
+        await early.release.raise()
+        #expect(await until { store.lists["WEB"]?.items?.map(\.key) == ["WEB-2"] })
+        #expect(store.item(web) == nil)
+        #expect(await until { await world.reads(listPath) == before + 1 })
+        await later.release.raise()
+        await held.value
+        #expect(store.lists["WEB"]?.items?.map(\.key) == (back ? ["WEB-1", "WEB-2"] : ["WEB-2"]))
+        #expect(await world.reads(listPath) == before + 1)
+    }
+
     @Test func aCardKeepsItsSourceAndItsNewerHeadOverAList() async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
@@ -457,7 +481,8 @@ struct TasksTests {
         #expect(world.navigation.tasksPath.isEmpty)
     }
 
-    @Test func withoutAnAnswerTheListIsReadOnceAndTheNewTaskFound() async throws {
+    /// The list cannot say which request made a task: the same one can come from another device.
+    @Test func withoutAnAnswerTheListIsReadOnceAndATaskLikeItEndsNothing() async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
         await world.server.update {
@@ -465,8 +490,13 @@ struct TasksTests {
             $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one", description: "d")))
         }
         let before = await world.reads(listPath)
-        #expect(await world.sheet(store, title: "New one ", details: "d").submit(opening: world.navigation))
-        #expect(world.navigation.tasksPath == [TaskRoute(projectKey: "WEB", taskKey: "WEB-2")])
+        let model = world.sheet(store, title: "New one ", details: "d")
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.lookalike == "WEB-2")
+        #expect(model.title == "New one ")
+        #expect(model.details == "d")
+        #expect(world.navigation.tasksPath.isEmpty)
         #expect(await world.reads(listPath) == before + 1)
         #expect(await world.posts() == 1)
     }
@@ -474,6 +504,8 @@ struct TasksTests {
     @Test(arguments: [
         // An older task of the same title.
         list(taskJSON(1, title: "New one")),
+        // Two of them: neither is named.
+        list(taskJSON(1), taskJSON(2, title: "New one"), taskJSON(3, title: "New one")),
         list(taskJSON(1), taskJSON(2, title: "New one", author: grace)),
         list(taskJSON(1), taskJSON(2, title: "Another")),
         list(taskJSON(1), taskJSON(2, title: "New one", description: "other")),
@@ -489,8 +521,144 @@ struct TasksTests {
         let model = world.sheet(store, title: "New one")
         #expect(await model.submit(opening: world.navigation) == false)
         #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.lookalike == nil)
         #expect(world.navigation.tasksPath.isEmpty)
         #expect(await world.posts() == 1)
+    }
+
+    /// An edit takes the name back, not the doubt; the next press takes both.
+    @Test func aNamedTaskIsOfTheTextThatWasSent() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (timeout, "")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let model = world.sheet(store, title: "New one")
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.lookalike == "WEB-2")
+        model.details = "More"
+        #expect(model.lookalike == nil)
+        #expect(model.failure == .mayHaveBeenCreated)
+        model.details = ""
+        await world.server.update { $0.create = refusal(403, "task.write_forbidden") }
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.lookalike == nil)
+        #expect(model.failure == .forbidden)
+    }
+
+    /// A press that is not sent ends the search of the one before as well.
+    @Test(arguments: [true, false])
+    func aPressWithoutATitleNamesNoTask(searching: Bool) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (timeout, "")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let first = Task { await model.submit(opening: world.navigation) }
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting })
+        if !searching {
+            await read.release.raise()
+            _ = await first.value
+            #expect(model.lookalike == "WEB-2")
+        }
+        model.title = ""
+        #expect(await model.submit(opening: world.navigation) == false)
+        await read.release.raise()
+        _ = await first.value
+        model.title = "New one"
+        #expect(model.failure == .titleRequired)
+        #expect(model.lookalike == nil)
+    }
+
+    /// The server's own trim: the task it made has no U+FEFF, which the form still holds.
+    @Test func aTaskIsNamedThoughTheServerTrimmedItsText() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (timeout, "")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let model = world.sheet(store, title: "New one\u{FEFF}")
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.lookalike == "WEB-2")
+    }
+
+    enum Wait: CaseIterable { case read, typed, emptied, closed, switched, refused, failed, silent }
+
+    /// The project was lost while the sheet was open and its list is asked again: the press waits for it.
+    @Test(arguments: Wait.allCases)
+    func aPressBeforeTheListWaitsForIt(wait: Wait) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let model = world.sheet(store, title: "New one")
+        let gate = await world.server.hold(listPath)
+        await world.server.update {
+            if wait == .refused { $0.tasks = refusal(403, "task.read_forbidden") }
+            if wait == .failed { $0.tasks = (500, "{}") }
+        }
+        await world.event("project:removed")
+        #expect(store.lists["WEB"]?.items == nil)
+        await gate.arrived.untilRaised()
+        let sent = Task { await model.submit(opening: world.navigation) }
+        #expect(await until { model.waiting && world.clock.waiting == 1 })
+        // Nothing went out yet, so the sheet can be closed.
+        #expect(!model.submitting)
+        #expect(await model.submit(opening: world.navigation) == false)
+        switch wait {
+        case .typed: model.title = "Another"
+        case .emptied: model.title = " "
+        case .closed: model.close()
+        case .switched: await world.directory.load(workspace: "other")
+        case .silent: world.clock.advance(by: .seconds(30))
+        case .read, .refused, .failed: break
+        }
+        if wait == .silent {
+            #expect(await until { !model.waiting })
+            await gate.release.raise()
+            #expect(await sent.value == false)
+        } else {
+            await gate.release.raise()
+            #expect(await sent.value == (wait == .read || wait == .typed))
+        }
+        #expect(!model.waiting)
+        #expect(await world.posts() == (wait == .read || wait == .typed ? 1 : 0))
+        if wait == .typed { #expect(await world.transport.sent.contains { $0.body.contains(#""title":"Another""#) }) }
+        let failure: NewTask.Failure? =
+            switch wait {
+            case .read, .typed, .closed, .switched: nil
+            case .emptied: .titleRequired
+            case .refused: .forbidden
+            case .failed, .silent: .refused
+            }
+        #expect(model.failure == failure)
+    }
+
+    /// The read after an unclear press never answers: the press ends all the same.
+    @Test func theSearchForTheTaskHasALimit() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.create = (timeout, "") }
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let ended = Flag()
+        let sent = Task {
+            defer { Task { await ended.raise() } }
+            return await model.submit(opening: world.navigation)
+        }
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting && world.clock.waiting == 1 })
+        world.clock.advance(by: .seconds(30))
+        #expect(await until { await ended.raised == 1 })
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.title == "New one")
+        #expect(await world.posts() == 1)
+        await read.release.raise()
+        #expect(await sent.value == false)
     }
 
     @Test func aRefusedCreateSaysSoAndReadsNothing() async throws {
@@ -728,6 +896,7 @@ struct TasksTests {
         #expect(await model.submit(opening: world.navigation) == false)
         await read.release.raise()
         #expect(await first.value == false)
+        #expect(model.lookalike == nil)
         #expect(model.failure == .forbidden)
         #expect(world.navigation.tasksPath.isEmpty)
     }

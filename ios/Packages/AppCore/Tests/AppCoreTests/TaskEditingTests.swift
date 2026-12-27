@@ -91,6 +91,7 @@ private actor EditServer {
         case "\(projectPath)/columns": answer = columns
         case "\(projectPath)/assignees": answer = people
         case "/api/workspaces/team/projects": answer = (200, projects)
+        case "/api/auth/refresh": answer = (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
         case "\(projectPath)/channels":
             answer = (
                 200,
@@ -1053,6 +1054,301 @@ struct TaskEditingTests {
             #expect(world.store.edits.isEmpty)
             #expect(world.store.drafts.isEmpty)
         }
+    }
+
+    // MARK: a save that waits to leave
+
+    /// The token ran out: the PATCH waits for the refresh. The card is lost meanwhile.
+    @Test(arguments: Loss.allCases, [true, false])
+    func nothingThatWaitsLeavesAfterARefusal(loss: Loss, isRepeat: Bool) async throws {
+        let world = try await EditWorld()
+        let refresh = await world.server.hold("/api/auth/refresh")
+        let other = ServerTask(version: 4, description: "X")
+        await world.server.update {
+            $0.patches = (isRepeat ? [other.conflict] : []) + [(401, "{}"), ServerTask(version: 5, title: "B").ok]
+        }
+        try world.save(.title("B"))
+        await refresh.arrived.untilRaised()
+        let sent = await world.patches().count
+        try await lose(world, loss)
+        // Back by a later read: the save was begun before all the same.
+        await world.server.update { ($0.list, $0.card) = (nil, other.ok) }
+        await world.store.readList("WEB").value
+        await world.store.readCard(web).value
+        await refresh.release.raise()
+        await world.settled()
+        #expect(await world.patches().count == sent)
+        #expect(world.store.edit(of: .title, web) == nil)
+        #expect(world.store.draft(of: .title, web)?.text == "B")
+        #expect(world.shown?.title == "A")
+    }
+
+    /// The repeat is not the person's own act: it does not go out behind their back.
+    @Test func aRepeatThatWaitsDoesNotLeaveAfterASwitch() async throws {
+        let world = try await EditWorld()
+        let refresh = await world.server.hold("/api/auth/refresh")
+        let other = ServerTask(version: 4, description: "X")
+        await world.server.update { ($0.patches, $0.card) = ([other.conflict, (401, "{}")], other.ok) }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await refresh.arrived.untilRaised()
+        await world.directory.load(workspace: "other")
+        await refresh.release.raise()
+        await save?.value
+        #expect(await world.patches().count == 2)
+        await world.directory.load(workspace: "team")
+        let store = try #require(world.directory.tasks)
+        await store.readCard(web).value
+        #expect(store.edit(of: .title, web)?.trouble == .failed(.taskChanged))
+        #expect(store.edit(of: .title, web)?.canRetry == true)
+        // It never went out, so the same value on the server later is somebody else's.
+        let seen = try #require(store.item(web))
+        store.dismiss(.title, of: web)
+        await world.server.update { ($0.patches, $0.card) = ([other.with { ($0.version, $0.title) = (5, "B") }.conflict], (500, "{}")) }
+        await store.save(.title("C"), of: web, seen: seen)?.value
+        #expect(store.edit(of: .title, web)?.trouble == .conflict)
+        #expect(await world.patches().count == 3)
+    }
+
+    @Test func aRepeatThatWasHeldBackIsSavedByRetry() async throws {
+        let world = try await EditWorld()
+        let refresh = await world.server.hold("/api/auth/refresh")
+        let other = ServerTask(version: 4, description: "X")
+        let saved = other.with { ($0.version, $0.title) = (5, "B") }
+        await world.server.update { ($0.patches, $0.card) = ([other.conflict, (401, "{}"), saved.ok], other.ok) }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await refresh.arrived.untilRaised()
+        await world.directory.load(workspace: "other")
+        await refresh.release.raise()
+        await save?.value
+        await world.directory.load(workspace: "team")
+        let store = try #require(world.directory.tasks)
+        await store.readCard(web).value
+        store.retry(.title, of: web, seen: try #require(store.item(web)))
+        #expect(await until { store.edit(of: .title, web) == nil })
+        #expect(store.item(web)?.title == "B")
+    }
+
+    /// The person pressed Save for it.
+    @Test func aFirstSaveThatWaitsLeavesAfterASwitch() async throws {
+        let world = try await EditWorld()
+        let refresh = await world.server.hold("/api/auth/refresh")
+        await world.server.update { $0.patches = [(401, "{}"), ServerTask(version: 4, title: "B").ok] }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await refresh.arrived.untilRaised()
+        await world.directory.load(workspace: "other")
+        await refresh.release.raise()
+        await save?.value
+        #expect(await world.patches().count == 2)
+        #expect(world.store.edits["WEB-1"]?.isEmpty != false)
+    }
+
+    // MARK: a late 409
+
+    enum Late: CaseIterable { case theirs, minePlusOtherField, base }
+
+    /// The 409 is of version 4. A read showed version 5 before it came.
+    @Test(arguments: Late.allCases)
+    func aLateConflictIsJudgedByTheNewestVersionKnown(newest: Late) async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        let answered = ServerTask(version: 4, title: newest == .base ? "A" : "B", description: "Y")
+        let now =
+            switch newest {
+            case .theirs: ServerTask(version: 5, title: "X")
+            case .minePlusOtherField: ServerTask(version: 5, title: "B", priority: "LOW")
+            case .base: ServerTask(version: 5, title: "A", priority: "LOW")
+            }
+        let saved = now.with { ($0.version, $0.title) = (6, "B") }
+        await world.server.update { $0.patches = [answered.conflict, saved.ok] }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        await world.server.update { $0.card = now.ok }
+        await world.store.readCard(web).value
+        await world.server.update { $0.card = (500, "{}") }
+        await gate.release.raise()
+        await world.settled()
+        switch newest {
+        case .theirs:
+            #expect(world.store.edit(of: .title, web)?.trouble == .conflict)
+            #expect(world.store.edit(of: .title, web)?.value == .title("B"))
+            #expect(world.shown?.title == "X")
+        case .minePlusOtherField:
+            #expect(world.store.edit(of: .title, web) == nil)
+            #expect(world.shown?.version == 5)
+        case .base:
+            #expect(world.store.edit(of: .title, web) == nil)
+            // At once at the version known, not at the one of the late answer.
+            #expect(await world.patches().last?.contains(#""version":5"#) == true)
+            #expect(world.shown?.version == 6)
+        }
+    }
+
+    /// The task was taken away and is back with somebody else's title: the typed text is not saved.
+    @Test func aLateConflictOfARefusedSaveDoesNotLoseTheText() async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [ServerTask(version: 4, title: "B").conflict] }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        try await lose(world, .project)
+        await world.server.update { $0.card = ServerTask(version: 5, title: "X").ok }
+        await world.store.readList("WEB").value
+        await world.store.readCard(web).value
+        await gate.release.raise()
+        await world.settled()
+        #expect(world.shown?.title == "X")
+        #expect(world.store.draft(of: .title, web)?.text == "B")
+    }
+
+    /// The 409 of another field told of version 5 and was answered by a repeat, so nothing showed it. The late 409
+    /// of this field is of version 4; what decides is what is shown. Every later read fails.
+    @Test(arguments: EditCase.all, [true, false])
+    func theTaskThatDecidedIsTheOneShown(edit: EditCase, saved: Bool) async throws {
+        let world = try await EditWorld()
+        let late = await world.server.hold("PATCH")
+        let other = await world.server.hold("PATCH")
+        let again = await world.server.hold("PATCH")
+        let fourth = ServerTask(version: 4).with { if saved { edit.other(&$0) } }
+        let fifth = ServerTask(version: 5).with(saved ? edit.apply : edit.other)
+        await world.server.update {
+            $0.patches = [fourth.conflict, fifth.conflict, (500, "{}")]
+            ($0.card, $0.list) = ((500, "{}"), (500, "{}"))
+        }
+        try world.save(edit.mine)
+        await late.arrived.untilRaised()
+        try world.save(edit.field == .title ? .description("Side") : .title("Side"))
+        await other.arrived.untilRaised()
+        await other.release.raise()
+        await again.arrived.untilRaised()
+        await late.release.raise()
+        #expect(await until { world.store.edit(of: edit.field, web)?.isSaving != true })
+        #expect(world.store.edit(of: edit.field, web)?.trouble == (saved ? nil : .conflict))
+        #expect(world.store.server(web)?.version == 5)
+        #expect(world.shown?.value(of: edit.field).isSame(as: edit.mine) == saved)
+        #expect(world.store.lists["WEB"]?.items?.first?.version == 5)
+        await again.release.raise()
+        await world.settled()
+    }
+
+    enum Gone: String, CaseIterable { case task = "task.not_found", project = "project.not_found" }
+
+    /// The server does not have the task for the person. The reads that follow fail.
+    @Test(arguments: Gone.allCases, [true, false])
+    func aSaveThatFindsNoTaskTakesItOffTheScreen(gone: Gone, away: Bool) async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [refusal(404, gone.rawValue)] }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        // A failed text of another task of the project.
+        let second = TaskRoute(projectKey: "WEB", taskKey: "WEB-2")
+        await world.store.save(.title("C"), of: second, seen: try #require(world.shown))?.value
+        #expect(world.store.edit(of: .title, second)?.trouble == .failed(.unavailable))
+        if away { await world.directory.load(workspace: "other") }
+        await world.server.update { ($0.card, $0.list) = ((500, "{}"), (500, "{}")) }
+        await gate.release.raise()
+        await save?.value
+        await world.quiet()
+        if away { await world.directory.load(workspace: "team") }
+        let store = try #require(world.directory.tasks)
+        #expect(store.item(web) == nil)
+        #expect(store.rows("WEB")?.isEmpty != false)
+        #expect(store.edit(of: .title, web) == nil)
+        #expect(store.draft(of: .title, web)?.text == "B")
+        #expect((store.edit(of: .title, second) == nil) == (gone == .project))
+        #expect(store.draft(of: .title, second)?.text == (gone == .project ? "C" : nil))
+        if !away { #expect(store.cards["WEB-1"]?.failure == (gone == .task ? .taskGone : .projectGone)) }
+
+        await world.server.update { ($0.card, $0.list) = (ServerTask().ok, nil) }
+        await store.readList("WEB").value
+        await store.readCard(web).value
+        #expect(store.item(web)?.title == "A")
+        #expect(store.draft(of: .title, web)?.text == "B")
+    }
+
+    /// The card was asked before the 404: its answer shows nothing, and the card is asked once more.
+    @Test(arguments: Gone.allCases, [true, false])
+    func aSaveThatFindsNoTaskAsksAgain(gone: Gone, back: Bool) async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [refusal(404, gone.rawValue)] }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        let (older, later) = (await world.server.hold(taskPath), await world.server.hold(taskPath))
+        world.store.readCard(web)
+        await older.arrived.untilRaised()
+        let lists = await world.reads("\(projectPath)/tasks")
+        await gate.release.raise()
+        // Not `shown == nil`: the list's answer can bring the row back before a poll sees it gone.
+        #expect(await until { await world.reads("\(projectPath)/tasks") == lists + 1 })
+        await world.server.update { if !back { ($0.card, $0.list) = ((500, "{}"), (500, "{}")) } }
+        await older.release.raise()
+        await later.arrived.untilRaised()
+        #expect(world.store.cards["WEB-1"]?.item == nil)
+        await later.release.raise()
+        await world.quiet()
+        #expect((world.store.cards["WEB-1"]?.item != nil) == back)
+        #expect(await world.reads("\(projectPath)/tasks") == lists + 1)
+    }
+
+    /// The 404 is older than the read that brought the task back: it takes nothing.
+    @Test func aLate404OfARefusedSaveTakesNothing() async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [refusal(404, "task.not_found")] }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        try await lose(world, .task)
+        await world.server.update { ($0.card, $0.list) = (ServerTask().ok, nil) }
+        await world.store.readCard(web).value
+        await world.store.readList("WEB").value
+        await world.server.update { ($0.card, $0.list) = ((500, "{}"), (500, "{}")) }
+        await gate.release.raise()
+        await world.settled()
+        #expect(world.shown?.title == "A")
+        #expect(world.store.rows("WEB")?.count == 1)
+        #expect(world.store.draft(of: .title, web)?.text == "B")
+    }
+
+    /// The editor of the refused text is open, and what it holds is the server's text again.
+    @Test func aRefusalKeepsTheFailedTextOverAnEditorWithoutAChange() async throws {
+        let world = try await EditWorld()
+        try world.save(.title("B"))
+        await world.settled()
+        world.store.beginTyping(.title, of: web, seen: try #require(world.shown))
+        world.store.type("A", in: .title, of: web)
+        try await lose(world, .project)
+        #expect(world.store.draft(of: .title, web)?.text == "B")
+    }
+
+    /// The server trims as JavaScript does: U+FEFF goes, U+0085 stays.
+    @Test func aTypedTextIsTrimmedAsTheServerTrimsIt() async throws {
+        let world = try await EditWorld()
+        world.store.beginTyping(.title, of: web, seen: try #require(world.shown))
+        world.store.type("A\u{FEFF}", in: .title, of: web)
+        #expect(!world.store.hasUnsavedText("WEB-1"))
+        world.store.type("\u{FEFF}", in: .title, of: web)
+        world.store.saveTyped(.title, of: web)
+        #expect(world.store.draft(of: .title, web)?.problem == .titleRequired)
+        world.store.type("A\u{85}", in: .title, of: web)
+        #expect(world.store.hasUnsavedText("WEB-1"))
+    }
+
+    /// The 409 is newer than the read that brought the task back, but was asked before the task was taken away.
+    @Test func aRefusedSaveTeachesNothingOfTheTask() async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [ServerTask(version: 9, title: "Z").conflict] }
+        try world.save(.title("B"))
+        await gate.arrived.untilRaised()
+        try await lose(world, .project)
+        await world.server.update { $0.card = ServerTask(version: 4, title: "X").ok }
+        await world.store.readList("WEB").value
+        await gate.release.raise()
+        await world.settled()
+        await world.store.readCard(web).value
+        #expect(world.shown?.title == "X")
+        #expect(world.shown?.version == 4)
     }
 
     // MARK: another workspace and back
