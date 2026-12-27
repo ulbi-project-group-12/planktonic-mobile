@@ -375,7 +375,7 @@ struct ChannelPinsOrderTests {
         let world = await PinWorld()
         let before = await world.server.lists()
         let refusal = PinServer.Failure.answer(403, "channel.forbidden")
-        await world.server.fail(refusal, refusal, refusal, refusal, refusal, refusal, refusal, refusal)
+        await world.server.fail(refusal, refusal, refusal, refusal)
         await world.server.answerAll()
         world.pins.refetch()
         // The rows of the feed can be read all the time, and each such answer is a reason to try again.
@@ -387,6 +387,15 @@ struct ChannelPinsOrderTests {
         #expect(await eventually { await world.server.lists() == before + 4 })
         await world.expectQuiet()
         #expect(world.pins.pins == nil)
+        // A connect begins anew.
+        await world.server.fail(refusal, refusal, refusal, refusal)
+        world.pins.refetch()
+        for _ in 0..<8 {
+            await world.pins.idle()
+            await world.feed.loadLatest()
+        }
+        await world.pins.idle()
+        #expect(await eventually { await world.server.lists() == before + 8 })
     }
 
     @Test func anOlderRefusalDoesNotHide() async {
@@ -537,9 +546,14 @@ struct ChannelPinsOrderTests {
         let sheet = Task { await world.pins.load() }
         await world.expectOut("list")
         sheet.cancel()
+        // Opened again, it joins that read.
+        let next = Task { await world.pins.load() }
+        await world.expectQuiet()
         await world.answer()
+        await next.value
         #expect(world.shown == [4, 3])
         #expect(world.pins.loadFailure == nil)
+        await world.expectQuiet()
     }
 
     @Test func aQuickWayThereAndBackShowsTheRightPins() async {
@@ -579,6 +593,24 @@ struct ChannelPinsOrderTests {
         #expect(world.shown == [5, 4, 3])
         #expect(world.pins.loadFailure == nil)
         await world.expectQuiet()
+    }
+
+    @Test func aReadFromBeforeThePauseMayFinish() async {
+        let world = await PinWorld()
+        _ = await world.server.pin(4)
+        world.pins.refetch()
+        await world.expectOut("list")
+        await world.server.fail(.limited(60_000))
+        world.press(5)
+        await world.expectOut("list", "pin 5")
+        await world.answer(1)
+        world.pins.refetch()
+        #expect(world.pins.loading)
+        await world.answer()
+        #expect(world.shown == [4, 3])
+        await world.expectQuiet()
+        world.clock.advance(by: .seconds(60))
+        await world.expectOut("list")
     }
 
     @Test func aLimitWithoutATimeStillHoldsTheReadsBack() async {
