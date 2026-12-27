@@ -6,6 +6,7 @@ import app.mobile.chats.ThreadReply
 import app.mobile.data.local.MemberEntity
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.FeedItem
+import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.ThreadFollow
 import app.mobile.ui.feed.ThreadViewModel
 import app.mobile.ui.feed.initialsOf
@@ -16,13 +17,6 @@ import org.junit.Test
 
 /** What the thread's screen gets (UL-600), and who follows its end. */
 class ThreadViewModelTest {
-    private fun ThreadWorld.model() = ThreadViewModel(threads, base.messages, base.workspaces, base.realtime)
-
-    private fun ThreadWorld.shown(): ThreadViewModel = model().also {
-        it.noteShown(base.channel, rootId)
-        settle()
-    }
-
     private fun ThreadViewModel.bodies() = ui.value.replies.map { it.body }
 
     @Test
@@ -200,6 +194,59 @@ class ThreadViewModelTest {
         assertEquals(3, model.bodies().size)
         connection(ConnectionState.OFFLINE)
         assertEquals(ConnectionState.OFFLINE, model.connection.value)
+    }
+
+    // Writing (UL-989); the rest is in ThreadComposerTest.
+
+    private suspend fun ThreadWorld.moderator(): ThreadViewModel {
+        base.workspaces.refresh()
+        base.channelsApi.byId = { channelDetails(canManage = true) }
+        return shown()
+    }
+
+    @Test
+    fun aModeratorDeletesTheReplyOfSomebodyElse() = threadWorld {
+        val model = moderator()
+        val row = model.ui.value.replies.first()
+        assertEquals(listOf(true, false), listOf(row.canDelete, row.canEdit))
+        model.delete(row)
+        now()
+        val gone = model.ui.value.replies.first()
+        assertEquals(listOf(true, true, false), listOf(gone.deleted, gone.deletedByModerator, gone.canDelete))
+        assertEquals("the author's name is not mine to write as", false, shownWithoutRight().canDelete)
+    }
+
+    private fun ThreadWorld.shownWithoutRight(): FeedItem {
+        base.channelsApi.byId = { channelDetails(canManage = false) }
+        return shown().ui.value.replies[1]
+    }
+
+    @Test
+    fun theRightToModerateGoesWithARefusal() = threadWorld {
+        val model = moderator()
+        base.open()
+        assertTrue(model.ui.value.replies.first().canDelete && base.item(2).canDelete)
+        base.channelsApi.byId = { channelDetails(canManage = false) }
+        api.writes += FakeThreadsApi.Write(httpError(403, """{"code":"message.forbidden"}"""))
+        model.delete(model.ui.value.replies.first())
+        now()
+        assertEquals(FeedNotice.FORBIDDEN, model.ui.value.notice)
+        assertEquals("reply 1", model.ui.value.replies.first().body)
+        assertTrue("in the thread and in the feed", !model.ui.value.replies.first().canDelete && !base.item(2).canDelete)
+    }
+
+    /** The question was open when the right went. */
+    @Test
+    fun aDeletionWithoutTheRightIsNotAskedFor() = threadWorld {
+        val model = moderator()
+        val row = model.ui.value.replies.first()
+        base.channelsApi.byId = { channelDetails(canManage = false) }
+        base.messages.noteModerationRefused(base.channel)
+        settle()
+        model.delete(row)
+        now()
+        assertEquals(FeedNotice.FORBIDDEN, model.ui.value.notice)
+        assertTrue(api.changed.isEmpty())
     }
 
     // By themselves.

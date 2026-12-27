@@ -7,12 +7,15 @@ import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.api.models.ThreadsList200Response
 import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.auth.SessionApi
+import app.mobile.data.Clock
 import app.mobile.chats.OpenThread
 import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadState
 import app.mobile.data.local.MessageEntity
 import app.mobile.realtime.ConnectionState
+import app.mobile.ui.feed.ThreadComposers
+import app.mobile.ui.feed.ThreadViewModel
 import kotlinx.coroutines.CompletableDeferred
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -77,22 +80,92 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
         return answer ?: throw noMessage()
     }
 
-    override suspend fun threadsCreate(channelId: UUID, messageId: UUID, messagesCreateRequest: MessagesCreateRequest) = unused()
+    // Writing (UL-989).
 
-    override suspend fun threadsDelete(channelId: UUID, messageId: UUID, replyId: UUID) = unused()
+    /** The body of each request for a new reply, in order, and its key. */
+    val created = mutableListOf<Pair<String, String>>()
 
-    override suspend fun threadsUpdate(channelId: UUID, messageId: UUID, replyId: UUID, messagesUpdateRequest: MessagesUpdateRequest) = unused()
+    /** `edit 1`, `delete 2` of each request, by the number of the reply. */
+    val changed = mutableListOf<String>()
+
+    /** What becomes of the next writes, one each. */
+    val writes = ArrayDeque<Write>()
+
+    /** Holds the answers of writes; the server has done them. */
+    var heldWrite: CompletableDeferred<Unit>? = null
+
+    /** [isDone]: the server took it, and only its answer is not as it should be. */
+    class Write(val error: Throwable?, val isDone: Boolean = false)
+
+    private suspend fun write(root: UUID, work: (Long) -> ThreadsList200ResponseRepliesInner): ThreadsList200ResponseRepliesInner {
+        val fate = writes.removeFirstOrNull()
+        val gate = heldWrite
+        var refusal: Throwable? = null
+        var answer: ThreadsList200ResponseRepliesInner? = null
+        if (fate?.error == null || fate.isDone) {
+            try {
+                answer = work(messages.server.firstOrNull { it.id == root }?.seq?.toLong() ?: throw noMessage())
+            } catch (error: retrofit2.HttpException) {
+                refusal = error
+            }
+        }
+        gate?.await()
+        (fate?.error ?: refusal)?.let { throw it }
+        return answer!!
+    }
+
+    private fun find(root: Long, id: UUID) = replies[root].orEmpty().firstOrNull { it.id == id && it.deletedAt == null } ?: throw noMessage()
+
+    override suspend fun threadsCreate(channelId: UUID, messageId: UUID, messagesCreateRequest: MessagesCreateRequest): ThreadsList200ResponseRepliesInner {
+        created += messagesCreateRequest.body.orEmpty() to "${messagesCreateRequest.clientMsgId}"
+        return write(messageId) { root ->
+            val held = replies[root].orEmpty()
+            held.firstOrNull { it.clientMsgId == messagesCreateRequest.clientMsgId }?.let {
+                if (it.body != messagesCreateRequest.body.orEmpty()) throw httpError(409, """{"code":"message.client_msg_id_reused"}""")
+                return@write it
+            }
+            val n = (held.lastOrNull()?.threadSeq ?: 0) + 1
+            serverReply(n, author = ME, body = messagesCreateRequest.body.orEmpty(), root = root).copy(clientMsgId = messagesCreateRequest.clientMsgId).also { put(it, root) }
+        }
+    }
+
+    override suspend fun threadsDelete(channelId: UUID, messageId: UUID, replyId: UUID): ThreadsList200ResponseRepliesInner {
+        changed += "delete ${replies.values.flatten().firstOrNull { it.id == replyId }?.threadSeq}"
+        return write(messageId) { root ->
+            val old = find(root, replyId)
+            old.copy(body = "", deletedAt = T0.plusDays(1), deletedByModerator = old.authorId != ME, version = old.version + 1).also { put(it, root) }
+        }
+    }
+
+    override suspend fun threadsUpdate(channelId: UUID, messageId: UUID, replyId: UUID, messagesUpdateRequest: MessagesUpdateRequest): ThreadsList200ResponseRepliesInner {
+        changed += "edit ${replies.values.flatten().firstOrNull { it.id == replyId }?.threadSeq}"
+        return write(messageId) { root ->
+            val old = find(root, replyId)
+            if (old.version != messagesUpdateRequest.version) throw httpError(409, """{"code":"message.version_conflict"}""")
+            old.copy(body = messagesUpdateRequest.body, editedAt = T0.plusHours(2), version = old.version + 1).also { put(it, root) }
+        }
+    }
 }
 
 /** The feed of [ReactionWorld], and the thread of its first message with [count] replies. */
 class ThreadWorld(val base: ReactionWorld, count: Int) {
     val api = FakeThreadsApi(base.api)
     val threads = ThreadRepository(base.messages, base.conversations, SessionApi(api), base.tokens.signIns, base.scope)
+    val composers = ThreadComposers(threads, base.messages, base.conversations, base.tokens.signIns, Clock { ++moment }, base.scope)
+    private var moment = 1_000L
     val rootId = "${idOf("message:1")}"
 
     init {
         (1..count).forEach { api.put(serverReply(it)) }
         threads.noteConnection(ConnectionState.CONNECTED)
+    }
+
+    fun model() = ThreadViewModel(threads, base.messages, base.workspaces, base.realtime, composers, base.conversations, Clock { 1L })
+
+    /** On screen. */
+    fun shown(root: String = rootId): ThreadViewModel = model().also {
+        it.noteShown(base.channel, root)
+        settle()
     }
 
     fun open(settles: Boolean = true): OpenThread = threads.open(base.channel, rootId)!!.also { if (settles) settle() else now() }

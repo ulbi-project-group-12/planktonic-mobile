@@ -2,12 +2,15 @@ package app.mobile.ui.feed
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.OpenThread
 import app.mobile.chats.ThreadFailure
 import app.mobile.chats.ThreadReply
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadState
+import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
@@ -26,12 +29,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -42,6 +49,8 @@ import javax.inject.Inject
 data class ThreadUi(
     val root: FeedItem? = null,
     val replies: List<FeedItem> = emptyList(),
+    /** The user's own past the pages loaded, then those the server has not confirmed (UL-989). */
+    val written: List<FeedItem> = emptyList(),
     /** Deleted ones too, and those not loaded yet. */
     val replyCount: Int = 0,
     val hasMore: Boolean = false,
@@ -53,11 +62,18 @@ data class ThreadUi(
     val newCount: Int = 0,
     val memberNames: Map<String, String> = emptyMap(),
     val readerId: String? = null,
+    /** The open edit of an own reply. */
+    val editing: MessageEdit? = null,
+    val notice: FeedNotice? = null,
+    /** The channel is archived: nothing is written. */
+    val archived: Boolean = false,
+    /** Whom an `@` offers. */
+    val mentionable: MentionPeople? = null,
 )
 
 /**
  * One thread on screen (UL-600). The thread itself is an [OpenThread], which ends when the last screen of it goes; a
- * rotation keeps it.
+ * rotation keeps it. What the user writes in it is a [ThreadComposer], which outlives both.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -66,6 +82,9 @@ class ThreadViewModel @Inject constructor(
     private val messages: MessageRepository,
     workspaces: WorkspaceRepository,
     realtime: Realtime,
+    private val composers: ThreadComposers,
+    private val conversations: ConversationRepository,
+    clock: Clock,
     private val fileLinks: FileLinkRepository? = null,
     private val attachmentDownloader: AttachmentDownloader? = null,
 ) : ViewModel() {
@@ -75,6 +94,11 @@ class ThreadViewModel @Inject constructor(
 
     private val open = MutableStateFlow<OpenThread?>(null)
     private val follow = MutableStateFlow(ThreadFollow())
+
+    private val composerState = MutableStateFlow<ThreadComposer?>(null)
+
+    /** What is written in the open thread; null without one. */
+    val composer: StateFlow<ThreadComposer?> = composerState.asStateFlow()
 
     /** Screens that show it: during a change of the layout the next one may come before the last one goes. */
     private var screens = 0
@@ -92,6 +116,25 @@ class ThreadViewModel @Inject constructor(
 
     private val readerId = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val archived = MutableStateFlow(false)
+    private val moderation = ModerationRight(viewModelScope, ::readModeration)
+    private val roster = MentionRoster(viewModelScope, clock::elapsedRealtime) {
+        open.value?.let { conversations.mentionable(slug.filterNotNull().first(), it.channelId) }
+    }
+    private val mentionable = combine(roster.people, readerId) { found, me ->
+        if (found == null || me == null) null else found.copy(people = found.people.filterNot { it.userId.equals(me, ignoreCase = true) })
+    }
+
+    /** What of the [composer] and of the user's rights the screen shows. */
+    private data class Writing(
+        val written: ThreadWritten = ThreadWritten(), val editing: MessageEdit? = null,
+        val archived: Boolean = false, val moderates: Boolean = false, val mentionable: MentionPeople? = null,
+    )
+
+    private val writing = composerState.flatMapLatest { composer ->
+        if (composer == null) flowOf(Writing()) else combine(composer.written, composer.editing, archived, moderation.held, mentionable, ::Writing)
+    }
+
     private val state = open.flatMapLatest { it?.state ?: flowOf(ThreadState()) }
 
     /** The root as its feed shows it: with the user's own change of it, and its files settled. */
@@ -99,20 +142,33 @@ class ThreadViewModel @Inject constructor(
         root?.let { messages.withFileSettlements(own.over(it), settlements) }
     }
 
-    val ui: StateFlow<ThreadUi> = combine(state, root, follow, names, readerId) { state, root, follow, names, reader ->
+    private data class Reader(val id: String?, val names: Map<String, String>)
+
+    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, ::Reader), writing) { state, root, follow, who, writing ->
+        val (reader, names) = who
+        fun List<ThreadReply>.shown() = map { writing.written.changes[it.id].over(it).toItem(names, reader, writing.moderates, writing.archived) }
+        val replies = state.replies.shown()
+        val ahead = state.ahead.shown()
+        // The server's copy may be here a moment before its row goes.
+        val stored = (replies + ahead).mapTo(mutableSetOf()) { it.key }
         ThreadUi(
             // Never one of the two without the other.
             root = root?.takeIf { state.root != null }?.toItem(names, reader),
-            replies = state.replies.map { it.toItem(names, reader) },
+            replies = replies,
+            written = if (state.root == null) emptyList() else ahead + writing.written.unsent.map { it.toItem(names, writing.archived) }.filterNot { it.key in stored },
             replyCount = maxOf(state.newestKnown, state.loadedThrough),
             hasMore = state.hasMore,
             loadingMore = state.loadingMore,
             moreFailed = state.moreFailed,
             failure = state.failure,
             following = follow.following,
-            newCount = follow.newCount(state.replies, state.newestKnown, reader),
+            newCount = follow.newCount(state.replies + state.ahead, state.newestKnown, reader),
             memberNames = names,
             readerId = reader,
+            editing = writing.editing,
+            notice = writing.written.notice,
+            archived = writing.archived,
+            mentionable = writing.mentionable,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ThreadUi())
 
@@ -130,6 +186,30 @@ class ThreadViewModel @Inject constructor(
                 watched = current
             }
         }
+        viewModelScope.launch {
+            // A row that goes keeps the last word, as in the feed.
+            open.flatMapLatest { it?.let { thread -> conversations.observeListed(thread.channelId) } ?: flowOf(null) }.collect { if (it != null) archived.value = it.archived }
+        }
+        viewModelScope.launch {
+            open.filterNotNull().map { it.channelId }.distinctUntilChanged().flatMapLatest { merge(conversations.observeLosses(it), messages.observeRemovals(it)) }.collect { roster.forget() }
+        }
+        viewModelScope.launch {
+            conversations.storedLists.collect { listed -> if (listed.any { it.equals(open.value?.channelId, ignoreCase = true) }) moderation.ask() }
+        }
+        viewModelScope.launch {
+            messages.moderationRefusals.filter { it.equals(open.value?.channelId, ignoreCase = true) }.collect {
+                moderation.forget()
+                moderation.ask()
+            }
+        }
+    }
+
+    /** For [moderation]: null when it is not known. */
+    private suspend fun readModeration(): Boolean? {
+        val id = open.value?.channelId ?: return null
+        val removals = messages.removals(id)
+        val moderates = conversations.moderates(slug.filterNotNull().first(), id)
+        return if (removals == messages.removals(id)) moderates else false
     }
 
     fun noteShown(channelId: String, rootId: String) {
@@ -145,10 +225,18 @@ class ThreadViewModel @Inject constructor(
 
     private fun start(channelId: String, rootId: String) {
         end()
-        open.value = threads.open(channelId, rootId)
+        open.value = threads.open(channelId, rootId) ?: return
+        // Opened first: what is written of the thread stays when only its screen begins anew.
+        composerState.value = composers.open(channelId, rootId)?.also { it.names = { names.value } }
+        moderation.ask()
     }
 
     private fun end() {
+        moderation.forget()
+        roster.forget()
+        archived.value = false
+        composerState.value?.let(composers::close)
+        composerState.value = null
         open.value?.let(threads::close)
         open.value = null
     }
@@ -166,6 +254,67 @@ class ThreadViewModel @Inject constructor(
         follow.update { it.goToEnd() }
         open.value?.loadToEnd()
         noteSeen()
+    }
+
+    // What the user writes (UL-989). Each press looks at the archive itself: the row or the question may be older than it.
+
+    /** False when [field] cannot be sent, so that it stays. */
+    fun send(field: ComposerText): Boolean {
+        if (archived.value || composer.value?.send(field) != true) return false
+        follow.update { it.goToEnd() }
+        return true
+    }
+
+    fun retry(item: FeedItem) {
+        if (!archived.value && item.canRetry) composer.value?.retry(item.clientMsgId)
+    }
+
+    fun startEdit(item: FeedItem) {
+        val now = open.value ?: return
+        if (!archived.value) composer.value?.editor?.start(now.channelId, item, threadSeq(item))
+    }
+
+    fun setEditText(field: ComposerText) {
+        composer.value?.editor?.setText(field)
+    }
+
+    fun saveEdit(field: ComposerText, reviewed: Int? = null): Boolean = !archived.value && composer.value?.editor?.save(field, reviewed) == true
+
+    fun readLatestText() {
+        composer.value?.editor?.readLatest()
+    }
+
+    fun sendEditAsNew(field: ComposerText) {
+        if (!archived.value && composer.value?.editor?.sendAsNew(field) == true) follow.update { it.goToEnd() }
+    }
+
+    fun cancelEdit() {
+        composer.value?.editor?.cancel()
+    }
+
+    fun delete(item: FeedItem) {
+        val composer = composer.value ?: return
+        // Only what is not sent goes from here alone, whatever it has become since.
+        if (item.status == MessageStatus.FAILED) return composer.discard(item.clientMsgId)
+        if (archived.value || !item.canDelete || item.id == null) return
+        val byModerator = !item.own
+        // The right went while the menu or the question was open.
+        if (byModerator && !moderation.held.value) return composer.noteForbidden()
+        composer.delete(item.id, threadSeq(item), byModerator)
+    }
+
+    private fun threadSeq(item: FeedItem): Long? = item.id?.let { open.value?.state?.value?.reply(it) }?.threadSeq?.toLong()
+
+    fun noteDraft() {
+        if (!archived.value) composer.value?.noteDraft()
+    }
+
+    fun askMentionable() {
+        if (!archived.value) roster.ask()
+    }
+
+    fun consumeNotice() {
+        composer.value?.consumeNotice()
     }
 
     /** Where the list is, see [ThreadFollow.moved]. Its end is the thread's end only when everything is loaded. */
@@ -205,10 +354,16 @@ class ThreadViewModel @Inject constructor(
         )
 
         /** Without a `seq`: it has none in the channel. */
-        fun ThreadReply.toItem(names: Map<String, String>, reader: String?) = FeedItem(
+        fun ThreadReply.toItem(names: Map<String, String>, reader: String?, moderates: Boolean, archived: Boolean) = FeedItem(
             authorId = authorId, clientMsgId = clientMsgId, authorName = names[authorId.lowercase()], body = body, createdAt = createdAt,
             edited = edited, deleted = deleted, deletedByModerator = deletedByModerator, status = MessageStatus.SENT, seq = null,
             own = authorId.equals(reader, ignoreCase = true), id = id, version = version,
+            canModerate = moderates && reader != null && !authorId.equals(reader, ignoreCase = true), archived = archived,
+        )
+
+        fun UnsentReply.toItem(names: Map<String, String>, archived: Boolean) = FeedItem(
+            authorId = authorId, clientMsgId = clientMsgId, authorName = names[authorId.lowercase()], body = body, createdAt = createdAt,
+            edited = false, deleted = false, deletedByModerator = false, status = status, seq = null, own = true, isFinal = isFinal, archived = archived,
         )
     }
 }

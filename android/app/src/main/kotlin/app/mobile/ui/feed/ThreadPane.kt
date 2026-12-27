@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -62,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
 import app.mobile.chats.ThreadFailure
+import app.mobile.data.local.MessageStatus
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentLinkState
 import app.mobile.realtime.ConnectionState
@@ -76,6 +78,11 @@ data class ThreadActions(
     val onGoToEnd: () -> Unit = {},
     val onMoved: (atEnd: Boolean, back: Boolean) -> Unit = { _, _ -> },
     val attachments: AttachmentActions = AttachmentActions(),
+    /** False when the text cannot be sent: it stays (UL-989). */
+    val onSend: (ComposerText) -> Boolean = { false },
+    val onSendAgain: (FeedItem) -> Unit = {},
+    /** The edit, the deletion and the field. */
+    val writing: MessageActions = MessageActions(),
 )
 
 /** The thread of [rootId] wired to its [ThreadViewModel]. [beside]: next to its conversation, not over it. */
@@ -91,6 +98,7 @@ fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () 
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val links by viewModel.attachmentLinkStates.collectAsStateWithLifecycle()
     val downloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
+    val composer by viewModel.composer.collectAsStateWithLifecycle()
     ThreadPane(
         ui,
         beside,
@@ -105,7 +113,23 @@ fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () 
             onGoToEnd = viewModel::goToEnd,
             onMoved = viewModel::noteMoved,
             attachments = AttachmentActions(viewModel::requestAttachmentLink, viewModel::refreshAttachmentLink, viewModel::downloadAttachment),
+            onSend = viewModel::send,
+            onSendAgain = viewModel::retry,
+            writing = MessageActions(
+                onEdit = viewModel::startEdit,
+                onDelete = viewModel::delete,
+                onSaveEdit = { viewModel.saveEdit(it) },
+                onEditText = viewModel::setEditText,
+                onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
+                onReadLatestText = viewModel::readLatestText,
+                onSendEditAsNew = viewModel::sendEditAsNew,
+                onCancelEdit = viewModel::cancelEdit,
+                onDismissNotice = viewModel::consumeNotice,
+                onDraft = viewModel::noteDraft,
+                onMention = viewModel::askMentionable,
+            ),
         ),
+        composer = composer?.draft ?: remember { ComposerState() },
     )
 }
 
@@ -119,6 +143,7 @@ fun ThreadPane(
     links: Map<String, AttachmentLinkState> = emptyMap(),
     downloads: Map<String, AttachmentDownloadState> = emptyMap(),
     actions: ThreadActions = ThreadActions(),
+    composer: ComposerState = remember { ComposerState() },
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -137,7 +162,7 @@ fun ThreadPane(
         ConnectionBanner(connection)
         val root = ui.root
         when {
-            root != null -> Replies(root, ui, links, downloads, actions)
+            root != null -> Written(root, ui, links, downloads, actions, composer)
             ui.failure == null -> {
                 val loading = stringResource(R.string.thread_loading)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -163,6 +188,48 @@ fun ThreadPane(
     }
 }
 
+/** The thread with its field. Neither shows while the thread does not: what is written waits (UL-989). */
+@Composable
+private fun Written(
+    root: FeedItem,
+    ui: ThreadUi,
+    links: Map<String, AttachmentLinkState>,
+    downloads: Map<String, AttachmentDownloadState>,
+    actions: ThreadActions,
+    composer: ComposerState,
+) {
+    val unknownName = stringResource(R.string.feed_unknown_author)
+    val mentions = remember(ui.memberNames, ui.readerId, unknownName) { MentionNames(ui.memberNames, ui.readerId, unknownName) }
+    val field = rememberComposerField(composer, ui.editing, ui.mentionable, ui.archived)
+    val fieldFocus = remember { FocusRequester() }
+    var deleting by remember { mutableStateOf<FeedItem?>(null) }
+    // A question asked before the channel was archived has no answer any more.
+    LaunchedEffect(ui.archived) { if (ui.archived && deleting?.status != MessageStatus.FAILED) deleting = null }
+    deleting?.let { item ->
+        DeleteQuestion(item, (ui.replies + ui.written).firstOrNull { it.key == item.key }?.authorName ?: item.authorName, actions.writing.onDelete, onDismiss = { deleting = null })
+    }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.fillMaxSize().closesOnTouch(field.suggestions.isNotEmpty(), field::close)) {
+                Replies(root, ui, mentions, links, downloads, actions, onDelete = { deleting = it })
+            }
+            MentionSuggestions(
+                field,
+                onPick = { person ->
+                    changeField(field, field.text.picked(person), ui.editing != null, actions.writing)
+                    fieldFocus.requestFocus()
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+        ui.notice?.let { NoticeRow(it, actions.writing.onDismissNotice) }
+        Composer(
+            field, composer, actions.onSend, FeedUi(items = null, editing = ui.editing, archived = ui.archived), actions.writing, UploadActions(),
+            mentions, fieldFocus, attaches = false, hint = R.string.thread_composer_hint,
+        )
+    }
+}
+
 /** Enough to reach the end of any last row. */
 private const val TO_THE_END = 1_000_000f
 
@@ -176,12 +243,12 @@ private data class Place(val index: Int, val offset: Int, val atEnd: Boolean, va
 private fun Replies(
     root: FeedItem,
     ui: ThreadUi,
+    mentions: MentionNames,
     links: Map<String, AttachmentLinkState>,
     downloads: Map<String, AttachmentDownloadState>,
     actions: ThreadActions,
+    onDelete: (FeedItem) -> Unit,
 ) {
-    val unknownName = stringResource(R.string.feed_unknown_author)
-    val mentions = remember(ui.memberNames, ui.readerId, unknownName) { MentionNames(ui.memberNames, ui.readerId, unknownName) }
     val listState = rememberLazyListState()
     val onMoved by rememberUpdatedState(actions.onMoved)
     var openedImage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -196,8 +263,8 @@ private fun Replies(
             onMoved(place.atEnd, back)
         }
     }
-    val lastRow = ROWS_ABOVE + ui.replies.size - (if (ui.hasMore) 0 else 1)
-    LaunchedEffect(ui.following, lastRow, ui.replies.lastOrNull()) {
+    val lastRow = ROWS_ABOVE + ui.replies.size + ui.written.size - (if (ui.hasMore) 0 else 1)
+    LaunchedEffect(ui.following, lastRow, ui.written.lastOrNull() ?: ui.replies.lastOrNull()) {
         if (ui.following) scrollAfterFinger(listState) {
             listState.scrollToItem(lastRow)
             listState.scrollBy(TO_THE_END)
@@ -223,7 +290,8 @@ private fun Replies(
                     HorizontalDivider(Modifier.weight(1f))
                 }
             }
-            items(ui.replies, key = { it.id ?: it.key }) { reply -> Message { MessageContent(reply, mentions) } }
+            // By the key and not the id: an own reply stays the same row once the server has it.
+            items(ui.replies, key = { it.key }) { reply -> Reply(reply, ui.editing, mentions, actions, onDelete) }
             if (ui.hasMore) {
                 item(key = "more") {
                     Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -243,6 +311,7 @@ private fun Replies(
                     }
                 }
             }
+            items(ui.written, key = { it.key }) { reply -> Reply(reply, ui.editing, mentions, actions, onDelete) }
         }
         if (ui.newCount > 0 && !ui.following) {
             Button(
@@ -260,6 +329,10 @@ private fun Replies(
         ImageViewerDialog(images, page, links, downloads, actions.attachments, onClose = { openedImage = null })
     }
 }
+
+@Composable
+private fun Reply(reply: FeedItem, editing: MessageEdit?, mentions: MentionNames, actions: ThreadActions, onDelete: (FeedItem) -> Unit) =
+    MessageView(reply, onRetry = actions.onSendAgain, onEdit = actions.writing.onEdit, onDelete = onDelete, editing = editing, mentions = mentions)
 
 @Composable
 private fun Message(content: @Composable () -> Unit) {

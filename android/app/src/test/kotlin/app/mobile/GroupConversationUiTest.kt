@@ -197,7 +197,7 @@ class GroupConversationUiTest {
         val state = mutableStateOf(ChannelInfoState("g", slug = "team", participants = emptyList(), unsent = Unsent(0, false)))
         val draft = mutableStateOf(false)
         var leaves = 0
-        compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = { leaves++ }, draft = draft.value) }
+        compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = { leaves++ }, typed = if (draft.value) setOf("draft") else emptySet()) }
         compose.onNodeWithText("Leave group").performClick()
         fun says(text: String) =
             compose.onNodeWithText(text).assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
@@ -229,6 +229,50 @@ class GroupConversationUiTest {
 
         compose.onNodeWithText("Leave").performClick()
         assertEquals(1, leaves)
+    }
+
+    /** UL-989: an answer is about what was there when the question was read; more text in one of them changes nothing. */
+    @Test
+    fun aNewItemShowsTheQuestionAgain() {
+        val state = mutableStateOf(ChannelInfoState("g", slug = "team", participants = emptyList(), unsent = null))
+        val typed = mutableStateOf(emptySet<String>())
+        var leaves = 0
+        compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = { leaves++ }, typed = typed.value) }
+        fun set(vararg names: String) {
+            state.value = state.value.copy(unsent = Unsent(names.size, false, names = names.toSet()))
+        }
+        fun press() = compose.onNodeWithText("Leave").performClick()
+        compose.onNodeWithText("Leave group").performClick()
+        compose.waitForIdle()
+        // The first read is what the question is about.
+        set("a")
+        compose.waitForIdle()
+        set("a", "b")
+        press()
+        assertEquals(0, leaves)
+        compose.onNodeWithText("Something new was written here after this question opened. 2 unsent messages in this group will be deleted. $access").assertExists()
+        // One of them has gone out.
+        set("b")
+        typed.value = setOf("draft")
+        press()
+        assertEquals(0, leaves)
+        press()
+        assertEquals(1, leaves)
+
+        // Asked anew, it is about what is there.
+        compose.onNodeWithText("Leave group").performClick()
+        compose.onNodeWithText("Something new", substring = true).assertDoesNotExist()
+        press()
+        assertEquals(2, leaves)
+    }
+
+    @Test
+    fun aDraftInAThreadIsNamed() {
+        compose.setContent {
+            ChannelInfoScreen(ChannelInfoState("g", slug = "team", participants = emptyList(), unsent = Unsent(0, false, threadTexts = true)), onBack = {}, onRetry = {}, onLeave = {})
+        }
+        compose.onNodeWithText("Leave group").performClick()
+        compose.onNodeWithText("Your unsent draft in this group will be deleted. $access").assertExists()
     }
 
     /** As after a process death: "About channel" is restored and its group is in no list. */

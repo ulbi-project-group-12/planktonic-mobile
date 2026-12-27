@@ -44,7 +44,7 @@ import app.mobile.ui.feed.rememberComposerDrafts
 import app.mobile.ui.feed.ComposerDrafts
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import app.mobile.ui.main.MainScaffold
-import app.mobile.ui.feed.hasComposerDraft
+import app.mobile.ui.feed.composerTexts
 import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.ChannelSection
@@ -119,19 +119,20 @@ class FeedRouteTest {
         compose.waitForIdle()
     }
 
-    /** A thread without replies has nothing to do in it before UL-989. */
+    /** Its thread has a field now (UL-989). */
     @Test
-    fun nobodyIsLedToAThreadWithoutReplies() {
+    fun aMessageWithoutRepliesLeadsToItsThread() {
+        val opened = mutableListOf<String>()
         compose.setContent {
-            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { AppTheme { ChannelFeedRoute(CHANNEL.toString(), onOpenThread = {}) } }
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { AppTheme { ChannelFeedRoute(CHANNEL.toString(), onOpenThread = { opened += it }) } }
         }
         compose.waitForIdle()
         compose.onNodeWithText("m5").assertExists().performTouchInput { longClick() }
-        compose.waitForIdle()
-        compose.onNodeWithText("Reply in thread").assertDoesNotExist()
+        compose.onNodeWithText("Reply in thread").performClick()
+        assertEquals(listOf("${idOf("message:5")}"), opened)
         compose.onAllNodes(
             SemanticsMatcher("starts a thread") { node -> node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().any { it.label == "Reply in thread" } },
-        ).assertCountEquals(0)
+        ).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
     }
 
     @After
@@ -139,7 +140,7 @@ class FeedRouteTest {
 
     private val channel = CHANNEL.toString()
 
-    /** The shell with a group open, and an "About channel" that only says what [hasComposerDraft] does. */
+    /** The shell with a group open, and an "About channel" that only says what [composerTexts] does. */
     private fun showShell(restoration: StateRestorationTester? = null) {
         val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow(channel, "Ada", kind = ConversationKind.GROUP)))))
         // Handled once, as in the app: a restored shell does not open it again over "About channel".
@@ -153,7 +154,7 @@ class FeedRouteTest {
                         openedChannel = opened,
                         onOpenedHandled = { opened = null },
                         conversation = { id, _ -> ChannelFeedRoute(id) },
-                        channelInfo = { id, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${hasComposerDraft(id)}") } },
+                        channelInfo = { id, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${composerTexts(id).isNotEmpty()}") } },
                     )
                 }
             }

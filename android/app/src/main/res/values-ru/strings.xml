@@ -152,6 +152,7 @@
     <string name="group_leave_description">После выхода вы потеряете доступ к переписке и её истории. Вернуться можно только в новую групповую переписку.</string>
     <string name="group_leave_confirm">Выйти</string>
     <string name="group_leave_lost_draft">Неотправленный черновик в этой группе будет удалён.</string>
+    <string name="leave_something_new">После открытия этого вопроса здесь появилось новое.</string>
     <string name="group_leave_lost_unknown">Неотправленные сообщения и черновики в этой группе будут удалены.</string>
     <plurals name="group_leave_lost_messages">
         <item quantity="one">Будет удалено %d неотправленное сообщение в этой группе.</item>
@@ -317,6 +318,7 @@
     <string name="thread_load_failed">Не удалось загрузить ветку.</string>
     <string name="thread_not_available">Это сообщение недоступно.</string>
     <string name="thread_load_more">Показать ещё ответы</string>
+    <string name="thread_composer_hint">Ответить…</string>
     <string name="thread_empty">Ответов пока нет</string>
     <string name="thread_just_now">только что</string>
     <string name="thread_last_reply">Последний ответ %s</string>

@@ -36,13 +36,21 @@ val LocalComposerDrafts = staticCompositionLocalOf<ComposerDrafts?> { null }
 @Composable
 fun rememberComposerDrafts(): ComposerDrafts = rememberSaveable(saver = ComposerDrafts.Saver) { ComposerDrafts() }
 
-/** Whether the composer of [channelId] has something a leave deletes besides files: text, or an open edit. */
+/** What the composer of [channelId] has that a leave deletes besides files, each by a name of its own: a draft, an open edit. */
 @Composable
-fun hasComposerDraft(channelId: String): Boolean {
+fun composerTexts(channelId: String): Set<String> {
     // The feed's own model, see [ChannelFeedRoute].
     val feed: FeedViewModel = viewModel(key = "feed:$channelId")
     val editing by feed.editing.collectAsStateWithLifecycle()
     val drafts = LocalComposerDrafts.current
-    return feed.composer(channelId).draft.text.isNotBlank() || editing != null ||
-        drafts?.editedBefore(channelId, feed.restorationId) == true
+    val edit = editing
+    return setOfNotNull(
+        "draft".takeIf { feed.composer(channelId).draft.text.isNotBlank() },
+        when {
+            edit != null -> "edit ${edit.token}"
+            // The same one, a moment before it is restored.
+            drafts?.editedBefore(channelId, feed.restorationId) == true -> "edit"
+            else -> null
+        },
+    )
 }

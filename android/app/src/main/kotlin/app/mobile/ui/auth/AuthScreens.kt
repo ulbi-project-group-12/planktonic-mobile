@@ -67,7 +67,8 @@ import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.ThreadRoute
-import app.mobile.ui.feed.hasComposerDraft
+import app.mobile.ui.feed.ThreadTextsViewModel
+import app.mobile.ui.feed.composerTexts
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.push.NotificationPrompt
@@ -88,6 +89,8 @@ fun SessionRoot(
         // (UL-517); the profile tab holds the account (UL-511/UL-512).
         WorkspaceGate { _, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
+            // First: what an ended process had written in threads is there before a screen asks.
+            viewModel<ThreadTextsViewModel>()
             val host = rememberChatsHost(chatsViewModel)
             MainScaffold(
                 chats = host.chats,
@@ -102,7 +105,7 @@ fun SessionRoot(
                 thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
                 notice = { NotificationPrompt() },
                 channelInfo = { channelId, title, onBack ->
-                    ChannelInfoRoute(channelId, title, onBack, draft = hasComposerDraft(channelId))
+                    ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))
                 },
             )
             NewMessageHost(chatsViewModel)

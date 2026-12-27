@@ -65,6 +65,8 @@ data class ThreadState(
     val root: MessageEntity? = null,
     /** Oldest first, from the first reply on, without holes: one that does not join them is read. */
     val replies: List<ThreadReply> = emptyList(),
+    /** The user's own replies past the last one here, until the pages before them are loaded (UL-989). */
+    val ahead: List<ThreadReply> = emptyList(),
     /** Replies follow the last one here. */
     val hasMore: Boolean = false,
     /** Why nothing is shown. */
@@ -77,6 +79,8 @@ data class ThreadState(
 ) {
     val loading: Boolean get() = root == null && failure == null
     val loadedThrough: Int get() = replies.lastOrNull()?.threadSeq ?: 0
+
+    fun reply(id: String): ThreadReply? = (replies + ahead).firstOrNull { it.id == id }
 }
 
 /**
@@ -125,7 +129,7 @@ class OpenThread internal constructor(
     private enum class Paging { READER, CATCH_UP }
 
     /** From when the request went out. */
-    private class Asked(val at: Long, val misses: Int, val newestKnown: Int, val accesses: Int, val removals: Int)
+    private class Asked(val at: Long, val misses: Int, val newestKnown: Int, val accesses: Int, val removals: Int, val refusals: Int)
 
     private val lock = Any()
     private val stateFlow = MutableStateFlow(ThreadState())
@@ -152,6 +156,9 @@ class OpenThread internal constructor(
 
     /** Bumped when events may have been missed: a page asked for before proves nothing about them. */
     private var misses = 0
+
+    /** Writes here that the server refused as it would the whole thread: a page asked for before proves nothing. */
+    private var refusals = 0
 
     /** Refusals in a row that were older than something newer, see [fail]. */
     private var outdatedRefusals = 0
@@ -225,6 +232,38 @@ class OpenThread internal constructor(
         take(reply, isNew)
     }
 
+    /** The server's answer to a reply written here: the user sees it at once, and the thread is read up to it. */
+    internal fun receiveOwn(reply: ThreadReply) = change {
+        take(reply, isNew = reply.threadSeq > stateFlow.value.newestKnown)
+        val now = stateFlow.value
+        // After a refusal nothing shows before a read.
+        if (now.failure == ThreadFailure.NOT_AVAILABLE || now.reply(reply.id) != null) return@change
+        update { copy(ahead = (ahead + reply).sortedBy { it.threadSeq }) }
+        readToAhead()
+    }
+
+    private fun readToAhead() {
+        if (stateFlow.value.ahead.isEmpty() || !stateFlow.value.hasMore) return
+        pagesWanted = Int.MAX_VALUE
+        pageLimit = REREAD_PAGE
+        update { copy(moreFailed = false, loadingMore = true) }
+        stopBackingOff()
+    }
+
+    /** The server may have a reply that nobody told of: everything here is read again. */
+    internal fun noteMissed() = change { readAgain() }
+
+    /**
+     * The server refused a write as it would the thread or its channel. Nothing shows until a read that is asked for from
+     * now on succeeds; that read also tells the channel.
+     */
+    internal fun noteRefusedWrite() = change {
+        clear()
+        refusals += 1
+        firstWanted = true
+        stopBackingOff()
+    }
+
     /** An edit or the deletion of the root, or the answer to the user's own. Its thread outlives it. */
     internal fun applyRoot(row: MessageEntity) = change {
         val root = stateFlow.value.root
@@ -235,7 +274,10 @@ class OpenThread internal constructor(
     internal fun noteConnection(up: Boolean) = change {
         if (paused != up) return@change
         paused = !up
-        if (!up) return@change
+        if (up) readAgain()
+    }
+
+    private fun readAgain() {
         misses += 1
         outdatedRefusals = 0
         unverifiedAfter = 0
@@ -274,14 +316,31 @@ class OpenThread internal constructor(
         val now = stateFlow.value
         update { copy(newestKnown = maxOf(newestKnown, reply.threadSeq)) }
         val index = now.replies.indexOfFirst { it.id == reply.id }
+        val aheadIndex = now.ahead.indexOfFirst { it.id == reply.id }
         if (index >= 0) {
             update { copy(replies = replies.toMutableList().also { it[index] = reply.over(it[index]) }) }
+        } else if (aheadIndex >= 0) {
+            update { copy(ahead = ahead.toMutableList().also { it[aheadIndex] = reply.over(it[aheadIndex]) }) }
+            // The page on its way may bring an older copy.
+            hold(reply)
         } else if (now.root != null && !now.hasMore && isNew && reply.threadSeq == now.loadedThrough + 1) {
             // Past the pages loaded it would stand before the ones that are not.
-            update { copy(replies = replies + reply) }
+            update { joined(replies + reply) }
         } else {
             hold(reply)
         }
+    }
+
+    /** With [replies], and those of [ThreadState.ahead] that they have reached. */
+    private fun ThreadState.joined(replies: List<ThreadReply>): ThreadState {
+        val all = replies.toMutableList()
+        val left = ahead.toMutableList()
+        while (left.isNotEmpty() && left.first().threadSeq <= (all.lastOrNull()?.threadSeq ?: 0) + 1) {
+            val next = left.removeAt(0)
+            val index = all.indexOfFirst { it.id == next.id }
+            if (index >= 0) all[index] = all[index].over(next) else all += next
+        }
+        return copy(replies = all, ahead = left)
     }
 
     private fun hold(reply: ThreadReply) {
@@ -323,7 +382,7 @@ class OpenThread internal constructor(
     private suspend fun perform(read: Read) {
         val asked = synchronized(lock) {
             reading = true
-            Asked(server.nextMoment(), misses, stateFlow.value.newestKnown, server.accesses(channelId), server.removals(channelId))
+            Asked(server.nextMoment(), misses, stateFlow.value.newestKnown, server.accesses(channelId), server.removals(channelId), refusals)
         }
         try {
             var landed: ThreadsList200Response? = null
@@ -348,7 +407,7 @@ class OpenThread internal constructor(
 
     /** False when the page is not used; it is asked for again as far as it is still wanted. */
     private fun land(page: ThreadsList200Response, read: Read, asked: Asked): Boolean {
-        if (closed || server.removals(channelId) != asked.removals || server.isRefusedSince(channelId, asked.at)) return false
+        if (closed || isOutdated(asked)) return false
         if (changesLost) {
             backOff(null)
             return false
@@ -397,14 +456,20 @@ class OpenThread internal constructor(
         // A reconnect meanwhile started it over.
         if (nothingMissed && unverifiedAfter == read.after) unverifiedAfter = if (more && through < loadedThrough) through else null
         update {
-            copy(
-                root = root, replies = replies, hasMore = hasMore, failure = null, newestKnown = newestKnown,
+            joined(replies).copy(
+                root = root, hasMore = hasMore, failure = null, newestKnown = newestKnown,
                 moreFailed = moreFailed && read.paging == null && hasMore,
                 loadingMore = pagesWanted > 0 || (catchUpPagesLeft > 0 && !paused),
             )
         }
+        // Not again after a page the reader's own way there failed at: they ask themself.
+        if (read.paging == null) readToAhead()
         return true
     }
+
+    /** The channel left, or it or the thread was refused, since: neither an answer nor a failure says anything of now. */
+    private fun isOutdated(asked: Asked) =
+        server.removals(channelId) != asked.removals || server.isRefusedSince(channelId, asked.at) || refusals != asked.refusals
 
     private suspend fun fail(error: Exception, read: Read, asked: Asked) {
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
@@ -412,7 +477,7 @@ class OpenThread internal constructor(
         change {
             val missed = asked.misses != misses
             when {
-                server.removals(channelId) != asked.removals || server.isRefusedSince(channelId, asked.at) -> Unit
+                isOutdated(asked) -> Unit
                 stateFlow.value.root == null -> {
                     // The reconnect asks once more.
                     firstWanted = missed
@@ -437,11 +502,11 @@ class OpenThread internal constructor(
     private suspend fun refuse(isMessage: Boolean, asked: Asked) {
         var decides = false
         change {
-            if (server.removals(channelId) != asked.removals || server.isRefusedSince(channelId, asked.at)) return@change
+            if (isOutdated(asked)) return@change
             val now = stateFlow.value
-            val isOutdated = asked.misses != misses || asked.accesses != server.accesses(channelId) || now.newestKnown > asked.newestKnown
+            val isOlder = asked.misses != misses || asked.accesses != server.accesses(channelId) || now.newestKnown > asked.newestKnown
             clear()
-            if (isOutdated && outdatedRefusals < OUTDATED_TRIES) {
+            if (isOlder && outdatedRefusals < OUTDATED_TRIES) {
                 outdatedRefusals += 1
                 firstWanted = true
                 update { copy(failure = null) }

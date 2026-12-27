@@ -7,6 +7,7 @@ import app.mobile.chats.ChannelAnswer
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.ThreadWork
 import app.mobile.files.AttachmentUploads
 import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
@@ -55,6 +56,7 @@ internal class LostChannels(
     private val messages: MessageRepository,
     private val conversations: ConversationRepository,
     private val uploads: AttachmentUploads?,
+    private val threadWork: ThreadWork?,
     private val removals: PendingRemovals,
     private val signIns: SignIns,
     private val scope: CoroutineScope,
@@ -190,7 +192,7 @@ internal class LostChannels(
 
     private suspend fun missing(): List<String> {
         // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved].
-        val stored = messages.storedChannels(attached = uploads?.items?.value.orEmpty().keys).filterNot(conversations::isRemoved)
+        val stored = messages.storedChannels(attached = uploads?.items?.value.orEmpty().keys + threadWork?.items?.value.orEmpty().keys).filterNot(conversations::isRemoved)
         val refused = messages.refused.value.mapTo(mutableSetOf()) { it.lowercase() }
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
         val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true
