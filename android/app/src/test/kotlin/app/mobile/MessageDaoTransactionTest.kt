@@ -70,8 +70,7 @@ class MessageDaoTransactionTest {
     @Test
     fun theTasksOfAMessageAreFoundAndWrittenAlone() = runBlocking {
         fun conversation(slug: String, id: String) = ConversationEntity(slug, id, ConversationKind.CHANNEL, id, false, true, null, null, 0, null, null, null)
-        db.conversationDao().replaceWorkspace("team", listOf(conversation("team", "general")))
-        db.conversationDao().replaceWorkspace("other", listOf(conversation("other", "far")))
+        db.conversationDao().insert(listOf(conversation("team", "general"), conversation("other", "far")))
         dao.upsert(listOf(row(1).copy(reactionsJson = "[]"), row(2), row(3), row(4).copy(channelId = "far")))
         val (first, eleventh) = listOf("WEB-1", "WEB-11").map { encodeTasks(listOf(MessageTask(it, "WEB", "100% _done_", "DONE"))) }
         dao.setTasks("general", "m1", first)
