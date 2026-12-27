@@ -15,6 +15,8 @@ final class DraftStore {
         var id = UUID().uuidString
         var text = ""
         var picks: [MentionPick] = []
+        /// As the device had it at the start.
+        var isUntouched = false
 
         var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
     }
@@ -60,7 +62,7 @@ final class DraftStore {
             if sent.contains(record.id) || lost.contains(place.channelID) || written.contains(place) {
                 unsaved.insert(place)
             } else if drafts[place]?.isBlank ?? true {
-                drafts[place] = Draft(id: record.id, text: record.text, picks: record.picks)
+                drafts[place] = Draft(id: record.id, text: record.text, picks: record.picks, isUntouched: true)
                 // From an ended sign-in: it is of this one from now on.
                 if record.signIn != signIn { unsaved.insert(place) }
             }
@@ -90,11 +92,19 @@ final class DraftStore {
         }
     }
 
+    /// Something of [channelID] is on the device and not here, also after another try to read it.
+    func hasUnread(in channelID: String) -> Bool {
+        retry()
+        guard isIncomplete, !lost.contains(channelID), let storage else { return false }
+        return (try? storage.hasMore(than: Set(stored.keys), of: accountID, in: channelID)) ?? true
+    }
+
     func setText(_ text: String, at place: DraftPlace) {
         guard !retired, text != self.text(at: place) else { return }
         var draft = drafts[place] ?? Draft()
-        // The first letter begins another draft: the one emptied before may be marked.
-        if draft.isBlank { draft.id = UUID().uuidString }
+        // The first letter begins another draft: the one emptied before may be marked. So does the first change of
+        // a stored one: a message that could not be read yet may have been made of that.
+        if draft.isBlank || draft.isUntouched { (draft.id, draft.isUntouched) = (UUID().uuidString, false) }
         draft.text = text
         change(place, to: draft)
     }
@@ -178,13 +188,17 @@ final class DraftStore {
     /// end between two of the deletions.
     func forget(channels: Set<String>) {
         guard !retired else { return }
-        if isIncomplete { lost.formUnion(channels) }
-        let places = Set(drafts.keys).union(stored.keys).filter { channels.contains($0.channelID) }
+        // One that is emptied already and could not be erased is tried again by `retry`.
+        let places = drafts.keys.filter { channels.contains($0.channelID) }
         try? storage?.mark(places.reduce(into: []) { $0.formUnion(stored[$1] ?? []) })
         for place in places {
             drafts[place] = nil
             write(place)
         }
+        guard isIncomplete else { return }
+        lost.formUnion(channels)
+        // What cannot be read goes by its name: the app may end before the next try.
+        for id in channels { try? storage?.deleteAll(of: accountID, in: id) }
     }
 
     /// All that the device may have, for the marks of a sign-out.

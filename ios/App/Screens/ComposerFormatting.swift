@@ -55,9 +55,18 @@ struct FormattingBar: ToolbarContent {
     }
 }
 
+/// Formats the text of a composer. Equal for the same composer, so that a letter typed there does not build the
+/// menus anew.
+struct FormatText: Equatable {
+    let composer: ObjectIdentifier
+    let format: (MarkdownFormat) -> Void
+
+    static func == (left: Self, right: Self) -> Bool { left.composer == right.composer }
+}
+
 extension FocusedValues {
-    /// Formats the text of the composer with the focus; nil without one.
-    @Entry var formatText: ((MarkdownFormat) -> Void)?
+    /// Of the composer with the focus; nil without one.
+    @Entry var formatText: FormatText?
 }
 
 /// The same for a hardware keyboard. Only while a composer has the focus: ⌘K is "Go to channel" otherwise.
@@ -68,7 +77,7 @@ struct FormattingCommands: Commands {
         CommandMenu("Formatting") {
             ForEach(MarkdownFormat.allCases, id: \.self) { item in
                 Button {
-                    formatText?(item)
+                    formatText?.format(item)
                 } label: {
                     Text(item.title)
                 }

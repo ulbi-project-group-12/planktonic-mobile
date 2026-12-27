@@ -61,6 +61,16 @@
         }
       }
     },
+    "A saved draft here could not be read. It will be deleted too.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранённый здесь черновик не удалось прочитать. Он тоже будет удалён."
+          }
+        }
+      }
+    },
     "About": {
       "localizations": {
         "ru": {

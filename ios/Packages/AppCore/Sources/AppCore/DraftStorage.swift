@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Where a draft is written: the composer of a channel, or the reply field of one of its threads.
-struct DraftPlace: Hashable, Sendable {
+public struct DraftPlace: Hashable, Sendable {
     let channelID: String
     let rootID: String?
 
@@ -54,8 +54,10 @@ public protocol DraftStorage: Sendable {
     func save(_ draft: StoredDraft) throws
     /// Whatever the person of [draft] has in its place. Succeeds also when there is nothing.
     func delete(_ draft: StoredDraft) throws
-    /// Everything of one person, also what cannot be read.
-    func deleteAll(of accountID: String) throws
+    /// Everything of one person, or of theirs in [channelID], also what cannot be read.
+    func deleteAll(of accountID: String, in channelID: String?) throws
+    /// Whether the person has a draft in [channelID] that is not in one of [known], readable or not.
+    func hasMore(than known: Set<DraftPlace>, of accountID: String, in channelID: String) throws -> Bool
     /// Nil when there are none; throws when they are there and cannot be read.
     func loadMarks() throws -> DraftMarks?
     /// Nil: none are left.
@@ -132,12 +134,12 @@ extension DraftStorage {
             try? saveMarks(marks)
         }
         for record in own { _ = erase(record) }
-        if let accountID { try? deleteAll(of: accountID) }
+        if let accountID { try? deleteAll(of: accountID, in: nil) }
     }
 }
 
 /// One small JSON file per draft, protected like the unsent messages (`PrivateFolder`). Its name says whose it is
-/// without being read, and only as hashes.
+/// and in which channel without being read, and only as hashes.
 public struct DraftFiles: DraftStorage {
     private let folder: PrivateFolder
 
@@ -149,10 +151,16 @@ public struct DraftFiles: DraftStorage {
         SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func file(_ draft: StoredDraft) -> URL {
-        let place = "\(draft.channelId)/\(draft.rootId ?? "")"
-        return folder.file("\(Self.hash(draft.authorId))-\(Self.hash(place)).json")
+    /// What the names of the person's files begin with, or of those in [channelID].
+    private static func prefix(_ accountID: String, _ channelID: String?) -> String {
+        "\(hash(accountID.lowercased()))-" + (channelID.map { "\(hash($0.lowercased()))-" } ?? "")
     }
+
+    private static func name(_ accountID: String, _ place: DraftPlace) -> String {
+        "\(prefix(accountID, place.channelID))\(hash(place.rootID ?? "")).json"
+    }
+
+    private func file(_ draft: StoredDraft) -> URL { folder.file(Self.name(draft.authorId, draft.place)) }
 
     public func scan() -> (records: [StoredDraft], complete: Bool) {
         struct Version: Decodable { let version: Int }
@@ -181,9 +189,18 @@ public struct DraftFiles: DraftStorage {
 
     public func delete(_ draft: StoredDraft) throws { try folder.remove(file(draft)) }
 
-    public func deleteAll(of accountID: String) throws {
-        let name = Self.hash(accountID.lowercased())
-        for file in try folder.files() where file.lastPathComponent.hasPrefix(name) { try folder.remove(file) }
+    private func files(of accountID: String, in channelID: String?) throws -> [URL] {
+        let prefix = Self.prefix(accountID, channelID)
+        return try folder.files().filter { $0.lastPathComponent.hasPrefix(prefix) }
+    }
+
+    public func deleteAll(of accountID: String, in channelID: String?) throws {
+        for file in try files(of: accountID, in: channelID) { try folder.remove(file) }
+    }
+
+    public func hasMore(than known: Set<DraftPlace>, of accountID: String, in channelID: String) throws -> Bool {
+        let names = Set(known.map { Self.name(accountID, $0) })
+        return try files(of: accountID, in: channelID).contains { !names.contains($0.lastPathComponent) }
     }
 
     private var marksFile: URL { folder.file("over.marks") }

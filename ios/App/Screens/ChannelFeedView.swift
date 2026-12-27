@@ -1503,7 +1503,7 @@ struct Composer: View {
                     .focused(focused)
                     // As on the web: an archived channel shows the draft but takes no typing.
                     .disabled(block == .archived)
-                    .focusedValue(\.formatText, canFormat ? { format($0) } : nil)
+                    .focusedValue(\.formatText, canFormat ? FormatText(composer: ObjectIdentifier(field), format: format) : nil)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))

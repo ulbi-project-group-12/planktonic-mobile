@@ -1126,6 +1126,8 @@ public final class ChannelDirectory {
         let id = channelID.lowercased()
         let feed = feeds[id]
         let queue = outbox?() ?? feed?.unsent
+        // First: it reads the drafts once more.
+        let unread = queue?.drafts.hasUnread(in: id) ?? false
         let threads = queue?.threadWork(in: id) ?? .init()
         var items = threads.items
         if queue?.drafts.body(at: DraftPlace(channelID: id)) != nil { items.insert("draft") }
@@ -1134,7 +1136,8 @@ public final class ChannelDirectory {
             if let edit = feed.changes.edit { items.insert("edit \(edit.token)") }
         }
         return ChannelLeave.Unsent(
-            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items)
+            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)), items: items,
+            unread: unread)
     }
 
     /// What opening the workspace [slug] would delete from this device (UL-620): see `MessageFeed.retire`. The

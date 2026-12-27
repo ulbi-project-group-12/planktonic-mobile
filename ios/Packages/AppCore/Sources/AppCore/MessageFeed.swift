@@ -2160,6 +2160,8 @@ public final class MessageFeed: ComposerDraft {
     /// the outbox, whose record names it: the app can end in between.
     func sendDraft(evenIfNotStored: Bool) -> SendOutcome {
         let text = prepareDraftForSend()
+        // The device may have an older text under another id, which the message would not speak for.
+        unsent.saveDrafts()
         let outcome = put(text, evenIfNotStored: evenIfNotStored, draft: unsent.drafts.id(at: place))
         switch outcome {
         case .queued:

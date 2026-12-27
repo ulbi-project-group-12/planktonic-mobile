@@ -129,6 +129,8 @@ final class DeviceStorage: OutboxStorage {
 final class DeviceDrafts: DraftStorage {
     struct Faults: Sendable {
         var save = false
+        /// The write reports a failure after the record is there.
+        var saveLate = false
         var delete = false
         var saveMarks = false
         var readMarks = false
@@ -155,14 +157,18 @@ final class DeviceDrafts: DraftStorage {
         try check(\.save)
         try files.save(draft)
         written.withLock { $0.append(draft.text) }
+        try check(\.saveLate, steps: false)
     }
     func delete(_ draft: StoredDraft) throws {
         try check(\.delete)
         try files.delete(draft)
     }
-    func deleteAll(of accountID: String) throws {
+    func deleteAll(of accountID: String, in channelID: String?) throws {
         try check(\.delete)
-        try files.deleteAll(of: accountID)
+        try files.deleteAll(of: accountID, in: channelID)
+    }
+    func hasMore(than known: Set<DraftPlace>, of accountID: String, in channelID: String) throws -> Bool {
+        try files.hasMore(than: known, of: accountID, in: channelID)
     }
     func loadMarks() throws -> DraftMarks? {
         try check(\.readMarks, steps: false)

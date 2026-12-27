@@ -209,6 +209,78 @@ struct DraftTests {
         #expect(kept > 0 && sent > 0)
     }
 
+    /// The app ended between the message and its draft, and the message cannot be read at the next start. So its
+    /// text is in the field again; what the person writes there is no longer that message.
+    @Test(arguments: [false, true]) func aDraftEditedBeforeItsMessageWasReadStays(edited: Bool) async {
+        let device = await Device.started()
+        device.app.feed().draft = "once"
+        device.app.session.outbox?.saveDrafts()
+        device.app.life.end(after: 1)
+        _ = device.app.directory.sendDraft(of: device.app.feed())
+        #expect(device.files.count == 1 && device.drafts == ["once"])
+        device.startFaults.hide = true
+        await device.restart()
+        #expect(device.app.feed().draft == "once")
+        if edited { device.app.feed().draft = "once more" }
+        device.app.session.outbox?.saveDrafts()
+        device.startFaults = .init()
+        await device.restart()
+        #expect(device.app.feed().draft == (edited ? "once more" : ""))
+        await device.settle()
+        #expect(await device.server.bodies() == ["once"])
+    }
+
+    /// The write failed, and its record is there all the same.
+    @Test func aDraftWrittenByAFailedWriteIsMarkedToo() async {
+        let device = await Device.started()
+        device.app.drafts.faults.withLock { $0.saveLate = true }
+        device.app.feed().draft = "once"
+        device.app.session.outbox?.saveDrafts()
+        #expect(device.drafts == ["once"])
+        device.app.drafts.faults.withLock { ($0.save, $0.delete) = (true, true) }
+        device.app.feed().draft = ""
+        device.app.session.outbox?.saveDrafts()
+        #expect(device.drafts == ["once"])
+        await device.restart()
+        #expect(device.app.feed().draft.isEmpty)
+    }
+
+    /// Something else is unread, so the drafts are read again: what was sent meanwhile is not taken up anew.
+    @Test func aSentTextIsNotReadAgain() async throws {
+        let device = await Device.started()
+        device.app.feed().draft = "once"
+        device.app.session.outbox?.saveDrafts()
+        try Data(#"{"version":99}"#.utf8).write(to: device.draftsDirectory.appending(path: "later.json"))
+        await device.restart()
+        let feed = device.app.feed()
+        #expect(feed.draft == "once")
+        device.app.drafts.faults.withLock { ($0.save, $0.delete, $0.saveMarks) = (true, true, true) }
+        #expect(device.app.directory.sendDraft(of: feed).id != nil)
+        device.app.session.outbox?.retryNotes()
+        #expect(feed.draft.isEmpty)
+        await device.settle()
+    }
+
+    /// The device still has the draft of the last start, and the text was changed and sent within a second.
+    @Test func anOlderVersionOfASentTextDoesNotComeBackEither() async {
+        var sent = 0
+        for steps in 0..<12 {
+            let device = await Device.started()
+            device.app.feed().draft = "older"
+            device.app.session.outbox?.saveDrafts()
+            await device.restart()
+            device.app.feed().draft = "newer"
+            device.app.life.end(after: steps)
+            _ = device.app.directory.sendDraft(of: device.app.feed())
+            await device.restart()
+            await device.settle()
+            let isSent = await device.server.bodies() == ["newer"]
+            #expect(device.app.feed().draft.isEmpty == isSent, "\(steps)")
+            if isSent { sent += 1 }
+        }
+        #expect(sent > 0)
+    }
+
     enum Broken: CaseIterable { case delete, deleteAndSave, deleteAndMarks, untilConfirmed }
 
     @Test(arguments: Broken.allCases) func aSentTextNeverComesBackWhenItCannotBeErased(broken: Broken) async {
@@ -476,6 +548,71 @@ struct DraftTests {
         #expect(device.app.feed().draft == "half")
     }
 
+    // MARK: any order
+
+    /// Any order of typing, sending, restarts, removals and a device that now and then cannot read or erase.
+    /// Every text is written once, so the field shows the last one, or nothing once it is sent, emptied or lost.
+    @Test(arguments: 0..<60) func anyOrderKeepsTheRules(seed: UInt64) async {
+        var random = SeededRandom(mixing: seed)
+        let device = await Device.started()
+        let channels = [World.general, World.random]
+        /// What each field has to show, once the device can be read.
+        var expected = [World.general: "", World.random: ""]
+        var over: Set<String> = []
+        for step in 0..<40 {
+            let channel = channels[Int.random(in: 0..<2, using: &random)]
+            let feed = device.app.feed(channel)
+            var what = "\(seed)/\(step) \(channel.suffix(2)) "
+            switch Int.random(in: 0..<9, using: &random) {
+            case 0...2:
+                what += "type"
+                if !feed.draft.isEmpty { over.insert(feed.draft) }
+                feed.draft = "text \(step)"
+                expected[channel] = feed.draft
+            case 3:
+                what += "empty"
+                // An empty field says nothing about a draft that is not read yet.
+                guard !feed.draft.isEmpty else { continue }
+                over.insert(feed.draft)
+                feed.draft = ""
+                expected[channel] = ""
+            case 4:
+                what += "send"
+                let text = feed.draft
+                if device.app.directory.sendDraft(of: feed).id != nil {
+                    over.insert(text)
+                    expected[channel] = ""
+                }
+            case 5, 6:
+                what += "restart"
+                device.app.session.outbox?.saveDrafts()
+                device.startDraftFaults.delete = Bool.random(using: &random)
+                device.startDraftFaults.hide = Int.random(in: 0..<3, using: &random) == 0
+                await device.restart()
+            case 7:
+                what += "heal"
+                device.app.drafts.faults.withLock { $0 = .init() }
+                device.app.session.outbox?.retryNotes()
+            default:
+                what += "lose"
+                // Known limit: neither read nor deleted, a draft is there again after a restart.
+                guard device.app.drafts.faults.withLock({ !$0.hide || !$0.delete }) else { continue }
+                if !feed.draft.isEmpty { over.insert(feed.draft) }
+                over.formUnion([expected[channel] ?? ""].filter { !$0.isEmpty })
+                device.app.directory.forget(channels: [channel])
+                await device.app.directory.load(workspace: "team")
+                expected[channel] = ""
+            }
+            let isHidden = device.app.drafts.faults.withLock { $0.hide }
+            for channel in channels {
+                let shown = device.app.feed(channel).draft
+                #expect(!over.contains(shown), "\(what) shows \(shown)")
+                #expect(shown == expected[channel] || (isHidden && shown.isEmpty), "\(what) shows \(shown), not \(expected[channel] ?? "")")
+            }
+        }
+        await device.settle()
+    }
+
     // MARK: the channel
 
     @Test(arguments: [false, true]) func aLostChannelTakesItsDraftsAndThoseOfItsThreads(broken: Bool) async throws {
@@ -506,6 +643,69 @@ struct DraftTests {
             await device.restart()
             #expect(device.drafts == (steps == 0 ? ["one", "two"] : []), "\(steps)")
         }
+    }
+
+    /// Its files are deleted by their names: the app may end before they can be read.
+    @Test func aChannelLostWhileItsDraftsCannotBeReadStaysLostAfterARestart() async throws {
+        let device = await Device.started()
+        device.app.feed().draft = "one"
+        try composer(device).draft = "two"
+        device.app.feed(World.random).draft = "kept"
+        device.app.session.outbox?.saveDrafts()
+        device.startDraftFaults.hide = true
+        await device.restart()
+        device.app.directory.forget(channels: [World.general.uppercased()])
+        device.startDraftFaults = .init()
+        await device.restart()
+        #expect(device.drafts == ["kept"])
+        #expect(device.app.feed().draft.isEmpty)
+    }
+
+    enum Reading: CaseIterable { case comesBack, staysAway }
+
+    /// Leaving deletes the drafts, so a question that could not count them is not enough. Nobody is locked in:
+    /// the next question says so, and its "Leave" counts.
+    @Test(arguments: Reading.allCases) func aLeaveAsksAboutDraftsItCouldNotRead(reading: Reading) async throws {
+        let device = await Device.started()
+        device.app.feed().draft = "half"
+        device.app.session.outbox?.saveDrafts()
+        device.startDraftFaults.hide = true
+        await device.restart()
+        let navigation = AppNavigation()
+        let leave = ChannelLeave(
+            directory: device.app.directory, ticket: try #require(device.app.directory.requestTicket()),
+            channelID: World.general)
+        let first = leave.unsent()
+        #expect(first.unread && !first.draft && !first.isEmpty)
+        if reading == .comesBack { device.app.drafts.faults.withLock { $0.hide = false } }
+        let told = reading == .comesBack ? first : ChannelLeave.Unsent(ids: [], items: [], unread: false)
+        await leave.leave(closing: navigation, told: told)
+        #expect(leave.leaveFailed && !leave.left)
+        #expect(await device.server.leaves == 0)
+        #expect(device.drafts == ["half"])
+        let next = try #require(leave.unsentSince)
+        #expect(next.unread == (reading == .staysAway) && next.draft == (reading == .comesBack))
+
+        await leave.leave(closing: navigation, told: leave.unsent())
+        #expect(leave.left)
+        #expect(await device.server.leaves == 1)
+        #expect(device.drafts.isEmpty)
+    }
+
+    /// A file that nobody can read is no reason to ask in every other channel.
+    @Test func aBrokenDraftElsewhereIsNotAskedAbout() async throws {
+        let device = await Device.started()
+        device.app.feed(World.random).draft = "half"
+        device.app.session.outbox?.saveDrafts()
+        let name = try #require(FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path).first)
+        try Data(#"{"version":99}"#.utf8).write(to: device.draftsDirectory.appending(path: name))
+        await device.restart()
+        #expect(device.app.directory.unsent(in: World.general).isEmpty)
+        #expect(device.app.directory.unsent(in: World.random).unread)
+        device.app.feed().draft = "here"
+        #expect(!device.app.directory.unsent(in: World.general).unread)
+        device.app.session.outbox?.saveDrafts()
+        #expect(!device.app.directory.unsent(in: World.general).unread)
     }
 
     /// Missing from the lists is not the word of the server, and a draft is no reason to ask for it.
