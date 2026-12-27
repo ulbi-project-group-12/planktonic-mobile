@@ -203,6 +203,18 @@ public final class AppNavigation {
         if !uploads.attach(sources) { filesNotAdded = true }
     }
 
+    /// The workspace this window shows, as last told.
+    private var workspaceSlug: String?
+
+    /// Told by the shell once the choice has changed, and before that by whoever chose it to open a channel
+    /// there: the second word must not close that channel again.
+    public func shows(workspace slug: String?) {
+        guard slug != workspaceSlug else { return }
+        // Not the first settling of the list at launch.
+        if workspaceSlug != nil { workspaceChanged() }
+        workspaceSlug = slug
+    }
+
     /// Another workspace: its channels are different ones.
     public func workspaceChanged() {
         channelID = nil
