@@ -100,7 +100,12 @@ class PresenceRepository @Inject constructor(
         answered = maxOf(answered, asked)
         val ids = gone.mapTo(mutableSetOf()) { it.lowercase() }
         if (asked > snapshotAsked) mutableOnline.value = mutableOnline.value?.minus(ids)
-        reading?.let { if (asked > it.asked) it.gone += ids }
+        reading?.let {
+            if (asked > it.asked) {
+                it.gone += ids
+                it.changes -= ids
+            }
+        }
         if (refused.let { it != null && it < asked }) read()
     }
 

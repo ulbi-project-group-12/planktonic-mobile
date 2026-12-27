@@ -506,6 +506,79 @@ class PresenceRepositoryTest {
         }
     }
 
+    /** They came, left the workspace, went offline and came back: no event told of the last three. */
+    @Test
+    fun anEventOlderThanSomebodysLeavingDoesNotBringThemBack() {
+        for (second in listOf(true, false)) runPresenceTest {
+            connect()
+            if (second) {
+                changed(linus, "online")
+                answer(0)
+            }
+            changed(grace, "online")
+            channelsApi.directMessages = { listOf(directMessage("Grace", active = false)) }
+            readLists()
+            refuse(false)
+            readLists()
+            answer(asked.size - 1, ada)
+            assertEquals(setOf(ada), online)
+        }
+    }
+
+    /** What came during the first read is in the second one's answer, or no longer so. */
+    @Test
+    fun theSecondReadTakesNoEventOfTheFirst() = runPresenceTest {
+        connect()
+        changed(linus, "online")
+        answer(0, linus)
+        answer(1, grace)
+        assertEquals(setOf(grace), online)
+    }
+
+    @Test
+    fun aListAskedBeforeTheSecondReadTakesNobodyOutOfIt() = runPresenceTest {
+        val held = CompletableDeferred<Unit>()
+        connect()
+        channelsApi.directMessages = { held.await(); listOf(directMessage("Grace", active = false)) }
+        val old = test.launch { conversations.refresh("team") }
+        test.runCurrent()
+        changed(linus, "online")
+        answer(0)
+        held.complete(Unit)
+        old.join()
+        answer(1, grace)
+        assertEquals(setOf(grace), online)
+    }
+
+    /** Whether the snapshot that was asked for after the lists is answered before or after their refusal. */
+    @Test
+    fun aRefusalOlderThanTheSnapshotTakesNothingAway() {
+        for (refusedFirst in listOf(true, false)) runPresenceTest {
+            val held = CompletableDeferred<Unit>()
+            channelsApi.directMessages = { held.await(); throw httpError(404) }
+            val old = test.launch { runCatching { conversations.refresh("team") } }
+            test.runCurrent()
+            sync.onState(ConnectionState.CONNECTED)
+            test.runCurrent()
+            if (!refusedFirst) answer(0, grace)
+            held.complete(Unit)
+            old.join()
+            if (refusedFirst) answer(0, grace)
+            assertEquals(setOf(grace), online)
+            assertEquals(1, asked.size)
+        }
+    }
+
+    @Test
+    fun theSameWorkspaceOpenedAgainAndTheListOfAnotherChangeNothing() = runPresenceTest {
+        connectedWith(grace)
+        presence.open("team")
+        channelsApi.directMessages = { listOf(directMessage("Grace", active = false)) }
+        readLists("other")
+        assertEquals(setOf(grace), online)
+        assertEquals(1, asked.size)
+    }
+
     @Test
     fun theSecondReadKnowsWhoCameBack() = runPresenceTest {
         connect()

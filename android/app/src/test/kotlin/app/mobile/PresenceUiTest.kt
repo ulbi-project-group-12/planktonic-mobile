@@ -306,7 +306,9 @@ class PresenceUiTest {
         show(fontScale = 2f) {
             app.mobile.ui.chats.ChannelPane(ChannelRow("d-ada", name, kind = ConversationKind.DIRECT), showBack = true, onBack = {})
         }
+        val before = compose.onNodeWithText(name, useUnmergedTree = true).getUnclippedBoundsInRoot()
         come("ada")
+        assertEquals("The name changed", before, compose.onNodeWithText(name, useUnmergedTree = true).getUnclippedBoundsInRoot())
         dot().assertIsDisplayed()
         assertEquals(14f, size(), 0.5f)
         assertTrue(dot().getUnclippedBoundsInRoot().right <= 320.dp)
