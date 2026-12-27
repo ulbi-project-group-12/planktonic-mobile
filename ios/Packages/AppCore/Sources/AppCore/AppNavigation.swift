@@ -93,6 +93,11 @@ public final class AppNavigation {
     public var makingTask: NewTask?
     /// The task just made from a message. The reader stays where they are, and the window offers to open it.
     public var madeTask: TaskRoute?
+
+    /// It while [store] still has the task: nothing of a lost project or task is offered.
+    public func madeTask(in store: TaskStore?) -> TaskRoute? {
+        madeTask.flatMap { store?.item($0) == nil ? nil : $0 }
+    }
     /// Why "Open original" of a forwarded message opened nothing, and whether that is being said. The
     /// reason stays after it was: the alert's title must not change while it closes.
     public private(set) var originalOutcome = ChannelDirectory.OriginalOutcome.unavailable

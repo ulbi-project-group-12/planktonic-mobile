@@ -492,9 +492,9 @@ struct NewTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if model.isSourceGone {
-                    Section { Text(text(.sourceGone)).foregroundStyle(.red) }
-                } else if let failure = model.failure {
+                if let block = model.block { Section { Text(text(block)).foregroundStyle(.red) } }
+                // That a task may exist stays true whatever became of the message.
+                if let failure = model.failure, model.block == nil || failure == .mayHaveBeenCreated {
                     Section {
                         Text(text(failure)).foregroundStyle(.red)
                         if let key = model.lookalike { Text(lookalike(key)) }
@@ -537,7 +537,7 @@ struct NewTaskSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .disabled(model.submitting || model.waiting || model.isSourceGone)
+                    .disabled(model.submitting || model.waiting || model.block != nil)
                     .accessibilityLabel("Create task")
                 }
             }
@@ -554,8 +554,8 @@ struct NewTaskSheet: View {
         .interactiveDismissDisabled(model.submitting)
         .onAppear { titleFocused = !model.isFromMessage }
         .onDisappear { model.close() }
-        .onChange(of: model.isSourceGone) { _, isGone in
-            if isGone { AccessibilityNotification.Announcement(String(localized: text(.sourceGone))).post() }
+        .onChange(of: model.block) { _, block in
+            if let block { AccessibilityNotification.Announcement(String(localized: text(block))).post() }
         }
         .onChange(of: model.failure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
@@ -587,6 +587,7 @@ struct NewTaskSheet: View {
         switch failure {
         case .projectRequired: "Select a project for the task"
         case .sourceGone: "This message is not available."
+        case .channelArchived: "The channel is archived now, so no task can be made from its message."
         case .titleRequired: "Enter a task title"
         case .titleTooLong: "Title must be \(NewTask.titleMax) characters or fewer"
         case .descriptionTooLong: "Description must be \(NewTask.descriptionMax) characters or fewer"

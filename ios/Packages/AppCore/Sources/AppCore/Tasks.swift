@@ -668,12 +668,16 @@ public final class NewTask: Identifiable {
         case mayHaveBeenCreated
         /// `task.source_message_forbidden`: the reader cannot read the message, or it is deleted.
         case sourceGone
+        /// The message's channel was archived: as the menu there, nothing is made from it any more.
+        case channelArchived
 
         /// About the picked project, not about what is written.
         fileprivate var isOfProject: Bool {
             switch self {
             case .projectRequired, .forbidden, .projectGone, .refused: true
-            case .titleRequired, .titleTooLong, .descriptionTooLong, .offline, .mayHaveBeenCreated, .sourceGone: false
+            case .titleRequired, .titleTooLong, .descriptionTooLong, .offline, .mayHaveBeenCreated, .sourceGone,
+                .channelArchived:
+                false
             }
         }
     }
@@ -684,9 +688,13 @@ public final class NewTask: Identifiable {
         let feed: MessageFeed
         let message: FeedMessage
 
-        /// By the newest copy the feed has had, also when it shows another part of the history.
-        @MainActor var isGone: Bool {
-            !feed.canSend || feed.accessRefused || (feed.heldCopy(id: message.id) ?? message).deletedAt != nil
+        /// Why nothing may be made from it now, by the newest copy the feed has had, also when it shows another
+        /// part of the history.
+        @MainActor var block: Failure? {
+            if !feed.canSend || feed.accessRefused || (feed.heldCopy(id: message.id) ?? message).deletedAt != nil {
+                return .sourceGone
+            }
+            return directory.isArchived(feed.channelID) ? .channelArchived : nil
         }
     }
 
@@ -755,8 +763,9 @@ public final class NewTask: Identifiable {
     /// "Task from message".
     public var isFromMessage: Bool { source != nil }
 
-    /// The message cannot be read any more: nothing is sent, and what is typed stays.
-    public var isSourceGone: Bool { source?.isGone ?? false }
+    /// The message cannot be read any more, or its channel was archived: nothing is sent, and what is typed
+    /// stays. It ends with its reason.
+    public var block: Failure? { source?.block }
 
     /// A press is under way: the project and the texts of a message's task stay as they are.
     public var isLocked: Bool { source != nil && (submitting || waiting) }
@@ -780,7 +789,7 @@ public final class NewTask: Identifiable {
     /// True when the sheet has nothing left to do: the task exists, was opened, and the form holds
     /// nothing else.
     public func submit(opening navigation: AppNavigation) async -> Bool {
-        guard store.isLive, !submitting, !waiting, !isSourceGone else { return false }
+        guard store.isLive, !submitting, !waiting, block == nil else { return false }
         presses += 1
         let press = presses
         unclear = nil
@@ -790,9 +799,9 @@ public final class NewTask: Identifiable {
         // Without the list a task made by this press cannot be told from an older one.
         if store.lists[projectKey]?.items == nil {
             guard await waitForList(of: projectKey) else { return false }
-            // The form stayed open for typing meanwhile, and the message can be gone.
+            // The form stayed open for typing meanwhile. Whether the message is gone is asked at the departure.
             failure = invalid
-            guard failure == nil, !isSourceGone, self.projectKey == projectKey else { return false }
+            guard failure == nil, self.projectKey == projectKey else { return false }
         }
         let (title, details) = (title.trimmedAsOnServer, details.trimmedAsOnServer)
         let highest = store.lists[projectKey]?.items?.map(\.number).max() ?? 0
@@ -809,8 +818,15 @@ public final class NewTask: Identifiable {
             guard store.epoch(of: projectKey) == epoch else { return holdsOnly(title: title, details: details) }
             store.add(made, to: projectKey, asked: asked)
             if let source { source.feed.noteTask(made.key, madeFrom: source.message.id, asked: asked) }
+            store.unsaved.ledger.settle()
         } catch {
             guard store.isLive else { return false }
+            if error.isHeldBack {
+                // The first sending was refused for its token, so no task exists. `block` says why there was no
+                // other one, unless that is over already.
+                failure = block == nil ? .refused : nil
+                return false
+            }
             if error.apiError?.code == "task.source_message_forbidden" {
                 failure = .sourceGone
                 return false
@@ -887,14 +903,19 @@ public final class NewTask: Identifiable {
 
     /// Sent once, and given up after `deadline`: without an answer the task may exist. The request is not
     /// waited for, as a group's in `NewConversation`: cancelled, it is not sent again after a token refresh.
+    /// Nor is it with a message that went meanwhile: that is asked right before each sending.
     private func create(title: String, details: String, in projectKey: String) async throws -> TaskItem {
-        let (client, slug, source) = (store.client, store.workspaceSlug, source?.message.id)
-        let post = Task {
-            TaskItem(
-                try await client.taskCreate(
-                    path: .init(slug: slug, key: projectKey),
-                    body: .json(.init(description: details, sourceMessageId: source, title: title))
-                ).created.body.json)
+        let (client, slug, message) = (store.client, store.workspaceSlug, source?.message.id)
+        let mayLeave: (@Sendable () async -> Bool)? =
+            source == nil ? nil : { @MainActor in self.store.isLive && self.block == nil }
+        let post = Departure.$mayLeave.withValue(mayLeave) {
+            Task {
+                TaskItem(
+                    try await client.taskCreate(
+                        path: .init(slug: slug, key: projectKey),
+                        body: .json(.init(description: details, sourceMessageId: message, title: title))
+                    ).created.body.json)
+            }
         }
         defer { post.cancel() }
         return try await inTime(post)

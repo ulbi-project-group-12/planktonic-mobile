@@ -6083,6 +6083,16 @@
         }
       }
     },
+    "The channel is archived now, so no task can be made from its message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал теперь в архиве, создать задачу из его сообщения нельзя."
+          }
+        }
+      }
+    },
     "This message is not available.": {
       "localizations": {
         "ru": {

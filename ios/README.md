@@ -272,8 +272,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   among those the reader is a member of, the channel's own first; a refusal goes when another one is picked. The
   title is the first line with words, without Markdown marks, and the description the raw text
   (`TaskSourceText.swift`, the web's rules). The reader stays with the messages: the plaque is there at once and
-  a banner offers to open the task. The project and the texts are locked while it is sent. A message that is
-  deleted or lost meanwhile sends nothing, and what was typed stays.
+  a banner offers to open the task while the project still has it. The project and the texts are locked while it
+  is sent. A message that is deleted or lost meanwhile, or whose channel is archived, sends nothing, also not
+  again after a token refresh, and what was typed stays.
 - **Plaques under messages** (UL-642, `TaskPlaques.swift`): key, title and status of the tasks made from a message,
   by number; a tap opens the card. They are kept apart from the messages, since only a history page tells all of
   them: an edit or a sent message without `tasks` tells nothing. `TaskLedger` (one per workspace and sign-in) keeps the
@@ -281,7 +282,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   next moment when it goes out: of two answers the one **asked** later counts, and an event counts from when it is
   heard. A page's plaque has no version, so when an answer asked before the page comes after it with something
   else, the page's stays and the row is read once more. A lost project or task hides its plaques until something
-  asked later has it again, a refused channel all of them until a page; the rows are read again by the feed's
+  asked later has it again, a refused channel all of them until a page, also those of a message that
+  comes by event before it; the rows are read again by the feed's
   own verification, with its growing pause. None show on a deleted message or in a thread.
 
 ## Forwarding

@@ -177,6 +177,8 @@ final class ChannelTasks {
     private var added: [String: [String: Added]] = [:]
     /// Of a page asked for before it nothing is taken.
     @ObservationIgnored private var readableFrom = 0
+    /// No page came since the refusal.
+    @ObservationIgnored private var awaitsPage = false
     @ObservationIgnored weak var feed: MessageFeed?
     let ledger: TaskLedger
 
@@ -216,10 +218,19 @@ final class ChannelTasks {
         added[id, default: [:]][key] = Added(asked: max(asked ?? told, old?.asked ?? 0), told: told)
     }
 
-    /// A message that came by itself, not in a page: it is new, so every task made from it was heard of.
-    func begin(_ messageID: String) {
+    /// A message that came by itself, not in a page: it is new, so every task made from it was heard of. False
+    /// after a refusal, until a page: the message may be one from before, and only a page says what may show.
+    @discardableResult
+    func begin(_ messageID: String) -> Bool {
+        guard !awaitsPage else { return false }
         let id = messageID.lowercased()
         if pages[id] == nil { pages[id] = Page(asked: readableFrom, tasks: []) }
+        return true
+    }
+
+    /// A history page came, whatever messages it has.
+    func noteRead(asked: Int) {
+        if asked >= readableFrom { awaitsPage = false }
     }
 
     /// The rows are these now.
@@ -231,6 +242,7 @@ final class ChannelTasks {
     /// The channel was refused, or is not listed: nothing shows until a page asked for later.
     func refuse() {
         readableFrom = ledger.tick()
+        awaitsPage = true
         pages = [:]
         added = [:]
     }

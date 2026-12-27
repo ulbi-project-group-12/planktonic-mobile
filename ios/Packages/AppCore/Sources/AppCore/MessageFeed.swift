@@ -1130,6 +1130,7 @@ public final class MessageFeed: ComposerDraft {
     }
 
     private func merge(_ page: History, asked: Asked) {
+        tasks.noteRead(asked: asked.tasks)
         for row in page.rows {
             reactions.take(page.reactions[row.id] ?? [], of: row.id, askedAt: asked.reactions)
             tasks.take(page.tasks[row.id] ?? [], of: row.id, asked: asked.tasks)
@@ -1754,7 +1755,7 @@ public final class MessageFeed: ComposerDraft {
         }
     }
 
-    private func noteGranted() {
+    func noteGranted() {
         accessRefused = false
         grants += 1
     }
@@ -2458,7 +2459,7 @@ public final class MessageFeed: ComposerDraft {
                     unread.append(message)
                 } else {
                     reactions.begin(message.id)
-                    tasks.begin(message.id)
+                    if !tasks.begin(message.id) { unread.append(message) }
                 }
             }
             byID[message.id] = message.replacing(byID[message.id])
