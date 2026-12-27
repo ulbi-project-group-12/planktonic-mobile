@@ -1405,14 +1405,18 @@ struct Composer: View {
     @State private var notStored = false
     /// The draft that question is about.
     @State private var notStoredDraft: MessageFeed.ReviewedDraft?
+    /// What the field tells of its caret; it can be older than the text.
+    @State private var selection: TextSelection?
 
     private var field: any ComposerDraft { thread ?? feed }
 
-    /// SwiftUI's field does not expose its caret; its composer edits at the end in practice for
-    /// the trigger popup, so the mention logic still takes a caret but the view passes the end.
-    private var trigger: MentionTrigger? {
-        findMentionTrigger(field.composerText, caret: field.composerText.utf16.count)
+    /// The end of the text while the field has not told its caret.
+    private var caret: Int {
+        let text = field.composerText
+        return selection?.offsets(in: text)?.upperBound ?? text.utf16.count
     }
+
+    private var trigger: MentionTrigger? { findMentionTrigger(field.composerText, caret: caret) }
 
     private var block: ChannelDirectory.ComposerBlock? { directory.composerBlock(for: feed) }
 
@@ -1428,6 +1432,14 @@ struct Composer: View {
         let token = edit?.token
         return Binding(get: { field.composerText }, set: { field.setComposerText($0, editing: token) })
     }
+
+    /// Never a selection of an older text: another window can have changed it.
+    private var validSelection: Binding<TextSelection?> {
+        Binding(
+            get: { selection?.offsets(in: field.composerText) == nil ? nil : selection }, set: { selection = $0 })
+    }
+
+    private var canFormat: Bool { focused.wrappedValue && block == nil }
 
     var body: some View {
         // The body the server would get, including mention tokens; the server limit counts this.
@@ -1486,11 +1498,12 @@ struct Composer: View {
                     AttachButton(uploads: feed.uploads, navigation: navigation)
                         .disabled(block != nil)
                 }
-                TextField(thread == nil ? "Message" : "Reply…", text: text, axis: .vertical)
+                TextField(thread == nil ? "Message" : "Reply…", text: text, selection: validSelection, axis: .vertical)
                     .lineLimit(1...6)
                     .focused(focused)
                     // As on the web: an archived channel shows the draft but takes no typing.
                     .disabled(block == .archived)
+                    .focusedValue(\.formatText, canFormat ? { format($0) } : nil)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))
@@ -1521,6 +1534,9 @@ struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
+        .toolbar {
+            if canFormat { FormattingBar { format($0) } }
+        }
         .onChange(of: field.composerText) { _, _ in
             field.pruneMentionPicks()
         }
@@ -1529,6 +1545,8 @@ struct Composer: View {
             if thread == nil, let skipped { announce(String(localized: UploadTexts.skipped(skipped))) }
         }
         .onChange(of: edit?.token) { _, token in
+            // Another text is in the field now: its caret is not known yet.
+            selection = nil
             if token != nil { focused.wrappedValue = true }
         }
         .onChange(of: edit?.problem) { _, problem in
@@ -1557,12 +1575,20 @@ struct Composer: View {
         }
     }
 
+    private func format(_ format: MarkdownFormat) {
+        let offsets = selection?.offsets(in: field.composerText)
+        guard let result = field.format(format, selection: offsets, editing: edit?.token) else { return }
+        selection = TextSelection(offsets: result.selection, in: result.text)
+        announce(result.unwrapped ? String(localized: "Formatting removed") : String(localized: "Formatting added"))
+    }
+
     private func pick(_ option: MentionCandidate) {
         guard let trigger else { return }
         let label = option.userId == mentionHerePickID ? mentionHerePickID : (option.label ?? option.name)
         let text = field.composerText
-        let result = insertMention(text, trigger: trigger, caret: text.utf16.count, label: label)
+        let result = insertMention(text, trigger: trigger, caret: caret, label: label)
         field.setComposerText(result.value, editing: edit?.token)
+        selection = TextSelection(offsets: result.caret..<result.caret, in: result.value)
         field.recordMentionPick(label: label, userId: option.userId)
         focused.wrappedValue = true
     }

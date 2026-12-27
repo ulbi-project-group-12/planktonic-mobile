@@ -88,7 +88,7 @@ sidebar, the section's list, then the channel.
 
 Both layouts draw one `AppNavigation` (in AppCore), so rotating or resizing keeps the open section,
 channel and thread. A large iPhone in landscape keeps its tabs: three columns need a regular height too.
-⌘N starts a new message and ⌘K jumps to a channel. Both are scene menu commands, so they show in
+⌘N starts a new message and ⌘K jumps to a channel (while a composer has the focus, ⌘K is a link). Both are scene menu commands, so they show in
 the iPad menu bar and when ⌘ is held. ⌘N replaces File › New Window. Bars and
 sheets keep their system backgrounds, so Liquid Glass applies with no extra code.
 
@@ -352,6 +352,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - A deletion made elsewhere closes the editor and says so. An archived or unlisted channel keeps the text and disables Save.
   - Delete asks first. A failure brings the row back and offers "Try again"; nothing is queued for later. On a 404 the message is read again. A live event that has the change counts as its answer when that got lost, also when the thread is closed meanwhile.
   - Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the workspace role (OWNER, ADMIN). It is read when the channel opens and after each list load while it is on screen. The server decides: a 403 hides the item and reads the right again.
+- **Formatting** (UL-611). A bar on the keyboard has Bold, List, Link and Code for the text the field shows, a draft or an open edit; a hardware keyboard has ⌘B, ⌘⇧8, ⌘K and ⌘E in the Formatting menu. `applyMarkdownFormat` (AppCore) is the web's function with its tests, in UTF-16 units: a second press removes the markers, code gets a longer delimiter when it needs one. Without a known caret it works at the end of the text. VoiceOver hears whether markers were added or removed.
 - **Lifetime.** The draft and the loaded messages live in memory per channel, for as long as the workspace stays open.
   - A channel missing from a list answer keeps its draft and its unsent messages, but nothing can be sent there until a list names it again (UL-806). The server's word that the channel is lost (UL-945), `channel:removed`, a sign-out and another workspace drop the draft.
   - Its loaded messages stay as well. After the return they are fetched again, since edits and deletions may have been missed.

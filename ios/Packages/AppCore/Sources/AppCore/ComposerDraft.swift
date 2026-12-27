@@ -38,6 +38,19 @@ extension ComposerDraft {
         composerPicks = keepPresentPicks(composerText, picks: composerPicks)
     }
 
+    /// A press on the formatting bar, for the text the field shows: the draft or the open edit. [editing] as in
+    /// `setComposerText`. Without a known [selection] it is the end of the text. Returns the selection to show.
+    public func format(
+        _ format: MarkdownFormat, selection: Range<Int>?, editing token: Int?
+    ) -> MarkdownFormatResult? {
+        guard changes.edit?.token == token else { return nil }
+        let text = composerText
+        let end = text.utf16.count
+        let result = applyMarkdownFormat(text, selection: selection ?? end..<end, format: format)
+        setComposerText(result.text, editing: token)
+        return result
+    }
+
     /// Remembers a picked suggestion; picking the same label again replaces the earlier pick.
     public func recordMentionPick(label: String, userId: String) {
         composerPicks = composerPicks.filter { $0.label != label } + [MentionPick(label: label, userId: userId)]
