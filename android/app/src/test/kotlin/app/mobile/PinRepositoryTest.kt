@@ -50,7 +50,15 @@ class PinRepositoryTest {
         assertFalse(state!!.loading || state!!.failed)
         // Another screen of the same channel.
         open()
+        pins.reload("${idOf("channel:other")}")
+        now()
         assertEquals(1, server.lists())
+        // The reader opens the list twice while it is read.
+        val next = hold()
+        repeat(3) { pins.reload(channel) }
+        now()
+        answer(next)
+        assertEquals(2, server.lists())
     }
 
     @Test
@@ -332,6 +340,10 @@ class PinRepositoryTest {
         later(3_600_000)
         assertEquals(2 + PinRepository.REFUSED_TRIES, server.lists())
         assertFalse(messages.reactions.isRefused(channel))
+        // When the reader asks, all of it once more.
+        pins.reload(channel)
+        later(3_600_000)
+        assertEquals(3 + 2 * PinRepository.REFUSED_TRIES, server.lists())
         server.failure = null
         somebodyPins(2)
         assertEquals(listOf(2L, 1L), shown())

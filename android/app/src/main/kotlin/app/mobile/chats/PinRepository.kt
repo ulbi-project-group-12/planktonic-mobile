@@ -167,7 +167,8 @@ class PinRepository @Inject constructor(
     fun open(channelId: String): Unit = synchronized(lock) {
         val id = channelId.lowercase()
         val current = signIns.current ?: return
-        if (this.channelId != id || signIn != current) {
+        // A sign-out has forgotten the channel.
+        if (this.channelId != id) {
             forget()
             this.channelId = id
             signIn = current
@@ -296,7 +297,6 @@ class PinRepository @Inject constructor(
 
     /** Under [lock]: whether the answer to [reading] still concerns anybody. */
     private fun isCurrent(reading: Reading): Boolean {
-        if (this.reading !== reading) return false
         checkChannel()
         return this.reading === reading
     }
