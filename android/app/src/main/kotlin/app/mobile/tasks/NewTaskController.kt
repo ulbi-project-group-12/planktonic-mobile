@@ -29,7 +29,8 @@ enum class NewTaskFailure {
  * [submitting]: the one POST is out. [waiting]: Create was pressed before the project's list was here; nothing was
  * sent yet. [mayExist]: an earlier press may have made this task; a later refusal or an edit does not take that
  * back. [cut]: the end of the text was lost with the last process. [keptInFull]: false while the text is too long
- * to survive the next one.
+ * to survive the next one. [lookalike]: the key of the one new task of the reader with the sent text, which may be the
+ * task of an unclear press.
  */
 data class NewTaskState(
     val title: String = "",
@@ -40,8 +41,9 @@ data class NewTaskState(
     val mayExist: Boolean = false,
     val cut: Boolean = false,
     val keptInFull: Boolean = true,
+    val lookalike: String? = null,
 ) {
-    internal fun edited() = copy(failure = standingDoubt(), cut = false)
+    internal fun edited() = copy(failure = standingDoubt(), cut = false, lookalike = null)
 
     /** What is left to say when nothing else is. */
     internal fun standingDoubt() = if (mayExist) NewTaskFailure.MAY_HAVE_BEEN_CREATED else null
@@ -51,13 +53,14 @@ data class NewTaskState(
 
 /**
  * The "New task" sheet of one project (UL-635). The POST has no idempotency key, so it is sent once
- * per press. Without a clear answer the list is read once and searched for the task; when it is not
- * there the sheet says that it may exist. Text typed meanwhile is never overwritten or thrown away.
+ * per press. Without a clear answer the sheet says that the task may exist, and keeps its text: the list is read
+ * once and searched for a task that looks like it, but nothing there says which request made a task (the reader may
+ * have made the same one elsewhere), so it is only named. Text typed meanwhile is never overwritten or thrown away.
  */
 class NewTaskController(
     private val tasks: TaskRepository,
     private val signIn: Int,
-    private val slug: String,
+    slug: String,
     val projectKey: String,
     private val deadlineMs: Long = 30_000L,
     initialState: NewTaskState = NewTaskState(),
@@ -68,6 +71,9 @@ class NewTaskController(
         const val TITLE_MAX = 80
         const val DESCRIPTION_MAX = 1000
     }
+
+    /** That of the visit to the workspace that opened the sheet: a later visit has another one. */
+    private val store = tasks.store(signIn, slug)
 
     private val mutableState = MutableStateFlow(initialState)
     val state: StateFlow<NewTaskState> = mutableState.asStateFlow()
@@ -89,31 +95,28 @@ class NewTaskController(
 
     /**
      * True when the sheet has nothing left to do: the task exists, was opened, and the form holds
-     * nothing else. Suspends through the one POST and, only after an unclear outcome, the one search read.
+     * nothing else. Suspends through the one POST and, only after an unclear outcome, the one read of the list.
      */
     suspend fun submit(open: (TaskRoute) -> Unit): Boolean {
-        if (!tasks.isLive(signIn, slug) || mutableState.value.submitting || mutableState.value.waiting) return false
+        if (!store.isLive || mutableState.value.submitting || mutableState.value.waiting) return false
         if (!isValid()) return false
-        mutableState.update { it.copy(failure = it.standingDoubt()) }
+        mutableState.update { it.copy(failure = it.standingDoubt(), lookalike = null) }
         // Without the list a task made by this press cannot be told from an older one.
-        val rows = tasks.current(signIn, slug).lists[projectKey]?.items ?: awaitedRows() ?: return false
+        val rows = store.state.value.lists[projectKey]?.items ?: awaitedRows() ?: return false
         // The form stayed open for typing while the list was waited for.
         if (!isValid()) return false
         val title = mutableState.value.title.trim()
         val details = mutableState.value.details.trim()
         val highest = rows.maxOfOrNull { it.number } ?: 0
-        val epoch = tasks.epoch(signIn, slug, projectKey)
+        val epoch = store.epoch(projectKey)
         presses += 1
         val press = presses
         mutableState.update { it.copy(submitting = true) }
         try {
-            var made: TaskItem? = null
-            var unclear = false
-            try {
-                val answer = withTimeoutOrNull(deadlineMs) {
-                    tasks.create(signIn, slug, projectKey, title, details)
+            val made = try {
+                withTimeoutOrNull(deadlineMs) {
+                    tasks.create(signIn, store.workspaceSlug, projectKey, title, details)
                 }
-                if (answer == null) unclear = true else made = answer
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SignInChangedException) {
@@ -127,57 +130,49 @@ class NewTaskController(
                         else -> NewTaskFailure.REFUSED
                     }
                     mutableState.update { it.copy(failure = failure) }
-                    if (status == 404) tasks.readList(slug, projectKey)
+                    if (status == 404) store.readList(projectKey)
                     return false
                 }
                 if (error is NotSentException || error is UnknownHostException || error is ConnectException) {
                     mutableState.update { it.copy(failure = NewTaskFailure.OFFLINE) }
                     return false
                 }
-                unclear = true
+                null
             }
 
-            if (unclear) {
+            if (made == null) {
                 // The POST is over: the list's read holds nobody, and the form can be typed in.
                 mutableState.update { it.doubtful().copy(submitting = false) }
-                tasks.readList(slug, projectKey)?.join()
-                if (!tasks.isLive(signIn, slug) || press != presses) return false
+                store.readList(projectKey)?.join()
                 val me = currentUserId()?.lowercase()
-                made = tasks.current(signIn, slug).lists[projectKey]?.items?.firstOrNull {
+                val found = store.state.value.lists[projectKey]?.items.orEmpty().filter {
                     it.number > highest && it.authorId.lowercase() == me && it.title == title && it.description == details
-                } ?: return false
+                }
+                if (press == presses && holds(title, details)) mutableState.update { it.copy(lookalike = found.singleOrNull()?.key) }
+                return false
             }
 
-            val created = made ?: return false
-            if (!tasks.isLive(signIn, slug)) {
+            // The workspace was left or the project lost meanwhile: nothing of it is stored or opened, and the
+            // sheet keeps what was typed instead of closing as though the task were on screen.
+            if (!tasks.add(store, made, projectKey, epoch)) {
                 mutableState.update { it.doubtful() }
                 return false
             }
-            // The project was lost meanwhile: nothing of it is stored or opened, and the sheet
-            // keeps what was typed instead of closing as though the task were on screen.
-            if (tasks.epoch(signIn, slug, projectKey) != epoch) {
+            // What was typed since is not in the task: the sheet stays with it.
+            if (!holds(title, details)) {
                 mutableState.update { it.doubtful() }
                 return false
             }
-            if (!unclear && !tasks.add(signIn, slug, created, projectKey, epoch)) {
-                mutableState.update { it.doubtful() }
-                return false
-            }
-            if (!holdsOnly(title, details)) return false
-            if (!closed) open(TaskRoute(projectKey, created.key))
+            if (!closed) open(TaskRoute(projectKey, made.key))
             return true
         } finally {
             if (press == presses) mutableState.update { it.copy(submitting = false) }
         }
     }
 
-    /** What was typed since the sent values is not in the task: the sheet stays with it. */
-    private fun holdsOnly(sentTitle: String, sentDetails: String): Boolean {
-        val current = mutableState.value
-        if (current.title.trim() == sentTitle && current.details.trim() == sentDetails) return true
-        mutableState.update { it.doubtful() }
-        return false
-    }
+    /** Whether the form still holds what was sent, and nothing else. */
+    private fun holds(sentTitle: String, sentDetails: String): Boolean =
+        mutableState.value.let { it.title.trim() == sentTitle && it.details.trim() == sentDetails }
 
     private fun isValid(): Boolean {
         val title = mutableState.value.title.trim()
@@ -198,13 +193,13 @@ class NewTaskController(
     private suspend fun awaitedRows(): List<TaskItem>? {
         mutableState.update { it.copy(waiting = true) }
         try {
-            val refused = tasks.current(signIn, slug).lists[projectKey]?.failure?.isLoss == true
-            val read = tasks.readList(slug, projectKey)
+            val refused = store.state.value.lists[projectKey]?.failure?.isLoss == true
+            val read = store.readList(projectKey)
             val list = withTimeoutOrNull(deadlineMs) {
                 if (refused) read?.join()
-                tasks.state(signIn, slug).map { it.lists[projectKey] }.first { it == null || it.items != null || it.failure != null }
+                store.state.map { it.lists[projectKey] }.first { it == null || it.items != null || it.failure != null }
             }
-            if (closed || !tasks.isLive(signIn, slug)) return null
+            if (closed || !store.isLive) return null
             list?.items?.let { return it }
             val failure = when (list?.failure) {
                 TaskFailure.FORBIDDEN -> NewTaskFailure.FORBIDDEN

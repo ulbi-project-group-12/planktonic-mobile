@@ -681,6 +681,55 @@ class NewTaskSheetStatesTest {
         assertDoubt(process)
     }
 
+    /** The same sign-in and workspace, but another visit: what the first one asked for is not put into the second. */
+    @Test
+    fun aTaskMadeInAnEarlierVisitIsNotPutIntoTheNext() = runTest {
+        val process = process()
+        val answer = CompletableDeferred<Unit>()
+        process.taskApi.create = { _, key, request -> answer.await(); task(project = key, number = 9, title = request.title, description = "") }
+        typed(process)
+        process.viewModel.submitNewTask()
+        runCurrent()
+        // No time passes: the request is still waited for.
+        process.currentWorkspace.set("other")
+        runCurrent()
+        process.currentWorkspace.set("team")
+        runCurrent()
+        val reads = process.taskApi.listCalls.size
+        assertEquals(0, process.viewModel.ui.value.tasks.lists["WEB"]?.items?.size)
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(process.viewModel.ui.value.tasks.cards["WEB-9"])
+        assertEquals(0, process.viewModel.ui.value.tasks.lists["WEB"]?.items?.size)
+        assertEquals(reads, process.taskApi.listCalls.size)
+        process.viewModel.startNewTask()
+        assertEquals("typed", process.sheet?.title)
+        assertDoubt(process)
+    }
+
+    /** Nothing in the list says which request made a task: one that looks the same may be from the user's other device. */
+    @Test
+    fun aTaskThatLooksTheSameDoesNotEndTheSheet() = runTest {
+        for (found in listOf(1, 2)) {
+            val process = process()
+            process.taskApi.create = { _, _, _ -> throw IOException("timeout") }
+            typed(process)
+            process.taskApi.list = { _, _ -> (7 until 7 + found).map { task(number = it, title = "typed", description = "") } }
+            process.viewModel.submitNewTask()
+            advanceUntilIdle()
+
+            assertEquals("typed", process.sheet?.title)
+            assertDoubt(process)
+            assertNull(process.viewModel.openedTask.value)
+            assertTrue(process.savedText().contains("typed"))
+            assertEquals("named only while it is the one", if (found == 1) "WEB-7" else null, process.sheet?.lookalike)
+            process.viewModel.updateNewTaskTitle("another")
+            runCurrent()
+            assertNull(process.sheet?.lookalike)
+        }
+    }
+
     @Test
     fun aSignOutWhileTheRequestIsOutLeavesNothing() = runTest {
         for (parked in listOf(false, true)) {

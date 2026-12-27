@@ -285,23 +285,12 @@ class TaskRepository @Inject constructor(
         places[Place(signIn, slug)]?.isLive == true
     }
 
-    /** The epoch answers are compared with; exposed for task creation. A gone store matches nothing. */
-    fun epoch(signIn: Int, slug: String, projectKey: String): Int = synchronized(placesLock) {
-        places[Place(signIn, slug)]
-    }?.epoch(projectKey.uppercase()) ?: -1
-
-    /** A task the server has just made, put into its list only while [epoch] is still the project's. */
-    suspend fun add(signIn: Int, slug: String, item: TaskItem, projectKey: String, epoch: Int? = null): Boolean = try {
-        signIns.bound(signIn) {
-            write {
-                synchronized(placesLock) {
-                    places[Place(signIn, slug)]
-                }?.add(item, projectKey.uppercase(), epoch) ?: false
-            }
-        }
-    } catch (_: SignInChangedException) {
-        false
-    }
+    /**
+     * A task the server has just made, put into the list of the [store] that was there when it was asked for, and only
+     * while [epoch] is still the project's. A later visit to the workspace has another store.
+     */
+    suspend fun add(store: WorkspaceTaskStore, item: TaskItem, projectKey: String, epoch: Int): Boolean =
+        signIns.boundOr(false, store.place.signIn) { write { store.add(item, projectKey.uppercase(), epoch) } }
 
     /** One create POST through the single-shot client: it is never repeated by the network stack. */
     suspend fun create(signIn: Int, slug: String, projectKey: String, title: String, description: String): TaskItem =
@@ -703,9 +692,9 @@ class WorkspaceTaskStore internal constructor(
     }
 
     /** A task the server has just made, put into its list, which is by number. */
-    fun add(item: TaskItem, projectKey: String, epoch: Int? = null): Boolean {
+    fun add(item: TaskItem, projectKey: String, epoch: Int): Boolean {
         val reread = synchronized(lock) {
-            if (retired || (epoch != null && (epochs[projectKey] ?: 0) != epoch)) return false
+            if (!isSameLocked(projectKey, epoch)) return false
             var value = mutableState.value.copy(cards = mutableState.value.cards + (item.key to TaskCardState(item = item)))
             val rows = value.lists[projectKey]?.items
             if (rows != null && rows.none { it.id == item.id }) {

@@ -533,8 +533,8 @@ class TaskRepositoryTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
-        tasks.add(signIn, slug, TaskItem(task(number = 3)), "WEB")
-        tasks.add(signIn, slug, TaskItem(task(number = 2)), "WEB")
+        tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 3)), "WEB", 0)
+        tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", 0)
         assertEquals(listOf("WEB-2", "WEB-3"), state(tasks).lists["WEB"]?.items?.map { it.key })
     }
 
@@ -600,7 +600,7 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun withoutAnAnswerTheListIsReadOnceAndTheNewTaskFound() = runTest {
+    fun withoutAnAnswerTheListIsReadOnceAndATaskLikeItOnlyNamed() = runTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
@@ -618,9 +618,12 @@ class TaskRepositoryTest {
         api.list = { _, _ -> listOf(task(number = 2, title = "new", description = "")) }
         advanceTimeBy(30_001)
         runCurrent()
-        assertTrue(submit.await())
+        assertFalse(submit.await())
         assertTrue(state(tasks).lists["WEB"]?.items?.any { it.key == "WEB-2" } == true)
-        assertEquals(TaskRoute("WEB", "WEB-2"), opened)
+        assertNull("the list does not say whose request made it", opened)
+        assertEquals("new", controller.state.value.title)
+        assertEquals("WEB-2", controller.state.value.lookalike)
+        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
         assertEquals(1, api.createCalls.size)
         assertEquals(2, api.listCalls.size)
     }
@@ -645,6 +648,7 @@ class TaskRepositoryTest {
         runCurrent()
         assertFalse(submit.await())
         assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
+        assertNull(controller.state.value.lookalike)
         assertEquals(1, api.createCalls.size)
     }
 
@@ -704,7 +708,7 @@ class TaskRepositoryTest {
         runCurrent()
         entered.await()
         tasks.projectRemoved(slug, "WEB")
-        assertNotEquals(0, tasks.epoch(signIn, slug, "WEB"))
+        assertNotEquals(0, tasks.store(signIn, slug).epoch("WEB"))
         release.complete(Unit)
         assertFalse(submit.await())
         runCurrent()
@@ -876,6 +880,7 @@ class TaskRepositoryTest {
         releaseList.complete(Unit)
         assertFalse(submit.await())
         assertEquals("typed meanwhile", controller.state.value.details)
+        assertNull(controller.state.value.lookalike)
         assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
     }
 
@@ -965,7 +970,7 @@ class TaskRepositoryTest {
         api.byKey = { _, _, _ -> throw httpError(404, """{"code":"project.not_found"}""") }
         tasks.readCard(slug, TaskRoute("WEB", "WEB-1"))
         runCurrent()
-        assertNotEquals(0, tasks.epoch(signIn, slug, "WEB"))
+        assertNotEquals(0, tasks.store(signIn, slug).epoch("WEB"))
         val calls = api.listCalls.size
 
         releaseList.complete(Unit)
@@ -1049,12 +1054,12 @@ class TaskRepositoryTest {
             }
             runCurrent()
             tasks.projectRemoved(slug, "WEB")
-            val epoch = tasks.epoch(signIn, slug, "WEB")
+            val epoch = tasks.store(signIn, slug).epoch("WEB")
             answer.complete(Unit)
             runCurrent()
 
             // Asked again: nothing is shown, and nothing is said to have failed.
-            assertEquals(epoch, tasks.epoch(signIn, slug, "WEB"))
+            assertEquals(epoch, tasks.store(signIn, slug).epoch("WEB"))
             assertEquals(ProjectTasks(), state(tasks).lists["WEB"])
             assertEquals(TaskCardState(), state(tasks).cards["WEB-1"])
             later.complete(Unit)
@@ -1075,13 +1080,13 @@ class TaskRepositoryTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
-        val epoch = tasks.epoch(signIn, slug, "WEB")
-        assertTrue(tasks.add(signIn, slug, TaskItem(task(number = 1)), "WEB", epoch))
+        val epoch = tasks.store(signIn, slug).epoch("WEB")
+        assertTrue(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 1)), "WEB", epoch))
         api.list = { _, _ -> throw httpError(403) }
         tasks.projectRemoved(slug, "WEB")
         runCurrent()
 
-        assertFalse(tasks.add(signIn, slug, TaskItem(task(number = 2)), "WEB", epoch))
+        assertFalse(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", epoch))
         assertNull(state(tasks).item(TaskRoute("WEB", "WEB-2")))
     }
 }

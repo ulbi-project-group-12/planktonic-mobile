@@ -63,6 +63,7 @@ fun NewTaskSheet(
             state.failure?.let { Message(stringResource(newTaskFailureText(it), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)) }
             // Another failure does not take back that an earlier press may have made the task.
             if (state.mayExist && state.failure != NewTaskFailure.MAY_HAVE_BEEN_CREATED) Message(stringResource(R.string.task_create_unknown))
+            state.lookalike?.let { Message(stringResource(R.string.task_create_lookalike, it)) }
             if (state.cut) Message(stringResource(R.string.task_create_text_cut))
             if (!state.keptInFull) Message(stringResource(R.string.task_create_text_not_kept))
             OutlinedTextField(

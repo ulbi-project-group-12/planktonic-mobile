@@ -113,4 +113,12 @@ class NewTaskSheetUiTest {
         state.value = state.value.copy(waiting = true)
         compose.onNodeWithText("Creating…").assertIsNotEnabled()
     }
+
+    @Test
+    fun aTaskThatLooksTheSameIsNamedBesideTheDoubt() {
+        state.value = state.value.copy(failure = NewTaskFailure.MAY_HAVE_BEEN_CREATED, mayExist = true, lookalike = "WEB-7")
+        show()
+        compose.onNodeWithText("The task may have been created. Check the list.").assertExists()
+        compose.onNodeWithText("WEB-7 has the same text and may be this task.").assertExists()
+    }
 }
