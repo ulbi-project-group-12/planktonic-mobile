@@ -150,7 +150,6 @@ extension TaskSaveFailure {
         case .offline: "No connection. Check the network and try again."
         case .noAnswer: "The server took too long to answer. The change may have been saved."
         case .forbidden: "You cannot create or edit tasks in this project."
-        case .gone: "The task was deleted or the key is wrong."
         case .notAMember: "Only a project member can be assigned."
         case .noSuchColumn: "There is no such column in this project. Choose another one."
         case .invalid: "The server did not accept this value."
@@ -275,7 +274,7 @@ struct TaskTextCounter: View {
     let max: Int
 
     var body: some View {
-        let count = value.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+        let count = value.trimmedAsOnServer.utf16.count
         if count * 5 >= max * 4 {
             Text(verbatim: "\(count)/\(max)")
                 .foregroundStyle(count > max ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))

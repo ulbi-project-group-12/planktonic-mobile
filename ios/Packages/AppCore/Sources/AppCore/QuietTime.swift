@@ -629,8 +629,10 @@ public final class QuietTimeStore {
             if let expected, expected <= dateNow() { return nil }
             return false
         }
-        // The server counts an hour from its own clock, a little later than the tap.
-        if let expected, abs(end.timeIntervalSince(expected)) < 2 * 60 { return true }
+        // The server counts an hour from its own clock, a little later than the tap. Nine o'clock is nine o'clock.
+        if let expected, choice == .morning ? end == expected : abs(end.timeIntervalSince(expected)) < 2 * 60 {
+            return true
+        }
         switch choice {
         case .halfHour, .until:
             return false

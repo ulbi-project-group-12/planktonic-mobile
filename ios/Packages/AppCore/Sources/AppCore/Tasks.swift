@@ -158,6 +158,11 @@ public enum TaskFailure: Equatable, Sendable {
 
     /// The server took it from the reader: nothing of it is shown until a read succeeds.
     public var isLoss: Bool { self == .forbidden || self == .projectGone || self == .taskGone }
+
+    /// Whether a loss that an answer about [route] told of is one of the task [key] too.
+    func takes(_ key: String, with route: TaskRoute) -> Bool {
+        self == .taskGone ? key == route.taskKey : key.hasPrefix("\(route.projectKey)-")
+    }
 }
 
 /// The tasks of one workspace for one sign-in, in memory only (UL-634): a list for each project that
@@ -403,7 +408,7 @@ public final class TaskStore {
         }
     }
 
-    private func read(_ projectKey: String) {
+    func read(_ projectKey: String) {
         if lists[projectKey] != nil { readList(projectKey) }
         for route in shownRoutes where route.projectKey == projectKey { readCard(route) }
     }
@@ -502,6 +507,8 @@ public final class TaskStore {
                 path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey)
             ).ok.body.json
             guard isSame(route.projectKey, epoch) else { return }
+            // A save found the task gone after the question: the shown card is asked again already.
+            guard taskLosses[route.taskKey, default: 0] <= losses else { return }
             // It can be older than the answer to a save that went out after it was asked.
             let item = unsaved.newest(TaskItem(answer))
             let source = answer.sourceMessage.map {
@@ -521,15 +528,8 @@ public final class TaskStore {
         } catch {
             guard isSame(route.projectKey, epoch) else { return }
             switch TaskFailure(error) {
-            case .taskGone:
-                lossCount += 1
-                taskLosses[route.taskKey] = lossCount
-                refuseEdits { $0 == route.taskKey }
-                cards[route.taskKey] = Card(failure: .taskGone)
-                lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
             case let failure where failure.isLoss:
-                cards[route.taskKey] = Card(failure: failure)
-                drop(route.projectKey, failure: failure)
+                takeAway(route, failure)
             // A refusal stands until a read succeeds: a failed retry says nothing against it.
             case let failure where cards[route.taskKey]?.failure?.isLoss != true:
                 cards[route.taskKey]?.failure = failure
@@ -537,6 +537,16 @@ public final class TaskStore {
                 break
             }
         }
+    }
+
+    /// The server refused the task, or its project with it, to a read or a save.
+    func takeAway(_ route: TaskRoute, _ loss: TaskFailure) {
+        cards[route.taskKey] = Card(failure: loss)
+        guard loss == .taskGone else { return drop(route.projectKey, failure: loss) }
+        lossCount += 1
+        taskLosses[route.taskKey] = lossCount
+        refuseEdits { loss.takes($0, with: route) }
+        lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
     }
 
     /// A task as the server has it, for the card and the row that are not newer. What is not kept is not
@@ -672,11 +682,11 @@ public final class NewTask: Identifiable {
     /// nothing else.
     public func submit(opening navigation: AppNavigation) async -> Bool {
         guard store.isLive, !submitting, !waiting else { return false }
-        failure = invalid
-        guard failure == nil else { return false }
         presses += 1
         let press = presses
         lookalikeFound = nil
+        failure = invalid
+        guard failure == nil else { return false }
         let moves = navigation.moves
         // Without the list a task made by this press cannot be told from an older one.
         if store.lists[projectKey]?.items == nil {
@@ -685,7 +695,7 @@ public final class NewTask: Identifiable {
             failure = invalid
             guard failure == nil else { return false }
         }
-        let (title, details) = (title.trimmed, details.trimmed)
+        let (title, details) = (title.trimmedAsOnServer, details.trimmedAsOnServer)
         let highest = store.lists[projectKey]?.items?.map(\.number).max() ?? 0
         let epoch = store.epoch(of: projectKey)
         submitting = true
@@ -737,13 +747,13 @@ public final class NewTask: Identifiable {
     }
 
     private func holds(title sentTitle: String, details sentDetails: String) -> Bool {
-        title.trimmed == sentTitle && details.trimmed == sentDetails
+        title.trimmedAsOnServer == sentTitle && details.trimmedAsOnServer == sentDetails
     }
 
     private var invalid: Failure? {
-        if title.trimmed.isEmpty { return .titleRequired }
-        if title.trimmed.utf16.count > Self.titleMax { return .titleTooLong }
-        return details.trimmed.utf16.count > Self.descriptionMax ? .descriptionTooLong : nil
+        if title.trimmedAsOnServer.isEmpty { return .titleRequired }
+        if title.trimmedAsOnServer.utf16.count > Self.titleMax { return .titleTooLong }
+        return details.trimmedAsOnServer.utf16.count > Self.descriptionMax ? .descriptionTooLong : nil
     }
 
     /// The project was lost while the sheet was open, say, and is asked again. False when nothing may be sent;
@@ -801,10 +811,6 @@ public final class NewTask: Identifiable {
         for await first in answers { return try first.get() }
         throw URLError(.timedOut)
     }
-}
-
-extension String {
-    fileprivate var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 extension ChannelDirectory {

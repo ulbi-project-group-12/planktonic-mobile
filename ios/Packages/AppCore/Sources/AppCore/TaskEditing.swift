@@ -45,14 +45,14 @@ public struct TaskDraft: Equatable, Sendable {
     var tried = false
 
     var value: TaskFieldValue {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmedAsOnServer
         return field == .title ? .title(trimmed) : .description(trimmed)
     }
 
     public var problem: Problem? { tried ? invalid : nil }
 
     var invalid: Problem? {
-        let count = text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+        let count = text.trimmedAsOnServer.utf16.count
         if field == .title {
             return count == 0 ? .titleRequired : count > NewTask.titleMax ? .titleTooLong : nil
         }
@@ -295,6 +295,13 @@ extension TaskStore {
                 case .conflict: return end(edit, of: route, .conflict, showing: theirs)
                 }
             }
+            // The server has no such task for the person: nothing of it shows until it is read again.
+            if let loss = problem.map(TaskFailure.init), !edit.refused, loss == .taskGone || loss == .projectGone {
+                edits[route.taskKey]?[field]?.isSaving = false
+                guard let store else { return refuseEdits { loss.takes($0, with: route) } }
+                store.takeAway(route, loss)
+                return store.read(route.projectKey)
+            }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
                 return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil)
@@ -302,9 +309,10 @@ extension TaskStore {
             edits[route.taskKey]?[field] = nil
             if problem == nil { unsaved.mayHaveStored(save, route.taskKey) }
             if !edit.refused {
-                // A store that has not read the task yet finds it here, once it has.
-                unsaved.note(current)
-                store?.put(current, in: route.projectKey)
+                // Another field's answer can have brought a newer one, which may have decided here. A store that
+                // has not read the task yet finds it here, once it has.
+                let newest = unsaved.newest(current)
+                store?.put(newest, in: route.projectKey)
             }
             // The answer can be older than the card in what has no version (files, checklist), and a
             // refused task shows only what a read brings.
@@ -331,7 +339,7 @@ extension TaskStore {
             edits[route.taskKey]?[edit.value.field] = nil
         } else {
             edits[route.taskKey]?[edit.value.field] = edit
-            if let current { store?.put(current, in: route.projectKey) }
+            if let current { store?.put(unsaved.newest(current), in: route.projectKey) }
             store?.settle(route.taskKey, in: route.projectKey)
         }
         switch trouble {
@@ -380,7 +388,8 @@ extension TaskStore {
     }
 
     private func keepText(of edit: TaskEdit, _ taskKey: String) {
-        guard let text = edit.value.typed, drafts[taskKey]?[edit.value.field] == nil else { return }
+        // An open editor without a change holds nothing of the person's.
+        guard let text = edit.value.typed, drafts[taskKey]?[edit.value.field]?.isChanged != true else { return }
         drafts[taskKey, default: [:]][edit.value.field] = TaskDraft(
             field: edit.value.field, text: text, base: edit.save.base)
     }

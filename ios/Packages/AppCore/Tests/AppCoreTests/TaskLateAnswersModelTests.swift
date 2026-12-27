@@ -51,6 +51,7 @@ private final class TaskModel {
         let value: Int
         let version: Int
         var answer: (status: Int, body: String)?
+        var lostProject: Bool { answer?.body.contains("project.not_found") == true }
         /// What the answer says of the task.
         var told: (version: Int, value: Int)?
         var resume: CheckedContinuation<(Int, String), Never>?
@@ -60,7 +61,7 @@ private final class TaskModel {
         }
     }
 
-    enum Access { case open, taskGone, forbidden }
+    enum Access { case open, taskGone, projectGone, forbidden }
 
     let seed: UInt64
     let typed: Bool
@@ -196,6 +197,7 @@ private final class TaskModel {
         if request.kind == .patch, !isRefreshed, trouble < 35 { request.answer = refusal(401, "auth.token_expired"); return }
         switch access {
         case .forbidden: request.answer = refusal(403, "task.read_forbidden"); return
+        case .projectGone: request.answer = refusal(404, "project.not_found"); return
         case .taskGone where request.kind == .list: request.answer = (200, "[]"); return
         case .taskGone: request.answer = refusal(404, "task.not_found"); return
         case .open: break
@@ -240,7 +242,7 @@ private final class TaskModel {
         switch Int.random(in: 0..<100, using: &random) {
         case ..<12: someoneElse()
         case ..<20:
-            access = access == .open ? [.taskGone, .forbidden].randomElement(using: &random)! : .open
+            access = access == .open ? [.taskGone, .projectGone, .forbidden].randomElement(using: &random)! : .open
             log.append("\(now) access \(access)")
         case ..<27:
             if away {
@@ -260,6 +262,11 @@ private final class TaskModel {
             log.append("\(now) read")
             store.readList("WEB")
             store.readCard(web)
+        case ..<42 where !away && access == .open && !isGone && (hasCard || hasRow):
+            // The 409 of another field, answered by a repeat: known here, and nothing has shown it.
+            log.append("\(now) another field's answer: \(version) is \(history[version]!.value)")
+            store.unsaved.note(try currentTask())
+            learn((version, history[version]!.value))
         case ..<58 where !away: person()
         case ..<76:
             if let request = requests.filter({ $0.answer == nil }).randomElement(using: &random) {
@@ -300,6 +307,13 @@ private final class TaskModel {
         if let edit, edit.isSaving, edit.id != before { (mine, refused, isRepeat) = (number(edit.value), false, false) }
     }
 
+    func currentTask() throws -> TaskItem {
+        let body = Data(#"{"task":\#(json())}"#.utf8)
+        return try #require(APIError(status: 409, body: body, retryAfterHeader: nil).currentTask)
+    }
+
+    func loseTask() { (taskLoss, isGone, hasCard, hasRow, refused) = (now, true, false, false, true) }
+
     func loseProject() {
         (projectLoss, hasCard, hasRow, isGone, refused) = (now, false, false, false, true)
     }
@@ -315,6 +329,9 @@ private final class TaskModel {
         let mayLeave = !isRefused && (!isRepeat || !away)
         if isLive, request.kind == .list || request.kind == .card { takeRead(request) }
         if request.kind == .patch, !isRefused, let told = request.told { learn(told) }
+        if request.kind == .patch, !isRefused, request.answer!.status == 404 {
+            if request.lostProject { loseProject() } else { loseTask() }
+        }
         if request.kind == .patch || request.kind == .refresh { isRefreshed = request.kind == .refresh }
         request.resume!.resume(returning: request.answer!)
         try await quiet()
@@ -335,8 +352,8 @@ private final class TaskModel {
         guard request.asked >= projectLoss else { return }
         switch (request.kind, request.answer!.status) {
         case (_, 403): loseProject()
-        case (.card, 404): (taskLoss, isGone, hasCard, hasRow, refused) = (now, true, false, false, true)
-        case (.card, 200):
+        case (_, 404): if request.lostProject { loseProject() } else { loseTask() }
+        case (.card, 200) where request.asked >= taskLoss:
             learn(request.told!)
             (isGone, hasCard) = (false, true)
         case (.list, 200):
@@ -361,6 +378,10 @@ private final class TaskModel {
         let next = requests.first { $0.kind == .patch || $0.kind == .refresh }
         if request.kind == .patch, request.answer!.status == 401 {
             return try check(next?.kind == .refresh, "no refresh")
+        }
+        // What decided is what is shown.
+        if !away, !isRefused, next == nil, request.told != nil, let shown = store.server(web) {
+            try check(shown.version >= known.version, "version \(shown.version) is shown, \(known.version) is known")
         }
         let kept = edit.map { number($0.value) == mine && !$0.isSaving } == true
         let text = draft.map { $0.text == "T\(mine)" } == true
@@ -391,6 +412,8 @@ private final class TaskModel {
                     try check(!write.mine && write.written > base.version, "a conflict with nobody")
                 }
             }
+        case 404:
+            try check(next == nil && edit == nil && text == typed, "a save of a lost task")
         default:
             try check(next == nil, "sent again")
             if isRefused { return try check(edit == nil && text == typed, "a refused save") }

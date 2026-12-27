@@ -547,6 +547,47 @@ struct TasksTests {
         #expect(model.failure == .forbidden)
     }
 
+    /// A press that is not sent ends the search of the one before as well.
+    @Test(arguments: [true, false])
+    func aPressWithoutATitleNamesNoTask(searching: Bool) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (timeout, "")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let first = Task { await model.submit(opening: world.navigation) }
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting })
+        if !searching {
+            await read.release.raise()
+            _ = await first.value
+            #expect(model.lookalike == "WEB-2")
+        }
+        model.title = ""
+        #expect(await model.submit(opening: world.navigation) == false)
+        await read.release.raise()
+        _ = await first.value
+        model.title = "New one"
+        #expect(model.failure == .titleRequired)
+        #expect(model.lookalike == nil)
+    }
+
+    /// The server's own trim: the task it made has no U+FEFF, which the form still holds.
+    @Test func aTaskIsNamedThoughTheServerTrimmedItsText() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (timeout, "")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let model = world.sheet(store, title: "New one\u{FEFF}")
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.lookalike == "WEB-2")
+    }
+
     enum Wait: CaseIterable { case read, typed, emptied, closed, switched, refused, failed, silent }
 
     /// The project was lost while the sheet was open and its list is asked again: the press waits for it.
@@ -855,6 +896,7 @@ struct TasksTests {
         #expect(await model.submit(opening: world.navigation) == false)
         await read.release.raise()
         #expect(await first.value == false)
+        #expect(model.lookalike == nil)
         #expect(model.failure == .forbidden)
         #expect(world.navigation.tasksPath.isEmpty)
     }

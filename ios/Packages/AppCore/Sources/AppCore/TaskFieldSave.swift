@@ -200,7 +200,6 @@ public enum TaskSaveFailure: Equatable, Sendable {
     /// It left, and no answer came: the value may be stored.
     case noAnswer
     case forbidden
-    case gone
     case notAMember
     case noSuchColumn
     case invalid
@@ -220,7 +219,6 @@ public enum TaskSaveFailure: Equatable, Sendable {
         case (400, "task.column_not_in_project"?): self = .noSuchColumn
         case (400, _): self = .invalid
         case (403, _): self = .forbidden
-        case (404, _): self = .gone
         case (408, _): self = .noAnswer
         case (429, _): self = .tooMany
         default: self = .unavailable
@@ -231,7 +229,7 @@ public enum TaskSaveFailure: Equatable, Sendable {
     public var canRetry: Bool {
         switch self {
         case .offline, .noAnswer, .tooMany, .taskChanged, .unavailable: true
-        case .forbidden, .gone, .notAMember, .noSuchColumn, .invalid: false
+        case .forbidden, .notAMember, .noSuchColumn, .invalid: false
         }
     }
 }

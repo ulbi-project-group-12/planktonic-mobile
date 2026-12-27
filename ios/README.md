@@ -244,8 +244,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   or perhaps stored, is not a conflict either, unless an answer showed another value after it (`TaskSightings`
   keeps what the answers told of a task). Any other 409 shows the other person's value and keeps mine with Retry,
   which saves it over. Another failure keeps the value too; Retry then sends the same version again, so a change
-  made meanwhile still shows as a conflict. A late 409 is judged by the newest version known, so a choice that a
-  newer read shows replaced is a conflict, not "saved". There is no Retry where it cannot help (400, 403, 404). After an
+  made meanwhile still shows as a conflict. A late 409 is judged by the newest version known, and that one is
+  shown, so a choice that a newer read shows replaced is a conflict, not "saved". There is no Retry where it
+  cannot help (400, 403). A 404 takes the task or the project off the screen until a later read brings it. After an
   answer the card is read again, and a read that shows a kept value settles it.
 - **A save asks again as it goes out** (`Departure`, UL-1047), also after a token refresh. Nothing leaves once
   the task was refused. The repeat after a 409 does not leave after a workspace switch either: it ends as a
@@ -264,8 +265,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   again, keeps its text and says that the task may have been created. The list is then read once: a single new
   task of the reader with the same texts is named ("WEB-7 has the same text and may be this task."), but it
   neither opens nor closes anything, since the api does not say which request made a task (UL-1047). A form
-  changed meanwhile stays open with that warning, whatever the answer. Create pressed while the list is being
-  read again waits for it, 30 seconds at most; nothing is sent before.
+  changed meanwhile stays open with that warning, whatever the answer. Create waits only when the project has no
+  rows here (its first read, or the one after a loss): 30 seconds at most, and nothing is sent before.
 
 ## Forwarding
 
