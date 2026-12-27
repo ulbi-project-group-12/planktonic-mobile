@@ -227,9 +227,10 @@ extension TaskStore {
         drafts[route.taskKey]?[field] = nil
     }
 
-    /// Saves the typed text. A text that cannot be saved stays in its editor.
+    /// Saves the typed text. A text that cannot be saved stays in its editor, also that of a task that is gone:
+    /// the old card can be pressed on until the next frame.
     public func saveTyped(_ field: TaskField, of route: TaskRoute) {
-        guard isLive, let draft = draft(of: field, route), edit(of: field, route)?.isSaving != true else { return }
+        guard isLive, server(route) != nil, let draft = draft(of: field, route), edit(of: field, route)?.isSaving != true else { return }
         guard draft.invalid == nil else {
             drafts[route.taskKey]?[field]?.tried = true
             return
@@ -257,7 +258,7 @@ extension TaskStore {
         _ save: TaskFieldSave, of route: TaskRoute, after trouble: TaskEdit.Trouble?
     ) -> Task<Void, Never>? {
         let field = save.value.field
-        guard isLive, edit(of: field, route)?.isSaving != true else { return nil }
+        guard isLive, server(route) != nil, edit(of: field, route)?.isSaving != true else { return nil }
         let edit = TaskEdit(save: save, trouble: trouble)
         edits[route.taskKey, default: [:]][field] = edit
         return Task { await send(edit.id, field, of: route) }
