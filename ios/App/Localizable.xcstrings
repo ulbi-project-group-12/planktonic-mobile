@@ -2035,6 +2035,16 @@
         }
       }
     },
+    "No answer from the server. Check the pinned messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не ответил. Проверьте список закреплённых сообщений."
+          }
+        }
+      }
+    },
     "No clear answer: the message may have been forwarded. It cannot be sent again.": {
       "localizations": {
         "ru": {

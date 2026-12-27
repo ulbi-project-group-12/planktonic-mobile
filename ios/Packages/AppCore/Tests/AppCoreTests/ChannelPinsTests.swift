@@ -120,7 +120,7 @@ private func makePin(seq: Int, body: String = "hello", version: Int = 1) -> Chan
 
 @MainActor
 struct ChannelPinsTests {
-    @Test func pinUpdatesTheListFromTheAnswerAndStaysIdempotent() async throws {
+    @Test func pinUpdatesTheListFromTheAnswerAndStaysIdempotent() async {
         let backend = PinBackend([3])
         let transport = methodServer(backend)
         let pins = pinsStore(transport)
@@ -128,8 +128,8 @@ struct ChannelPinsTests {
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(3)])
         let before = await transport.count("GET", pinsPath)
 
-        try await pins.pin(messageID: pinsMessageID(5))
-        try await pins.pin(messageID: pinsMessageID(5))
+        await pins.pin(messageID: pinsMessageID(5))
+        await pins.pin(messageID: pinsMessageID(5))
 
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(5), pinsMessageID(3)])
         #expect(pins.pinnedIDs == [pinsMessageID(3), pinsMessageID(5)])
@@ -144,41 +144,41 @@ struct ChannelPinsTests {
         let pins = pinsStore(methodServer(backend))
         await pins.load()
 
-        await #expect(throws: (any Error).self) { try await pins.pin(messageID: pinsMessageID(5)) }
-        await #expect(throws: (any Error).self) { try await pins.unpin(messageID: pinsMessageID(3)) }
-        do {
-            try await pins.pin(messageID: pinsMessageID(5))
-            Issue.record("pin should fail")
-        } catch {
-            #expect(error.apiError?.status == 403)
-            #expect(error.apiError?.code == "pin.forbidden")
-        }
+        await pins.pin(messageID: pinsMessageID(5))
+        #expect(pins.notice == .forbidden)
+        pins.notice = nil
+        await pins.unpin(messageID: pinsMessageID(3))
+        #expect(pins.notice == .forbidden)
+        // The channel can still be read.
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(3)])
     }
 
-    @Test func unpinDropsThePinAndStaysIdempotent() async throws {
+    @Test func unpinDropsThePinAndStaysIdempotent() async {
         let backend = PinBackend([5, 3])
         let transport = methodServer(backend)
         let pins = pinsStore(transport)
         await pins.load()
         let before = await transport.count("GET", pinsPath)
 
-        try await pins.unpin(messageID: pinsMessageID(5))
-        try await pins.unpin(messageID: pinsMessageID(5))
+        await pins.unpin(messageID: pinsMessageID(5))
+        await pins.unpin(messageID: pinsMessageID(5))
 
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(3)])
         #expect(await transport.count("DELETE", pinsPath + "/" + pinsMessageID(5)) == 2)
         #expect(await transport.count("GET", pinsPath) == before + 2)
     }
 
-    @Test func withPinAndWithoutPinDeduplicateAndKeepTheNewestFirst() {
+    @Test func withPinDeduplicatesAndKeepsTheNewestFirst() {
         let three = makePin(seq: 3)
         let five = makePin(seq: 5)
         let seven = makePin(seq: 7)
         #expect(ChannelPins.withPin([three, five], seven).map(\.messageID) == [seven, three, five].map(\.messageID))
         #expect(ChannelPins.withPin([three, five], five).map(\.messageID) == [five, three].map(\.messageID))
-        #expect(ChannelPins.withoutPin([three, five], messageID: five.messageID)?.map(\.messageID) == [three.messageID])
-        #expect(ChannelPins.withoutPin(nil, messageID: five.messageID) == nil)
+        // A late event of an earlier pin does not put it on top.
+        let old = ChannelPin(
+            channelID: pinsChannel, messageID: seven.messageID, pinnedByID: pinsAuthor,
+            pinnedAt: seven.pinnedAt.addingTimeInterval(-1), message: seven.message)
+        #expect(ChannelPins.withPin([three, five], old).map(\.messageID) == [three, five, seven].map(\.messageID))
     }
 
     @Test func pinEventsPatchALoadedListAndRefetchIt() async {
@@ -189,13 +189,15 @@ struct ChannelPinsTests {
         var reads = await transport.count("GET", pinsPath)
 
         await backend.pin(5)
-        await pins.applyPinAdded(makePin(seq: 5))?.value
+        pins.applyPinAdded(makePin(seq: 5))
+        await pins.idle()
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(5), pinsMessageID(3)])
         #expect(await transport.count("GET", pinsPath) == reads + 1)
 
         reads = await transport.count("GET", pinsPath)
         await backend.unpin(5)
-        await pins.applyPinRemoved(messageID: pinsMessageID(5)).value
+        pins.applyPinRemoved(messageID: pinsMessageID(5))
+        await pins.idle()
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(3)])
         #expect(await transport.count("GET", pinsPath) == reads + 1)
     }
@@ -216,7 +218,8 @@ struct ChannelPinsTests {
         #expect(await transport.count("GET", pinsPath) == reads)
 
         await backend.unpin(3)
-        await pins.applyMessageDeleted(messageID: pinsMessageID(3)).value
+        pins.applyMessageDeleted(messageID: pinsMessageID(3))
+        await pins.idle()
         #expect(pins.pins == [])
         #expect(await transport.count("GET", pinsPath) == reads + 1)
     }
@@ -233,7 +236,8 @@ struct ChannelPinsTests {
 
         // A later answer and a late pin:added carrying version 1 keep the edit too.
         await pins.load()
-        await pins.applyPinAdded(makePin(seq: 3, body: "hello", version: 1))?.value
+        pins.applyPinAdded(makePin(seq: 3, body: "hello", version: 1))
+        await pins.idle()
         #expect(pins.pins?.map(\.message.body) == ["fixed"])
     }
 
@@ -248,7 +252,8 @@ struct ChannelPinsTests {
             pinnedByID: foreign.pinnedByID, pinnedAt: foreign.pinnedAt, message: foreign.message)
         let reads = await transport.count("GET", pinsPath)
 
-        #expect(pins.applyPinAdded(foreign) == nil)
+        pins.applyPinAdded(foreign)
+        await pins.idle()
 
         #expect(pins.pins == [])
         #expect(await transport.count("GET", pinsPath) == reads)

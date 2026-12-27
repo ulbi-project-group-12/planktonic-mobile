@@ -326,6 +326,7 @@ public final class MessageFeed: ComposerDraft {
     private var endLoads = 0
     /// Screens showing this feed. Two overlap for a moment when the layout switches.
     private var visits = 0
+    var isOnScreen: Bool { visits > 0 }
     /// The screens of the open visits, and with false those that went while the channel stayed open.
     @ObservationIgnored private var visitors: [ReadingScreen: Bool] = [:]
     /// What came while no screen showed the feed, for a return that opens nothing anew: the channel was
@@ -380,7 +381,7 @@ public final class MessageFeed: ComposerDraft {
         self.workspaceSlug = workspaceSlug
         self.channelID = channelID
         self.authorID = authorID
-        pins = ChannelPins(client: client, channelID: channelID)
+        pins = ChannelPins(client: client, channelID: channelID, clock: clock)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         reactions = ChannelReactions(client: client, channelID: channelID, readerID: authorID)
         unsent = outbox ?? Outbox(client: client, accountID: authorID)
@@ -409,6 +410,7 @@ public final class MessageFeed: ComposerDraft {
         self.onDoubt = onDoubt
         self.onChanged = onChanged
         readTracker = makeReadTracker()
+        pins.attach(to: self, pause: unsent.pinsPause)
         unsent.attach(self)
         changes.target = self
         reactions.feed = self
@@ -1070,9 +1072,10 @@ public final class MessageFeed: ComposerDraft {
     /// A page that the server refuses says the same as a refused mark. An answer older than another one
     /// about the access does not decide.
     private func noteRefusedPage(_ error: any Error, asked: Asked) {
-        guard let status = error.apiError?.status, status == 403 || status == 404, asked.access == accessMoment, !accessRefused
+        guard let status = error.apiError?.status, status == 403 || status == 404, asked.access == accessMoment
         else { return }
-        noteRefused()
+        // Refused already, but the pins may have been read since.
+        if accessRefused { pins.noteChannelRefused() } else { noteRefused() }
     }
 
     /// A page of the history. Only such a read has the reactions: other copies do not tell them.
@@ -1338,6 +1341,7 @@ public final class MessageFeed: ComposerDraft {
         unseen = (false, false)
         if missed.lists, canSend { changes.refreshModeration() }
         if missed.resumed { catchUpAfterResume() }
+        pins.noteShown()
         // Rows whose check waited for a visit.
         checkEnd()
         return true
@@ -1495,6 +1499,7 @@ public final class MessageFeed: ComposerDraft {
         }
         for composer in threadComposers.values { composer.detach(from: self) }
         retired = true
+        pins.retire()
         for thread in threads.values { thread.retire() }
         threads = [:]
         shownThreads = [:]
@@ -1713,12 +1718,14 @@ public final class MessageFeed: ComposerDraft {
     private func noteGranted() {
         accessRefused = false
         grants += 1
+        pins.noteChannelGranted()
     }
 
     /// The server refused the channel to a mark, a count or a thread.
     func noteRefused() {
         guard !retired else { return }
         accessRefused = true
+        pins.noteChannelRefused()
         // A press under way ends here: its answers bring no bar back.
         presses += 1
         markAllLeftSome = false
@@ -1736,7 +1743,7 @@ public final class MessageFeed: ComposerDraft {
     @discardableResult
     func noteRefused(askedAt moment: [Int]) -> Bool {
         guard moment == accessMoment else { return false }
-        if !accessRefused { noteRefused() }
+        if accessRefused { pins.noteChannelRefused() } else { noteRefused() }
         return true
     }
 
@@ -2445,6 +2452,7 @@ public final class MessageFeed: ComposerDraft {
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
         let own = incoming.filter { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
         unsent.confirm(Set(own.map(\.clientMsgId)), in: channelID)
+        pins.learn(incoming)
         scheduleAttachmentSettling()
     }
 
