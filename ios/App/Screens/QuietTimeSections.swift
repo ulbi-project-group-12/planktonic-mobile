@@ -184,7 +184,7 @@ private struct WorkHoursEditor: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Working days")
                     .font(.callout.weight(.semibold))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: chipWidth), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: max(chipWidth, 44)), spacing: 8)], spacing: 8) {
                     ForEach(1...7, id: \.self) { day in
                         dayChip(day)
                     }
@@ -248,7 +248,8 @@ private struct WorkHoursEditor: View {
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, 8)
-                .frame(minWidth: chipWidth, minHeight: chipHeight)
+                // The metrics shrink below 44 pt at the smaller text sizes; a finger does not.
+                .frame(minWidth: max(chipWidth, 44), minHeight: max(chipHeight, 44))
                 .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .background(
                     selected ? AnyShapeStyle(.tint.opacity(0.15)) : AnyShapeStyle(Color.clear),
