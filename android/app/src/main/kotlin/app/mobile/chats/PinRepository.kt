@@ -147,7 +147,7 @@ class PinRepository @Inject constructor(
     /** When the server was found to answer again on this connection, see [recovered]. */
     private var recoveredAt = 0L
 
-    /** Kept while a request is out. */
+    /** What was heard, for the answers that are older. The newest [HEARD_LIMIT] are enough. */
     private val heard = LinkedHashMap<String, Heard>()
     private val copies = LinkedHashMap<String, MessageEntity>()
     private val writes = mutableMapOf<String, Write>()
@@ -291,7 +291,7 @@ class PinRepository @Inject constructor(
             } catch (error: Exception) {
                 error
             }
-            if (failure !is SignInChangedException) fail(id, signIn, next, failure)
+            fail(id, signIn, next, failure)
         }
     }
 
@@ -310,8 +310,7 @@ class PinRepository @Inject constructor(
             refuse()
             readAfterRefusal()
         } else {
-            val shown = stateFlow.value?.pins.orEmpty().associate { it.messageId to it.message }
-            var pins = answer.mapNotNull(::pinOf).mapNotNull { pin -> pin.withNewest(shown[pin.messageId])?.withNewest(copies[pin.messageId]) }
+            var pins = answer.mapNotNull(::pinOf).mapNotNull { it.withNewest(copies[it.messageId]) }
             for ((messageId, news) in heard) {
                 if (news.at <= reading.at) continue
                 val pin = news.pin?.withNewest(copies[messageId])
@@ -324,7 +323,6 @@ class PinRepository @Inject constructor(
         }
         settleLost(reading)
         if (isWanted) want()
-        tidy()
     }
 
     private suspend fun fail(channelId: String, signIn: Int, reading: Reading, error: Exception) {
@@ -337,17 +335,13 @@ class PinRepository @Inject constructor(
             if (isRefusal && !isOutdated) refuse() else show { it.copy(failed = true) }
             settleLost(reading)
             if (answer?.status == 429) hold(answer.retryAfterMs ?: DEFAULT_PAUSE_MS)
-            if (isWanted || (isRefusal && isOutdated) || (!isRefusal && recoveredAt > reading.at)) {
-                recoveredAt = 0
-                want()
-            }
-            tidy()
+            if (isWanted || (!isRefusal && recoveredAt > reading.at)) want()
             isRefusal && !isOutdated
         }
         if (isNews) noteRefused(channelId, signIn, reading.at)
     }
 
-    /** The rest of the channel hears it: its feed hides what a refusal hides, and its own read decides. */
+    /** The rest of the channel hears it: its feed hides what a refusal hides, and its own read decides. The [watcher] hears of both. */
     private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) {
         signIns.boundOr(Unit, signIn) {
             if (messages.noteRefused(channelId, askedAt)) {
@@ -359,7 +353,6 @@ class PinRepository @Inject constructor(
                 }
             }
         }
-        synchronized(lock) { if (channelId == this.channelId) readAfterRefusal() }
     }
 
     /** Under [lock]: no list is asked for before the server's time, whatever the channel. */
@@ -406,7 +399,7 @@ class PinRepository @Inject constructor(
         synchronized(lock) {
             if (row.channelId.lowercase() != channelId) return
             checkChannel()
-            if (isBusy() && copies[messageId].let { it == null || !MessageRepository.isStaleCopy(it, row) }) copies.putBounded(messageId, row)
+            if (copies[messageId].let { it == null || !MessageRepository.isStaleCopy(it, row) }) copies.putBounded(messageId, row)
             val pins = stateFlow.value?.pins ?: return
             if (pins.none { it.messageId == messageId }) return
             if (row.deleted) {
@@ -421,7 +414,7 @@ class PinRepository @Inject constructor(
     /** Under [lock]. Only a list that was loaded is changed: a part of one would look like all of it. */
     private fun hear(messageId: String, pin: ChannelPin?, isEvent: Boolean) {
         if (isEvent) writes[messageId]?.let { if (it.on == (pin != null)) it.isDone = true }
-        if (isBusy()) heard.putBounded(messageId, Heard(ledger.nextMoment(), pin))
+        heard.putBounded(messageId, Heard(ledger.nextMoment(), pin))
         show { state ->
             val known = state.pins?.firstOrNull { it.messageId == messageId }?.message
             val newest = pin?.withNewest(known)?.withNewest(copies[messageId])
@@ -484,7 +477,6 @@ class PinRepository @Inject constructor(
     private fun end(write: Write): Unit = synchronized(lock) {
         writes.remove(write.messageId, write)
         show { it }
-        tidy()
     }
 
     private fun done(write: Write, answer: PinsList200ResponsePinsInner?) {
@@ -503,7 +495,6 @@ class PinRepository @Inject constructor(
                 if (!isRemoved) want()
             }
             show { it }
-            tidy()
         }
     }
 
@@ -563,16 +554,6 @@ class PinRepository @Inject constructor(
     private fun tell(write: Write, kind: PinNotice.Kind) = noticesFlow.tryEmit(PinNotice(write.channelId, kind))
 
     // The rest.
-
-    /** Under [lock]: what is heard now may be newer than an answer that is still to come. */
-    private fun isBusy() = reading != null || writes.isNotEmpty()
-
-    /** Under [lock]. The next read is asked for later than all of it. */
-    private fun tidy() {
-        if (isBusy()) return
-        heard.clear()
-        copies.clear()
-    }
 
     /** Under [lock]. */
     private fun show(change: (PinsState) -> PinsState) {

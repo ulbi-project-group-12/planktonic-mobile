@@ -131,8 +131,11 @@ class PinRepositoryTest {
         val next = hold()
         pins.reload(channel)
         now()
+        val old = api.server.first { it.seq == "1" }
         somebodyEdits(1, "new")
         assertEquals(listOf("m2", "new"), bodies())
+        // An event that came late.
+        hear("message:updated", message(old))
         answer(next)
         assertEquals(listOf("m2", "new"), bodies())
         assertEquals(next + 1, server.asked.size)
@@ -160,6 +163,7 @@ class PinRepositoryTest {
         hear("message:updated", message(old))
         assertEquals(listOf("new"), bodies())
         // Nor one in an event of the pin.
+        hold()
         hear("pin:added", added(1) { it.copy(message = old) })
         assertEquals(listOf("new"), bodies())
     }
@@ -282,7 +286,7 @@ class PinRepositoryTest {
         hear("pin:added", buildJsonObject { put("pin", "?") })
         hear("pin:added", JsonObject(emptyMap()))
         hear("pin:removed", buildJsonObject { put("channelId", channel) })
-        hear("message:deleted", message(api.server.first { it.seq == "1" }.copy(channelId = other)))
+        hear("message:deleted", message(api.server.first { it.seq == "1" }.copy(channelId = other, version = 2, deletedAt = api.server.first().createdAt)))
         assertEquals(listOf(1L), shown())
         assertEquals(lists, server.lists())
         // Without a place in the channel there is nothing to go to.
@@ -336,7 +340,8 @@ class PinRepositoryTest {
         now()
         assertNull(shown())
         assertTrue(state!!.failed)
-        // The feed can be read, so the pins are asked for again, a few times.
+        // The feed is read at once, and can be: so the pins are asked for again, a few times.
+        assertEquals(2 + PinRepository.REFUSED_TRIES, server.lists())
         later(3_600_000)
         assertEquals(2 + PinRepository.REFUSED_TRIES, server.lists())
         assertFalse(messages.reactions.isRefused(channel))
@@ -364,9 +369,21 @@ class PinRepositoryTest {
                 server.failure = null
                 now()
                 assertEquals(2, server.lists())
-                messages.refreshLatest(channel)
-                now()
-                assertEquals(listOf(1L), shown())
+                // Any number of times.
+                repeat(PinRepository.REFUSED_TRIES + 1) {
+                    messages.refreshLatest(channel)
+                    now()
+                    assertEquals(listOf(1L), shown())
+                    val lists = server.lists()
+                    messages.refreshLatest(channel)
+                    now()
+                    assertEquals("over", lists, server.lists())
+                    api.listFailure = { httpError(code) }
+                    runCatching { messages.refreshLatest(channel) }
+                    now()
+                    assertNull(shown())
+                    api.listFailure = null
+                }
             }
         }
     }
@@ -388,12 +405,27 @@ class PinRepositoryTest {
     fun anAnswerAskedBeforeARefusalShowsNothing() = pinWorld(before = { pinned(1); hold() }) {
         api.listFailure = { noChannel() }
         runCatching { messages.refreshLatest(channel) }
+        now()
         answer(0)
         assertNull(shown())
         assertEquals(1, server.lists())
         api.listFailure = null
         messages.refreshLatest(channel)
         now()
+        assertNull(shown())
+        answer(1)
+        assertEquals(listOf(1L), shown())
+    }
+
+    /** The channel was refused and read again while the list was on its way. */
+    @Test
+    fun anAnswerAskedBeforeARefusalThatIsOverIsAskedForAgain() = pinWorld(before = { pinned(1); hold() }) {
+        api.listFailure = { noChannel() }
+        runCatching { messages.refreshLatest(channel) }
+        api.listFailure = null
+        messages.refreshLatest(channel)
+        now()
+        answer(0)
         assertNull(shown())
         answer(1)
         assertEquals(listOf(1L), shown())
@@ -559,29 +591,30 @@ class PinRepositoryTest {
         val next = hold()
         pins.reload(channel)
         pin(2)
+        server.writes += pinForbidden() to false
+        pin(3)
         repeat(2) { messages.removeChannels(listOf(channel)) }
         now()
         assertNull(shown())
-        answer(next)
-        answer(next + 1)
+        for (index in next..next + 2) answer(index)
         assertNull(shown())
         assertEquals(emptyList<Kind>(), notices)
-        assertEquals(next + 2, server.asked.size)
+        assertEquals(next + 3, server.asked.size)
         later(3_600_000)
-        assertEquals(next + 2, server.asked.size)
+        assertEquals(next + 3, server.asked.size)
         // The next list of chats that has it again.
         server.holds = false
         conversations.refresh("team")
         now()
-        assertEquals(next + 2, server.asked.size)
+        assertEquals(next + 3, server.asked.size)
         channelsApi.directMessages = { listOf(directMessage("Ada").copy(channelId = CHANNEL)) }
         conversations.refresh("team")
         now()
         assertEquals(listOf(2L, 1L), shown())
-        assertEquals(next + 3, server.asked.size)
+        assertEquals(next + 4, server.asked.size)
         conversations.refresh("team")
         now()
-        assertEquals(next + 3, server.asked.size)
+        assertEquals(next + 4, server.asked.size)
     }
 
     @Test
@@ -595,8 +628,14 @@ class PinRepositoryTest {
         for ((failure, kind) in cases) {
             pinWorld(before = { pinned(1) }) {
                 server.writes += failure to false
+                val next = hold()
                 pin(2)
+                answer(next)
                 assertEquals(listOf(kind), notices)
+                // Nor is anything hidden until the list is read.
+                assertEquals(listOf(1L), shown())
+                server.holds = false
+                if (server.asked.size > next + 1) answer(next + 1)
                 assertEquals(listOf(1L), shown())
                 assertEquals(emptySet<String>(), state!!.changing)
                 assertEquals(if (failure.code() == 429) 1 else 2, server.lists())
@@ -700,6 +739,27 @@ class PinRepositoryTest {
         for (index in next + 1..next + 2) answer(index)
         assertEquals(emptyList<Kind>(), notices)
         assertEquals(listOf(2L), shown())
+        // Also when no read is to come, since the feed is hidden.
+        server.failure = null
+        server.writes += IOException() to true
+        val last = server.asked.size
+        pin(3)
+        pins.close(channel)
+        hear("pin:added", added(3))
+        answer(last)
+        assertEquals(emptyList<Kind>(), notices)
+    }
+
+    /** The list has a newer copy than the event, which was sent before the edit. */
+    @Test
+    fun anEventNeverBringsAnOlderCopyThanTheListHas() = pinWorld(before = { pinned(1) }) {
+        val late = added(1)
+        somebodyEdits(1, "new", heard = false)
+        pins.reload(channel)
+        now()
+        hold()
+        hear("pin:added", late)
+        assertEquals(listOf("new"), bodies())
     }
 
     @Test
@@ -713,21 +773,64 @@ class PinRepositoryTest {
         answer(next)
         assertEquals(emptyList<Long>(), shown())
         assertEquals(next + 2, server.asked.size)
+        // Back, and somebody has taken the pin away meanwhile.
+        server.set(2, on = true)
+        open()
+        answer(next + 2)
+        pin(4)
+        open(other)
+        server.set(4, on = false)
+        open()
+        val back = server.asked.size
+        answer(back - 1)
+        assertEquals(listOf(2L, 1L), shown())
+        answer(next + 3)
+        assertEquals(listOf(2L, 1L), shown())
+        assertEquals("list", server.asked.last().name)
+        open(other)
+        val then = server.asked.size
+        answer(then - 1)
         // Lost after the reader went on: the text goes to whoever has that channel open.
         server.writes += IOException() to false
         pins.pin(channel, "${idOf("message:3")}")
         now()
-        answer(next + 2)
+        answer(then)
         assertEquals(listOf(Kind.UNCLEAR), notices)
-        assertEquals(next + 3, server.asked.size)
+        assertEquals(then + 1, server.asked.size)
         // After a sign-out nobody is told.
         notices.clear()
         server.writes += pinForbidden() to false
         pins.pin(channel, "${idOf("message:3")}")
         now()
         signOut()
-        answer(next + 3)
+        answer(then + 1)
         assertEquals(emptyList<Kind>(), notices)
+    }
+
+    /** What waits for the next list says nothing of another channel's. */
+    @Test
+    fun aLostAnswerIsForgottenWithItsChannel() = pinWorld {
+        val next = hold()
+        server.writes += IOException() to true
+        pin(2)
+        answer(next)
+        open("${idOf("channel:other")}")
+        answer(next + 2)
+        assertEquals(emptyList<Long>(), shown())
+        assertEquals(emptyList<Kind>(), notices)
+    }
+
+    /** The session ends, and what is stored of it goes a moment later. */
+    @Test
+    fun nobodyIsToldAfterTheEndOfTheSession() = pinWorld {
+        val next = hold()
+        pins.reload(channel)
+        pin(2)
+        pins.reload(channel)
+        tokens.signIns.change { tokens.save(null) }
+        for (index in next until server.asked.size) answer(index)
+        assertEquals(emptyList<Kind>(), notices)
+        assertEquals(emptySet<String>(), state!!.changing)
     }
 
     /** The feed is in Room, the pins are not. */
@@ -762,7 +865,7 @@ class PinRepositoryTest {
     }
 
     /**
-     * Random orders of everything that may happen. After a refusal nothing shows until a list asked for later has come;
+     * Random orders of everything that may happen, with other channels, workspaces and accounts in between. After a refusal nothing shows until a list asked for later has come;
      * a deleted message whose event was heard never does; and once the connection is back and the server answers, the
      * list is the server's.
      */
@@ -800,7 +903,7 @@ class PinRepositoryTest {
                 repeat(25) {
                     val seq = random.nextLong(1, 5)
                     val isAlive = api.server.any { it.seq == "$seq" && it.deletedAt == null }
-                    when (val step = random.nextInt(16)) {
+                    when (val step = random.nextInt(18)) {
                         0, 1 -> if (isAlive) { log += "pins $seq"; server.set(seq, true); events += "pin:added" to added(seq) }
                         2 -> if (isAlive) { log += "unpins $seq"; server.set(seq, false); events += "pin:removed" to removed(seq) }
                         3 -> if (isAlive) { log += "edits $seq"; somebodyEdits(seq, "v$it", heard = false); events += "message:updated" to message(api.server.first { row -> row.seq == "$seq" }) }
@@ -824,6 +927,33 @@ class PinRepositoryTest {
                             landed = -1
                             proved = -1
                         } else { log += "reload"; pins.close(channel); open() }
+                        16 -> if (random.nextInt(3) == 0) {
+                            log += "other workspace"
+                            pins.close(channel)
+                            pins.openWorkspace("other")
+                            open("${idOf("channel:other")}")
+                            pins.recovered("team")
+                            now()
+                            pins.openWorkspace("team")
+                            open()
+                            refused = -1
+                            landed = -1
+                            proved = -1
+                        } else { log += "recovered"; pins.recovered(if (random.nextBoolean()) "team" else "other"); now() }
+                        17 -> if (random.nextInt(3) == 0) {
+                            log += "other account"
+                            disconnect()
+                            signOut()
+                            assertNull("seed $seed: $log", state)
+                            tokens.signIns.change { tokens.save(app.mobile.auth.Tokens("next", "next")) }
+                            events.clear()
+                            refused = -1
+                            landed = -1
+                            proved = -1
+                            connect()
+                            isUp = true
+                            open()
+                        }
                     }
                     check()
                 }
