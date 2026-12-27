@@ -112,7 +112,6 @@ internal fun DndSection(state: QuietTimeState, quietTime: QuietTime, zone: ZoneI
             Spinner(R.string.quiet_dnd_loading)
         }
         state.dndFailure?.let { Problem(stringResource(it.text)) }
-        state.dndNews?.let { Said(stringResource(if (it) R.string.quiet_dnd_now_on else R.string.quiet_dnd_now_off)) }
         state.dndProblem?.let {
             if (!state.dndLoaded) Problem(stringResource(R.string.quiet_dnd_load_failed))
             Problem(stringResource(it.text))
@@ -153,10 +152,12 @@ internal fun CustomDnd(
     val start = rememberSaveable { now().plus(Duration.ofHours(1)).epochSecond }.let { Instant.ofEpochSecond(it).atZone(zone) }
     fun millis(date: LocalDate) = date.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
     val today = now().atZone(zone).toLocalDate()
-    val days = millis(today)..millis(today.plusDays(FARTHEST.toDays()))
+    // The date of the farthest moment: across a clock change it is not always seven dates on.
+    val last = now().plus(FARTHEST).atZone(zone).toLocalDate()
+    val days = millis(today)..millis(last)
     val date = rememberDatePickerState(
         millis(start.toLocalDate()),
-        yearRange = today.year..today.plusDays(FARTHEST.toDays()).year,
+        yearRange = today.year..last.year,
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis in days
         },
@@ -270,14 +271,14 @@ private fun WorkHoursEditor(state: WorkHoursFormState, saving: Boolean, quietTim
     OutlinedButton(onClick = { picking = 2 }, enabled = form.enabled, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.quiet_hours_end, shown(form.end)))
     }
+    // Above the button, so that it is read before Save; its room is kept, so the button stays where it is.
+    Warning(R.string.quiet_hours_changed_elsewhere, state.changedElsewhere)
     Button(onClick = quietTime::saveHours, enabled = !saving, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.action_save))
     }
     // Under the button: what comes and goes with a save must not move it.
     if (saving) Spinner(R.string.quiet_hours_saving)
-    if (state.changedElsewhere) Said(stringResource(R.string.quiet_hours_changed_elsewhere))
     state.failure?.let { Problem(stringResource(it.text)) }
-    if (state.saved) Said(stringResource(R.string.quiet_hours_saved))
     if (picking != 0) {
         PickTime(
             if (picking == 1) R.string.quiet_hours_start_title else R.string.quiet_hours_end_title,
@@ -349,15 +350,18 @@ private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** News of what was just done: TalkBack reads it when it appears. It does not scroll the buttons away. */
+/** Takes its room also while it is not [shown]. TalkBack reads it when it appears. */
 @Composable
-private fun Said(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    )
+private fun Warning(@StringRes message: Int, shown: Boolean) {
+    val text = stringResource(message)
+    val style = MaterialTheme.typography.bodyMedium
+    Box {
+        if (shown) {
+            Text(text, style = style, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        } else {
+            Text(text, style = style, modifier = Modifier.alpha(0f).clearAndSetSemantics {})
+        }
+    }
 }
 
 @Composable

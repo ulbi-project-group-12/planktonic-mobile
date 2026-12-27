@@ -195,6 +195,7 @@ class QuietTime @Inject constructor(
             val read = stored?.let { WorkHours.read(it.days, it.start, it.end) }
             if (answer is Answer.Ok && (stored == null || read != null)) {
                 updateHours { it.saveSucceeded(read) }
+                current.update { it.copy(hoursProblem = null) }
             } else {
                 val failure = (answer as? Answer.Failed)?.failure
                 updateHours { it.saveFailed(failure?.hoursText() ?: WorkHoursFailure.GENERAL, lost = failure?.mayBeStored ?: true) }
@@ -260,7 +261,10 @@ class QuietTime @Inject constructor(
         }
         write {
             when (answer) {
-                is Answer.Ok -> applyDnd(account, answer.value.until?.toInstant())
+                is Answer.Ok -> {
+                    applyDnd(account, answer.value.until?.toInstant())
+                    current.update { it.copy(dndProblem = null) }
+                }
                 is Answer.Failed -> {
                     if (answer.failure.gone) hideDnd(account)
                     account.dnd.readAfterWrite = true
@@ -298,7 +302,8 @@ class QuietTime @Inject constructor(
                 }
                 null
             } ?: break
-            if (readDnd(account, read)) readBack = true
+            // The latest read alone tells: one before it proves nothing once this one hid the section.
+            readBack = readDnd(account, read)
         }
     }
 
@@ -335,7 +340,7 @@ class QuietTime @Inject constructor(
 
     private fun startHoursRead(account: Account): Int = account.hours.readStarted().also { current.update { it.copy(hoursLoading = true) } }
 
-    /** True when the answer of this [read] is what the state shows now. */
+    /** True when this [read] is the latest and the server's end in it could be read. */
     private suspend fun SignedIn.readDnd(account: Account, read: Int): Boolean {
         val answer = request { dnd { dndGet() } }
         return write {
@@ -350,9 +355,12 @@ class QuietTime @Inject constructor(
                 return@write false
             }
             applyDnd(account, (answer as? Answer.Ok)?.value?.until?.toInstant())
-            // The screen shows what is stored from here on, so there is no doubt left to tell.
-            current.update { it.copy(dndProblem = null, dndFailure = it.dndFailure.takeIf { said -> said != DndFailure.UNCONFIRMED }) }
-            true
+            val readable = answer is Answer.Ok
+            // A readable end is what is stored: there is no doubt left to tell.
+            current.update {
+                it.copy(dndProblem = null, dndFailure = it.dndFailure.takeIf { said -> !readable || said != DndFailure.UNCONFIRMED })
+            }
+            readable
         }
     }
 

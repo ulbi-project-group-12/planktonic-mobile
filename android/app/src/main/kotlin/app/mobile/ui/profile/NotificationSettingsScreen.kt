@@ -2,7 +2,9 @@ package app.mobile.ui.profile
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,10 +16,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,6 +74,15 @@ internal fun NotificationSettingsScreen(quietTime: QuietTime, profileZone: Strin
         onStopOrDispose {}
     }
     BackHandler(onBack = onBack)
+    // What was just done is said over the page: it is seen wherever the page is scrolled, and no button moves.
+    val snackbar = remember { SnackbarHostState() }
+    val news = when {
+        state.dndNews == true -> R.string.quiet_dnd_now_on
+        state.dndNews == false -> R.string.quiet_dnd_now_off
+        else -> null
+    }
+    News(snackbar, news)
+    News(snackbar, R.string.quiet_hours_saved.takeIf { state.form != null && state.hours?.saved == true })
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
             title = { BarTitle(R.string.quiet_title) },
@@ -78,20 +92,34 @@ internal fun NotificationSettingsScreen(quietTime: QuietTime, profileZone: Strin
                 }
             },
         )
-        PullToRefreshBox(
-            isRefreshing = (state.dndLoading && state.dndLoaded) || (state.hoursLoading && state.hours != null),
-            onRefresh = quietTime::load,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).padding(bottom = BelowContent),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        Box(Modifier.fillMaxSize()) {
+            PullToRefreshBox(
+                isRefreshing = (state.dndLoading && state.dndLoaded) || (state.hoursLoading && state.hours != null),
+                onRefresh = quietTime::load,
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(32.dp)) {
-                    DndSection(state, quietTime, zone, checkZone = known)
-                    WorkHoursSection(state, quietTime, zone)
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).padding(bottom = BelowContent),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(32.dp)) {
+                        DndSection(state, quietTime, zone, checkZone = known)
+                        WorkHoursSection(state, quietTime, zone)
+                    }
                 }
             }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
+    }
+}
+
+@Composable
+private fun News(snackbar: SnackbarHostState, @StringRes message: Int?) {
+    val text = message?.let { stringResource(it) }
+    LaunchedEffect(text) {
+        if (text == null) return@LaunchedEffect
+        // The latest news does not wait for an older one to time out.
+        snackbar.currentSnackbarData?.dismiss()
+        snackbar.showSnackbar(text)
     }
 }

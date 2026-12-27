@@ -2,7 +2,11 @@ package app.mobile
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import app.mobile.ui.profile.CustomDnd
@@ -31,7 +35,7 @@ class CustomDndDialogTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val now = Instant.parse("2027-03-27T10:30:00Z")
+    private var now = Instant.parse("2027-03-27T10:30:00Z")
     private val days = mutableListOf<LocalDate>()
     private val picked = mutableListOf<Instant>()
 
@@ -94,6 +98,32 @@ class CustomDndDialogTest {
 
         compose.onNodeWithText(FAR).assertExists()
         assertEquals(emptyList<Instant>(), picked)
+    }
+
+    private fun calendarDay(date: String, month: Int): SemanticsNodeInteraction {
+        show(step = 1)
+        repeat(month) {
+            compose.onNodeWithContentDescription("Change to next month").performClick()
+            compose.waitForIdle()
+        }
+        return compose.onNodeWithText(date)
+    }
+
+    @Test
+    fun theDayReachedAcrossTheMarchClockChangeCanBeChosen() {
+        // 23:30 on 27 March in Berlin; seven days later it is already 00:30 on 4 April.
+        now = Instant.parse("2027-03-27T22:30:00Z")
+
+        calendarDay("Sunday, April 4, 2027", month = 1).assertIsEnabled()
+    }
+
+    @Test
+    fun theDayNotReachedAcrossTheOctoberClockChangeCannotBeChosen() {
+        // 00:30 on 30 October in Berlin; seven days later it is still 23:30 on 5 November.
+        now = Instant.parse("2027-10-29T22:30:00Z")
+
+        calendarDay("Friday, November 5, 2027", month = 1).assertIsEnabled()
+        compose.onNodeWithText("Saturday, November 6, 2027").assertIsNotEnabled()
     }
 
     @Test

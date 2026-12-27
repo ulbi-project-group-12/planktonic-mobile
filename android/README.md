@@ -704,6 +704,8 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   - Unsaved working hours stay while the screen is open, through a rotation; they go when it is left, also by
     switching the tab, and with the process (they are only in memory). They never go while a save is out
     (`WorkHoursFormState`). Switched off, they are sent as a literal `"workHours": null`.
+  - "Saved" and "Do not disturb is on/off" are snackbars, so they are seen on a small screen and no button moves.
+    "Changed elsewhere" stands above Save, in room kept for it.
   - The settings are only stored and shown: pushes follow them once the server does (UL-724).
 
 ## Build

@@ -20,6 +20,7 @@ import app.mobile.notifications.pickedMoment
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -338,6 +339,66 @@ class QuietTimeTest {
 
         assertEquals(3, dnd.gets)
         assertFalse(quiet.now.changingDnd)
+        assertNull(quiet.now.dndFailure)
+    }
+
+    @Test
+    fun aWriteThatWorkedClearsItsOwnLoadErrorOnly() = test { quiet ->
+        hours.hours = serverHours()
+        quiet.opened()
+        fun failBoth() {
+            dnd.onGet = { throw UnknownHostException() }
+            hours.onGet = { throw UnknownHostException() }
+            quiet.load()
+        }
+
+        failBoth()
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        assertEquals(null to QuietTimeProblem.OFFLINE, quiet.now.dndProblem to quiet.now.hoursProblem)
+
+        failBoth()
+        quiet.saveHours()
+        assertEquals(QuietTimeProblem.OFFLINE to null, quiet.now.dndProblem to quiet.now.hoursProblem)
+    }
+
+    @Test
+    fun aLaterReadThatHidesTheSectionDoesNotConfirmALostClear() = test { quiet ->
+        dnd.until = NOW.plusSeconds(600)
+        quiet.opened()
+        val gate = CompletableDeferred<Unit>()
+        dnd.onWrite = { throw SocketTimeoutException() }
+        dnd.onGet = { gate.await() }
+
+        quiet.clearDnd()
+        quiet.loadDnd()
+        dnd.onGet = { throw httpError(403) }
+        gate.complete(Unit)
+
+        assertEquals(3, dnd.gets)
+        assertFalse(quiet.now.dndLoaded)
+        assertNull(quiet.now.dndNews)
+        assertEquals(DndFailure.UNCONFIRMED, quiet.now.dndFailure)
+    }
+
+    @Test
+    fun anEndThatCannotBeReadConfirmsNothingAfterALostChange() = test { quiet ->
+        dnd.until = NOW.plusSeconds(600)
+        quiet.opened()
+        dnd.onWrite = { throw SocketTimeoutException() }
+        dnd.onGet = { throw DateTimeException("next week") }
+
+        quiet.clearDnd()
+        assertEquals(DndFailure.UNCONFIRMED, quiet.now.dndFailure)
+        assertNull(quiet.now.dndNews)
+
+        quiet.setDnd(DndChoice.Hour, BERLIN)
+        assertEquals(DndFailure.UNCONFIRMED, quiet.now.dndFailure)
+
+        quiet.loadDnd()
+        assertEquals("still nothing is known", DndFailure.UNCONFIRMED, quiet.now.dndFailure)
+
+        dnd.onGet = {}
+        quiet.loadDnd()
         assertNull(quiet.now.dndFailure)
     }
 

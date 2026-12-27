@@ -32,10 +32,12 @@ import app.mobile.ui.profile.QuietTimeViewModel
 import app.mobile.ui.theme.AppTheme
 import app.mobile.version.AppVersion
 import java.io.IOException
+import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,7 +114,7 @@ class NotificationSettingsScreenTest {
         compose.onNodeWithText("Do not disturb until", substring = true).performScrollTo().performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("Paused until", substring = true).assertExists()
+        compose.onNodeWithText("Do not disturb until", substring = true).assertExists()
         tap("Turn off")
 
         compose.onNodeWithText("Do not disturb is off").assertExists()
@@ -245,22 +247,113 @@ class NotificationSettingsScreenTest {
 
     private val form get() = quiet.state.value.form!!.form
 
+    /** Taps a number on the clock face of the open time dialog. */
+    private fun onTheClock(description: String) {
+        compose.onNodeWithContentDescription(description).performClick()
+        compose.waitForIdle()
+    }
+
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun theStartDialogSetsTheStartAndTheEndDialogTheEnd() {
         show()
         tap("Notifications")
 
         compose.onNodeWithText("Start: ", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("Start").assertExists()
+        onTheClock("8 o'clock")
         compose.onNodeWithText("Done").performClick()
         compose.waitForIdle()
-        assertEquals(600 to 960, form.start to form.end)
+        assertEquals(480 to 960, form.start to form.end)
 
         compose.onNodeWithText("End: ", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("End").assertExists()
+        onTheClock("7 o'clock")
         compose.onNodeWithText("Done").performClick()
         compose.waitForIdle()
-        assertEquals(600 to 960, form.start to form.end)
+        assertEquals(480 to 1140, form.start to form.end)
+    }
+
+    @Test
+    fun thePickedDndTimeIsTheOneSent() {
+        show()
+        tap("Notifications")
+        val opened = Instant.now()
+
+        tap("Until a time…")
+        compose.onNodeWithText("Choose time").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Turn on").performClick()
+        compose.waitForIdle()
+
+        // The dialogs start an hour from now, to the minute.
+        val sent = dnd.sets.single().until!!.toInstant()
+        val expected = opened.plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MINUTES)
+        assertEquals("a picked time has no seconds", sent.truncatedTo(ChronoUnit.MINUTES), sent)
+        assertTrue("$sent", Duration.between(expected, sent).toMinutes() in 0..1)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun whatWasDoneIsSeenOnASmallScreenAtALargeFont() {
+        RuntimeEnvironment.setFontScale(2f)
+        show()
+        tap("Notifications")
+
+        compose.onNodeWithText("For 1 hour").performScrollTo()
+        compose.waitForIdle()
+        var before = top("For 1 hour")
+        compose.onNodeWithText("For 1 hour").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Do not disturb is on").assertIsDisplayed()
+        assertEquals(before, top("For 1 hour"), 0f)
+        // The message lies over the bottom of the page until it times out.
+        compose.mainClock.advanceTimeBy(15_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Do not disturb is on").assertDoesNotExist()
+
+        compose.onNodeWithText("Save").performScrollTo()
+        compose.waitForIdle()
+        before = top("Save")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Working hours saved").assertIsDisplayed()
+        assertEquals(before, top("Save"), 0f)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun newerNewsDoesNotWaitForTheOlder() {
+        show()
+        tap("Notifications")
+        // Save first: the message lies over the bottom of the page, where Save is, and takes its taps.
+        tap("Save")
+
+        tap("For 1 hour")
+
+        compose.onNodeWithText("Do not disturb is on").assertIsDisplayed()
+        compose.onNodeWithText("Working hours saved").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun aChangeFromElsewhereIsSaidAboveSaveWithoutMovingIt() {
+        RuntimeEnvironment.setFontScale(2f)
+        show()
+        tap("Notifications")
+        day("Sunday").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Save").performScrollTo()
+        compose.waitForIdle()
+        val before = top("Save")
+
+        hours.hours = serverHours(listOf(3))
+        compose.runOnUiThread { quiet.loadHours() }
+        compose.waitForIdle()
+
+        val warning = compose.onNodeWithText("changed elsewhere", substring = true).assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(warning.positionInRoot.y + warning.size.height <= before)
+        assertEquals(before, top("Save"), 0f)
     }
 
     @Test
