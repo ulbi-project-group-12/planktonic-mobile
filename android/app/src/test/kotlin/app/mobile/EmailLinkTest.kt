@@ -84,7 +84,7 @@ class EmailLinkTest {
     }
 
     @Test
-    fun theManifestRoutesOnlyTheVerifiedLetterPathsHere() {
+    fun theManifestRoutesOnlyTheVerifiedPathsHere() {
         // Unit tests run with the module directory (android/app) as the working directory.
         val document = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
             .parse(File("src/main/AndroidManifest.xml"))
@@ -105,7 +105,11 @@ class EmailLinkTest {
             listOf("scheme", "host", "path", "pathPrefix", "pathPattern")
                 .mapNotNull { name -> element.getAttributeNS(android, name).takeIf(String::isNotEmpty)?.let { name to it } }
         }.toSet()
-        assertEquals(setOf("scheme" to "https", "host" to "\${appLinkHost}", "path" to EmailLink.PATH, "path" to EmailLink.RESET_PATH), attributes)
+        val expected = setOf(
+            "scheme" to "https", "host" to "\${appLinkHost}",
+            "path" to EmailLink.PATH, "path" to EmailLink.RESET_PATH, "pathPrefix" to "/channel-invite/",
+        )
+        assertEquals(expected, attributes)
         val activity = filter.parentNode as org.w3c.dom.Element
         assertEquals("singleTask", activity.getAttributeNS(android, "launchMode"))
     }

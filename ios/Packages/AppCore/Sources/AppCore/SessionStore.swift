@@ -196,6 +196,8 @@ public final class SessionStore {
 
     /// With every profile answer, once the unsent messages are there.
     @ObservationIgnored public var onProfile: (@MainActor () -> Void)?
+    /// With every new sign-in, before any screen shows it: another screen can stand in the way until it is over.
+    @ObservationIgnored public var onSignIn: (@MainActor () -> Void)?
 
     public init(
         client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
@@ -793,6 +795,7 @@ public final class SessionStore {
         endAttachments()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         noteSignIn()
+        onSignIn?()
         incomingLinkToken = nil
         twoFactorRecovery = nil
         destination = next.map { AppDestination(next: $0) }

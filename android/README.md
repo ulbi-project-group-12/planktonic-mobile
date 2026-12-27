@@ -51,7 +51,8 @@ Plain http is allowed only in the debug build (`src/debug/res/xml/network_securi
 ## App Links
 
 The sign-in letter links to `https://<web origin>/login/link#<token>` (UL-513), the password reset letter
-to `/reset-password#<token>` (UL-813). The activity has an `autoVerify` intent filter for exactly these
+to `/reset-password#<token>` (UL-813), the invitation to a private channel is
+`/channel-invite/<slug>/<channel>/<invitation>` (UL-621). The activity has an `autoVerify` intent filter for exactly these
 paths on the build's own host: `app.<domain>` for release,
 `staging.<domain>` for staging (from `appDomain`). The debug build and a build without a domain name
 `app-links.invalid`, so no link reaches them; type the code from the letter instead.
@@ -67,12 +68,28 @@ adb shell pm get-app-links --user cur app.<slug>.staging
 ```
 
 A link opened while the user is signed in is not spent: the app says so instead of switching accounts.
-A `next` path the link was requested with (an invite) is kept for the signed-in screens as
-`AuthViewModel.destination`.
+A `next` path the link was requested with is kept for the signed-in screens as `AuthViewModel.destination`; the
+invitation to a channel goes to `PendingChannelInvite`, as an opened one does.
 
 The paths are the app's own: `assetlinks.json` names the app and its certificates, not paths, so a new
 path needs a new app version and no change on the server. `APP_LINK_PATHS` in planktonic is for iOS only.
 Versions without a path in their filter leave its links to the browser.
+
+### Invitation to a private channel
+
+- `PendingChannelInvite` keeps the opened link, `ChannelInviteViewModel` its dialog over the signed-in screens. In memory
+  only: after the process ended the link is tapped again. One opened while signed out waits for whoever signs in next;
+  from the moment of that sign-in, before any screen shows (`follow` in `AuthViewModel`), it is that person's, through an ended session too, and goes when somebody else signs in. The sign-in forms
+  mention it only while it is nobody's. A damaged link, also one that is no valid URI, says "unavailable" without a request.
+- The server tells the invited person nothing before they accept, not even the channel's name. An accepted invitation
+  is deleted, so a second try gets the same 404 as a revoked one: after that, and after every answer that is not clear,
+  the app asks for the channel itself. If the user is in, it opens; only a private channel counts, since anybody in the
+  workspace may read a public one.
+- The workspace is found in the stored list, or else in the server's, which then adds only that workspace and never leaves the open one (without a stored list the whole one is stored); it is switched only after
+  the user is in the channel; the dialog says so before the press, with the name if the workspace is a stored one. The switch costs nothing written: a draft,
+  chosen files and an open edit belong to their channel (`FeedViewModel`, `AttachmentUploads`) and wait there. The channel opens the way a tapped notification does. When the list of chats fails after
+  the join, or the chats do not open the channel within 10 seconds (another invitation covers them, the switch does not take),
+  the dialog says that the user is in, and trying again sends no second accept. A press counts only for the opening and the sign-in that the dialog showed.
 
 ### Password reset
 
@@ -140,6 +157,40 @@ Versions without a path in their filter leave its links to the browser.
   invitation link (`/invite/<token>`, from an App Link once UL-494 lands, or pasted) waits in memory
   through sign-in and is accepted right after; the token is a secret and is never persisted or
   logged.
+- **Project tasks** (UL-635): the Tasks tab picks a project in a row under its top bar — the in-memory
+  `ProjectRepository` is filled from the same project-list answer as the chats, so projects without
+  channels are there too — and shows that project's tasks by number: key, title, status, assignee and
+  due date. The choice is kept per workspace for the sign-in, in memory. `openTask` is the one way to a
+  task: it switches to Tasks and puts `TaskKey(projectKey, taskKey)` on that tab's own Navigation 3 back
+  stack, which a workspace switch resets to its root. The card is read-only in this ticket: head, plain
+  selectable description and the source message, whose "Open in channel" opens the channel (there is no
+  route by message id). New task takes a title (80 UTF-16 units) and description (1000); the
+  POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
+  without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
+  new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request
+  made it. Text typed meanwhile is never thrown away.
+  `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
+  drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
+  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. The beginnings (200 of the title, 1,000 of
+  the description) are always saved and counted first; the rest goes to the texts changed last. Of a text over 10,000
+  characters, or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
+  created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet
+  restored without its list waits for it when Create is pressed; nothing is sent without a press.
+  The project list's failure is its own: it is stored when that list was read, whatever becomes of the chats
+  read with it, and only the newest request says whether it failed.
+  `tasks/TaskRepository.kt` belongs to one sign-in and workspace and keeps tasks in memory only: they are
+  not stored for offline use. What is loaded stays on screen, also when a refresh fails; a 403 or 404
+  takes the project or task off the screen until a read asked later succeeds, also a task that an older list
+  answer still has. This is the deliberate exception
+  to Room as the source of truth: the API hands out one unpaged project list whose membership and versions
+  only the server knows, there is no offline task write to reconcile, and a stale copied list must never
+  stand in for access the server has since taken away. Reads of one list or card never overlap (one out,
+  one waiting). `task:updated`, `project:added`, `project:removed` and a reconnect start the matching
+  reads without the realtime handler awaiting them; a project missing from a later project list loses its
+  tasks at once, and a lost channel takes the source block off its cards until they are read again, whether or not
+  Room could delete the channel. A deadline turns overdue on the minute (`TasksViewModel.now`, one clock for the list
+  and the card, still while no screen shows it), as on the web and in iOS. Task
+  links from outside the app are UL-994; assignee, priority and due date at creation are UL-995.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
   `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the
@@ -195,7 +246,17 @@ Versions without a path in their filter leave its links to the browser.
   another screen or tab is shown. The shell notes in its saved state only that an edit was open (`ui/feed/ComposerDrafts.kt`):
   after the process ended the edit counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
   cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
-  Only groups can be left in the app.
+  Groups and private channels can be left; a public channel is everybody's in the project.
+- **People of a project channel** (UL-621): "About channel" of a channel shows its people and, for whom the server says
+  `canInvite`, the pending invitations with their links, "Invite someone" and "Remove" (`canRemove`). These rights are
+  the channel's own admins', not the workspace's, and are never worked out from a role. Nothing of it is stored on the device.
+  `ChannelMembersViewModel` makes one change at a time, stops a read that is out when a change starts, and reads again after it: a missing
+  answer is settled by that read, or the text says that it may have happened, also when the right to see
+  the invitations went with the answer. What it says of a change ends when the screen is left, not with a rotation or in the background. A 403 or 404 takes everything off the screen until
+  a later read works; `channel.not_found` also reads the list of chats, which takes the channel from the device (UL-902). A new role comes with `channel:changed`,
+  so a stored list with the channel reads the people again, at most every 5 seconds and after a `Retry-After`.
+  The invited person gets no notification (UL-1009): the admin sends the link. Leaving a private channel is the leave of a group with its own texts;
+  when the last admin leaves, the server hands the role on.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
   its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
   Whatever is left is deleted at the next start, connect or stored list (`realtime/LostChannels.kt`), but only after the
@@ -435,8 +496,27 @@ Versions without a path in their filter leave its links to the browser.
   a later read has the message; Room is cleared of them, again with the next write if it failed. `reactionsJson` is null while the reader's own marks are not known (then no chips
   show, or a tap could do the opposite of what its chip says) and `[]` for none. In an archived channel, or a direct message whose person left, chips are only labels.
   Room 10 has columns for reactions, the thread line, a forwarded message's source and tasks; all but the forwarded
-  one come only with history reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
+  one come only with reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
   the server's copies, which are read again, and keeps every unsent and kept message.
+- **Threads** (UL-600, reading only; writing is UL-989). The line under a message (`ThreadLine`) has the last three repliers,
+  the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
+  column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message
+  without replies stays hidden until a thread has a text field (UL-989 passes `MessageActions.onStartThread`).
+  A deleted message keeps its line and its thread. A reply is no channel message: it has no `seq`, so it is not in the
+  feed, the unread count or the read mark, and seeing only the line does not read the message above it.
+  - The count never goes back. The greater `replyCount` wins in every writer of a row, whatever the message's version
+    (`withNewestThread`, `mergeThread`), and `chats/ThreadSummaries.kt` lies over the rows with what was heard live.
+  - `chats/OpenThread.kt` is one open thread, in memory only: the replies from the first on, 50 a page behind "Load more
+    replies". One request is out at a time and `nextRead` alone picks it, so a burst of events or reconnects costs the
+    read under way and one after it. A live reply is added only when the end is loaded and it is the next number; one further
+    on is read from the hole. Changes during a read are kept for its page, 200 at most, else the page is read again. After a
+    reconnect everything here is read again in pages of 100, then at most 5 pages of what followed; a failure repeats after
+    a second, doubled up to a minute, and not before the server's `retryAfterMs`. A page the reader asked for waits for the reader.
+  - A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` also hides the line of that message, any
+    other one everything the channel's reactions hide, until a later history read. A refusal older than a reconnect, an access
+    or a reply heard since is asked for again, three times at most.
+  - `ThreadViewModel` holds it while a screen shows it, also over a rotation, and starts it anew after a change of the workspace. At the
+    end the thread follows new replies; elsewhere a button counts them (`ThreadFollow`).
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
   Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the

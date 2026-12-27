@@ -47,6 +47,8 @@ class FakeWorkspaceDao : WorkspaceDao() {
 
     override suspend fun slugOf(id: String): String? = rows.value.firstOrNull { it.id == id }?.slug
 
+    override suspend fun idOf(slug: String): String? = rows.value.firstOrNull { it.slug == slug }?.id
+
     override suspend fun nextPosition(): Int = (rows.value.maxOfOrNull { it.position } ?: -1) + 1
 }
 
@@ -68,7 +70,7 @@ class FakeWorkspaceApi : WorkspaceApi {
         WorkspaceGetBySlug200Response(canCreateProject = false, id = UUID.randomUUID(), name = slug, role = "MEMBER", slug = slug)
     }
     var create: (WorkspaceCreateRequest) -> WorkspaceList200ResponseInner = { workspace(it.slug, it.name) }
-    var projects: (String) -> List<ProjectList200ResponseInner> = { emptyList() }
+    var projects: suspend (String) -> List<ProjectList200ResponseInner> = { emptyList() }
     var members: (String) -> List<WorkspaceListMembers200ResponseInner> = { emptyList() }
 
     /** Test hook while the people are being read. */

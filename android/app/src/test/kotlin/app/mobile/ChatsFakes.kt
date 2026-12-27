@@ -176,8 +176,8 @@ fun signedInStore() = MemoryTokenStore(Tokens("access", "refresh"))
 class FakeChannelsApi : ChannelsApi {
     /** Channels per project key. */
     var channels: suspend (String) -> List<ChannelList200ResponseInner> = { emptyList() }
-    var directMessages: (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
-    var groups: (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
+    var directMessages: suspend (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
+    var groups: suspend (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
     var open: (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
     val opened = mutableListOf<Pair<String, UUID>>()
 
@@ -198,7 +198,14 @@ class FakeChannelsApi : ChannelsApi {
         return open(channelOpenDirectMessageRequest.userId)
     }
 
-    override suspend fun channelAcceptInvite(slug: String, channelId: UUID, inviteId: UUID): ChannelUpdate200Response = unused()
+    var accept: suspend (UUID) -> Unit = { unused() }
+    val accepted = mutableListOf<Triple<String, UUID, UUID>>()
+
+    override suspend fun channelAcceptInvite(slug: String, channelId: UUID, inviteId: UUID): ChannelUpdate200Response {
+        accepted += Triple(slug, channelId, inviteId)
+        accept(inviteId)
+        return ChannelUpdate200Response(archivedAt = null, description = "", id = channelId, name = "secret", type = "PRIVATE")
+    }
 
     override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response =
         unused()
@@ -218,7 +225,13 @@ class FakeChannelsApi : ChannelsApi {
         slug: String,
         channelId: UUID,
         channelCreateInviteRequest: ChannelCreateInviteRequest,
-    ): ChannelCreateInvite201Response = unused()
+    ): ChannelCreateInvite201Response {
+        invited += channelCreateInviteRequest.recipientId
+        return invite(channelCreateInviteRequest.recipientId)
+    }
+
+    var invite: suspend (UUID) -> ChannelCreateInvite201Response = { unused() }
+    val invited = mutableListOf<UUID>()
 
     var byId: suspend (UUID) -> ChannelGetById200Response = { unused() }
     val read = mutableListOf<Pair<String, UUID>>()
@@ -236,22 +249,44 @@ class FakeChannelsApi : ChannelsApi {
         leave(channelId)
     }
 
-    override suspend fun channelListInvites(slug: String, channelId: UUID): List<ChannelListInvites200ResponseInner> = unused()
+    var invites: suspend () -> List<ChannelListInvites200ResponseInner> = { unused() }
+    var invitesRead = 0
+
+    override suspend fun channelListInvites(slug: String, channelId: UUID): List<ChannelListInvites200ResponseInner> {
+        invitesRead++
+        return invites()
+    }
+
+    /** The whole answer; null: [members] by name, as nobody's admin sees them. */
+    var roster: (suspend () -> ChannelListMembers200Response)? = null
 
     var members: suspend (UUID) -> List<String> = { unused() }
     val membersRead = mutableListOf<Pair<String, UUID>>()
 
     override suspend fun channelListMembers(slug: String, channelId: UUID): ChannelListMembers200Response {
         membersRead += slug to channelId
+        roster?.let { return it() }
         return ChannelListMembers200Response(
             canInvite = false, inviteCandidates = emptyList(),
             members = members(channelId).map { ChannelListMembers200ResponseMembersInner(canRemove = false, name = it, role = "MEMBER", userId = idOf("user:$it")) },
         )
     }
 
-    override suspend fun channelRemoveMember(slug: String, channelId: UUID, userId: UUID): Unit = unused()
+    var remove: suspend (UUID) -> Unit = { unused() }
+    val removed = mutableListOf<UUID>()
 
-    override suspend fun channelRevokeInvite(slug: String, channelId: UUID, inviteId: UUID): Unit = unused()
+    override suspend fun channelRemoveMember(slug: String, channelId: UUID, userId: UUID) {
+        removed += userId
+        remove(userId)
+    }
+
+    var revoke: suspend (UUID) -> Unit = { unused() }
+    val revoked = mutableListOf<UUID>()
+
+    override suspend fun channelRevokeInvite(slug: String, channelId: UUID, inviteId: UUID) {
+        revoked += inviteId
+        revoke(inviteId)
+    }
 
     override suspend fun channelUpdate(slug: String, channelId: UUID, channelUpdateRequest: ChannelUpdateRequest): ChannelUpdate200Response =
         unused()

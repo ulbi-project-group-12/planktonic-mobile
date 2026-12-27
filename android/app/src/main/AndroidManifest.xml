@@ -44,7 +44,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- App Links: the letters' sign-in link, https://<host>/login/link#<token> (UL-513), and
-                 password reset link, https://<host>/reset-password#<token> (UL-813).
+                 password reset link, https://<host>/reset-password#<token> (UL-813), and the invitation to a
+                 private channel, https://<host>/channel-invite/<slug>/<channel>/<invitation> (UL-621).
                  autoVerify checks https://<host>/.well-known/assetlinks.json (UL-494); the host comes
                  from the build type (app/build.gradle.kts). The token is in the fragment, which an
                  intent filter does not match, so only the paths are named. -->
@@ -56,6 +57,7 @@
                 <data android:host="${appLinkHost}" />
                 <data android:path="/login/link" />
                 <data android:path="/reset-password" />
+                <data android:pathPrefix="/channel-invite/" />
             </intent-filter>
         </activity>
         <!-- GitHub (UL-514) and Apple (UL-525) sign-in return here; the scheme is per environment (app/build.gradle.kts). -->

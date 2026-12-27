@@ -51,6 +51,8 @@ public enum AppDestination: Equatable, Sendable {
     case home
     case invite(token: String)
     case channelInvite(workspaceSlug: String, channelId: String, inviteId: String)
+    /// Meant as one to a channel, but it names none: cut short on the way, for example.
+    case damagedChannelInvite
     case workspace(slug: String)
 
     /// A Universal Link of the app's own site (`https://<host>/invite/abc`) as a destination;
@@ -72,11 +74,17 @@ public enum AppDestination: Equatable, Sendable {
     /// [next] as a destination. Only a same-site path counts (`/…`, never `//host`, `/\host` or a
     /// URL, as EMAIL_LINK_NEXT_PATTERN); each segment is percent-decoded once, as apps/web encodes it.
     public init(next: String?) {
+        self = Self.place(next)
+        if self == .home, let next, next == "/channel-invite" || next.hasPrefix("/channel-invite/") {
+            self = .damagedChannelInvite
+        }
+    }
+
+    private static func place(_ next: String?) -> Self {
         guard let next, next.hasPrefix("/"), !next.hasPrefix("//"), !next.hasPrefix("/\\"),
             !next.contains(where: \.isWhitespace)
         else {
-            self = .home
-            return
+            return .home
         }
         let pathPart = next.prefix { $0 != "?" && $0 != "#" }
         var raws = pathPart.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
@@ -87,18 +95,17 @@ public enum AppDestination: Equatable, Sendable {
             guard let segment = String(raw).removingPercentEncoding,
                 !segment.isEmpty, segment != ".", segment != ".."
             else {
-                self = .home
-                return
+                return .home
             }
             segments.append(segment)
         }
         switch (segments.first, segments.count) {
-        case ("invite"?, 2): self = .invite(token: segments[1])
+        case ("invite"?, 2): return .invite(token: segments[1])
         case ("channel-invite"?, 4):
-            self = .channelInvite(workspaceSlug: segments[1], channelId: segments[2], inviteId: segments[3])
+            return .channelInvite(workspaceSlug: segments[1], channelId: segments[2], inviteId: segments[3])
         // `/workspaces/create` is the web's new-workspace page, not a workspace.
-        case ("workspaces"?, 2...) where segments[1] != "create": self = .workspace(slug: segments[1])
-        default: self = .home
+        case ("workspaces"?, 2...) where segments[1] != "create": return .workspace(slug: segments[1])
+        default: return .home
         }
     }
 }
