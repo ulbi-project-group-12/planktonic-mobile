@@ -295,7 +295,7 @@
     <string name="feed_reaction_failed">The reaction was not saved. Try again.</string>
     <string name="feed_reaction_forbidden">You cannot react to messages in this channel.</string>
 
-    <!-- Threads (UL-600) -->
+    <!-- Pinned messages (UL-604) -->
     <string name="pins_title">Pinned</string>
     <string name="pins_title_count">Pinned (%1$d)</string>
     <string name="pins_list">Pinned messages</string>
@@ -311,6 +311,8 @@
     <string name="pins_unpin_failed">Couldn\'t unpin the message.</string>
     <string name="pins_forbidden">You cannot pin or unpin messages in this channel.</string>
     <string name="pins_unclear">No answer from the server. Open the pinned messages to check.</string>
+
+    <!-- Threads (UL-600) -->
     <string name="thread_title">Thread</string>
     <string name="thread_close">Close thread</string>
     <string name="thread_reply_in">Reply in thread</string>

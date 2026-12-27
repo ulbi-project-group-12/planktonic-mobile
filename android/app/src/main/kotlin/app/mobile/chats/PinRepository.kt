@@ -12,6 +12,7 @@ import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 import java.util.UUID
@@ -94,7 +96,7 @@ class PinRepository @Inject constructor(
     private class Heard(val at: Long, val pin: ChannelPin?)
 
     private class Write(val channelId: String, val messageId: String, val on: Boolean, val at: Long, val removals: Int, val visit: Int) {
-        /** Its own event came: it is done, whatever becomes of the answer. */
+        /** An event says what was asked for, so the row waits no more. It may be of somebody else's: a lost answer is still told. */
         var isDone = false
 
         /** When its answer was lost: a read asked for later tells what became of it. */
@@ -122,18 +124,21 @@ class PinRepository @Inject constructor(
     private var removals = 0
     private var watcher: Job? = null
 
-    /** A feed of the channel is on screen; without one nothing is read. */
+    /** The channels whose feed is on screen, the last one to come at the end: during a transition there are two. */
+    private val onScreen = LinkedHashSet<String>()
+
+    /** [channelId] is one of them; without a feed nothing is read. */
     private var isShown = false
     private var isLive = false
     private var slug: String? = null
 
     private var reading: Reading? = null
 
-    /** One more read once [reading] has ended, or the [pause] is over. */
+    /** One more read once [reading] has ended, or the [pauses] are over. */
     private var isWanted = false
 
-    /** The server has asked for it (429). */
-    private var pause: Job? = null
+    /** The server has asked for them (429); each is kept to its end. */
+    private val pauses = mutableSetOf<Job>()
 
     /** When the read that brought the list was asked for, and the last request that the server answered in full. */
     private var listAt = 0L
@@ -166,6 +171,8 @@ class PinRepository @Inject constructor(
     /** A feed of the channel came on screen. */
     fun open(channelId: String): Unit = synchronized(lock) {
         val id = channelId.lowercase()
+        onScreen -= id
+        onScreen += id
         val current = signIns.current ?: return
         // A sign-out has forgotten the channel.
         if (this.channelId != id) {
@@ -182,9 +189,16 @@ class PinRepository @Inject constructor(
         ask()
     }
 
-    /** The last feed of the channel left the screen. What is known stays, and events go on changing it. */
+    /**
+     * The last feed of the channel left the screen. What is known stays, and events go on changing it. A feed below
+     * that never left, after a quick way there and back, does not say again that it is shown: its channel is back.
+     */
     fun close(channelId: String): Unit = synchronized(lock) {
-        if (channelId.lowercase() == this.channelId) isShown = false
+        val id = channelId.lowercase()
+        onScreen -= id
+        if (id != this.channelId) return
+        isShown = false
+        onScreen.lastOrNull()?.let(::open)
     }
 
     /** The reader asks: the list was opened, or its read had failed. */
@@ -205,16 +219,20 @@ class PinRepository @Inject constructor(
         }
     }
 
+    /** Under [lock]: whether the channel was removed since the last look. Then nothing of it stays. */
+    private fun noteRemoval(): Boolean {
+        val now = messages.removals(channelId ?: return false)
+        if (now == removals) return false
+        removals = now
+        empty()
+        isRemoved = true
+        return true
+    }
+
     /** Under [lock]. Also before an answer is taken: the [watcher] may not have run yet. */
     private fun checkChannel() {
         val id = channelId ?: return
-        val now = messages.removals(id)
-        if (now != removals) {
-            removals = now
-            empty()
-            isRemoved = true
-            return
-        }
+        if (noteRemoval()) return
         // A refusal is as old as its answer. It counts also when the channel was read since: the pins were not.
         if (stateFlow.value?.pins != null && ledger.refusedAt(id) > listAt) refuse()
         readAfterRefusal()
@@ -263,10 +281,11 @@ class PinRepository @Inject constructor(
 
     // Reading.
 
-    /** Under [lock]. */
+    /** Under [lock]. The [watcher] may not have run yet, and what is asked for now is asked for after the removal. */
     private fun want() {
+        noteRemoval()
         if (!isShown) return
-        if (reading == null && pause == null) return read()
+        if (reading == null && pauses.isEmpty()) return read()
         isWanted = true
         show { it }
     }
@@ -277,7 +296,6 @@ class PinRepository @Inject constructor(
         isWanted = false
         isRefused = false
         isRemoved = false
-        removals = messages.removals(id)
         val next = Reading(ledger.nextMoment())
         reading = next
         show { it }
@@ -313,7 +331,7 @@ class PinRepository @Inject constructor(
             var pins = answer.mapNotNull(::pinOf).mapNotNull { it.withNewest(copies[it.messageId]) }
             for ((messageId, news) in heard) {
                 if (news.at <= reading.at) continue
-                val pin = news.pin?.withNewest(copies[messageId])
+                val pin = news.pin?.withNewest(pins.copyOf(messageId))?.withNewest(copies[messageId])
                 pins = if (pin == null) pins.withoutPin(messageId) else pins.withPin(pin)
             }
             listAt = reading.at
@@ -329,12 +347,13 @@ class PinRepository @Inject constructor(
         val answer = (error as? HttpException)?.let(UploadApiException::of)
         val isRefusal = answer?.status in REFUSALS
         val isNews = synchronized(lock) {
-            if (!isCurrent(reading)) return
+            val isCurrent = isCurrent(reading)
+            hold(answer, signIn)
+            if (!isCurrent) return
             this.reading = null
             val isOutdated = answeredAt > reading.at
             if (isRefusal && !isOutdated) refuse() else show { it.copy(failed = true) }
             settleLost(reading)
-            if (answer?.status == 429) hold(answer.retryAfterMs ?: DEFAULT_PAUSE_MS)
             if (isWanted || (!isRefusal && recoveredAt > reading.at)) want()
             isRefusal && !isOutdated
         }
@@ -355,15 +374,27 @@ class PinRepository @Inject constructor(
         }
     }
 
-    /** Under [lock]: no list is asked for before the server's time, whatever the channel. */
-    private fun hold(millis: Long) {
-        pause?.cancel()
-        pause = scope.launch {
-            delay(millis.coerceAtMost(LONGEST_PAUSE_MS))
+    /**
+     * Under [lock]: after a 429, of a list or of a write, no list is asked for before the server's time, whatever the
+     * channel. A write is not held back: the reader has pressed and is owed an answer now, also when that is another
+     * 429, while one kept for later would pin a message for everybody long after the press. It is never repeated.
+     */
+    private fun hold(answer: UploadApiException?, signIn: Int) {
+        if (answer?.status != 429 || signIn != signIns.current) return
+        val pause = scope.launch(start = CoroutineStart.LAZY) {
+            delay(answer.retryAfterMs ?: DEFAULT_PAUSE_MS)
             synchronized(lock) {
-                pause = null
+                pauses -= coroutineContext.job
+                checkChannel()
                 if (isWanted) want()
             }
+        }
+        pauses += pause
+        pause.start()
+        // The read that would tell is far off now, unless it is out already.
+        for (write in writes.values.filter { write -> write.lostAt.let { it != null && it > (reading?.at ?: 0) } }) {
+            end(write)
+            tell(write, PinNotice.Kind.UNCLEAR)
         }
     }
 
@@ -414,13 +445,13 @@ class PinRepository @Inject constructor(
     /** Under [lock]. Only a list that was loaded is changed: a part of one would look like all of it. */
     private fun hear(messageId: String, pin: ChannelPin?, isEvent: Boolean) {
         if (isEvent) writes[messageId]?.let { if (it.on == (pin != null)) it.isDone = true }
-        heard.putBounded(messageId, Heard(ledger.nextMoment(), pin))
-        show { state ->
-            val known = state.pins?.firstOrNull { it.messageId == messageId }?.message
-            val newest = pin?.withNewest(known)?.withNewest(copies[messageId])
-            state.copy(pins = if (newest == null) state.pins?.withoutPin(messageId) else state.pins?.withPin(newest))
-        }
+        // The event may have an older text than the list, and it is laid over the next answer too.
+        val newest = pin?.withNewest(stateFlow.value?.pins?.copyOf(messageId))?.withNewest(copies[messageId])
+        heard.putBounded(messageId, Heard(ledger.nextMoment(), newest))
+        show { it.copy(pins = if (newest == null) it.pins?.withoutPin(messageId) else it.pins?.withPin(newest)) }
     }
+
+    private fun List<ChannelPin>.copyOf(messageId: String): MessageEntity? = firstOrNull { it.messageId == messageId }?.message
 
     /** Null for a row that the feed could not show or open. */
     private fun pinOf(wire: PinsList200ResponsePinsInner): ChannelPin? {
@@ -506,6 +537,7 @@ class PinRepository @Inject constructor(
         val isUnclear = status == null || status >= 500 || status == 408
         val isNews = synchronized(lock) {
             checkChannel()
+            hold(answer, signIn)
             // The channel is gone from the device, and the message with it.
             if (write.removals != messages.removals(write.channelId)) return end(write)
             if (isUnclear) return lose(write)
@@ -526,13 +558,15 @@ class PinRepository @Inject constructor(
         if (isNews) noteRefused(write.channelId, signIn, write.at)
     }
 
-    /** Under [lock]. The server may have done it all the same: a read asked for from now on says. */
+    /**
+     * Under [lock]. The server may have done it all the same: a read asked for from now on says. An event that said so
+     * is not enough, since somebody else may have done the same, or have turned it back by now.
+     */
     private fun lose(write: Write) {
-        if (write.isDone) return end(write).also { if (write.channelId == channelId) want() }
         write.lostAt = ledger.nextMoment()
         if (write.channelId == channelId) want()
         // Nothing is read for a channel that is not on screen, nor now after a 429.
-        if (!isHere(write) || !isShown || pause != null) {
+        if (!isHere(write) || !isShown || pauses.isNotEmpty()) {
             end(write)
             tell(write, PinNotice.Kind.UNCLEAR)
         }
@@ -542,7 +576,6 @@ class PinRepository @Inject constructor(
     private fun settleLost(reading: Reading) {
         for (write in writes.values.filter { write -> write.lostAt.let { it != null && it < reading.at } }) {
             end(write)
-            if (write.isDone) continue
             val pins = stateFlow.value?.takeIf { !it.failed }?.pins
             when {
                 pins == null -> tell(write, PinNotice.Kind.UNCLEAR)
@@ -595,8 +628,8 @@ class PinRepository @Inject constructor(
     override suspend fun onSignOut(): Unit = synchronized(lock) {
         forget()
         writes.clear()
-        pause?.cancel()
-        pause = null
+        pauses.forEach(Job::cancel)
+        pauses.clear()
     }
 
     private fun <T : Any> LinkedHashMap<String, T>.putBounded(key: String, value: T) {
@@ -612,9 +645,6 @@ class PinRepository @Inject constructor(
         /** Reads after a refusal that the rest of the channel does not share. */
         const val REFUSED_TRIES = 3
         private const val DEFAULT_PAUSE_MS = 10_000L
-
-        /** A minute: the window of the api's limits. */
-        private const val LONGEST_PAUSE_MS = 60_000L
 
         /** Only what races an answer matters. */
         private const val HEARD_LIMIT = 500
