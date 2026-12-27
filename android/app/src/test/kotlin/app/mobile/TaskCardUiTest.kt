@@ -16,13 +16,17 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.ProjectTasks
 import app.mobile.tasks.TaskFailure
+import app.mobile.tasks.TaskField
+import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskItem
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.TaskSource
+import app.mobile.tasks.base
 import app.mobile.ui.tasks.TaskCard
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksViewModel
+import app.mobile.ui.tasks.cardActions
 import app.mobile.ui.theme.AppTheme
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -135,16 +139,36 @@ class TaskCardUiTest {
         assertEquals("the card asks what its pickers offer", listOf("WEB"), fixture.tasksApi.columnCalls)
 
         fun row() = compose.onNode(hasText("Priority") and hasClickAction())
+        fun switchTo(slug: String) {
+            runBlocking { fixture.workspaces.switchTo(slug) }
+            settle()
+            assertEquals(slug, fixture.viewModel.ui.value.tasks.place?.slug)
+        }
+
         row().performClick()
-        runBlocking { fixture.workspaces.switchTo("other") }
+        val route = TaskRoute("WEB", "WEB-1")
+        val actions = cardActions(fixture.viewModel, fixture.viewModel.ui.value.tasks.place, route)
+        val seen = fixture.viewModel.ui.value.tasks.item(route)!!.base(TaskField.PRIORITY)
+        switchTo("other")
+        compose.onNodeWithText("High").assertDoesNotExist()
+        // The finger was faster than the next frame.
+        compose.runOnIdle { actions.save(TaskFieldValue.Priority("HIGH"), seen) }
         settle()
+        assertEquals("the finger was on the former workspace's menu", emptyList<Any>(), saved)
+        row().performClick()
+        compose.onNodeWithText("High").assertExists()
+        switchTo("team")
         compose.onNodeWithText("High").assertDoesNotExist()
         row().performClick()
         compose.onNodeWithText("High").performClick()
         settle()
 
-        assertEquals(listOf("other" to 8), saved)
+        assertEquals(listOf("team" to 3), saved)
         compose.onNode(hasText("High") and hasClickAction()).assertExists()
+        val asked = fixture.tasksApi.columnCalls.size
+        fixture.viewModel.showCard(TaskRoute("WEB", "WEB-1"))
+        settle()
+        assertEquals("a column can be new since", asked + 1, fixture.tasksApi.columnCalls.size)
     }
 
     @Test

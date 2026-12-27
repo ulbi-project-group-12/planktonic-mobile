@@ -26,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,30 +71,27 @@ fun TaskCardRoute(
     val card = ui.tasks.cards[route.taskKey]
     val place = ui.tasks.place
     val actions = remember(viewModel, place, route) { cardActions(viewModel, place, route) }
-    // An open menu or dialog is about the task of its place.
-    key(place) {
-        TaskCard(
-            route = route,
-            item = item,
-            now = now,
-            source = card?.source,
-            failure = card?.failure,
-            showBack = showBack,
-            onBack = onBack,
-            onRetry = { viewModel.showCard(route) },
-            onOpenChannel = onOpenChannel,
-            editing = TaskEditing(
-                actions,
-                ui.tasks.edits[route.taskKey].orEmpty(),
-                ui.tasks.columns[route.projectKey] ?: TaskChoices(),
-                ui.tasks.people[route.projectKey] ?: TaskChoices(),
-            ),
-        )
-    }
+    TaskCard(
+        route = route,
+        item = item,
+        now = now,
+        source = card?.source,
+        failure = card?.failure,
+        showBack = showBack,
+        onBack = onBack,
+        onRetry = { viewModel.showCard(route) },
+        onOpenChannel = onOpenChannel,
+        editing = TaskEditing(
+            actions,
+            ui.tasks.edits[route.taskKey].orEmpty(),
+            ui.tasks.columns[route.projectKey] ?: TaskChoices(),
+            ui.tasks.people[route.projectKey] ?: TaskChoices(),
+        ),
+    )
 }
 
 /** For the task of [place], also when another workspace opens under the finger: there the same key is another task. */
-private fun cardActions(viewModel: TasksViewModel, place: Place?, route: TaskRoute) = object : TaskEditActions {
+internal fun cardActions(viewModel: TasksViewModel, place: Place?, route: TaskRoute): TaskEditActions = object : TaskEditActions {
     private val unsaved get() = viewModel.unsaved(place)
 
     override fun save(value: TaskFieldValue, base: TaskBase) { unsaved?.save(route, value, base) }

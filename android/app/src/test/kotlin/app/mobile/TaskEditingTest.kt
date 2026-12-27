@@ -172,6 +172,24 @@ class TaskEditingTest {
     }
 
     @Test
+    fun aRetryThatIsOutIsNotSentTwice() = test { tasks ->
+        server = on(5, "URGENT")
+        answer({ conflict(on(5, "URGENT")) })
+        tasks.pick()
+        runCurrent()
+        val held = hold()
+        repeat(2) {
+            tasks.retry()
+            runCurrent()
+        }
+        assertEquals(2, api.updates.size)
+        server = on(6, "HIGH")
+        held.complete { on(6, "HIGH") }
+        runCurrent()
+        assertNull(tasks.edit())
+    }
+
+    @Test
     fun dismissKeepsTheirs() = test { tasks ->
         server = on(5, "URGENT")
         answer({ conflict(on(5, "URGENT")) })
@@ -359,6 +377,23 @@ class TaskEditingTest {
         later.complete(Unit)
         runCurrent()
         assertEquals("LOW", tasks.item?.priority)
+    }
+
+    @Test
+    fun aRefusedSaveTakesTheOtherFieldsWithItAlsoWhileAway() {
+        for (code in listOf("task.not_found", "project.not_found")) test { tasks ->
+            answer({ throw UnknownHostException() })
+            tasks.pick()
+            runCurrent()
+            val held = hold()
+            tasks.pick(TaskFieldValue.Assignee(tasks.state.people["WEB"]!!.items!!.first()))
+            runCurrent()
+            tasks.activate(signIn, "other")
+            held.complete { refuse(404, code) }
+            runCurrent()
+            tasks.activate(signIn, "team")
+            assertTrue(code, tasks.state.edits.isEmpty())
+        }
     }
 
     @Test
@@ -583,6 +618,7 @@ class TaskEditingTest {
         runCurrent()
         assertEquals(1, api.updates.size)
         assertTrue(tasks.current(tokens.current.signIn, "team").edits.isEmpty())
+        assertTrue("nothing of the former reader is kept", former.edits.isEmpty())
     }
 
     // What the pickers offer

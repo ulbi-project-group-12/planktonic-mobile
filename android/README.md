@@ -157,18 +157,27 @@ Versions without a path in their filter leave its links to the browser.
   invitation link (`/invite/<token>`, from an App Link once UL-494 lands, or pasted) waits in memory
   through sign-in and is accepted right after; the token is a secret and is never persisted or
   logged.
-- **Project tasks** (UL-635): the Tasks tab picks a project in a row under its top bar — the in-memory
+- **Project tasks** (UL-635, UL-637): the Tasks tab picks a project in a row under its top bar — the in-memory
   `ProjectRepository` is filled from the same project-list answer as the chats, so projects without
   channels are there too — and shows that project's tasks by number: key, title, status, assignee and
   due date. The choice is kept per workspace for the sign-in, in memory. `openTask` is the one way to a
   task: it switches to Tasks and puts `TaskKey(projectKey, taskKey)` on that tab's own Navigation 3 back
-  stack, which a workspace switch resets to its root. The card is read-only in this ticket: head, plain
+  stack, which a workspace switch resets to its root. The card shows the head, the plain
   selectable description and the source message, whose "Open in channel" opens the channel (there is no
   route by message id). New task takes a title (80 UTF-16 units) and description (1000); the
   POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
   without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
   new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request
   made it. Text typed meanwhile is never thrown away.
+  The card changes status, assignee, priority and due date one field at a time; the title and the description are still
+  read-only. `tasks/TaskFieldSave.kt` is the rule of one save, without requests, the same as the web's
+  `use-task-field-mutation.ts`: a version conflict caused by other fields is sent again (three times at most), one in
+  this field shows the other's value with the reader's own beside it. `tasks/TaskEditing.kt` keeps the values that run or
+  failed for one sign-in and workspace, whichever store shows it, in memory only. Such a value is never written into the
+  server's copy: `WorkspaceTasks.item` and `rows` lay it over for display, so the card and the row cannot differ. A field
+  has one save at a time, also after the task was taken away or the workspace switched, until the old request answered.
+  After a lost answer the card says that the change may have been saved until a read tells. `TaskSightings` keeps the
+  newest version any answer brought: an older list or card never replaces it.
   `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
   drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
   in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. The beginnings (200 of the title, 1,000 of

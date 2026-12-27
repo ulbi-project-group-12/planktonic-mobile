@@ -451,16 +451,14 @@ class WorkspaceTaskStore internal constructor(
 
     internal fun isShownLocked(route: TaskRoute): Boolean = route in shown
 
-    /** A task as the server has it, for the card and the row that are not newer. What is not kept is not brought back. */
+    /** The newest copy of a task, for its card and its row. What is not shown is not brought back. */
     internal fun putLocked(item: TaskItem, projectKey: String) {
         var value = mutableState.value
         if (value.server(TaskRoute(projectKey, item.key)) == null) return
-        value.cards[item.key]?.let { card ->
-            if ((card.item?.version ?: 0) <= item.version) value = value.copy(cards = value.cards + (item.key to card.copy(item = item)))
-        }
+        value.cards[item.key]?.let { value = value.copy(cards = value.cards + (item.key to it.copy(item = item))) }
         value.lists[projectKey]?.items?.let { rows ->
             val index = rows.indexOfFirst { it.id == item.id }
-            if (index >= 0 && rows[index].version <= item.version) {
+            if (index >= 0) {
                 val changed = rows.toMutableList().also { it[index] = item }
                 value = value.copy(lists = value.lists + (projectKey to ProjectTasks(changed, value.lists[projectKey]?.failure)))
             }

@@ -74,13 +74,12 @@ class UnsavedTasks internal constructor(
 
     /** The one that shows the workspace now; null while another workspace is open. */
     private var store: WorkspaceTaskStore? = null
-    private var ended = false
     private var lastId = 0L
 
     // For the store, under [lock]
 
     internal fun enterLocked(entered: WorkspaceTaskStore) {
-        if (!ended) store = entered
+        store = entered
     }
 
     internal fun leaveLocked(left: WorkspaceTaskStore) {
@@ -117,14 +116,13 @@ class UnsavedTasks internal constructor(
     private fun changeLocked(change: () -> Unit) {
         val before = edits
         change()
-        if (!ended && before != edits) store?.showUnsavedLocked()
+        if (before != edits) store?.showUnsavedLocked()
     }
 
     // For the screen
 
     /** The sign-in is over. */
     internal fun end() = synchronized(lock) {
-        ended = true
         store = null
         edits = emptyMap()
         sightings.clear()
@@ -196,10 +194,8 @@ class UnsavedTasks internal constructor(
         if (refusal == null || refusal.mayHaveLanded) seen.mayHaveStored(SentValue(sent.value, sent.version))
         val theirs = refusal?.current?.takeIf { it.key == route.taskKey }
         if (theirs != null) {
-            // Of a task that was taken away since, nothing is learned.
-            val known = if (edit.refused) TaskSightings() else seen
-            known.note(theirs)
-            when (val verdict = sent.refusedBy(theirs, known)) {
+            seen.note(theirs)
+            when (val verdict = sent.refusedBy(theirs, seen)) {
                 TaskFieldSave.Verdict.Saved -> endSavedLocked(route, edit, theirs)
                 is TaskFieldSave.Verdict.Again ->
                     // Nothing goes out again behind the reader's back.
@@ -220,8 +216,8 @@ class UnsavedTasks internal constructor(
 
     private fun endSavedLocked(route: TaskRoute, edit: TaskEdit, task: TaskItem) {
         changeLocked { edits = edits.put(route.taskKey, edit.value.field, null) }
-        // A store that has not read the task yet finds the newest copy here, once it has.
-        if (!edit.refused) showLocked(route, newestLocked(task))
+        // A store that has not read the task yet, or not again, finds the newest copy here once it has.
+        store?.putLocked(newestLocked(task), route.projectKey)
         readAgainLocked(route, edit)
     }
 
@@ -245,14 +241,10 @@ class UnsavedTasks internal constructor(
             val kept = edit.copy(isSaving = false, trouble = trouble, mayBeSaved = sightingsLocked(route.taskKey).mayHave(edit.value))
             edits = edits.put(route.taskKey, edit.value.field, if (edit.refused) null else kept)
         }
-        if (task != null && !edit.refused) showLocked(route, newestLocked(task))
+        if (task != null) store?.putLocked(newestLocked(task), route.projectKey)
         store?.server(route)?.let(::settleLocked)
         // Nothing was changed: the reconnect reads the card, and a read would only add to too many requests.
         if (trouble != TaskTrouble.Failed(TaskSaveFailure.OFFLINE) && trouble != TaskTrouble.Failed(TaskSaveFailure.TOO_MANY)) readAgainLocked(route, edit)
-    }
-
-    private fun showLocked(route: TaskRoute, task: TaskItem) {
-        store?.putLocked(task, route.projectKey)
     }
 
     /**
