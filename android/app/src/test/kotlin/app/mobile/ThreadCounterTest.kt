@@ -181,9 +181,18 @@ class ThreadCounterTest {
         base.dao.threadFailure = IOException("disk")
         hear(serverReply(4), count = 4)
         base.dao.threadFailure = null
+        // Room has this one, and this one it may not get: its message is refused.
+        hear(serverReply(6, root = 2), count = 6)
+        base.messages.refuseThread(base.channel, "${idOf("message:3")}")
+        hear(serverReply(7, root = 3), count = 7)
         repeat(1_100) { base.messages.noteThread(base.channel, "other-$it", summaryOf(1)) }
         now()
         assertEquals(listOf(4, 3), listOf(counter(), row().threadReplyCount))
+        assertEquals("only Room remembers it", listOf(0, 6), listOf(base.messages.threads.over(row(2).copy(threadReplyCount = 0)).threadReplyCount, counter(2)))
+        assertNull(counter(3))
+        base.messages.threads.read(listOf("${idOf("message:3")}"), askedAt = Long.MAX_VALUE)
+        now()
+        assertEquals(7, counter(3))
     }
 
     /** A page that the thread reads has a newer summary than the feed. */
