@@ -295,8 +295,10 @@ public final class RealtimeStore {
     @ObservationIgnored private let timing: RealtimeSocket.Timing
     /// The socket's last status was `.connected`: only then may a catch-up end in `.connected`.
     @ObservationIgnored private var socketUp = false
-    /// How often the connection was lost or given up.
-    @ObservationIgnored private var losses = 0
+    /// The number of the connection that is up; nil from the moment it breaks. `socketUp` and `state` follow
+    /// only after the pause before the next attempt, so that a short drop shows no line about it.
+    @ObservationIgnored private var liveConnection: Int?
+    @ObservationIgnored private var connections = 0
     /// Bumped by `reset`: the hooks of an older socket check it and fall silent.
     @ObservationIgnored private var socketGeneration = 0
 
@@ -322,7 +324,7 @@ public final class RealtimeStore {
         makeSocket = { partial in
             guard let url else { return nil }
             let hooks = RealtimeSocket.Hooks(
-                token: token, refreshToken: refreshToken, status: partial.status, connected: partial.connected,
+                token: token, refreshToken: refreshToken, status: partial.status, lost: partial.lost, connected: partial.connected,
                 event: partial.event)
             return RealtimeSocket(url: url, connector: connector, hooks: hooks, timing: timing)
         }
@@ -350,6 +352,10 @@ public final class RealtimeStore {
             status: { @MainActor [weak self] status in
                 guard let self, self.socketGeneration == current else { return }
                 self.apply(status)
+            },
+            lost: { @MainActor [weak self] in
+                guard let self, self.socketGeneration == current else { return }
+                self.connectionBroke()
             },
             connected: { @MainActor [weak self] in
                 guard let self, self.socketGeneration == current else { return }
@@ -417,7 +423,12 @@ public final class RealtimeStore {
         socketUp = status == .connected
         // The socket went down: its next CONNECT catches up anyway, and a retry now would show
         // "Updating…" (or even "connected") over a socket that is not there.
-        if !socketUp { connectionLost() }
+        if socketUp {
+            connections += 1
+            liveConnection = connections
+        } else {
+            connectionLost()
+        }
         switch status {
         case .connecting: state = .connecting
         // Every connect runs a catch-up, which ends in `.connected`: no connected→syncing blink.
@@ -446,11 +457,11 @@ public final class RealtimeStore {
         }
         startViewerCheck()
         feedsMissedEvents = true
-        let connection = losses
+        let connection = liveConnection
         await catchUp(attempt: 1)
         // Only now: until here events wait, and a snapshot would go out of date behind them. When the
         // connection was lost meanwhile, the next one reads it.
-        if losses == connection { directory.followPresence() }
+        if connection != nil, liveConnection == connection { directory.followPresence() }
     }
 
     private static let viewerChecks = 5
@@ -525,11 +536,17 @@ public final class RealtimeStore {
     }
 
     private func connectionLost() {
-        losses += 1
+        liveConnection = nil
         socketUp = false
         cancelCatchUpTasks()
         feedsMissedEvents = false
         directory.noteDisconnected()
+    }
+
+    /// The socket broke, and the pause before the next attempt begins. Who is online is not known from here on.
+    private func connectionBroke() {
+        liveConnection = nil
+        directory.stopFollowingPresence()
     }
 
     private func cancelCatchUpTasks() {

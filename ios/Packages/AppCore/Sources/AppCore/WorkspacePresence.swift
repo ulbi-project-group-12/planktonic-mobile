@@ -6,7 +6,8 @@ import Observation
 /// `presence:changed`. Known only while the events come; otherwise nobody is said to be online, and
 /// nobody is ever said to be offline.
 ///
-/// A failed read is not repeated before the next CONNECT.
+/// What was asked for or heard later wins (`SavedOrder`). A failed read is not repeated before the next
+/// CONNECT; after a 403 or 404 it is, once the server has answered a list that was asked for later.
 @MainActor
 @Observable
 final class WorkspacePresence {
@@ -18,12 +19,26 @@ final class WorkspacePresence {
     /// The read that is out; an answer of another one is dropped.
     @ObservationIgnored private var reading: Reading?
     @ObservationIgnored private var reads = 0
-    @ObservationIgnored private var refused = false
+    /// What is known of one person beside the snapshots, by lowercased id. It goes over those asked for before.
+    @ObservationIgnored private var news: [String: News] = [:]
+    /// When the snapshot behind `online` was asked for.
+    @ObservationIgnored private var snapshotAsked = 0
+    /// When the newest question that found the reader in the workspace was asked.
+    @ObservationIgnored private var admittedAt = 0
+    /// The same of the last refusal, until the workspace is known to be back.
+    @ObservationIgnored private var refusedAt: Int?
 
     private struct Reading {
         let number: Int
-        /// Who came or went since its request was sent, by lowercased id.
-        var changes: [String: Bool] = [:]
+        /// When its last request went out.
+        var askedAt: Int
+    }
+
+    private struct News {
+        let isOnline: Bool
+        let at: Int
+        /// Heard, not concluded from a list.
+        let isEvent: Bool
     }
 
     init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket) {
@@ -37,10 +52,9 @@ final class WorkspacePresence {
     }
 
     func load() {
-        refused = false
         reads += 1
         let number = reads
-        reading = Reading(number: number)
+        reading = Reading(number: number, askedAt: SavedOrder.next())
         Task { await read(number) }
     }
 
@@ -48,44 +62,70 @@ final class WorkspacePresence {
         // The snapshot may be older than an event that came during the read: it is asked for once more.
         // What comes during that one is applied over it, or a busy workspace would be read without end.
         for isLast in [false, true] {
-            reading?.changes = [:]
-            let answer = try? await ticket.client.workspaceGetPresence(path: .init(slug: ticket.slug)).ok.body.json
-            guard let current = reading, current.number == number, directory?.isCurrent(ticket) == true else { return }
-            guard let answer else { return clear() }
-            if !isLast, !current.changes.isEmpty { continue }
-            var ids = Set(answer.onlineUserIds.map { $0.lowercased() })
-            for (id, isOnline) in current.changes { Self.set(id, isOnline, in: &ids) }
-            (online, reading) = (ids, nil)
+            guard isWaited(number) else { return }
+            let askedAt = SavedOrder.next()
+            reading?.askedAt = askedAt
+            let answer: Set<String>
+            do {
+                let body = try await ticket.client.workspaceGetPresence(path: .init(slug: ticket.slug)).ok.body.json
+                answer = Set(body.onlineUserIds.map { $0.lowercased() })
+            } catch {
+                guard isWaited(number) else { return }
+                clear()
+                if ChannelDirectory.isRefusal(error) {
+                    refusedAt = askedAt
+                    // A list asked for later has said that the reader is in.
+                    if admittedAt > askedAt { load() }
+                }
+                return
+            }
+            guard isWaited(number) else { return }
+            admittedAt = max(admittedAt, askedAt)
+            if !isLast, news.values.contains(where: { $0.isEvent && $0.at > askedAt }) { continue }
+            news = news.filter { $0.value.at > askedAt }
+            let came = news.filter(\.value.isOnline).keys
+            (online, snapshotAsked) = (answer.subtracting(news.keys).union(came), askedAt)
+            (reading, refusedAt) = (nil, nil)
             return
         }
     }
 
-    /// `presence:changed`. Nothing is learned from it while the rest is unknown.
-    func apply(userID: String, isOnline: Bool) {
-        let id = userID.lowercased()
-        reading?.changes[id] = isOnline
-        guard var ids = online else { return }
-        Self.set(id, isOnline, in: &ids)
-        online = ids
+    private func isWaited(_ number: Int) -> Bool {
+        reading?.number == number && directory?.isCurrent(ticket) == true
     }
 
-    private static func set(_ id: String, _ isOnline: Bool, in ids: inout Set<String>) {
-        if isOnline { ids.insert(id) } else { ids.remove(id) }
+    /// `presence:changed`. Nothing is learned from it while the rest is unknown.
+    func apply(userID: String, isOnline: Bool) {
+        learn(userID, News(isOnline: isOnline, at: SavedOrder.next(), isEvent: true))
+    }
+
+    private func learn(_ userID: String, _ new: News) {
+        let id = userID.lowercased()
+        if let known = news[id], known.at > new.at { return }
+        news[id] = new
+        guard new.at > snapshotAsked else { return }
+        if new.isOnline { online?.insert(id) } else { online?.remove(id) }
     }
 
     /// The events stopped: what was known is no longer so.
     func clear() { (online, reading) = (nil, nil) }
 
-    /// The server refused the workspace: the events about its people stop too.
-    func refuse() {
-        refused = true
-        clear()
+    /// The server refused the lists asked for at [askedAt]: the events about the workspace's people stop too.
+    func listsRefused(askedAt: Int) {
+        guard askedAt > admittedAt else { return }
+        // A snapshot asked for later may still say that the reader is in.
+        if let reading, reading.askedAt > askedAt { online = nil } else { clear() }
+        refusedAt = askedAt
     }
 
-    /// The workspace's lists were read. The events about the people [gone] from it no longer come, so what is
-    /// known of them would be out of date if they returned.
-    func listsLoaded(gone: [String], isLive: Bool) {
-        for id in gone where online?.contains(id.lowercased()) == true { online?.remove(id.lowercased()) }
-        if refused, isLive { load() }
+    /// The lists asked for at [askedAt] were read. The events about the people [gone] from the workspace no
+    /// longer come, so what is known of them would be out of date if they returned.
+    func listsLoaded(gone: [String], askedAt: Int, isLive: Bool) {
+        admittedAt = max(admittedAt, askedAt)
+        for id in gone { learn(id, News(isOnline: false, at: askedAt, isEvent: false)) }
+        guard let refusedAt, refusedAt < askedAt else { return }
+        self.refusedAt = nil
+        // A read that is out answers for itself.
+        if isLive, reading == nil { load() }
     }
 }

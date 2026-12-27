@@ -116,6 +116,8 @@ public final class ChannelDirectory {
     /// A conversation's active participants in list order, for the composer suggestions. Names
     /// above keep everyone, so history written by a since-deactivated member still resolves.
     @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
+    /// The other person of each direct message, by channel id, while active in the workspace.
+    private var directPeers: [String: String] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
     /// The thread open in each window (UL-599). An entry goes with its channel.
     private var shownThreads: [UUID: ThreadTarget] = [:]
@@ -237,6 +239,7 @@ public final class ChannelDirectory {
             retireFeeds()
             conversationNames = [:]
             conversationMembers = [:]
+            directPeers = [:]
             listSources = [:]
             ledgers = [:]
             dropWantedReload()
@@ -348,6 +351,9 @@ public final class ChannelDirectory {
             }
             conversationNames = names
             conversationMembers = members
+            directPeers = Dictionary(
+                dms.filter(\.peer.active).map { ($0.channelId.lowercased(), $0.peer.userId) },
+                uniquingKeysWith: { first, _ in first })
             archivedChannels = archived
             // An open conversation feed keeps its draft; only who it can name changes.
             for (id, feed) in feeds {
@@ -420,7 +426,7 @@ public final class ChannelDirectory {
             for feed in feeds.values { feed.noteListsLoaded() }
             let gone = dms.filter { !$0.peer.active }.map(\.peer.userId)
                 + groupList.flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
-            presence?.listsLoaded(gone: gone, isLive: followsPresence)
+            presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
             return true
@@ -429,7 +435,7 @@ public final class ChannelDirectory {
                 return startedScope == scope && answeredGeneration >= started
             }
             oweReload(slug)
-            if [403, 404].contains(error.apiError?.status) { presence?.refuse() }
+            if Self.isRefusal(error) { presence?.listsRefused(askedAt: askedAt) }
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
             guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
             loadFailure = WorkspaceFailure(error)
@@ -517,8 +523,7 @@ public final class ChannelDirectory {
     /// listed again before the socket is back.
     func noteDisconnected() {
         disconnected = true
-        followsPresence = false
-        presence?.clear()
+        stopFollowingPresence()
         lostChannels.noteDisconnected()
         for feed in feeds.values { feed.noteDisconnected() }
     }
@@ -537,16 +542,22 @@ public final class ChannelDirectory {
         presence?.load()
     }
 
+    /// The events stopped.
+    func stopFollowingPresence() {
+        followsPresence = false
+        presence?.clear()
+    }
+
+    /// The server says that the reader is not in the workspace.
+    nonisolated static func isRefusal(_ error: any Error) -> Bool { [403, 404].contains(error.apiError?.status) }
+
     /// Known to be online now. False says nothing: the person is offline, or it is not known.
     public func isOnline(_ userID: String) -> Bool { presence?.isOnline(userID) == true }
 
     /// The same of the other person in a direct message. A group has no such mark, as on the web, and
-    /// nothing is said of somebody who left the workspace: `conversationMembers` has only the active.
+    /// nothing is said of somebody who left the workspace.
     public func isPeerOnline(in channelID: String) -> Bool {
-        guard let conversation = conversation(for: channelID), !conversation.isGroup,
-            let peer = conversationMembers[conversation.id.lowercased()]?.first
-        else { return false }
-        return isOnline(peer.userId)
+        directPeers[channelID.lowercased()].map(isOnline) == true
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -1096,6 +1107,7 @@ public final class ChannelDirectory {
         knownConversations.insert(id)
         conversationNames[id] = names
         conversationMembers[id] = members
+        if !opened.isGroup { directPeers[id] = members.first?.userId }
         listSources[id] = opened.isGroup ? .groups : .directMessages
     }
 
@@ -1230,6 +1242,7 @@ public final class ChannelDirectory {
         retireFeeds()
         conversationNames = [:]
         conversationMembers = [:]
+        directPeers = [:]
         listSources = [:]
         ledgers = [:]
         dropWantedReload()

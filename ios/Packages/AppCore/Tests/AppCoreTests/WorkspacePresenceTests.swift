@@ -84,10 +84,13 @@ private struct App {
     let directory: ChannelDirectory
     let store: RealtimeStore
 
-    init(workspace: String? = "team") async {
+    init(
+        workspace: String? = "team", connector: FakeConnector = FakeConnector([]), timing: RealtimeSocket.Timing = .live
+    ) async {
         directory = ChannelDirectory(client: client(server, tokens), clock: ManualClock())
         store = RealtimeStore(
-            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
+            timing: timing,
             currentUserID: { ada }, token: { "a1" }, refreshToken: {})
         if let workspace { await directory.load(workspace: workspace) }
     }
@@ -191,7 +194,7 @@ struct WorkspacePresenceTests {
         #expect(await app.server.asked.count == 2)
     }
 
-    @Test(arguments: [Server.Answer.status(503), .status(429), .status(500), .status(404), .lost])
+    @Test(arguments: [Server.Answer.status(503), .status(429), .status(500), .lost])
     fileprivate func aFailedReadLeavesItUnknownUntilTheNextConnect(answer: Server.Answer) async {
         let app = await App()
         await app.store.connect()
@@ -347,6 +350,210 @@ struct WorkspacePresenceTests {
         await app.directory.load(workspace: "team")
         await quiet()
         #expect(await app.server.asked.count == 1)
+    }
+
+    /// The pause before the next attempt can take half a minute; `state` follows only after it.
+    @Test func theDotsGoWhenTheSocketBreaksNotAfterThePause() async {
+        let socket = acceptingSocket()
+        let pause = Flag()
+        let app = await App(
+            connector: FakeConnector([socket]),
+            timing: .init(
+                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
+                random: { 0 }))
+        await app.store.start()
+        await app.answer(0, .online([grace]))
+        #expect(app.shown() == [grace])
+        await socket.push("1")
+        #expect(await eventually { await app.shown() == [] })
+        // The line about the connection comes no sooner than before.
+        #expect(app.store.state == .connected)
+        await app.store.stop()
+        await pause.raise()
+    }
+
+    @Test func aCatchUpThatOutlivesItsSocketReadsNothing() async {
+        let socket = acceptingSocket()
+        let pause = Flag()
+        let app = await App(
+            connector: FakeConnector([socket]),
+            timing: .init(
+                sleep: { _ in await pause.raise(); try await Task.sleep(for: .seconds(3600)) },
+                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }))
+        await app.server.hold()
+        let listed = await app.server.listsAsked
+        await app.store.start()
+        #expect(await eventually { await app.server.listsAsked > listed })
+        await socket.push("1")
+        await pause.untilRaised()
+        await app.server.releaseLists()
+        await quiet()
+        #expect(await app.server.asked.isEmpty)
+        await app.store.stop()
+    }
+
+    @Test func aConnectHandledAfterTheBreakReadsNothing() async {
+        let app = await App()
+        app.store.apply(.connected)
+        await app.store.socketHooks().lost()
+        await app.store.connected()
+        await quiet()
+        #expect(await app.server.asked.isEmpty)
+    }
+
+    @Test func aReadReplacedBeforeItWasSentIsNotSent() async {
+        let app = await App()
+        app.directory.followPresence()
+        app.directory.followPresence()
+        await app.answer(0, .online([grace]))
+        #expect(app.shown() == [grace])
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+    }
+
+    @Test func accessThatReturnsOnTheSameConnectionIsReadAgain() async {
+        let app = await App()
+        await app.server.refuseLists(true)
+        await app.store.connect()
+        await app.answer(0, .status(404))
+        await app.server.refuseLists(false)
+        await app.directory.load(workspace: "team")
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    /// The read of the CONNECT says nothing of the refusal of the lists before it.
+    @Test func aRefusalOutlivesAReadThatFailsOtherwise() async {
+        let app = await App()
+        await app.server.refuseLists(true)
+        await app.store.connect()
+        await app.answer(0, .status(503))
+        await app.server.refuseLists(false)
+        await app.directory.load(workspace: "team")
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    /// Asks for the lists and holds their answer; the caller lets it go.
+    private func askLists(_ app: App) async -> Task<Void, Never> {
+        await app.server.hold()
+        let listed = await app.server.listsAsked
+        let loading = Task { _ = await app.directory.load(workspace: "team") }
+        #expect(await eventually { await app.server.listsAsked > listed })
+        return loading
+    }
+
+    private func release(_ app: App, _ loading: Task<Void, Never>) async {
+        await app.server.releaseLists()
+        await loading.value
+    }
+
+    @Test func aListAskedForBeforeTheRefusalStartsNoRead() async {
+        let app = await App()
+        let loading = await askLists(app)
+        app.directory.followPresence()
+        await app.answer(0, .status(404))
+        await release(app, loading)
+        await quiet()
+        #expect(await app.server.asked.count == 1)
+        await app.directory.load(workspace: "team")
+        #expect(await app.server.reads(atLeast: 2) == 2)
+    }
+
+    @Test func aRefusalThatAnswersAfterANewerListIsReadOnceMore() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        await app.directory.load(workspace: "team")
+        await app.answer(0, .status(404), asksAgain: true)
+        await app.answer(1, .status(404))
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
+    @Test func anOlderRefusalOfTheListsTakesNothingFromANewerSnapshot() async {
+        let app = await App()
+        var loading = await askLists(app)
+        app.directory.followPresence()
+        _ = await app.server.reads(atLeast: 1)
+        await app.server.refuseLists(true)
+        await release(app, loading)
+        await app.answer(0, .online([grace]))
+        #expect(app.shown() == [grace])
+
+        loading = await askLists(app)
+        app.directory.followPresence()
+        await app.answer(1, .online([linus]))
+        await release(app, loading)
+        #expect(app.shown() == [linus])
+    }
+
+    @Test func aListTakesSomebodyGoneFromASnapshotAskedForBeforeIt() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        await app.server.setPeer(active: false)
+        await app.directory.load(workspace: "team")
+        await app.answer(0, .online([grace, linus]))
+        #expect(app.shown() == [linus])
+        await app.server.setPeer(active: true)
+        await app.directory.load(workspace: "team")
+        #expect(!app.directory.isPeerOnline(in: direct))
+    }
+
+    @Test func anOlderListTakesNobodyFromANewerSnapshot() async {
+        let app = await App()
+        await app.server.setPeer(active: false)
+        let loading = await askLists(app)
+        app.directory.followPresence()
+        await app.answer(0, .online([grace]))
+        await release(app, loading)
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aListTakesAnOlderEventAboutSomebodyGone() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        await app.changed(grace, "online")
+        await app.server.setPeer(active: false)
+        await app.directory.load(workspace: "team")
+        // Nothing newer than the snapshot's asking is left: it is not asked for again.
+        await app.answer(0, .online([grace, linus]))
+        #expect(app.shown() == [linus])
+    }
+
+    @Test func anEventNewerThanTheListsAskingStays() async {
+        let app = await App()
+        await app.store.connect()
+        _ = await app.server.reads(atLeast: 1)
+        await app.server.setPeer(active: false)
+        var loading = await askLists(app)
+        await app.changed(grace, "online")
+        await release(app, loading)
+        await app.answer(0, .online([]), asksAgain: true)
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+        // The same over a known snapshot.
+        loading = await askLists(app)
+        await app.changed(grace, "offline")
+        await app.changed(grace, "online")
+        await release(app, loading)
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aConversationJustOpenedHasItsPerson() async {
+        let app = await App.connected(online: [linus])
+        func open(_ id: String, isGroup: Bool) {
+            app.directory.noteOpened(
+                Conversation(id: id, people: ["Linus"], isGroup: isGroup, active: true),
+                members: [MentionCandidate(userId: linus, name: "Linus")])
+        }
+        open("0190F5C4-0000-7000-8000-0000000000D3", isGroup: false)
+        open("0190f5c4-0000-7000-8000-0000000000d4", isGroup: true)
+        #expect(app.directory.isPeerOnline(in: "0190f5c4-0000-7000-8000-0000000000d3"))
+        #expect(app.directory.isPeerOnline(in: "0190F5C4-0000-7000-8000-0000000000D3"))
+        #expect(!app.directory.isPeerOnline(in: "0190f5c4-0000-7000-8000-0000000000d4"))
     }
 
     @Test func nothingIsSaidOfSomebodyWhoLeftTheWorkspace() async {
