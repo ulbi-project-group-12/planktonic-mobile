@@ -422,8 +422,12 @@ struct DraftTests {
         device.app.session.outbox?.saveDrafts()
         device.startDraftFaults.hide = true
         await device.restart()
+        device.app.drafts.faults.withLock { $0.delete = true }
         device.app.directory.forget(channels: [World.general])
-        device.app.drafts.faults.withLock { $0.hide = false }
+        // It is on the device still, and nobody has to be asked about it any more.
+        #expect(device.drafts == ["stored"])
+        #expect(!device.app.directory.unsent(in: World.general).unread)
+        device.app.drafts.faults.withLock { $0 = .init() }
         device.app.session.outbox?.retryNotes()
         #expect(device.drafts.isEmpty)
         #expect(device.app.session.outbox?.drafts.text(at: DraftPlace(channelID: World.general)) == "")
