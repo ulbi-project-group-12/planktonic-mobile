@@ -163,8 +163,8 @@ data class MessageActions(
     val onOpenThread: ((FeedItem) -> Unit)? = null,
     /** "Reply in thread" on a message without replies; null hides it. */
     val onStartThread: ((FeedItem) -> Unit)? = null,
-    /** Pins a message, or takes the pin away (UL-604). */
-    val onPin: (FeedItem, Boolean) -> Unit = { _, _ -> },
+    /** Pins a message, or takes the pin away (UL-604); null where there are no pins. */
+    val onPin: ((FeedItem, Boolean) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -617,7 +617,7 @@ private fun MessageList(
     onAddReaction: (FeedItem) -> Unit,
     onOpenThread: ((FeedItem) -> Unit)?,
     onStartThread: ((FeedItem) -> Unit)?,
-    onPin: (FeedItem, Boolean) -> Unit,
+    onPin: ((FeedItem, Boolean) -> Unit)?,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -877,7 +877,7 @@ private fun MessageList(
                         onReact,
                         onAddReaction,
                         onStartThread?.takeIf { item.canStartThread },
-                        onPin.takeIf { item.canPin },
+                        onPin?.takeIf { item.canPin },
                         state.attachmentLinks,
                         state.attachmentDownloads,
                         attachmentActions,
