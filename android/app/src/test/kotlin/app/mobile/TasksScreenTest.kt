@@ -28,6 +28,8 @@ import app.mobile.ui.tasks.TasksUiState
 import app.mobile.ui.theme.AppTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import java.time.OffsetDateTime
+import app.mobile.tasks.TaskItem
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -107,6 +109,7 @@ class TasksScreenTest {
                 TasksListDetail(
                     backStack,
                     state.value,
+                    OffsetDateTime.now(),
                     ConnectionState.CONNECTED,
                     currentWindowAdaptiveInfo(),
                     onPickProject = {},
@@ -122,5 +125,28 @@ class TasksScreenTest {
             state.value = state.value.copy(tasks = WorkspaceTasks(lists = mapOf("WEB" to ProjectTasks(items = emptyList()))))
         }
         compose.onNode(hasText("New task") and hasClickAction()).assertIsEnabled()
+    }
+
+    /** Nothing else changes: the screen stays open while the deadline passes. */
+    @Test
+    fun aRowTurnsOverdueWhenItsDeadlinePasses() {
+        val due = OffsetDateTime.parse("2026-01-02T10:00:00Z")
+        val now = mutableStateOf(due.minusMinutes(1))
+        val state = TasksUiState(
+            projects = listOf(Project("WEB", "Web", canCreateChannel = true)),
+            selectedProject = "WEB",
+            tasks = WorkspaceTasks(mapOf("WEB" to ProjectTasks(listOf(TaskItem(task(dueAt = due)))))),
+        )
+        compose.setContent {
+            AppTheme {
+                TasksListDetail(
+                    rememberNavBackStack(TaskListKey), state, now.value, ConnectionState.CONNECTED, currentWindowAdaptiveInfo(),
+                    onPickProject = {}, onRefresh = {}, onNewTask = {}, card = { _, _, _ -> },
+                )
+            }
+        }
+        compose.onNodeWithText("Overdue", useUnmergedTree = true).assertDoesNotExist()
+        compose.runOnIdle { now.value = due.plusSeconds(1) }
+        compose.onNodeWithText("Overdue", useUnmergedTree = true).assertExists()
     }
 }

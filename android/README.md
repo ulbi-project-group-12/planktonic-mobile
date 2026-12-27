@@ -166,25 +166,30 @@ Versions without a path in their filter leave its links to the browser.
   selectable description and the source message, whose "Open in channel" opens the channel (there is no
   route by message id). New task takes a title (80 UTF-16 units) and description (1000); the
   POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
-  without a clear answer the list is read once and searched for the reader's matching task with a number
-  above the pre-POST maximum. Text typed meanwhile is never thrown away.
+  without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
+  new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request
+  made it. Text typed meanwhile is never thrown away.
   `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
   drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
-  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. Of a text over 10,000 characters,
-  or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
+  in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all together. The beginnings (200 of the title, 1,000 of
+  the description) are always saved and counted first; the rest goes to the texts changed last. Of a text over 10,000
+  characters, or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
   created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet
   restored without its list waits for it when Create is pressed; nothing is sent without a press.
   The project list's failure is its own: it is stored when that list was read, whatever becomes of the chats
   read with it, and only the newest request says whether it failed.
   `tasks/TaskRepository.kt` belongs to one sign-in and workspace and keeps tasks in memory only: they are
   not stored for offline use. What is loaded stays on screen, also when a refresh fails; a 403 or 404
-  takes the project or task off the screen until a later read succeeds. This is the deliberate exception
+  takes the project or task off the screen until a read asked later succeeds, also a task that an older list
+  answer still has. This is the deliberate exception
   to Room as the source of truth: the API hands out one unpaged project list whose membership and versions
   only the server knows, there is no offline task write to reconcile, and a stale copied list must never
   stand in for access the server has since taken away. Reads of one list or card never overlap (one out,
   one waiting). `task:updated`, `project:added`, `project:removed` and a reconnect start the matching
   reads without the realtime handler awaiting them; a project missing from a later project list loses its
-  tasks at once, and a lost channel takes the source block off its cards until they are read again. Task
+  tasks at once, and a lost channel takes the source block off its cards until they are read again, whether or not
+  Room could delete the channel. A deadline turns overdue on the minute (`TasksViewModel.now`, one clock for the list
+  and the card, still while no screen shows it), as on the web and in iOS. Task
   links from outside the app are UL-994; assignee, priority and due date at creation are UL-995.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then

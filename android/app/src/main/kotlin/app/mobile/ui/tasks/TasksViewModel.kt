@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
 import app.mobile.chats.ConversationRepository
+import app.mobile.data.Clock
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.tasks.NewTaskController
@@ -17,10 +18,14 @@ import app.mobile.tasks.WorkspaceTasks
 import app.mobile.ui.feed.SavedTexts
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -57,8 +63,23 @@ class TasksViewModel @Inject constructor(
     realtime: Realtime,
     savedState: SavedStateHandle,
     savedTexts: SavedTexts = SavedTexts(),
+    clock: Clock = Clock(System::currentTimeMillis),
 ) : ViewModel() {
     val connection: StateFlow<ConnectionState> = realtime.state
+
+    /**
+     * The time that deadlines are compared with: one clock for the list and the card, each minute on the minute, and at
+     * once when a screen comes back. It stands still while no screen looks at it.
+     */
+    val now: StateFlow<OffsetDateTime> = flow {
+        while (true) {
+            val at = clock.now()
+            emit(at)
+            delay(MINUTE_MS - at % MINUTE_MS)
+        }
+    }.map(::instant).stateIn(viewModelScope, SharingStarted.WhileSubscribed(), instant(clock.now()))
+
+    private fun instant(at: Long) = Instant.ofEpochMilli(at).atOffset(ZoneOffset.UTC)
 
     private val signIn: StateFlow<Int?> = signIns.changes
         .stateIn(viewModelScope, SharingStarted.Eagerly, signIns.current)
@@ -217,6 +238,9 @@ class TasksViewModel @Inject constructor(
     /** A card appeared on screen, or went away: realtime reads the shown one. */
     fun showCard(route: TaskRoute?) {
         val current = place.value ?: return
+        // The first card of the process may be a restored one: the picker's choice is not saved, and the list beside
+        // or under the card is that of its project. In a later place an old card can be on screen for a moment.
+        if (route != null && current.turn == 1 && current.slug !in pickedProjects) pick(current, route.projectKey)
         tasks.show(current.slug, route)
         if (route != null) tasks.readCard(current.slug, route)
     }
@@ -311,5 +335,9 @@ class TasksViewModel @Inject constructor(
         val key = signIns.currentId?.let { drafts.openIn(it, current.slug) } ?: return
         pick(current, key.projectKey)
         openSheet(current, key)
+    }
+
+    private companion object {
+        const val MINUTE_MS = 60_000L
     }
 }

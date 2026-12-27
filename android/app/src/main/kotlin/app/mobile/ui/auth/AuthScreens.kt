@@ -95,6 +95,7 @@ fun SessionRoot(
             val tasksViewModel: TasksViewModel = viewModel()
             val host = rememberChatsHost(chatsViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
+            val tasksNow by tasksViewModel.now.collectAsStateWithLifecycle()
             val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
             val openedTask by tasksViewModel.openedTask.collectAsStateWithLifecycle()
             val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
@@ -118,6 +119,7 @@ fun SessionRoot(
                     TasksListDetail(
                         backStack,
                         tasksUi,
+                        tasksNow,
                         tasksConnection,
                         adaptiveInfo,
                         title = switcher,

@@ -57,6 +57,7 @@ class TasksWidthTest {
                             selectedProject = "WEB",
                             tasks = WorkspaceTasks(mapOf("WEB" to ProjectTasks(listOf(item)))),
                         ),
+                        OffsetDateTime.now(),
                         ConnectionState.CONNECTED,
                         currentWindowAdaptiveInfo(),
                         title = {
@@ -164,6 +165,7 @@ class TasksWidthTest {
                 TasksListDetail(
                     rememberNavBackStack(TaskListKey),
                     TasksUiState(projects = emptyList()),
+                    OffsetDateTime.now(),
                     ConnectionState.CONNECTED,
                     currentWindowAdaptiveInfo(),
                     onPickProject = {},
@@ -188,6 +190,7 @@ class TasksWidthTest {
                 TasksListDetail(
                     rememberNavBackStack(TaskListKey),
                     TasksUiState(projects = emptyList(), projectsFailed = true),
+                    OffsetDateTime.now(),
                     ConnectionState.CONNECTED,
                     currentWindowAdaptiveInfo(),
                     onPickProject = {},

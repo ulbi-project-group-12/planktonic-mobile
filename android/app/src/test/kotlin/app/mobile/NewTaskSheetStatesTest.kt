@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
+import app.mobile.data.Clock
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.NewTaskState
@@ -54,6 +55,7 @@ class TasksProcess(
     val currentWorkspace: MemoryCurrentWorkspaceStore = MemoryCurrentWorkspaceStore(),
     val savedTexts: SavedTexts = SavedTexts(),
     val taskApi: FakeTasksApi = FakeTasksApi(),
+    clock: Clock = Clock { 0L },
 ) {
     val workspaceApi = FakeWorkspaceApi()
     val channelsApi = FakeChannelsApi()
@@ -67,7 +69,7 @@ class TasksProcess(
         FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(),
         SessionApi(FakeReadStateApi()), tokens.signIns, projects = projects, tasks = tasks,
     )
-    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime(), saved, savedTexts)
+    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime(), saved, savedTexts, clock)
 
     val sheet get() = viewModel.newTask.value
     val signIn get() = tokens.current.signIn

@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -132,6 +133,66 @@ class TasksViewModelTest {
         viewModel.openTask("core", "core-4")
         advanceUntilIdle()
         assertEquals("CORE", viewModel.ui.value.selectedProject)
+    }
+
+    /** The back stack is saved, the choice of the picker is not. */
+    @Test
+    fun aCardThatCameBackBringsItsProject() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team")
+        advanceUntilIdle()
+        fixture.viewModel.showCard(TaskRoute("CORE", "CORE-4"))
+        fixture.loadProjects("team", listOf("WEB", "CORE"))
+        advanceUntilIdle()
+        assertEquals("CORE", fixture.viewModel.ui.value.selectedProject)
+
+        // A choice made since stays.
+        fixture.viewModel.pickProject("WEB")
+        fixture.viewModel.showCard(TaskRoute("CORE", "CORE-4"))
+        advanceUntilIdle()
+        assertEquals("WEB", fixture.viewModel.ui.value.selectedProject)
+    }
+
+    /** At a workspace switch the card of the last one can be on screen for a moment. */
+    @Test
+    fun aCardOfTheLastWorkspacePicksNothingInTheNext() = runTest {
+        val fixture = fixture()
+        fixture.signedInto("team", "other")
+        advanceUntilIdle()
+        fixture.currentWorkspace.set("other")
+        advanceUntilIdle()
+        fixture.viewModel.showCard(TaskRoute("CORE", "CORE-4"))
+        fixture.loadProjects("other", listOf("WEB", "CORE"))
+        advanceUntilIdle()
+        assertEquals("WEB", fixture.viewModel.ui.value.selectedProject)
+    }
+
+    @Test
+    fun theTimeMovesEachMinuteOnlyWhileAScreenLooks() = runTest {
+        var reads = 0
+        val start = 40_000L
+        val process = TasksProcess(testScheduler, clock = { reads += 1; start + testScheduler.currentTime })
+        val seen = mutableListOf<Long>()
+        fun look() = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            process.viewModel.now.collect { seen += it.toInstant().toEpochMilli() }
+        }
+        val list = look()
+        val card = look()
+        advanceTimeBy(80_001)
+        runCurrent()
+        assertEquals("on the minute, for both", listOf(40_000L, 40_000L, 60_000L, 60_000L, 120_000L, 120_000L), seen.sorted())
+
+        list.cancel()
+        card.cancel()
+        runCurrent()
+        val before = reads
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals("nothing runs in the background", before, reads)
+
+        look()
+        runCurrent()
+        assertEquals("at once when it comes back", start + testScheduler.currentTime, seen.last())
     }
 
     @Test

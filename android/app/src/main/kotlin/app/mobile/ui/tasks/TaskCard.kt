@@ -54,6 +54,7 @@ fun TaskCardRoute(
     onOpenChannel: (String) -> Unit,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val now by viewModel.now.collectAsStateWithLifecycle()
     val placeKey by viewModel.placeKey.collectAsStateWithLifecycle()
     LaunchedEffect(route, placeKey) {
         if (placeKey != null) viewModel.showCard(route)
@@ -66,6 +67,7 @@ fun TaskCardRoute(
     TaskCard(
         route = route,
         item = item,
+        now = now,
         source = card?.source,
         failure = card?.failure,
         showBack = showBack,
@@ -80,6 +82,7 @@ fun TaskCardRoute(
 fun TaskCard(
     route: TaskRoute,
     item: TaskItem?,
+    now: OffsetDateTime,
     source: TaskSource?,
     failure: TaskFailure?,
     showBack: Boolean,
@@ -126,7 +129,7 @@ fun TaskCard(
                         }
                     }
                     item(key = "head") {
-                        TaskHead(item)
+                        TaskHead(item, item.isOverdue(now))
                     }
                     item(key = "description") {
                         CardSection(stringResource(R.string.task_view_description)) {
@@ -151,7 +154,7 @@ fun TaskCard(
 }
 
 @Composable
-private fun TaskHead(item: TaskItem) {
+private fun TaskHead(item: TaskItem, overdue: Boolean) {
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(item.key, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -161,7 +164,6 @@ private fun TaskHead(item: TaskItem) {
         HorizontalDivider()
         FactRow(stringResource(R.string.task_view_assignee), item.assigneeName ?: stringResource(R.string.task_assignee_none))
         FactRow(stringResource(R.string.task_view_priority), priorityLabel(item))
-        val overdue = item.isOverdue(OffsetDateTime.now())
         FactRow(
             stringResource(R.string.task_view_due),
             item.dueAt?.let { formatTaskInstant(it) } ?: stringResource(R.string.task_due_none),

@@ -1,6 +1,7 @@
 package app.mobile
 
 import android.app.Application
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -25,6 +26,7 @@ import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.ui.theme.AppTheme
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import java.time.OffsetDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -114,6 +116,7 @@ class TaskCardUiTest {
                 TaskCard(
                     route = TaskRoute("WEB", "WEB-1"),
                     item = TaskItem(task()),
+                    now = OffsetDateTime.now(),
                     source = TaskSource(channelId, idOf("message").toString(), readable = true, deleted = false, authorName = "Me", preview = "words"),
                     failure = null,
                     showBack = true,
@@ -138,6 +141,7 @@ class TaskCardUiTest {
                 TaskCard(
                     route = TaskRoute("WEB", "WEB-1"),
                     item = TaskItem(task()),
+                    now = OffsetDateTime.now(),
                     source = null,
                     failure = TaskFailure.UNAVAILABLE,
                     showBack = true,
@@ -149,5 +153,19 @@ class TaskCardUiTest {
         }
 
         compose.onNodeWithText("Couldn’t refresh the task").assertIsDisplayed()
+    }
+
+    @Test
+    fun aCardTurnsOverdueWhenItsDeadlinePasses() {
+        val due = OffsetDateTime.parse("2026-01-02T10:00:00Z")
+        val now = mutableStateOf(due.minusMinutes(1))
+        compose.setContent {
+            AppTheme {
+                TaskCard(TaskRoute("WEB", "WEB-1"), TaskItem(task(dueAt = due)), now.value, null, null, true, {}, {}, {})
+            }
+        }
+        compose.onNodeWithText("Overdue").assertDoesNotExist()
+        compose.runOnIdle { now.value = due.plusSeconds(1) }
+        compose.onNodeWithText("Overdue").assertExists()
     }
 }

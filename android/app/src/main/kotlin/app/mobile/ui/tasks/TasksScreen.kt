@@ -88,6 +88,7 @@ fun NavBackStack<NavKey>.closeTask() {
 fun TasksListDetail(
     backStack: NavBackStack<NavKey>,
     state: TasksUiState,
+    now: OffsetDateTime,
     connection: ConnectionState,
     adaptiveInfo: WindowAdaptiveInfo,
     title: @Composable () -> Unit = { Text(stringResource(R.string.nav_tasks)) },
@@ -108,6 +109,7 @@ fun TasksListDetail(
             entry<TaskListKey>(metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoTaskSelected() })) {
                 TaskListPane(
                     state,
+                    now,
                     connection,
                     selected,
                     title,
@@ -131,6 +133,7 @@ fun TasksListDetail(
 @Composable
 fun TaskListPane(
     state: TasksUiState,
+    now: OffsetDateTime,
     connection: ConnectionState,
     selected: TaskRoute?,
     title: @Composable () -> Unit,
@@ -195,7 +198,7 @@ fun TaskListPane(
                             item(key = "empty") { CenteredMessage(stringResource(R.string.task_list_empty)) }
                         }
                         items(list.items, key = { it.id }) { item ->
-                            TaskListItem(item, selected = selected?.taskKey == item.key, onOpen = { onOpen(TaskRoute(project, item.key)) })
+                            TaskListItem(item, item.isOverdue(now), selected = selected?.taskKey == item.key, onOpen = { onOpen(TaskRoute(project, item.key)) })
                             HorizontalDivider()
                         }
                     }
@@ -243,11 +246,10 @@ private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (
 }
 
 @Composable
-private fun TaskListItem(item: TaskItem, selected: Boolean, onOpen: () -> Unit) {
+private fun TaskListItem(item: TaskItem, overdue: Boolean, selected: Boolean, onOpen: () -> Unit) {
     val status = statusLabel(item)
     val assignee = item.assigneeName ?: stringResource(R.string.task_assignee_none)
     val due = item.dueAt?.let { formatTaskInstant(it) } ?: stringResource(R.string.task_due_none)
-    val overdue = item.isOverdue(OffsetDateTime.now())
     val label = stringResource(
         if (overdue) R.string.task_row_overdue_label else R.string.task_row_label,
         item.key, item.title, status, assignee, due,
