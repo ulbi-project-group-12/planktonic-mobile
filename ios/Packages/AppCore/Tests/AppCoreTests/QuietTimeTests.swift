@@ -53,6 +53,7 @@ private actor QuietTimeBackend {
     private var gates: [String: QuietGate] = [:]
     private var holdNext: Set<String> = []
     private var cancelNextRequests: Set<String> = []
+    private var breakNextRequests: [String: URLError.Code] = [:]
 
     func setDnd(until: String?) { dndUntil = until }
     func setDndBehindScenes(until: String?) { dndUntil = until }
@@ -86,6 +87,10 @@ private actor QuietTimeBackend {
 
     /// The next request with this key ends as a client cancellation, as leaving a screen does.
     func cancelNext(_ key: String) { cancelNextRequests.insert(key) }
+
+    /// The next request with this key ends without an answer. After a time-out the server has done it all
+    /// the same; the other codes mean that it never got there.
+    func breakNext(_ key: String, _ code: URLError.Code) { breakNextRequests[key] = code }
 
     func isHolding(_ key: String) async -> Bool {
         await gates[key]?.isHolding ?? false
@@ -129,6 +134,10 @@ private actor QuietTimeBackend {
     func answer(method: String, path: String, body: String) async throws -> (Int, String) {
         if let key = Self.requestKey(method: method, path: path), cancelNextRequests.remove(key) != nil {
             throw CancellationError()
+        }
+        if let key = Self.requestKey(method: method, path: path), let code = breakNextRequests.removeValue(forKey: key) {
+            if code == .timedOut { _ = try await answer(method: method, path: path, body: body) }
+            throw URLError(code)
         }
         switch (method, path) {
         case ("GET", dndPath):
@@ -570,26 +579,29 @@ struct QuietTimeTests {
         await backend.setDndBehindScenes(until: "2027-01-15T12:00:00.000Z")
         await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503))
         let (store, transport) = quietTimeStore(backend)
+        #expect(await store.load())
 
         #expect(!(await store.setDnd(.hour)))
 
         #expect(store.dndFailure == .general)
         #expect(!store.changingDnd)
         #expect(await transport.count("PUT", dndPath) == 1)
-        #expect(await transport.count("GET", dndPath) == 1)
+        #expect(await transport.count("GET", dndPath) == 2)
         #expect(store.activeUntil == isoDate("2027-01-15T12:00:00.000Z"))
     }
 
     @Test func lostDndAnswerThatReachedServerIsFoundByRead() async {
         let backend = QuietTimeBackend()
-        await backend.answerDndWrite(until: "2027-01-15T10:30:00.000Z")
+        await backend.answerDndWrite(until: "2027-01-15T09:00:00.000Z")
         await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503), apply: true)
         let (store, _) = quietTimeStore(backend)
+        store.screenOpened(UUID(), window: UUID())
 
-        #expect(!(await store.setDnd(.hour)))
+        #expect(await store.setDnd(.hour))
 
-        #expect(store.dndFailure == .general)
-        #expect(store.activeUntil == isoDate("2027-01-15T10:30:00.000Z"))
+        #expect(store.dndFailure == nil)
+        #expect(store.activeUntil == isoDate("2027-01-15T09:00:00.000Z"))
+        #expect(store.takeNews() == [.dndOn])
     }
 
     @Test func failedDndReadAfterWriteKeepsTruthfulFailure() async {
@@ -600,7 +612,7 @@ struct QuietTimeTests {
 
         #expect(!(await store.setDnd(.hour)))
 
-        #expect(store.dndFailure == .general)
+        #expect(store.dndFailure == .unconfirmed)
         #expect(store.loadFailure?.dnd == .unavailable)
         #expect(store.activeUntil == nil)
     }
@@ -1366,11 +1378,11 @@ struct QuietTimeTests {
 
         #expect(store.dndLoaded == (slow == "hoursGet"))
         #expect(store.workHoursLoaded == (slow == "dndGet"))
-        #expect(store.loading)
+        #expect(store.loadingDnd || store.loadingWorkHours)
         await backend.release(slow)
         #expect(await loading.value)
         #expect(store.dndLoaded && store.workHoursLoaded)
-        #expect(!store.loading)
+        #expect(!store.loadingDnd && !store.loadingWorkHours)
     }
 
     @Test func anOlderHoursReadIsDropped() async {
@@ -1473,7 +1485,7 @@ struct QuietTimeTests {
 
         #expect(!(await writing.value))
         #expect(await transport.sent.count == requests)
-        #expect(!store.saving && !store.changingDnd && !store.loading)
+        #expect(!store.saving && !store.changingDnd && !store.loadingDnd && !store.loadingWorkHours)
     }
 
     @Test(arguments: ["dndGet", "hoursGet"])
@@ -1490,7 +1502,7 @@ struct QuietTimeTests {
         await backend.release(key)
 
         #expect(!(await loading.value))
-        #expect(!store.dndLoaded && !store.workHoursLoaded && !store.loading)
+        #expect(!store.dndLoaded && !store.workHoursLoaded && !store.loadingDnd && !store.loadingWorkHours)
         #expect(store.loadFailure == nil)
     }
 
@@ -1511,5 +1523,187 @@ struct QuietTimeTests {
 
         #expect(store.loadFailure?.dnd == (lastFails || !dndIsLast ? .unavailable : nil))
         #expect(store.loadFailure?.workHours == (lastFails || dndIsLast ? .unavailable : nil))
+    }
+
+    // MARK: Lost answers of "do not disturb"
+
+    /// What a read after a lost change finds, and what is then said. It is 08:00 in UTC, and the store knew
+    /// an end at 12:00 before the change.
+    private struct LostDnd: Sendable {
+        let choice: DndChoice?
+        let found: String?
+        let failure: DndFailure?
+
+        init(_ choice: DndChoice?, _ time: String?, _ failure: DndFailure?, day: Int = 15) {
+            (self.choice, self.failure) = (choice, failure)
+            found = time.map { "2027-01-\(day)T\($0).000Z" }
+        }
+    }
+
+    private nonisolated static let lostDnd: [LostDnd] = [
+        LostDnd(.halfHour, "08:30:00", nil),
+        LostDnd(.halfHour, "12:00:00", .offline),
+        LostDnd(.halfHour, nil, .offline),
+        // The server counts an hour from its own clock.
+        LostDnd(.hour, "09:00:40", nil),
+        LostDnd(.hour, "12:00:00", .offline),
+        // Changed, but not to what this clock expects: another device, or a clock that is wrong.
+        LostDnd(.hour, "09:10:00", .unconfirmed),
+        LostDnd(.hour, nil, .offline),
+        LostDnd(.morning, "09:00:00", nil),
+        LostDnd(.morning, "09:30:00", .unconfirmed),
+        // Nine o'clock, but days ahead: a time somebody picked.
+        LostDnd(.morning, "09:00:00", .unconfirmed, day: 18),
+        LostDnd(.morning, "12:00:00", .offline),
+        LostDnd(.until(quietNow.addingTimeInterval(3 * 3600)), "11:00:00", nil),
+        LostDnd(.until(quietNow.addingTimeInterval(3 * 3600)), "11:30:00", .offline),
+        // Over before the read came back: off proves nothing.
+        LostDnd(.until(quietNow), nil, .unconfirmed),
+        LostDnd(nil, nil, nil),
+        LostDnd(nil, "12:00:00", .offline),
+    ]
+
+    @Test(arguments: lostDnd.indices)
+    func theReadAfterALostDndChangeDecidesWhatIsSaid(index: Int) async {
+        let lost = Self.lostDnd[index]
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T12:00:00.000Z")
+        let (store, _) = quietTimeStore(backend)
+        store.screenOpened(UUID(), window: UUID())
+        #expect(await store.load())
+        let key = lost.choice == nil ? "dndDelete" : "dndPut"
+        await backend.hold(key)
+        await backend.breakNext(key, .timedOut)
+        let changing = Task {
+            if let choice = lost.choice { return await store.setDnd(choice, zone: TimeZone(identifier: "UTC")) }
+            return await store.clearDnd()
+        }
+        while !(await backend.isHolding(key)) { await Task.yield() }
+        await backend.hold("dndGet")
+        await backend.release(key)
+        while !(await backend.isHolding("dndGet")) { await Task.yield() }
+        // Another read is asked for, so that the one that decides sees the end of this row.
+        await backend.setDndBehindScenes(until: lost.found)
+        #expect(!(await store.load()))
+        await backend.release("dndGet")
+
+        #expect(await changing.value == (lost.failure == nil))
+        #expect(store.dndFailure == lost.failure)
+        #expect(store.takeNews() == [lost.failure.map { .dndFailed($0) } ?? (lost.choice == nil ? .dndOff : .dndOn)])
+    }
+
+    @Test func aMorningInAnUnknownZoneIsNotGuessed() async {
+        let backend = QuietTimeBackend()
+        await backend.answerDndWrite(until: "2027-01-15T09:00:00.000Z")
+        await backend.breakNext("dndPut", .timedOut)
+        let (store, _) = await openedStore(backend, UUID())
+
+        #expect(!(await store.setDnd(.morning)))
+
+        #expect(store.dndFailure == .unconfirmed)
+    }
+
+    @Test(arguments: [URLError.Code.timedOut, .notConnectedToInternet])
+    func aDndChangeNobodyAnsweredIsUnconfirmedOnlyIfItMayHaveLeft(code: URLError.Code) async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        await backend.answerDndWrite(until: "2027-01-15T09:00:00.000Z")
+        await backend.breakNext("dndPut", code)
+        await backend.failDndReads()
+        #expect(!(await store.setDnd(.hour)))
+        #expect(store.dndFailure == (code == .timedOut ? .unconfirmed : .offline))
+
+        await backend.clearReadFailures()
+        #expect(await store.load())
+
+        // The screen shows what is stored now: there is no doubt left to tell.
+        #expect(store.dndFailure == (code == .timedOut ? nil : .offline))
+    }
+
+    @Test func aRefusedDndChangeIsNotTakenForALostOne() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        await backend.failNextDndWrite(status: 429, body: quietErrorJSON(429))
+        await backend.failDndReads()
+
+        #expect(!(await store.setDnd(.hour)))
+
+        #expect(store.dndFailure == .general)
+    }
+
+    // MARK: Lost answers of the hours, and Retry
+
+    @Test(arguments: [URLError.Code.timedOut, .notConnectedToInternet])
+    func hoursThatMayHaveLeftAreUnconfirmedWhenTheReadFailsToo(code: URLError.Code) async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.breakNext("hoursPut", code)
+        await backend.failHoursReads()
+
+        #expect(!(await store.saveShown()))
+
+        #expect(store.saveFailure == (code == .timedOut ? .unconfirmed : .offline))
+    }
+
+    /// A 408 is a proxy giving up on the answer, not a refusal.
+    @Test func aProxyTimeoutLeavesTheHoursUnconfirmed() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 408, body: quietErrorJSON(408))
+        await backend.failHoursReads()
+
+        #expect(!(await store.saveShown()))
+
+        #expect(store.saveFailure == .unconfirmed)
+    }
+
+    @Test(arguments: ["dndGet", "hoursGet"])
+    func aSectionIsLoadingOnlyDuringItsOwnRead(slow: String) async {
+        let backend = QuietTimeBackend()
+        await backend.hold(slow)
+        let (store, _) = quietTimeStore(backend)
+        let loading = Task { await store.load() }
+        while !(await backend.isHolding(slow)) { await Task.yield() }
+        for _ in 0..<10_000 where !(slow == "dndGet" ? store.workHoursLoaded : store.dndLoaded) {
+            await Task.yield()
+        }
+
+        #expect(store.loadingDnd == (slow == "dndGet"))
+        #expect(store.loadingWorkHours == (slow == "hoursGet"))
+        await backend.release(slow)
+        #expect(await loading.value)
+        #expect(!store.loadingDnd && !store.loadingWorkHours)
+    }
+
+    @Test func aLoadAfterAFinishedDndChangeReadsItAgain() async {
+        let backend = QuietTimeBackend()
+        let (store, transport) = await openedStore(backend, UUID())
+        await backend.answerDndWrite(until: "2027-01-15T09:00:00.000Z")
+        #expect(await store.setDnd(.hour))
+        await backend.setDndBehindScenes(until: nil)
+
+        #expect(await store.load())
+
+        #expect(store.activeUntil == nil)
+        #expect(await transport.count("GET", dndPath) == 2)
+    }
+
+    /// Cancelled, and the read after it failed: still nothing to say, as nobody waits for it.
+    @Test func aCancelledWriteStaysSilentWhenTheReadFailsToo() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.cancelNext("dndPut")
+        await backend.cancelNext("hoursPut")
+        await backend.failDndReads()
+        await backend.failHoursReads()
+
+        #expect(!(await store.setDnd(.hour)))
+        #expect(!(await store.saveShown()))
+
+        #expect(store.dndFailure == nil)
+        #expect(store.saveFailure == nil)
     }
 }

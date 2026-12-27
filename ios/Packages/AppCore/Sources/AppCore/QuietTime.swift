@@ -325,7 +325,7 @@ public struct WorkHoursFormState: Equatable, Sendable {
             seen = baseline.hours
         }
         guard !saveOutlivedVisit else { return }
-        failure = ended.failure == .general && ended.lost && !ended.readBack ? .unconfirmed : ended.failure
+        failure = ended.failure != nil && ended.lost && !ended.readBack ? .unconfirmed : ended.failure
     }
 
     /// 403 or 404: what was typed goes with the hours it belonged to.
@@ -417,6 +417,8 @@ public enum DndFailure: Error, Equatable, Sendable {
     case untilInPast
     case untilTooFar
     case offline
+    /// No clear answer, and what is stored does not tell: the change may have been made.
+    case unconfirmed
     case general
 }
 
@@ -494,7 +496,8 @@ public final class QuietTimeStore {
         return hoursForm
     }
     private var hoursForm: WorkHoursFormState?
-    public var loading: Bool { dndTraffic.reading > 0 || hoursTraffic.reading > 0 }
+    public var loadingDnd: Bool { dndTraffic.reading > 0 }
+    public var loadingWorkHours: Bool { hoursTraffic.reading > 0 }
     public private(set) var loadFailure: QuietTimeLoadFailure?
     public private(set) var dndFailure: DndFailure?
     public var saveFailure: WorkHoursSaveFailure? { hoursForm?.failure }
@@ -543,63 +546,93 @@ public final class QuietTimeStore {
     @discardableResult
     public func load() async -> Bool {
         async let dnd = loadDnd()
-        async let hours = loadHours()
+        async let hours = loadWorkHours()
         let read = await (dnd, hours)
         return read.0 && read.1
     }
 
-    /// Switches DnD on. True means the server's answer was applied.
+    /// Switches DnD on. True means that the server has the change. [zone] is the profile's: "until morning"
+    /// can be recognised only in it.
     @discardableResult
-    public func setDnd(_ choice: DndChoice) async -> Bool {
+    public func setDnd(_ choice: DndChoice, zone: TimeZone? = nil) async -> Bool {
+        await changeDnd(to: choice, zone: zone) { [client, dateNow] in
+            try await client.dndSet(body: .json(choice.request(now: dateNow()))).ok.body.json.until
+        }
+    }
+
+    /// Switches DnD off. True means that the server has the change.
+    @discardableResult
+    public func clearDnd() async -> Bool {
+        await changeDnd(to: nil, zone: nil) { [client] in try await client.dndClear().ok.body.json.until }
+    }
+
+    /// One change of DnD; a nil [choice] is off. After a lost answer the read that follows decides.
+    private func changeDnd(
+        to choice: DndChoice?, zone: TimeZone?, send: @Sendable () async throws -> Date?
+    ) async -> Bool {
         guard beginDndWrite() else { return false }
-        let started = visit
-        let failure: DndFailure?
-        var writeFailed = false
+        let (started, asked, before) = (visit, dateNow(), activeUntil)
+        var failure: DndFailure?
+        var changed = true
+        var lost = false
         do {
-            let answer = try await client.dndSet(body: .json(choice.request(now: dateNow()))).ok.body.json
-            if !retired { applyDnd(answer.until) }
-            failure = nil
+            let until = try await send()
+            if !retired { applyDnd(until) }
         } catch {
-            writeFailed = true
+            changed = false
+            lost = Self.mayBeStored(error)
             if hidesAfter(error) { clearDndState() }
             failure = Self.dndFailure(error, choice: choice)
         }
-        await finishDndWrite(failed: writeFailed)
+        let readBack = await finishDndWrite(failed: !changed)
         guard !retired else { return false }
+        if lost {
+            switch readBack ? holdsDnd(choice, asked: asked, before: before, zone: zone) : nil {
+            case true?:
+                changed = true
+                failure = nil
+            case false?:
+                break
+            case nil:
+                if failure != nil { failure = .unconfirmed }
+            }
+        }
         // What is stored has settled above; the outcome is news only for the visit that asked for it.
         if visit == started {
             dndFailure = failure
             if let failure { post(.dndFailed(failure)) }
-            if !writeFailed { post(.dndOn) }
+            if changed { post(choice == nil ? .dndOff : .dndOn) }
         }
-        return !writeFailed
+        return changed
     }
 
-    /// Switches DnD off. True means the server's answer was applied.
-    @discardableResult
-    public func clearDnd() async -> Bool {
-        guard beginDndWrite() else { return false }
-        let started = visit
-        let failure: DndFailure?
-        var writeFailed = false
-        do {
-            let answer = try await client.dndClear().ok.body.json
-            if !retired { applyDnd(answer.until) }
-            failure = nil
-        } catch {
-            writeFailed = true
-            if hidesAfter(error) { clearDndState() }
-            failure = Self.dndFailure(error, choice: nil)
+    /// Whether what was just read is what [choice] asked for at [asked]; nil when that cannot be told.
+    private func holdsDnd(_ choice: DndChoice?, asked: Date, before: Date?, zone: TimeZone?) -> Bool? {
+        guard let choice else { return activeUntil == nil }
+        let expected: Date? =
+            switch choice {
+            case .halfHour: asked.addingTimeInterval(30 * 60)
+            case .hour: asked.addingTimeInterval(60 * 60)
+            case .until(let date): date
+            case .morning: nil
+            }
+        guard let end = activeUntil else {
+            // Off, unless the period is over already.
+            if let expected, expected <= dateNow() { return nil }
+            return false
         }
-        await finishDndWrite(failed: writeFailed)
-        guard !retired else { return false }
-        // What is stored has settled above; the outcome is news only for the visit that asked for it.
-        if visit == started {
-            dndFailure = failure
-            if let failure { post(.dndFailed(failure)) }
-            if !writeFailed { post(.dndOff) }
+        // The server counts an hour from its own clock, a little later than the tap.
+        if let expected, abs(end.timeIntervalSince(expected)) < 2 * 60 { return true }
+        switch choice {
+        case .halfHour, .until:
+            return false
+        case .morning where zone.map { QuietTimeZone.pickerMinutes(of: end, in: $0) == 9 * 60 } == true
+            && end.timeIntervalSince(asked) <= 25 * 60 * 60:
+            return true
+        case .hour, .morning:
+            // Another end than before: ours by a clock unlike this one, or another device's.
+            return end == before ? false : nil
         }
-        return !writeFailed
     }
 
     /// Saves the form on screen; `workHoursFormState` tells what became of it.
@@ -637,7 +670,7 @@ public final class QuietTimeStore {
             }
         } catch {
             writeFailed = true
-            updateHours { $0.ownSaveFailed(Self.workHoursFailure(error), lost: !Self.refused(error)) }
+            updateHours { $0.ownSaveFailed(Self.workHoursFailure(error), lost: Self.mayBeStored(error)) }
             if hidesAfter(error) { clearWorkHoursState() }
         }
         if writeFailed { hoursTraffic.readAfterWrite = true }
@@ -743,18 +776,22 @@ public final class QuietTimeStore {
     }
 
     /// Ends a DnD write with the reads it owes: after a failed one, because the server may have stored it, and
-    /// for every read that overlapped it.
-    private func finishDndWrite(failed: Bool) async {
+    /// for every read that overlapped it. True means that such a read told what is stored.
+    private func finishDndWrite(failed: Bool) async -> Bool {
+        var readBack = false
         if failed { dndTraffic.readAfterWrite = true }
         while dndTraffic.readAfterWrite, !retired {
             dndTraffic.readAfterWrite = false
-            await readDnd()
+            if await readDnd() { readBack = true }
         }
         dndTraffic.writeEnded()
         changingDnd = false
+        return readBack
     }
 
-    private func loadDnd() async -> Bool {
+    /// One section's Retry reads that section only.
+    @discardableResult
+    public func loadDnd() async -> Bool {
         guard !retired else { return false }
         guard !dndTraffic.writing else {
             dndTraffic.readAfterWrite = true
@@ -763,7 +800,8 @@ public final class QuietTimeStore {
         return await readDnd()
     }
 
-    private func loadHours() async -> Bool {
+    @discardableResult
+    public func loadWorkHours() async -> Bool {
         guard !retired else { return false }
         guard !hoursTraffic.writing else {
             hoursTraffic.readAfterWrite = true
@@ -772,7 +810,6 @@ public final class QuietTimeStore {
         return await readHours()
     }
 
-    @discardableResult
     private func readDnd() async -> Bool {
         let started = dndTraffic.readStarted()
         let outcome = await Self.readDnd(client)
@@ -781,6 +818,8 @@ public final class QuietTimeStore {
         switch outcome {
         case .loaded(let until):
             applyDnd(until)
+            // The screen shows what is stored from here on, so there is no doubt left to tell.
+            if dndFailure == .unconfirmed { dndFailure = nil }
             noteLoad(dnd: nil, workHours: loadFailure?.workHours)
             return true
         case .problem(let problem):
@@ -938,9 +977,11 @@ public final class QuietTimeStore {
         return error.isOffline ? .offline : .general
     }
 
-    /// The server said no, so it stored nothing. Any other failure leaves that open.
-    private static func refused(_ error: any Error) -> Bool {
-        error.apiError.map { (400..<500).contains($0.status) } ?? false
+    /// Whether a write that failed like this may have been made all the same: the server did not refuse it
+    /// (a 408 is a proxy giving up on the answer), and it may have left the device.
+    private static func mayBeStored(_ error: any Error) -> Bool {
+        if let status = error.apiError?.status, status != 408, (400..<500).contains(status) { return false }
+        return !error.neverLeft
     }
 
     private static func workHoursFailure(_ error: any Error) -> WorkHoursSaveFailure? {

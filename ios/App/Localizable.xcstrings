@@ -7025,6 +7025,16 @@
         }
       }
     },
+    "No clear answer: “Do not disturb” may have been changed. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: режим «Не беспокоить» мог измениться. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
     "No clear answer: the working hours may have been saved. Try again.": {
       "localizations": {
         "ru": {

@@ -54,6 +54,8 @@ enum QuietTimeCopy {
             String(localized: "Choose a time at most 7 days ahead.")
         case .offline:
             String(localized: "Check your internet connection and try again.")
+        case .unconfirmed:
+            String(localized: "No clear answer: “Do not disturb” may have been changed. Try again.")
         case .general:
             String(localized: "Couldn’t change “Do not disturb”. Try again.")
         }

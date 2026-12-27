@@ -15,8 +15,8 @@ struct DndSection: View {
             } else if let problem = quietTime.loadFailure?.dnd {
                 QuietTimeFailureText(text: String(localized: "Could not load notifications."))
                 QuietTimeFailureText(text: QuietTimeCopy.loadProblem(problem))
-                Button("Try again") { Task { await quietTime.load() } }
-                    .disabled(quietTime.loading)
+                Button("Try again") { Task { await quietTime.loadDnd() } }
+                    .disabled(quietTime.loadingDnd)
             } else {
                 ProgressView()
                     .accessibilityLabel("Loading do not disturb")
@@ -65,13 +65,13 @@ struct DndSection: View {
         }
         if let problem = quietTime.loadFailure?.dnd {
             QuietTimeFailureText(text: QuietTimeCopy.loadProblem(problem))
-            Button("Try again") { Task { await quietTime.load() } }
-                .disabled(quietTime.loading)
+            Button("Try again") { Task { await quietTime.loadDnd() } }
+                .disabled(quietTime.loadingDnd)
         }
     }
 
     private func turnOnDnd(_ choice: DndChoice) {
-        Task { await quietTime.setDnd(choice) }
+        Task { await quietTime.setDnd(choice, zone: zone) }
     }
 
     private func turnOffDnd() {
@@ -147,14 +147,14 @@ struct WorkHoursSection: View {
                 WorkHoursEditor(quietTime: quietTime, zone: zone)
                 if let problem = quietTime.loadFailure?.workHours {
                     QuietTimeFailureText(text: QuietTimeCopy.loadProblem(problem))
-                    Button("Try again") { Task { await quietTime.load() } }
-                        .disabled(quietTime.loading)
+                    Button("Try again") { Task { await quietTime.loadWorkHours() } }
+                        .disabled(quietTime.loadingWorkHours)
                 }
             } else if let problem = quietTime.loadFailure?.workHours {
                 QuietTimeFailureText(text: String(localized: "Couldn’t load working hours"))
                 QuietTimeFailureText(text: QuietTimeCopy.loadProblem(problem))
-                Button("Try again") { Task { await quietTime.load() } }
-                    .disabled(quietTime.loading)
+                Button("Try again") { Task { await quietTime.loadWorkHours() } }
+                    .disabled(quietTime.loadingWorkHours)
             } else {
                 ProgressView()
                     .accessibilityLabel("Loading working hours")

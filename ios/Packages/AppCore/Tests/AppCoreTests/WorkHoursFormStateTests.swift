@@ -524,7 +524,7 @@ struct WorkHoursFormStateTests {
         state.screenOpened()
         state.edit(Self.put(Self.newer))
         state.saveStarted(state.form)
-        state.ownSaveFailed(.offline, lost: true)
+        state.ownSaveFailed(.offline, lost: false)
         state.saveChecked()
         state.serverRead(Self.stored)
         // Its own reason, not the general one of the save before it.
