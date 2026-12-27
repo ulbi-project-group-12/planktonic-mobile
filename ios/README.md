@@ -226,11 +226,11 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   source message off its cards until they are read again. A list answer never puts an older version over a
   newer row. A list asked before a task's own 404 does not bring its row back: the other rows are taken and the
   list is read once more (UL-1047).
-- **Events** are hints: `task:updated` reads the loaded list and the open card again, `project:removed`
+- **Events** are hints: `task:updated` and `task:created` read the loaded list and the open card again, `project:removed`
   and `project:added` the project and the list of projects, a reconnect every list opened so far and the
   cards on screen. The realtime handler starts these
-  reads and never waits for them. A new task sends no such event, so another device's list shows it at
-  its next read.
+  reads and never waits for them. `task:created` comes only for a task made from a message; another new
+  task sends no event, so another device's list shows it at its next read.
 - **The card** shows title, key, status (the column's name in the colour of its category; an
   unknown one is neutral), assignee, priority, due date, author, created, description as plain text and
   the source message. "Open in channel" jumps to the message only when the app already holds it: no
@@ -267,6 +267,22 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   neither opens nor closes anything, since the api does not say which request made a task (UL-1047). A form
   changed meanwhile stays open with that warning, whatever the answer. Create waits only when the project has no
   rows here (its first read, or the one after a loss): 30 seconds at most, and nothing is sent before.
+- **Task from message** (UL-642): "Create task" in the menu of a stored message of an active channel (not in a
+  thread). It is the same `NewTask` and goes the same way, with three differences. The project can be picked
+  among those the reader is a member of, the channel's own first; a refusal goes when another one is picked. The
+  title is the first line with words, without Markdown marks, and the description the raw text
+  (`TaskSourceText.swift`, the web's rules). The reader stays with the messages: the plaque is there at once and
+  a banner offers to open the task. The project and the texts are locked while it is sent. A message that is
+  deleted or lost meanwhile sends nothing, and what was typed stays.
+- **Plaques under messages** (UL-642, `TaskPlaques.swift`): key, title and status of the tasks made from a message,
+  by number; a tap opens the card. They are kept apart from the messages, since only a history page tells all of
+  them: an edit or a sent message without `tasks` tells nothing. `TaskLedger` (one per workspace and sign-in) keeps the
+  newest version known of each task, from events, lists, cards, saves and creations. Every page and task request takes its
+  next moment when it goes out: of two answers the one **asked** later counts, and an event counts from when it is
+  heard. A page's plaque has no version, so when an answer asked before the page comes after it with something
+  else, the page's stays and the row is read once more. A lost project or task hides its plaques until something
+  asked later has it again, a refused channel all of them until a page; the rows are read again by the feed's
+  own verification, with its growing pause. None show on a deleted message or in a thread.
 
 ## Forwarding
 
