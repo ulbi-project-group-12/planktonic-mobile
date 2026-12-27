@@ -333,6 +333,9 @@ class WorkspaceTaskStore internal constructor(
     private val reading = mutableMapOf<TaskRead, Job>()
     private val wanted = mutableSetOf<TaskRead>()
     private val channelLosses = mutableMapOf<String, Int>()
+
+    /** The tasks the server refused by themselves, and when: a list asked before says nothing about them. */
+    private val taskLosses = mutableMapOf<String, Int>()
     private var lossCount = 0
     private var retired = false
 
@@ -468,11 +471,15 @@ class WorkspaceTaskStore internal constructor(
                     do {
                         synchronized(lock) { wanted.remove(read) }
                         perform(read)
-                    } while (synchronized(lock) { wanted.contains(read) })
+                        // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
+                        val isDone = synchronized(lock) { (read !in wanted).also { if (it) reading.remove(read) } }
+                    } while (!isDone)
                 } finally {
+                    // Only a job that was cancelled is still there.
                     val restart = synchronized(lock) {
-                        if (reading[read] == job) reading.remove(read)
-                        wanted.contains(read) && isActiveLive()
+                        val isLeft = reading[read] === job
+                        if (isLeft) reading.remove(read)
+                        isLeft && read in wanted && !retired
                     }
                     if (restart) start(read)
                 }
@@ -485,8 +492,6 @@ class WorkspaceTaskStore internal constructor(
         return created
     }
 
-    private fun isActiveLive(): Boolean = synchronized(lock) { !retired }
-
     private suspend fun perform(read: TaskRead) {
         when (read) {
             is TaskRead.ListRead -> performList(read.projectKey)
@@ -496,7 +501,7 @@ class WorkspaceTaskStore internal constructor(
 
     private suspend fun performList(projectKey: String) {
         if (!isLive) return
-        val epoch = epoch(projectKey)
+        val (epoch, losses) = synchronized(lock) { (epochs[projectKey] ?: 0) to lossCount }
         try {
             val answer = signIns.bound(place.signIn) {
                 tasksApi { taskList(place.slug, projectKey) }
@@ -508,9 +513,10 @@ class WorkspaceTaskStore internal constructor(
                             false
                         } else {
                             val known = (mutableState.value.lists[projectKey]?.items.orEmpty()).associateBy { it.id }
-                            val items = answer.map(::TaskItem).map { item ->
-                                known[item.id]?.takeIf { it.version > item.version } ?: item
-                            }
+                            val (gone, there) = answer.map(::TaskItem).partition { (taskLosses[it.key] ?: 0) > losses }
+                            val items = there.map { item -> known[item.id]?.takeIf { it.version > item.version } ?: item }
+                            // Only a list asked after the refusal can say that such a task is back.
+                            if (gone.isNotEmpty()) wanted += TaskRead.ListRead(projectKey)
                             mutableState.value = mutableState.value.copy(
                                 lists = mutableState.value.lists + (projectKey to ProjectTasks(items = items)),
                             )
@@ -633,6 +639,8 @@ class WorkspaceTaskStore internal constructor(
                                 var value = mutableState.value
                                 when {
                                     failure == TaskFailure.TASK_GONE -> {
+                                        lossCount += 1
+                                        taskLosses[route.taskKey] = lossCount
                                         value = value.copy(cards = value.cards + (route.taskKey to TaskCardState(failure = failure)))
                                         value.lists[route.projectKey]?.items?.let { rows ->
                                             value = value.copy(

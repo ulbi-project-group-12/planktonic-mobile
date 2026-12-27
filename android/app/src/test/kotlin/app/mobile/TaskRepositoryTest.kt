@@ -17,12 +17,16 @@ import app.mobile.tasks.TaskStatusKind
 import java.io.IOException
 import java.net.UnknownHostException
 import java.time.OffsetDateTime
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -1088,5 +1092,66 @@ class TaskRepositoryTest {
 
         assertFalse(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", epoch))
         assertNull(state(tasks).item(TaskRoute("WEB", "WEB-2")))
+    }
+
+    @Test
+    fun aListAskedBeforeTheTaskWasGoneDoesNotBringItsRowBack() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> listOf(task(number = 1), task(number = 2)) }
+        readList(tasks)
+        val answer = CompletableDeferred<Unit>()
+        val later = CompletableDeferred<Unit>()
+        var asked = 0
+        api.list = { _, _ ->
+            if (++asked == 1) {
+                answer.await()
+                listOf(task(number = 1), task(number = 2, version = 2))
+            } else {
+                later.await()
+                // It is back: only a read asked after the refusal can say so.
+                listOf(task(number = 1), task(number = 2, version = 3))
+            }
+        }
+        tasks.readList(slug, "WEB")
+        runCurrent()
+        api.byKey = { _, _, _ -> throw httpError(404, """{"code":"task.not_found"}""") }
+        readCard(tasks)
+        assertEquals(listOf("WEB-2"), state(tasks).lists["WEB"]?.items?.map { it.key })
+
+        answer.complete(Unit)
+        runCurrent()
+        assertEquals("the rest of the answer counts", listOf("WEB-2" to 2), state(tasks).lists["WEB"]?.items?.map { it.key to it.version })
+        later.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("WEB-1", "WEB-2"), state(tasks).lists["WEB"]?.items?.map { it.key })
+        assertEquals(2, asked)
+    }
+
+    /** On real threads: a call may come at the very moment the read before it ends. */
+    @Test
+    fun theJobOfAReadCoversTheAnswerThatWasAskedFor() = runBlocking(Dispatchers.Default) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val asked = AtomicInteger()
+        val stressed = FakeTasksApi()
+        val counted = object : app.mobile.api.apis.TasksApi by stressed {
+            override suspend fun taskList(slug: String, key: String): List<TaskList200ResponseInner> {
+                asked.incrementAndGet()
+                return emptyList()
+            }
+        }
+        val tasks = TaskRepository(SessionApi(counted), SessionApi(counted), tokens.signIns, scope)
+        val missed = (1..4).map {
+            async {
+                var missed = 0
+                repeat(5_000) {
+                    val before = asked.get()
+                    tasks.readList(slug, "WEB")?.join()
+                    if (asked.get() == before) missed += 1
+                }
+                missed
+            }
+        }.sumOf { it.await() }
+        scope.cancel()
+        assertEquals(0, missed)
     }
 }
