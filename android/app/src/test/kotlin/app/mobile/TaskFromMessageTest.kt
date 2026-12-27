@@ -85,6 +85,24 @@ class TaskFromMessageTest {
         assertEquals(listOf("CORE", "WEB"), process.viewModel.taskProjects.value?.map { it.key }?.sorted())
     }
 
+    /** Room is asked for the channel's project before the sheet opens. */
+    @Test
+    fun theSheetDoesNotOpenForAnotherWorkspaceOrReader() = runTest {
+        for (way in listOf("workspace", "account")) {
+            val process = process()
+            process.conversationDao.beforeChannelRows = {
+                process.conversationDao.beforeChannelRows = {}
+                if (way == "workspace") process.currentWorkspace.set("other") else process.tokens.save(Tokens("another", "account"))
+                runCurrent()
+            }
+            process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "private")
+            advanceUntilIdle()
+            assertNull(way, process.sheet)
+            assertEquals(way, "", process.savedText())
+            process.end()
+        }
+    }
+
     @Test
     fun onePressIsOnePostWithTheMessageAndTheReaderStays() = runTest {
         val process = opened(process())
