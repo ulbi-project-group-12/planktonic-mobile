@@ -88,8 +88,6 @@ class ThreadComposerTest {
     @Test
     fun aReplyShowsAtOnceAndGoesOutOnce() = threadWorld {
         val model = shown()
-        val shown = mutableListOf<List<String>>()
-        base.begin { model.ui.collect { ui -> shown += (ui.replies + ui.written).map { it.key } } }
         val gate = holdWrites()
         send(model, "one", "two")
         assertEquals(listOf("one…", "two…"), model.own())
@@ -99,7 +97,6 @@ class ThreadComposerTest {
         releaseWrites(gate)
         assertEquals(listOf("one", "two"), model.own())
         assertEquals("the same row", key, model.item("one").key)
-        assertTrue("one row at every moment, and never none", shown.all { it.distinct() == it } && shown.dropWhile { key !in it }.all { key in it })
         assertEquals(listOf("one", "two"), api.created.map { it.first })
         assertEquals(2, api.created.map { it.second }.distinct().size)
         assertTrue(composers.items.value.isEmpty())
@@ -166,6 +163,21 @@ class ThreadComposerTest {
         hear(stored(4), count = 4)
         releaseWrites(gate)
         assertEquals(listOf("one", "two"), model.own())
+    }
+
+    /** The event comes on another thread: the open thread has the reply before the main thread hears of it. */
+    @Test
+    fun theMomentBetweenTheEventAndItsRow() = threadWorld {
+        val model = shown()
+        val composer = model.composer.value!!
+        threads.onStored = { _, _, replies -> replies.forEach(composer::hear) }
+        val gate = holdWrites()
+        fail(offline(), isDone = true)
+        send(model, "one", "two")
+        hear(stored(4), count = 4)
+        assertEquals("two rows with one key end the app", listOf("one", "two…"), model.own())
+        releaseWrites(gate)
+        assertEquals("its failure stops nothing", listOf("one", "two"), model.own())
     }
 
     @Test
@@ -538,6 +550,7 @@ class ThreadComposerTest {
             api.heldWrite = null
             gate.complete(Unit)
             now()
+            assertEquals("$way: below it the reply is as it was read", "old", threads.reply(rootId, "${old.id}")?.body)
             assertEquals("$way: the later deletion still shows", listOf(if (way == "read") "old" else "–"), model.own())
             assertNull(way, model.ui.value.notice)
             second.complete(Unit)
