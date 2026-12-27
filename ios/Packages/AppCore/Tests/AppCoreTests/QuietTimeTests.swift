@@ -1128,6 +1128,65 @@ struct QuietTimeTests {
         #expect(store.takeNews().isEmpty)
     }
 
+    /// The scene of a window can end before its screen says that it disappeared.
+    @Test func aLateGoodbyeOfAClosedScreenDoesNotSwallowTheFailure() async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
+        await backend.hold("hoursPut")
+        let saving = Task { await store.saveWorkHours() }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+        store.windowClosed(Self.window)
+        await backend.release("hoursPut")
+        #expect(!(await saving.value))
+
+        store.screenClosed(screen)
+
+        #expect(store.saveFailure == .general)
+    }
+
+    @Test func aChangeElsewhereIsSaidAgainToAScreenOpenedDuringTheSave() async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        store.editWorkHours { $0.start = 540 }
+        await backend.setHours(Self.weekend)
+        #expect(await store.load())
+        await backend.hold("hoursPut")
+        let saving = Task { await store.saveWorkHours() }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+        store.screenClosed(screen)
+
+        store.screenOpened(screen, window: Self.window)
+
+        #expect(store.takeNews() == [.workHoursChangedElsewhere])
+        await backend.release("hoursPut")
+        _ = await saving.value
+        #expect(store.workHoursFormState?.changedElsewhere == false)
+    }
+
+    @Test func anOldDndFailureIsNotTheNextVisitsNews() async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503))
+        #expect(!(await store.setDnd(.hour)))
+        store.screenOpened(UUID(), window: UUID())
+        #expect(store.dndFailure == .general)
+
+        store.windowClosed(Self.window)
+        #expect(store.dndFailure == .general)
+        let (other, _) = await openedStore(backend, screen)
+        await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503))
+        #expect(!(await other.setDnd(.hour)))
+        other.screenClosed(screen)
+        other.screenOpened(screen, window: Self.window)
+
+        #expect(other.dndFailure == nil)
+    }
+
     @Test func savedIsNotSaidOnTheNextVisit() async {
         let backend = QuietTimeBackend()
         let screen = UUID()

@@ -334,6 +334,9 @@ struct WorkHoursFormStateTests {
         state.screenOpened()
         state.lastScreenClosed()
         #expect(state.failure == nil)
+        var stored = state
+        stored.serverRead(Self.typed)
+        #expect(stored.failure == nil)
         state.serverRead(Self.stored)
         #expect(state.failure == .general)
     }
@@ -388,6 +391,59 @@ struct WorkHoursFormStateTests {
         var state = Self.state(in: .dirty)
         state.serverRead(Self.typed)
         #expect(Self.outcome(state) == Outcome(phase: .clean, hours: Self.typed))
+        state.edit(Self.put(Self.newer))
+        #expect(!state.changedElsewhere)
+
+        // Off on both sides: the hours typed behind the switch are no reason to call it unsaved.
+        var off = Self.state(in: .dirty)
+        off.edit { $0.enabled = false }
+        off.serverRead(nil)
+        #expect(Self.outcome(off) == Outcome(phase: .clean, hours: nil))
+        #expect(off.form.start == Self.typed.start)
+    }
+
+    @Test func typingWhatWasSetElsewhereSettlesTheForm() {
+        var state = Self.state(in: .dirty)
+        state.serverRead(Self.elsewhere)
+        state.edit(Self.put(Self.elsewhere))
+        #expect(Self.outcome(state) == Outcome(phase: .clean, hours: Self.elsewhere))
+        state.edit(Self.put(Self.newer))
+        #expect(!state.changedElsewhere)
+    }
+
+    @Test func aChangeElsewhereFoundAfterTheScreenClosedIsTheNextVisitsStartingPoint() {
+        var state = Self.state(in: .saving)
+        state.lastScreenClosed()
+        state.ownSaveFailed(.offline)
+        state.serverRead(Self.elsewhere)
+        state.saveChecked()
+        state.screenOpened()
+        #expect(state.form.hours == Self.elsewhere)
+        state.edit(Self.put(Self.newer))
+        #expect(!state.changedElsewhere)
+    }
+
+    @Test func hiddenHoursFoundStoredLeaveNoEditsBehind() {
+        var state = WorkHoursFormState(stored: Self.stored)
+        state.edit { $0.enabled = false }
+        state.saveStarted(state.form)
+        state.ownSaveFailed(.general)
+        state.hide()
+        state.serverRead(nil)
+        state.saveChecked()
+        #expect(!state.dirty)
+        #expect(state.form.hours == nil)
+    }
+
+    @Test func editsTypedAfterTheHoursCameBackSurviveALateLostSave() {
+        var state = Self.state(in: .saving)
+        state.ownSaveFailed(.general)
+        state.hide()
+        state.serverRead(Self.stored)
+        state.saveChecked()
+        state.edit(Self.put(Self.newer))
+        state.serverRead(Self.typed)
+        #expect(Self.outcome(state) == Outcome(phase: .dirty, hours: Self.newer))
     }
 
     @Test func theChangeElsewhereIsNoLongerNewsOnceSavedOverOrUndoneThere() {
@@ -423,5 +479,52 @@ struct WorkHoursFormStateTests {
         state.serverRead(Self.elsewhere)
         #expect(state.form.hours == Self.elsewhere)
         #expect(!state.changedElsewhere)
+    }
+
+    // MARK: A new visit starts afresh
+
+    @Test func editsOfANewVisitStartFromTheHoursItShowed() {
+        var state = Self.state(in: .dirty)
+        state.serverRead(Self.elsewhere)
+        state.lastScreenClosed()
+        state.screenOpened()
+        state.edit(Self.put(Self.newer))
+        #expect(!state.changedElsewhere)
+    }
+
+    @Test func aSaveOfTheNewVisitSaysSaved() {
+        var state = Self.state(in: .saving)
+        state.lastScreenClosed()
+        state.ownSaveSucceeded(answer: Self.typed)
+        state.screenOpened()
+        state.edit(Self.put(Self.newer))
+        state.saveStarted(state.form)
+        state.ownSaveSucceeded(answer: Self.newer)
+        #expect(state.saved)
+    }
+
+    @Test func aNewSaveEndsTheWaitForTheOldOnesVerdict() {
+        var state = Self.state(in: .saving)
+        state.lastScreenClosed()
+        Self.apply(.failedReadFailed, to: &state)
+        state.screenOpened()
+        state.edit(Self.put(Self.newer))
+        state.saveStarted(state.form)
+        state.ownSaveFailed(.offline)
+        state.saveChecked()
+        state.serverRead(Self.stored)
+        // Its own reason, not the general one of the save before it.
+        #expect(state.failure == .offline)
+    }
+
+    @Test func aFormSentUnchangedOnANewVisitIsKeptToo() {
+        var state = WorkHoursFormState(stored: Self.stored)
+        state.lastScreenClosed()
+        state.screenOpened()
+        state.saveStarted(state.form)
+        state.ownSaveFailed(.offline)
+        state.serverRead(Self.elsewhere)
+        state.saveChecked()
+        #expect(Self.outcome(state) == Outcome(phase: .failed, hours: Self.stored, elsewhere: true))
     }
 }

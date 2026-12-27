@@ -249,7 +249,6 @@ public struct WorkHoursFormState: Equatable, Sendable {
     mutating func refusedLocally(_ problem: WorkHoursSaveFailure) {
         saved = false
         failure = problem
-        formDropped = false
     }
 
     /// A server value that is not the answer to this form's own save. One that arrives before that answer
@@ -360,7 +359,7 @@ public struct WorkHoursFormState: Equatable, Sendable {
     private mutating func settle(as stored: WorkHoursForm) {
         // While the save is out any difference from what it sent is newer typing, even back to the old hours.
         let newer = save.map { form != $0.sent } ?? (dirty && form != unconfirmed.last)
-        let keepsForm = !left && !formDropped && newer
+        let keepsForm = !formDropped && newer
         baseline = stored
         if !keepsForm { form = stored }
         seen = stored.hours
@@ -656,7 +655,6 @@ public final class QuietTimeStore {
     }
 
     private func lastScreenClosed() {
-        dndFailure = nil
         news = []
         updateHours { $0.lastScreenClosed() }
     }
