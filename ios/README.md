@@ -149,8 +149,16 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   without polling. Working hours use the web's form (weekdays 09:00–18:00 behind a switch that is off), send
   sorted days and send an explicit JSON `null` when switched off. Malformed times make only that section a
   retryable load failure; an unparseable DnD end reads as off.
-- `WorkHoursFormState` keeps the visible form separate from the stored value: null only turns the switch off,
-  another device's read replaces only a clean form, and a save answer cannot overwrite newer typing.
+- `WorkHoursFormState` is the working-hours form as a state machine, separate from the stored value: null only
+  turns the switch off, another device's read replaces only a clean form (under edits the screen says that the
+  hours were changed elsewhere), and a save answer cannot overwrite newer typing. A lost answer whose read
+  finds the sent hours stored counts as saved.
+- Unsaved hours last as long as a settings screen is open, as on the web. Each screen reports itself with
+  `screenOpened`/`screenClosed` and its window's end with `windowClosed`; when the last one closes (another tab
+  counts, the background does not) edits go, except the form a save is sending. The end of such a save is silent
+  on the next visit, unless a read shows that the stored hours differ: then the failure is shown once.
+- VoiceOver gets its news from the store (`newsCount`, `takeNews()`): the first window to ask takes it, so two
+  windows say it once, and nothing is said after the last screen closed or the sign-in ended.
 - These settings are only stored and shown here. Delivery does not wait for them until UL-724, and the app adds
   no client-side notification mute (D9/D10).
 
