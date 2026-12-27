@@ -31,7 +31,12 @@ private data class SavedNewTask(
  * every text is saved, and counted before anything else; what is left goes to the rest of the texts changed last. A text that is saved only by its
  * beginning has a mark, so what could not be kept is told and never just missing. On the main thread only.
  */
-class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: TaskTextRoom) {
+class NewTaskDrafts(
+    private val savedState: SavedStateHandle,
+    private val room: TaskTextRoom,
+    /** Whether all of a text is saved: it changes also with the other texts in [room]. */
+    private val onFits: (NewTaskKey, Boolean) -> Unit = { _, _ -> },
+) {
     constructor(savedState: SavedStateHandle, texts: SavedTexts) : this(savedState, TaskTextRoom(texts))
 
     private class Draft(val state: NewTaskState, val open: Boolean) {
@@ -82,6 +87,7 @@ class NewTaskDrafts(private val savedState: SavedStateHandle, private val room: 
         room.put(key, draft.text, draft.length, draft.least) {
             draft.fits = it
             save()
+            onFits(key, it)
         }
         return draft.fits
     }

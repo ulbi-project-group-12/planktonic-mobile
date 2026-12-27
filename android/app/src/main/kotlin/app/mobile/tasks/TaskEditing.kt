@@ -83,14 +83,13 @@ internal fun String.trimmedByApi(): String = trim { (it.isWhitespace() && it !in
 /** What a picker of the card offers, by project. Null items until a read succeeded. */
 data class TaskChoices<T>(val items: List<T>? = null, val failure: TaskFailure? = null)
 
-/** A typed text that the server does not have, or not for certain. [sent] is the reader's last one that may be there. */
+/** A typed text that the server does not have, or not for certain. */
 data class UnsavedText(
     val slug: String,
     val taskKey: String,
     val field: TaskField,
     val text: String,
     val base: TaskBase,
-    val sent: SentValue? = null,
     val cut: Boolean = false,
 )
 
@@ -206,8 +205,7 @@ class UnsavedTasks internal constructor(
             val draft = drafts[key]?.get(field)?.takeIf { it.isChanged }
                 ?: edit?.takeIf { !it.refused }?.let { TaskDraft(field, it.value.typed.orEmpty(), it.save.base) }
                 ?: return@mapNotNull null
-            val sent = edit?.takeIf { it.isSaving }?.let { SentValue(it.value, it.save.version) } ?: sightings[key]?.lastSent(field)
-            UnsavedText(place.slug, key, field, draft.text, draft.base, sent, draft.cut)
+            UnsavedText(place.slug, key, field, draft.text, draft.base, draft.cut)
         }
     }
 
@@ -224,8 +222,7 @@ class UnsavedTasks internal constructor(
     /** A text of the former process. Nothing is sent by itself. */
     internal fun restore(saved: UnsavedText) = synchronized(lock) {
         changeLocked {
-            saved.sent?.let(sightingsLocked(saved.taskKey)::mayHaveStored)
-            drafts = drafts.put(saved.taskKey, saved.field, TaskDraft(saved.field, saved.text, saved.base, isPutBack = true, cut = saved.cut))
+            drafts = drafts.put(saved.taskKey, saved.field, TaskDraft(saved.field, saved.text, saved.base.copy(isRestored = true), isPutBack = true, cut = saved.cut))
         }
     }
 

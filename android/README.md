@@ -186,8 +186,9 @@ Versions without a path in their filter leave its links to the browser.
   card and a workspace switch. After a 403/404 what was typed waits unseen, the screen says so, and it is back with the
   task; a sign-out drops it. An editor in which nothing was typed closes with its card.
   `ui/tasks/TaskTexts.kt` writes the typed texts, saves that are out included, into the saved state for a process that ends:
-  they come back as drafts over the same base, nothing is sent by itself, and a read that shows the text closes its editor. They share
-  the 20,000 characters below with the new tasks. Of each its base and its beginning are saved (all of a text that the server
+  they come back as drafts over the same base, nothing is sent by itself, and a read that shows the text closes its editor. What
+  the former process sent and saw is not known any more (`TaskBase.isRestored`): a version conflict over such a base always asks,
+  also when only another field changed, unless the server has the typed text. They share the 20,000 characters below with the new tasks. Of each its base and its beginning are saved (all of a text that the server
   would take); beyond 8,000 characters of these the texts changed longest ago are in memory only. The card says so.
   `ui/tasks/NewTaskDrafts.kt` keeps the unsent text of each workspace and project (ten at most; one more
   drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:

@@ -98,7 +98,12 @@ internal fun TaskItem.with(value: TaskFieldValue): TaskItem = when (value) {
  * What the reader saw when the edit began. It tells a change of this field by somebody else from a change of another
  * field. Sending the same again keeps it, so a change made meanwhile still shows.
  */
-data class TaskBase(val version: Int, val value: TaskFieldValue)
+data class TaskBase(
+    val version: Int,
+    val value: TaskFieldValue,
+    /** A former process saw it. What became of the field and of its own saves since is not known. */
+    val isRestored: Boolean = false,
+)
 
 fun TaskItem.base(field: TaskField) = TaskBase(version, value(field))
 
@@ -134,14 +139,13 @@ internal class TaskSightings {
     /** An earlier try of [value] may have been stored: no answer said so, and none ruled it out. */
     fun mayHave(value: TaskFieldValue): Boolean = own.any { it.value.isSame(value) }
 
-    fun lastSent(field: TaskField): SentValue? = own.lastOrNull { it.value.field == field }
-
     /**
      * Whether [value] on the server is no change by somebody else since [base]: it is the one the reader saw, or the
-     * reader's own. A value that was seen replaced was put back by somebody.
+     * reader's own. A value that was seen replaced was put back by somebody. Over a base of a former process nobody can
+     * tell, so the reader is asked.
      */
     fun isNoChange(value: TaskFieldValue, base: TaskBase): Boolean =
-        (value.isSame(base.value) && !wasSeenWithout(value, after = base.version)) || mayHave(value)
+        !base.isRestored && ((value.isSame(base.value) && !wasSeenWithout(value, after = base.version)) || mayHave(value))
 
     private fun wasSeenWithout(value: TaskFieldValue, after: Int): Boolean {
         val known = newest ?: return false

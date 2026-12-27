@@ -1,7 +1,6 @@
 package app.mobile.ui.tasks
 
 import androidx.lifecycle.SavedStateHandle
-import app.mobile.tasks.SentValue
 import app.mobile.tasks.TaskBase
 import app.mobile.tasks.TaskField
 import app.mobile.tasks.TaskFieldValue
@@ -81,9 +80,6 @@ private data class SavedEditText(
     val text: String,
     val baseVersion: Int,
     val base: String,
-    /** The reader's last text that the server may have, and the version it was sent for. */
-    val sent: String? = null,
-    val sentVersion: Int = 0,
     val cut: Boolean = false,
 )
 
@@ -106,12 +102,11 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
         )
         val base = content.base.value.typed.orEmpty()
         val least = beginning.length + base.length
-        val length = content.text.length + base.length + content.sent?.value?.typed.orEmpty().length
+        val length = content.text.length + base.length
         var isSaved = false
         var fits = false
 
-        /** Without room for all, what is left out can also be only [UnsavedText.sent]. */
-        val isCut get() = !fits && beginning != content.text
+        val isCut get() = !fits
     }
 
     /** The oldest change first. */
@@ -133,7 +128,7 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
         return saved?.takeIf { it.owner == owner && it.process != process }?.texts.orEmpty().map {
             UnsavedText(
                 it.slug, it.taskKey, it.field, it.text, TaskBase(it.baseVersion, TaskFieldValue.typed(it.field, it.base)),
-                it.sent?.let { sent -> SentValue(TaskFieldValue.typed(it.field, sent), it.sentVersion) }, it.cut,
+                it.cut,
             )
         }
     }
@@ -175,10 +170,9 @@ class TaskEditTexts(private val savedState: SavedStateHandle, private val room: 
         notKeptState.value = entries.filterValues { !it.isSaved || it.isCut }.keys.toSet()
         val saved = entries.values.filter { it.isSaved }.map { entry ->
             val text = entry.content
-            val sent = text.sent.takeIf { entry.fits }
             SavedEditText(
                 text.slug, text.taskKey, text.field, if (entry.isCut) entry.beginning else text.text, text.base.version, entry.base,
-                sent?.value?.typed, sent?.version ?: 0, text.cut || entry.isCut,
+                text.cut || entry.isCut,
             )
         }
         if (owner == null || saved.isEmpty()) savedState.remove<String>(SAVED)

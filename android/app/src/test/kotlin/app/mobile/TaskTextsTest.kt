@@ -10,7 +10,6 @@ import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.UnsavedTasks
 import app.mobile.tasks.UnsavedText
-import app.mobile.tasks.SentValue
 import app.mobile.tasks.base
 import app.mobile.ui.feed.SavedTexts
 import app.mobile.ui.tasks.NewTaskDrafts
@@ -141,8 +140,8 @@ class TaskTextsTest {
 
     // The room
 
-    private fun text(number: Int, text: String, base: String = "", sent: String? = null) = UnsavedText(
-        "team", "WEB-$number", TaskField.DESCRIPTION, text, TaskBase(3, TaskFieldValue.Description(base)), sent?.let { SentValue(TaskFieldValue.Description(it), 3) },
+    private fun text(number: Int, text: String, base: String = "") = UnsavedText(
+        "team", "WEB-$number", TaskField.DESCRIPTION, text, TaskBase(3, TaskFieldValue.Description(base)),
     )
     private fun key(number: Int) = TaskEditTexts.Key("team", "WEB-$number", TaskField.DESCRIPTION)
     private fun former(saved: SavedStateHandle) = TaskEditTexts(saved, TaskTextRoom(SavedTexts()), "next").former("owner")
@@ -163,17 +162,16 @@ class TaskTextsTest {
         assertEquals(listOf(long), former(saved))
     }
 
-    /** What the server takes is never cut: without room only the memory of the last try goes. */
     @Test
     fun aTextThatCanBeSentIsKeptInFullWithoutRoom() {
         val saved = SavedStateHandle()
         val room = SavedTexts()
         val texts = TaskEditTexts(saved, TaskTextRoom(room), "p")
-        val full = text(1, "x".repeat(1_000), "b".repeat(1_000), "s".repeat(1_000))
+        val full = text(1, "x".repeat(1_000), "b".repeat(1_000))
+        room.put("composer", "message", SavedTexts.MAX_LENGTH - 2_000) {}
         texts.keep("owner", listOf(full))
+        room.put("other", "message", 1_000) {}
         assertEquals(listOf(full), former(saved))
-        room.put("composer", "message", SavedTexts.MAX_LENGTH - 2_500) {}
-        assertEquals(listOf(full.copy(sent = null)), former(saved))
         assertTrue(texts.notKept.value.isEmpty())
     }
 
@@ -236,6 +234,52 @@ class TaskTextsTest {
     fun aTaskOfAnotherWorkspaceWithTheSameKeyIsNotNamed() {
         val keys = setOf(key(1), key(2), key(1).copy(slug = "other", field = TaskField.TITLE))
         assertEquals(setOf(TaskField.DESCRIPTION), keys.fieldsOf("team", "WEB-1"))
+    }
+
+    /** XVMP: the sheet on screen hears when the edits of cards take its room, and when they give it back. */
+    @Test
+    fun anOpenNewTaskSheetHearsWhetherItsTextFits() = runTest {
+        val process = ready(TasksProcess(testScheduler))
+        process.viewModel.pickProject("WEB")
+        advanceUntilIdle()
+        process.viewModel.startNewTask()
+        process.viewModel.updateNewTaskTitle("new")
+        process.viewModel.updateNewTaskDetails("x".repeat(9_000))
+        process.type("a".repeat(9_000), TaskField.TITLE)
+        advanceUntilIdle()
+        assertEquals(true, process.sheet?.keptInFull)
+        process.type("b".repeat(9_000), TaskField.DESCRIPTION)
+        advanceUntilIdle()
+        assertEquals(false, process.sheet?.keptInFull)
+        process.mine.cancelTyping(route, TaskField.TITLE)
+        advanceUntilIdle()
+        assertEquals(true, process.sheet?.keptInFull)
+        assertEquals("x".repeat(9_000), process.sheet?.details)
+    }
+
+    @Test
+    fun aParkedTextWithoutRoomIsNotTheOpenSheets() = runTest {
+        val process = ready(TasksProcess(testScheduler))
+        process.loadProjects("team", "WEB", "CORE")
+        for (project in listOf("CORE", "WEB")) {
+            process.viewModel.pickProject(project)
+            advanceUntilIdle()
+            process.viewModel.startNewTask()
+            process.viewModel.updateNewTaskDetails(project.repeat(9_000 / project.length))
+            advanceUntilIdle()
+            if (project == "CORE") {
+                process.currentWorkspace.set("other")
+                advanceUntilIdle()
+                process.currentWorkspace.set("team")
+                advanceUntilIdle()
+                process.viewModel.showCard(route)
+                advanceUntilIdle()
+            }
+        }
+        process.type("a".repeat(5_000))
+        advanceUntilIdle()
+        assertFalse("the older one lost its room", "CORE".repeat(2_250) in process.savedText())
+        assertEquals(true, process.sheet?.keptInFull)
     }
 
     @Test

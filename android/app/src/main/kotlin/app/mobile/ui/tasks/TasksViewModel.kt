@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** What the Tasks tab shows. `projects` is null until the first project-list answer. */
@@ -163,7 +164,9 @@ class TasksViewModel @Inject constructor(
 
     private var sheet: Sheet? = null
     private val textRoom = TaskTextRoom(savedTexts)
-    private val drafts = NewTaskDrafts(savedState, textRoom)
+    private val drafts = NewTaskDrafts(savedState, textRoom) { key, fits ->
+        if (sheet?.key == key) newTaskState.update { it?.copy(keptInFull = fits) }
+    }
     private val editTexts = TaskEditTexts(savedState, textRoom, tasks.process)
 
     /** The typed titles and descriptions that would not come back in full after the process ends. */

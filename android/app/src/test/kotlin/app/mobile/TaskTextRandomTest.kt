@@ -17,6 +17,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,7 +40,14 @@ class TaskTextRandomTest {
     }
 
     /** The reader's side of one field. */
-    private class Mine(var typing: String? = null, var opened: String = "", var openedAt: Int = 0, var sent: String? = null, var sentAt: Int = 0)
+    private class Mine(var typing: String? = null, var opened: String = "", var openedAt: Int = 0, var sent: String? = null, var sentAt: Int = 0) {
+        /** What the editor, and the save, began on was seen by a former process. */
+        var openedBefore = false
+        /** What the reader saw there when the save began. */
+        var shown = ""
+        var sentBefore = false
+        val everSent = mutableSetOf<String>()
+    }
 
     private val outcomes = mutableMapOf<String, Int>()
 
@@ -62,7 +70,9 @@ class TaskTextRandomTest {
         var names = 0
         val lossMarks = keys.associateWith { 0 }.toMutableMap()
         var projectLoss = 0
-        var out = mutableSetOf<Pair<String, TaskField>>()
+        var out = mutableMapOf<Pair<String, TaskField>, String>()
+        // A request that left goes on there when the process ends.
+        val remoteScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         val log = mutableListOf<String>()
         /** What the server found wrong: thrown there it would only end the save. */
         var broken: String? = null
@@ -97,35 +107,48 @@ class TaskTextRandomTest {
             val text = request.title ?: request.description!!
             val id = key to field
             val mineOut = out
-            if (!mineOut.add(id)) broken = "two saves of $id at once"
+            if (mineOut.put(id, "queued") != null) broken = "two saves of $id at once"
+            val own = mine.getValue(id)
+            val (seenAt, isBefore) = own.sentAt to own.sentBefore
             val number = ++ask
             val asked = askedNow()
             try {
                 delay(random.nextLong(0, 60))
                 asked.ensureMayLeave()
                 if (state().edits[key]?.get(field)?.refused == true) broken = "$id left after the refusal"
-                delay(random.nextLong(0, 30))
-                if (!online) throw UnknownHostException()
-                if (random.nextInt(8) == 0) throw httpError(429)
-                if (!access) {
-                    if (state().edits[key]?.get(field)?.refused != true) lossMarks[key] = ask
-                    throw httpError(404, """{"code":"task.not_found"}""")
-                }
-                val remote = server.getValue(key)
-                if (request.version != remote.version) {
-                    val body = conflictBody(json(key, number))
-                    delay(random.nextLong(0, 60))
-                    throw httpError(409, body)
-                }
-                if (remote.theirs.getValue(field) > mine.getValue(id).sentAt) broken = "$id replaced a text nobody saw"
-                if (text != text.trim() || field == TaskField.TITLE && text.length !in 1..80) broken = "$id was sent though the api refuses it"
-                remote.version++
-                remote.texts[field] = text
-                stored += text
-                val answer = json(key, number)
-                delay(random.nextLong(0, 60))
-                if (random.nextInt(3) == 0) throw IOException("lost")
-                answer
+                mineOut[id] = "sent"
+                remoteScope.async {
+                    runCatching {
+                        delay(random.nextLong(0, 30))
+                        if (!online) throw UnknownHostException()
+                        if (random.nextInt(8) == 0) throw httpError(429)
+                        if (!access) {
+                            if (mineOut === out && state().edits[key]?.get(field)?.refused != true) lossMarks[key] = ask
+                            throw httpError(404, """{"code":"task.not_found"}""")
+                        }
+                        val remote = server.getValue(key)
+                        if (request.version != remote.version) {
+                            val body = conflictBody(json(key, number))
+                            mineOut[id] = "refused"
+                            delay(random.nextLong(0, 60))
+                            throw httpError(409, body)
+                        }
+                        val there = remote.texts.getValue(field)
+                        // One process may take a text for the one that was seen, or for its own; the next one may not.
+                        val isKnown = !isBefore && (there == own.shown || there in own.everSent)
+                        if (remote.theirs.getValue(field) > seenAt && !isKnown || isBefore && request.version != seenAt) broken = "$id replaced a text nobody saw"
+                        if (text != text.trim() || field == TaskField.TITLE && text.length !in 1..80) broken = "$id was sent though the api refuses it"
+                        remote.version++
+                        remote.texts[field] = text
+                        stored += text
+                        outcomes.merge(if (isBefore) "saved over an old base" else "saved", 1, Int::plus)
+                        val answer = json(key, number)
+                        mineOut[id] = "stored"
+                        delay(random.nextLong(0, 60))
+                        if (random.nextInt(3) == 0) throw IOException("lost")
+                        answer
+                    }
+                }.await().getOrThrow()
             } finally {
                 mineOut -= id
             }
@@ -173,7 +196,9 @@ class TaskTextRandomTest {
             val draft = state().drafts[key]?.get(field)
             // The app closed an untouched editor, or put a text back that it began on an older one.
             if (draft == null || draft.isPutBack) own.typing = null
-            val op = random.nextInt(20)
+            // A process mostly ends idle, so a running save calls for it too.
+            val isEnd = out.isNotEmpty() && random.nextInt(6) == 0
+            val op = if (isEnd) 19 else random.nextInt(20)
             if (op in 8..10 && item != null && draft?.isChanged == true) outcomes.merge("pressed", 1, Int::plus)
             log += "op$op $id v${server.getValue(key).version} item=${item?.version} edit=$edit draft=$draft"
             when (op) {
@@ -181,6 +206,7 @@ class TaskTextRandomTest {
                     unsaved.beginTyping(route, field, item.base(field))
                     if (edit?.isSaving != true) {
                         own.opened = item.value(field).typed!!
+                        own.openedBefore = false
                         own.openedAt = item.version
                         own.typing = state().drafts[key]?.get(field)?.text ?: fail("$id: no editor")
                     }
@@ -189,6 +215,7 @@ class TaskTextRandomTest {
                     if (draft.isPutBack) {
                         own.opened = draft.base.value.typed!!
                         own.openedAt = seen(draft, own)
+                        own.openedBefore = own.sentBefore
                     }
                     val text = when (random.nextInt(8)) {
                         0 -> ""
@@ -207,6 +234,9 @@ class TaskTextRandomTest {
                         val isSame = draft.text.trim() == draft.base.value.typed!!.trim()
                         own.sentAt = if (draft.isPutBack) seen(draft, own) else own.openedAt
                         own.sent = if (isSame) null else draft.text.trim()
+                        own.shown = draft.base.value.typed!!
+                        if (!draft.isPutBack) own.sentBefore = own.openedBefore
+                        own.sent?.let { own.everSent += it }
                         own.typing = null
                     }
                 }
@@ -217,14 +247,24 @@ class TaskTextRandomTest {
                 }
                 12 -> if (item != null && edit != null && !edit.isSaving && draft == null) {
                     outcomes.merge(edit.trouble.toString(), 1, Int::plus)
-                    if (edit.trouble == TaskTrouble.Conflict) own.sentAt = item.version
+                    if (edit.trouble == TaskTrouble.Conflict) {
+                        own.sentAt = item.version
+                        own.shown = item.value(field).typed!!
+                        own.sentBefore = false
+                    }
                     if (random.nextInt(4) > 0) unsaved.retry(route, field, item.base(field)) else { unsaved.dismiss(route, field); own.sent = null }
                 }
                 13, 14 -> {
                     val remote = server.getValue(key)
                     remote.version++
                     remote.theirs[field] = remote.version
-                    remote.texts[field] = "X${names++}"
+                    // Also what was there before, or what the reader sent.
+                    remote.texts[field] = when (random.nextInt(4)) {
+                        0 -> own.opened.ifEmpty { "A" }
+                        1 -> own.everSent.lastOrNull { it.isNotEmpty() } ?: "A"
+                        else -> "X${names++}"
+                    }
+                    stored += remote.texts.getValue(field)
                     if (random.nextBoolean() && online) tasks.taskUpdated("team", "WEB", key)
                 }
                 15 -> if (random.nextInt(3) == 0) {
@@ -243,8 +283,10 @@ class TaskTextRandomTest {
                     visit++
                     open()
                 } else tasks.hide("team", route)
-                19 -> if (random.nextInt(4) == 0) {
+                19 -> if (isEnd || random.nextInt(4) == 0) {
                     outcomes.merge("died", 1, Int::plus)
+                    out.values.forEach { outcomes.merge("died $it", 1, Int::plus) }
+                    mine.values.forEach { it.openedBefore = true; it.sentBefore = true }
                     val texts = tasks.unsavedTexts.value.values.flatten()
                     for ((typed, left) in mine) {
                         val text = left.typing?.takeIf { it.trim() != left.opened.trim() } ?: continue
@@ -256,7 +298,7 @@ class TaskTextRandomTest {
                     scope.cancel()
                     runCurrent()
                     process().let { (nextScope, next) -> scope = nextScope; tasks = next }
-                    out = mutableSetOf()
+                    out = mutableMapOf()
                     visit++
                     keys.forEach { lossMarks[it] = 0 }
                     projectLoss = 0
@@ -278,7 +320,6 @@ class TaskTextRandomTest {
         verify()
         if (api.updates.size != calls) fail("a save by itself")
         for (key in keys) state().edits[key].orEmpty().forEach { (field, edit) -> if (edit.isSaving) fail("$key $field never ended") }
-        outcomes.merge("stored", stored.size, Int::plus)
         scope.cancel()
     }
 
@@ -287,10 +328,10 @@ class TaskTextRandomTest {
         val seeds = System.getProperty("taskTextSeeds")?.toInt() ?: SEEDS
         for (seed in 1..seeds) scenario(seed)
         println("random texts seeds=$seeds $outcomes")
-        for (needed in listOf("Conflict", "stored", "died")) assertTrue("$needed was not reached: $outcomes", (outcomes[needed] ?: 0) > 0)
+        for (needed in listOf("Conflict", "saved", "saved over an old base", "died queued", "died sent", "died refused", "died stored")) assertTrue("$needed was not reached: $outcomes", (outcomes[needed] ?: 0) > 0)
     }
 
     private companion object {
-        const val SEEDS = 300
+        const val SEEDS = 500
     }
 }

@@ -25,6 +25,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -63,8 +64,13 @@ class TaskTextEditingTest {
     private fun TaskRepository.save(field: TaskField = TaskField.TITLE) = mine.saveTyped(route, field)
     private fun TaskRepository.submit(text: String, field: TaskField = TaskField.TITLE) { open(field); type(text, field); save(field) }
 
-    private fun TestScope.repository() =
-        TaskRepository(SessionApi(api), SessionApi(api), tokens.signIns, CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)))
+    /** What runs in the process of the last [repository]. */
+    private var running = CoroutineScope(SupervisorJob())
+
+    private fun TestScope.repository(): TaskRepository {
+        running = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        return TaskRepository(SessionApi(api), SessionApi(api), tokens.signIns, running)
+    }
 
     private fun test(body: suspend TestScope.(TaskRepository) -> Unit) = runTest {
         server = on(3)
@@ -426,12 +432,16 @@ class TaskTextEditingTest {
         assertTrue(tasks.unsavedTexts.value.isEmpty())
     }
 
-    /** What the next process of the same sign-in starts with. */
-    private fun TestScope.next(former: TaskRepository): TaskRepository = repository().also {
-        it.restoreTexts(signIn, former.texts)
-        it.activate(signIn, "team")
-        api.updates.clear()
-        show(it)
+    /** The process ends, with whatever it was doing, and the next one of the same sign-in starts. */
+    private fun TestScope.next(former: TaskRepository): TaskRepository {
+        running.cancel()
+        runCurrent()
+        return repository().also {
+            it.restoreTexts(signIn, former.texts)
+            it.activate(signIn, "team")
+            api.updates.clear()
+            show(it)
+        }
     }
 
     @Test
@@ -450,41 +460,118 @@ class TaskTextEditingTest {
     }
 
     @Test
-    fun aSaveThatWasOutWhenTheProcessEndedIsSettledByARead() = test { tasks ->
-        for (isStored in listOf(true, false)) {
-            server = on(3)
-            tasks.readCard("team", route)
-            val held = hold()
+    fun aSaveThatWasOutWhenTheProcessEndedIsSettledByARead() {
+        for (isStored in listOf(true, false)) test { tasks ->
+            hold()
             tasks.submit("mine")
             runCurrent()
             if (isStored) server = on(4, "mine")
             val next = next(tasks)
             assertEquals(if (isStored) null else "mine", next.draft()?.text)
             assertEquals(if (isStored) 0 else 1, next.texts.size)
-            held.complete { throw UnknownHostException() }
+        }
+    }
+
+    // What a process does not know of the former one: any conflict asks
+
+    /** Saves the restored text while the server has [there]: it asks, and nothing goes out by itself. */
+    private fun TestScope.asks(tasks: TaskRepository, there: TaskList200ResponseInner) {
+        api.updates.clear()
+        server = there
+        answer({ conflict(there) }, { on(9, "overwritten") })
+        tasks.save()
+        runCurrent()
+        assertEquals("only the reader's own try", listOf(3), api.updates.map { it.version })
+        assertEquals(TaskTrouble.Conflict, tasks.edit()?.trouble)
+        assertEquals(there.title, tasks.item?.title)
+    }
+
+    /** XVMJ: what the former process sent was shown not to be stored, before this one ended too. */
+    @Test
+    fun aTryOfAnEarlierProcessIsNoEvidence() = test { tasks ->
+        answer({ throw SocketTimeoutException() })
+        tasks.submit("first")
+        runCurrent()
+        tasks.open()
+        tasks.type("second")
+        val next = next(tasks)
+        server = on(5, "theirs")
+        next.readCard("team", route)
+        runCurrent()
+        server = on(6, "first")
+        asks(next(next), server)
+    }
+
+    @Test
+    fun aSaveThatNeverLeftIsNoEvidence() = test { tasks ->
+        tasks.submit("first")
+        val next = next(tasks)
+        next.type("second")
+        asks(next, on(4, "first"))
+    }
+
+    @Test
+    fun aBaseThatWentAndCameBackBeforeTheProcessEndedIsAConflict() = test { tasks ->
+        tasks.open()
+        tasks.type("mine")
+        server = on(4, "theirs")
+        tasks.readCard("team", route)
+        runCurrent()
+        server = on(5)
+        asks(next(tasks), server)
+    }
+
+    /** The price: here only another field changed, or the text is the reader's own. It cannot be told from the above. */
+    @Test
+    fun aRestoredTextAsksOnceMoreThanNeeded() {
+        for (there in listOf(on(4), on(4, "first"))) test { tasks ->
+            hold()
+            tasks.submit("first")
             runCurrent()
-            tasks.mine.dismiss(route, TaskField.TITLE)
+            val next = next(tasks)
+            next.type("second")
+            asks(next, there)
+            // The answer begins a usual save: what happens from now on is known.
+            api.updates.clear()
+            answer({ conflict(on(5, there.title)) }, { on(6, "second").also { server = it } })
+            next.mine.retry(route, TaskField.TITLE, next.item!!.base(TaskField.TITLE))
+            runCurrent()
+            assertEquals(listOf(4, 5), api.updates.map { it.version })
+            assertNull(next.edit())
         }
     }
 
     @Test
-    fun myOwnTextOfTheFormerProcessIsNoConflictWithMyself() {
-        for (wasOut in listOf(true, false)) test { tasks ->
-            val held = hold()
-            tasks.submit("first")
-            runCurrent()
-            if (!wasOut) held.complete { throw SocketTimeoutException() }
-            runCurrent()
-            val next = next(tasks)
-            next.type("second")
-            server = on(4, "first")
-            answer({ conflict(on(4, "first")) }, { on(5, "second").also { server = it } })
-            next.save()
-            runCurrent()
-            assertEquals("out $wasOut", listOf(3, 4), api.updates.map { it.version })
-            assertNull(next.edit())
-            held.complete { throw UnknownHostException() }
-        }
+    fun aRestoredTextThatTheServerHasIsSavedWithoutAQuestion() = test { tasks ->
+        hold()
+        tasks.submit("mine")
+        runCurrent()
+        val next = next(tasks)
+        answer({ conflict(on(4, "mine").also { server = it }) })
+        next.save()
+        runCurrent()
+        assertNull(next.edit())
+        assertNull(next.draft())
+        assertEquals("mine", next.item?.title)
+    }
+
+    /** A failure or a refusal in between does not make the old base a known one. */
+    @Test
+    fun aRestoredTextAsksAlsoAfterAFailureAndARefusal() = test { tasks ->
+        tasks.open()
+        tasks.type("mine")
+        val next = next(tasks)
+        answer({ throw UnknownHostException() })
+        next.save()
+        runCurrent()
+        assertEquals(TaskSaveFailure.OFFLINE, next.failure())
+        refused()
+        next.readCard("team", route)
+        runCurrent()
+        readable()
+        show(next)
+        assertEquals("mine", next.draft()?.text)
+        asks(next, on(4))
     }
 
     /** The list alone can tell; once the reader types in it again it is in use and stays. */
