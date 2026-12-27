@@ -533,10 +533,12 @@ Versions without a path in their filter leave its links to the browser.
     What was heard since a read was asked for is laid over its answer.
   - It is read when a feed of the channel comes on screen, once the catch-up of a connect is over, when the list is opened,
     and after each write. A read that failed is not repeated by itself, but once more when the catch-up of that connect had missed something
-    and has it now (as for who is online). After a 429 nothing is asked for before the server's time.
+    and has it now (as for who is online). After a 429, also of a pin or unpin, no list is
+    asked for before the server's time; a press still goes out.
   - The moments are those of `ReactionLedger`, so refusals of the feed and of the pins count for each other: after a 403 or
     404 nothing shows until a read asked for later succeeds. A removal or a leave empties the list.
-  - After a lost answer to a write the next read decides whether it was done; if that fails too, the reader is told to check.
+  - After a lost answer to a write the next read decides whether it was done, not an event, which may be somebody else's;
+    if that read fails too, the reader is told to check.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
   column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message

@@ -12,6 +12,7 @@ import app.mobile.data.local.previewBody
 import app.mobile.realtime.ConnectionState
 import java.io.IOException
 import kotlin.random.Random
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -740,8 +741,10 @@ class PinRepositoryTest {
             server.writes += limited(20_000) to false
             pin(2)
             pins.reload(channel)
+            // Both come at one moment: nobody has heard of the removal when the pause ends.
+            test.advanceTimeBy(20_000)
             messages.removeChannels(listOf(channel))
-            later(21_000)
+            now()
             assertNull(shown())
             assertEquals(1, server.lists())
         }
