@@ -108,7 +108,9 @@ fun MainScaffold(
             }
         },
         navigationSuiteType = suiteType,
-        primaryActionContent = {
+        primaryActionContent = primaryAction@{
+            // Above a bottom bar it floats, and would cover the Send button of a conversation or a thread.
+            if (destination == Destination.CHATS && chatsBackStack.size > 1 && suiteType in BOTTOM_BARS) return@primaryAction
             // A collapsed rail is narrower than the label: the button shows its icon, which then names it.
             val narrow = suiteType == NavigationSuiteType.NavigationRail ||
                 suiteType == NavigationSuiteType.WideNavigationRailCollapsed
@@ -144,6 +146,8 @@ fun MainScaffold(
         }
     }
 }
+
+private val BOTTOM_BARS = setOf(NavigationSuiteType.NavigationBar, NavigationSuiteType.ShortNavigationBarCompact, NavigationSuiteType.ShortNavigationBarMedium)
 
 @Composable
 private fun ComingSoon(destination: Destination) {

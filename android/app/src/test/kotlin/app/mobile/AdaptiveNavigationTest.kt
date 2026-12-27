@@ -68,7 +68,10 @@ class AdaptiveNavigationTest {
         shell()
         compose.onRoot().captureRoboImage("screenshots/compact-list.png")
 
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("mobile").performClick()
+        // It would cover the Send button (UL-989).
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertIsDisplayed()
         compose.onNodeWithText("general").assertDoesNotExist()
