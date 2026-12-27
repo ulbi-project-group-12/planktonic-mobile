@@ -52,9 +52,9 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     private(set) var attachments: [StoredAttachment]? = nil
     /// The server will never take the message with these files (`message.attachment_invalid`).
     private(set) var filesRefused: Bool? = nil
-    /// `StoredDraft.id` of the draft this was made of (UL-611): sent now, so it never shows in a composer again,
-    /// also when the app ended before that draft was erased.
-    var draft: String? = nil
+    /// Each `StoredDraft.id` that the draft this was made of may have on the device (UL-611): sent now, so it never
+    /// shows in a composer again, also when the app ended before that draft was erased.
+    var drafts: Set<String>? = nil
 
     /// The record of a message with [files]; unchanged without any.
     func withFiles(_ files: [FeedAttachment], refused: Bool) -> StoredMessage {

@@ -2160,9 +2160,7 @@ public final class MessageFeed: ComposerDraft {
     /// the outbox, whose record names it: the app can end in between.
     func sendDraft(evenIfNotStored: Bool) -> SendOutcome {
         let text = prepareDraftForSend()
-        // The device may have an older text under another id, which the message would not speak for.
-        unsent.saveDrafts()
-        let outcome = put(text, evenIfNotStored: evenIfNotStored, draft: unsent.drafts.id(at: place))
+        let outcome = put(text, evenIfNotStored: evenIfNotStored, drafts: unsent.drafts.ids(at: place))
         switch outcome {
         case .queued:
             unsent.drafts.clear(place)
@@ -2174,12 +2172,12 @@ public final class MessageFeed: ComposerDraft {
     }
 
     /// Puts [text] and the attached files into the outbox as "sending". `send` then delivers it. The
-    /// files leave the composer only once the message is there. [draft]: as in `Outbox.add`.
-    func put(_ text: String, evenIfNotStored: Bool = false, draft: String? = nil) -> SendOutcome {
+    /// files leave the composer only once the message is there. [drafts]: as in `Outbox.add`.
+    func put(_ text: String, evenIfNotStored: Bool = false, drafts: Set<String>? = nil) -> SendOutcome {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let files = uploads.ready, Self.fits(body, hasFiles: !files.isEmpty) else { return .refused }
         let outcome = unsent.add(
-            body, files: files, draft: draft, to: channelID, evenIfNotStored: evenIfNotStored)
+            body, files: files, drafts: drafts, to: channelID, evenIfNotStored: evenIfNotStored)
         if case .queued(let id) = outcome {
             uploads.clear()
             destination?.written.insert(id.lowercased())

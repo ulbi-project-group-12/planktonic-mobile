@@ -123,6 +123,8 @@ public final class ChannelDirectory {
     /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
     /// again.
     private var removed: Set<String> = []
+    /// Removed while there was no outbox to take their messages and drafts from.
+    @ObservationIgnored private var lostBeforeProfile: Set<String> = []
     /// The number of each channel's last removal, kept when the channel comes back and over a
     /// workspace switch: a request that was out tells by it that one came meanwhile.
     private var lastRemovals: [String: Int] = [:]
@@ -826,7 +828,8 @@ public final class ChannelDirectory {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
         tasks?.channelsLost(lost)
-        outbox?()?.forget(channels: lost)
+        // Before the profile nobody has what is unsent: `askAboutLostChannels` does it then.
+        if let outbox = outbox?() { outbox.forget(channels: lost) } else { lostBeforeProfile.formUnion(lost) }
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
         search?.keepFilters(within: filterChannels)
@@ -873,7 +876,13 @@ public final class ChannelDirectory {
     func retryNotes() { outbox?()?.retryNotes() }
 
     /// The profile has been answered: there is a connection, and what is unsent is known.
-    public func askAboutLostChannels() { lostChannels.askNow() }
+    public func askAboutLostChannels() {
+        if !lostBeforeProfile.isEmpty, let outbox = outbox?() {
+            outbox.forget(channels: lostBeforeProfile)
+            lostBeforeProfile = []
+        }
+        lostChannels.askNow()
+    }
 
     /// The answer counts only for the membership it was asked about, as in a leave.
     func askWhetherLost(_ id: String) async -> LostChannels.Answer {
@@ -1188,6 +1197,7 @@ public final class ChannelDirectory {
     /// Signed out.
     public func reset() {
         leaveWorkspace()
+        lostBeforeProfile = []
         for kept in unsavedTasks.values { kept.clear() }
         unsavedTasks = [:]
     }

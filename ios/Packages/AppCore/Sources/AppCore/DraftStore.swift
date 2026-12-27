@@ -5,7 +5,7 @@ import Observation
 /// composers show, and its copy on the device. The `Outbox` has it, so it outlives the feeds.
 ///
 /// Written at most once a second while somebody types, at once by `flush`. A failed write is silent: the text
-/// here still stands, and the next write tries again. A sent text is erased at once; `StoredMessage.draft` makes up
+/// here still stands, and the next write tries again. A sent text is erased at once; `StoredMessage.drafts` makes up
 /// for an app that ends in between, and a mark for a record that cannot be erased.
 @MainActor
 @Observable
@@ -37,6 +37,8 @@ final class DraftStore {
     /// The drafts that the unsent messages found at the start were made of.
     private let sent: Set<String>
     @ObservationIgnored private var timer: Task<Void, Never>?
+    /// Before the next write. It doubles up to a minute while the device refuses a text.
+    @ObservationIgnored private var pause = writePause
     @ObservationIgnored private var retired = false
     /// nil: in memory only (tests, previews).
     private let storage: (any DraftStorage)?
@@ -76,7 +78,8 @@ final class DraftStore {
 
     func text(at place: DraftPlace) -> String { drafts[place]?.text ?? "" }
     func picks(at place: DraftPlace) -> [MentionPick] { drafts[place]?.picks ?? [] }
-    func id(at place: DraftPlace) -> String? { drafts[place]?.id }
+    /// Of all that the device may have there: also of an older text when a write failed.
+    func ids(at place: DraftPlace) -> Set<String> { stored[place] ?? [] }
 
     /// The body the server would get; nil when nothing is written.
     func body(at place: DraftPlace) -> String? {
@@ -122,8 +125,12 @@ final class DraftStore {
         drafts[place] = draft.text.isEmpty && draft.picks.isEmpty ? nil : draft
         guard storage != nil else { return }
         unsaved.insert(place)
+        schedule()
+    }
+
+    private func schedule() {
         guard timer == nil else { return }
-        let due = clock.now + Self.writePause
+        let due = clock.now + pause
         timer = Task { [weak self, clock] in
             await clock.pause(until: due)
             guard !Task.isCancelled else { return }
@@ -149,12 +156,15 @@ final class DraftStore {
 
     // MARK: the device
 
-    /// Writes what is not on the device yet.
+    /// Writes what is not on the device yet. A text that the device refuses is tried again, ever more rarely.
     func flush() {
         guard !retired else { return }
         timer?.cancel()
         timer = nil
         for place in unsaved { write(place) }
+        guard unsaved.contains(where: { drafts[$0]?.isBlank == false }) else { return pause = Self.writePause }
+        pause = min(pause * 2, .seconds(60))
+        schedule()
     }
 
     /// Once more what the device refused to read or to erase.

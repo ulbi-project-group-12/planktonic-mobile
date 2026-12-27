@@ -163,24 +163,18 @@ public struct DraftFiles: DraftStorage {
     private func file(_ draft: StoredDraft) -> URL { folder.file(Self.name(draft.authorId, draft.place)) }
 
     public func scan() -> (records: [StoredDraft], complete: Bool) {
-        struct Version: Decodable { let version: Int }
         guard let files = try? folder.files() else { return ([], false) }
         var (records, complete) = ([StoredDraft](), true)
         for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file) else {
+            // Damaged, of a later version, or under a name that its text does not give: it stays, and goes by its name.
+            guard let data = try? Data(contentsOf: file),
+                let draft = try? JSONDecoder().decode(StoredDraft.self, from: data),
+                draft.version == StoredDraft.currentVersion, self.file(draft).lastPathComponent == file.lastPathComponent
+            else {
                 complete = false
                 continue
             }
-            if let draft = try? JSONDecoder().decode(StoredDraft.self, from: data),
-                draft.version == StoredDraft.currentVersion
-            {
-                // Under another name it could never be deleted.
-                if self.file(draft).lastPathComponent == file.lastPathComponent { records.append(draft) }
-            } else if let version = try? JSONDecoder().decode(Version.self, from: data).version,
-                version > StoredDraft.currentVersion
-            {
-                complete = false
-            }
+            records.append(draft)
         }
         return (records, complete)
     }

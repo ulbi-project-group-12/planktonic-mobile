@@ -30,7 +30,7 @@ public final class Outbox {
         var searchUntil: Date? = nil
         var keptSince: Date? = nil
         /// As in `StoredMessage`.
-        var draft: String? = nil
+        var drafts: Set<String>? = nil
         /// The ended sign-in that wrote it, while the marks that may name it cannot be read; nil: this one.
         var writtenIn: String? = nil
     }
@@ -129,7 +129,7 @@ public final class Outbox {
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
         let own = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
         drafts = DraftStore(
-            storage: draftStorage, signIn: signIn, accountID: accountID, sent: Set(own.compactMap(\.draft)),
+            storage: draftStorage, signIn: signIn, accountID: accountID, sent: Set(own.flatMap { $0.drafts ?? [] }),
             clock: clock)
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
@@ -147,7 +147,7 @@ public final class Outbox {
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
                     attachments: record.files),
                 restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil,
-                keptSince: record.keptSince, draft: record.draft)
+                keptSince: record.keptSince, drafts: record.drafts)
             entry.message.filesRefused = record.filesRefused == true
             guard (record.signIn ?? "") == signIn else {
                 // The server ended the sign-in that wrote it: only the user sends it now. From here on it
@@ -252,10 +252,10 @@ public final class Outbox {
     }
 
     /// Stores [body] with its uploaded [files] as "sending"; `startSending` then sends it. While its channel is paused and the
-    /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824). [draft]: the
-    /// `StoredDraft.id` of the text it was made of.
+    /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824). [drafts]: as in
+    /// `StoredMessage`.
     func add(
-        _ body: String, files: [FeedAttachment] = [], draft: String? = nil, to channelID: String,
+        _ body: String, files: [FeedAttachment] = [], drafts: Set<String>? = nil, to channelID: String,
         evenIfNotStored: Bool
     ) -> MessageFeed.SendOutcome {
         guard !retired else { return .refused }
@@ -267,7 +267,7 @@ public final class Outbox {
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
                 delivery: .sending, attachments: files),
-            restored: false, afterSeq: knownSeq(in: channelID), draft: draft)
+            restored: false, afterSeq: knownSeq(in: channelID), drafts: drafts)
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
             entry.message.delivery = .failed
             (entry.retryAt, entry.attempts) = (date(wait.deadline), attempts[channelID, default: 0])
@@ -305,7 +305,7 @@ public final class Outbox {
                 serverUntil: serverUntil.map(date), savedAt: savedAt, afterSeq: entry.afterSeq,
                 searchUntil: entry.searchUntil, keptSince: entry.keptSince
             ).withFiles(entry.message.attachments, refused: entry.message.filesRefused)
-        record.draft = entry.draft
+        record.drafts = entry.drafts
         try storage?.save(record)
     }
 

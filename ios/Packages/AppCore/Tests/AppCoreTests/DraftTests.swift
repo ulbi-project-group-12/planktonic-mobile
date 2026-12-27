@@ -70,17 +70,58 @@ struct DraftTests {
         #expect(device.drafts == ["half"])
     }
 
-    @Test func aFailedWriteIsTriedAgainAndDoesNotLoop() async {
+    /// By itself, with a pause that doubles up to a minute: the person may have stopped typing.
+    @Test func aFailedWriteIsTriedAgainWithoutALoop() async {
+        let device = await Device.started()
+        device.app.drafts.faults.withLock { $0.save = true }
+        device.app.feed().draft = "one"
+        for pause in [1, 2, 4, 8, 16, 32, 60, 60] {
+            #expect(await until { device.clock.waiting == 1 })
+            let tries = device.app.life.steps
+            device.clock.advance(by: .seconds(pause) - .milliseconds(1))
+            await quiet()
+            #expect(device.app.life.steps == tries, "\(pause)")
+            device.clock.advance(by: .milliseconds(1))
+            #expect(await until { device.app.life.steps == tries + 1 }, "\(pause)")
+        }
+        #expect(device.app.feed().draft == "one")
+        #expect(device.drafts.isEmpty)
+        device.app.drafts.faults.withLock { $0.save = false }
+        #expect(await until { device.clock.waiting == 1 })
+        device.clock.advance(by: .seconds(60))
+        #expect(await until { device.drafts == ["one"] })
+        #expect(await until { device.clock.waiting == 0 })
+        // The next write waits a second again.
+        device.app.feed().draft = "two"
+        await pass(device)
+        #expect(await until { device.drafts == ["two"] })
+    }
+
+    /// Nothing is lost with it: the next list, connect or write is enough.
+    @Test func aFailedErasureWaitsForNoTimer() async {
+        let device = await Device.started()
+        device.app.feed().draft = "one"
+        device.app.session.outbox?.saveDrafts()
+        device.app.drafts.faults.withLock { ($0.save, $0.delete, $0.saveMarks) = (true, true, true) }
+        device.app.feed().draft = ""
+        device.app.session.outbox?.saveDrafts()
+        #expect(device.drafts == ["one"])
+        await quiet()
+        #expect(device.clock.waiting == 0)
+        device.app.drafts.faults.withLock { ($0.save, $0.delete, $0.saveMarks) = (false, false, false) }
+        await device.open()
+        #expect(device.drafts.isEmpty)
+    }
+
+    @Test func aSignOutEndsTheTries() async {
         let device = await Device.started()
         device.app.drafts.faults.withLock { $0.save = true }
         device.app.feed().draft = "one"
         await pass(device)
+        #expect(await until { device.clock.waiting == 1 })
+        await device.app.signOut()
         #expect(await until { device.clock.waiting == 0 })
-        #expect(device.app.feed().draft == "one")
         #expect(device.drafts.isEmpty)
-        device.app.drafts.faults.withLock { $0.save = false }
-        device.app.session.outbox?.saveDrafts()
-        #expect(device.drafts == ["one"])
     }
 
     @Test(arguments: ["", " \n"]) func anEmptiedDraftIsErased(text: String) async {
@@ -262,7 +303,8 @@ struct DraftTests {
     }
 
     /// The device still has the draft of the last start, and the text was changed and sent within a second.
-    @Test func anOlderVersionOfASentTextDoesNotComeBackEither() async {
+    /// Also when the device takes the message and not the draft.
+    @Test(arguments: [false, true]) func anOlderVersionOfASentTextDoesNotComeBackEither(broken: Bool) async {
         var sent = 0
         for steps in 0..<12 {
             let device = await Device.started()
@@ -270,6 +312,8 @@ struct DraftTests {
             device.app.session.outbox?.saveDrafts()
             await device.restart()
             device.app.feed().draft = "newer"
+            device.app.drafts.faults.withLock { $0.save = broken }
+            if broken { device.app.session.outbox?.saveDrafts() }
             device.app.life.end(after: steps)
             _ = device.app.directory.sendDraft(of: device.app.feed())
             await device.restart()
@@ -567,7 +611,7 @@ struct DraftTests {
             let channel = channels[Int.random(in: 0..<2, using: &random)]
             let feed = device.app.feed(channel)
             var what = "\(seed)/\(step) \(channel.suffix(2)) "
-            switch Int.random(in: 0..<9, using: &random) {
+            switch Int.random(in: 0..<11, using: &random) {
             case 0...2:
                 what += "type"
                 if !feed.draft.isEmpty { over.insert(feed.draft) }
@@ -593,6 +637,28 @@ struct DraftTests {
                 device.startDraftFaults.delete = Bool.random(using: &random)
                 device.startDraftFaults.hide = Int.random(in: 0..<3, using: &random) == 0
                 await device.restart()
+            case 9:
+                // The file is broken while the app is closed.
+                what += "damage"
+                device.app.session.outbox?.saveDrafts()
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path)) ?? [] {
+                    let file = device.draftsDirectory.appending(path: name)
+                    let draft = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(StoredDraft.self, from: $0) }
+                    if draft?.channelId == channel { try? Data("{".utf8).write(to: file) }
+                }
+                expected[channel] = ""
+                await device.restart()
+            case 10:
+                what += "lose before the profile"
+                device.app.session.outbox?.saveDrafts()
+                device.startDraftFaults.delete = false
+                over.formUnion([expected[channel] ?? ""].filter { !$0.isEmpty })
+                await device.server.failProfile(true)
+                await device.restart()
+                device.app.directory.forget(channels: [channel])
+                await device.server.failProfile(false)
+                await device.open()
+                expected[channel] = ""
             case 7:
                 what += "heal"
                 device.app.drafts.faults.withLock { $0 = .init() }
@@ -665,6 +731,49 @@ struct DraftTests {
         #expect(device.app.feed().draft.isEmpty)
     }
 
+    /// The socket can be there before the profile: nobody has the drafts yet to take them.
+    @Test func aRemovalBeforeTheProfileCameTakesTheDraftsToo() async throws {
+        let device = await Device.started()
+        device.app.feed().draft = "one"
+        try composer(device).draft = "two"
+        device.app.feed(World.random).draft = "kept"
+        device.app.session.outbox?.saveDrafts()
+        // Not sent yet when the app ends.
+        _ = device.app.feed().put("unsent")
+        #expect(device.files.count == 1)
+        await device.server.failProfile(true)
+        await device.restart()
+        #expect(device.app.session.outbox == nil)
+        device.app.directory.forget(channels: [World.general.uppercased()])
+        await device.server.failProfile(false)
+        await device.open()
+        #expect(device.app.feed().draft.isEmpty)
+        #expect(try composer(device).draft.isEmpty)
+        #expect(device.drafts == ["kept"])
+        #expect(device.files.isEmpty)
+        #expect(await !device.server.bodies().contains("unsent"))
+        // Once: what is written after the return stays.
+        device.app.feed().draft = "later"
+        await device.app.session.refreshProfile()
+        #expect(device.app.feed().draft == "later")
+    }
+
+    /// The removal was one of the person who is gone.
+    @Test func aRemovalOfAnEarlierSignInTakesNothingOfTheNext() async {
+        let device = await Device.started()
+        device.app.feed().draft = "Ada's"
+        await device.app.forceOut()
+        await device.app.signIn("grace")
+        await device.server.failProfile(true)
+        await device.restart()
+        device.app.directory.forget(channels: [World.general])
+        await device.app.forceOut()
+        await device.server.failProfile(false)
+        await device.app.signIn("ada")
+        await device.app.directory.load(workspace: "team")
+        #expect(device.app.feed().draft == "Ada's")
+    }
+
     enum Reading: CaseIterable { case comesBack, staysAway }
 
     /// Leaving deletes the drafts, so a question that could not count them is not enough. Nobody is locked in:
@@ -697,19 +806,26 @@ struct DraftTests {
     }
 
     /// A file that nobody can read is no reason to ask in every other channel.
-    @Test func aBrokenDraftElsewhereIsNotAskedAbout() async throws {
+    @Test(arguments: ["{", #"{"version":99}"#]) func aBrokenDraftElsewhereIsNotAskedAbout(content: String) async throws {
         let device = await Device.started()
         device.app.feed(World.random).draft = "half"
         device.app.session.outbox?.saveDrafts()
         let name = try #require(FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path).first)
-        try Data(#"{"version":99}"#.utf8).write(to: device.draftsDirectory.appending(path: name))
+        try Data(content.utf8).write(to: device.draftsDirectory.appending(path: name))
         await device.restart()
+        // It starts nothing by itself.
+        await quiet()
+        #expect(device.clock.waiting == 0)
         #expect(device.app.directory.unsent(in: World.general).isEmpty)
         #expect(device.app.directory.unsent(in: World.random).unread)
         device.app.feed().draft = "here"
         #expect(!device.app.directory.unsent(in: World.general).unread)
         device.app.session.outbox?.saveDrafts()
         #expect(!device.app.directory.unsent(in: World.general).unread)
+        // A lost channel takes the broken file with it.
+        device.app.directory.forget(channels: [World.random])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path).count == 1)
+        #expect(device.drafts == ["here"])
     }
 
     /// Missing from the lists is not the word of the server, and a draft is no reason to ask for it.
@@ -763,23 +879,53 @@ struct DraftTests {
         #expect(!names[0].contains(World.ada) && !names[0].contains(World.general))
     }
 
-    /// Damaged: as if nothing were there. Of a later version: left alone, but not after a sign-out.
-    @Test func filesOfAnotherKindHurtNobody() async throws {
+    /// Damaged or of a later version: not shown and not deleted, but for a sign-out or a new text in its place.
+    @Test(arguments: ["{", #"{"version":99}"#], [false, true])
+    func filesOfAnotherKindHurtNobody(content: String, typed: Bool) async throws {
         let device = await Device.started()
         device.app.feed().draft = "half"
         device.app.session.outbox?.saveDrafts()
         let files = DraftFiles(directory: device.draftsDirectory)
         let name = try #require(FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path).first)
         let file = device.draftsDirectory.appending(path: name)
-        try Data("{".utf8).write(to: file)
-        #expect(files.scan() == ([], true))
-        try Data(#"{"version":99}"#.utf8).write(to: file)
+        try Data(content.utf8).write(to: file)
         #expect(files.scan() == ([], false))
         try Data("?".utf8).write(to: device.draftsDirectory.appending(path: "over.marks"))
         await device.restart()
         #expect(device.app.feed().draft.isEmpty)
         #expect(FileManager.default.fileExists(atPath: file.path))
+        if typed {
+            device.app.feed().draft = "new"
+            device.app.session.outbox?.saveDrafts()
+            #expect(device.drafts == ["new"])
+            #expect(!device.app.directory.unsent(in: World.general).unread)
+        }
         await device.app.signOut()
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// Of a later version though it reads like one of today, or not where its text says.
+    @Test(arguments: [false, true]) func aDraftThatCouldNotBeDeletedIsNotShown(moved: Bool) async throws {
+        let device = await Device.started()
+        device.app.feed().draft = "half"
+        device.app.session.outbox?.saveDrafts()
+        let name = try #require(FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path).first)
+        let file = device.draftsDirectory.appending(path: name)
+        if moved {
+            let other = name.split(separator: "-").dropLast().joined(separator: "-") + "-0.json"
+            try FileManager.default.moveItem(at: file, to: device.draftsDirectory.appending(path: other))
+        } else {
+            let text = try #require(String(data: Data(contentsOf: file), encoding: .utf8))
+            let later = text.replacingOccurrences(of: #""version":1"#, with: #""version":99"#)
+            #expect(later != text)
+            try Data(later.utf8).write(to: file)
+        }
+        #expect(DraftFiles(directory: device.draftsDirectory).scan() == ([], false))
+        await device.restart()
+        #expect(device.app.feed().draft.isEmpty)
+        #expect(device.app.directory.unsent(in: World.general).unread)
+        await device.app.signOut()
+        let left = try FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path)
+        #expect(!left.contains { $0.hasSuffix(".json") })
     }
 }
