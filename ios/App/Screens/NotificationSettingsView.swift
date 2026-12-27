@@ -69,6 +69,8 @@ enum QuietTimeCopy {
             String(localized: "Each day can be chosen once.")
         case .offline:
             String(localized: "Check your internet connection and try again.")
+        case .unconfirmed:
+            String(localized: "No clear answer: the working hours may have been saved. Try again.")
         case .general:
             String(localized: "Couldn’t save working hours")
         }

@@ -7025,6 +7025,16 @@
         }
       }
     },
+    "No clear answer: the working hours may have been saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: рабочие часы могли сохраниться. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
     "Working hours were changed elsewhere. Saving will replace them.": {
       "localizations": {
         "ru": {

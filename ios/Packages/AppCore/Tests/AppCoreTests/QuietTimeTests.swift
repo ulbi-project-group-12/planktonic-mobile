@@ -228,6 +228,21 @@ private actor QuietTimeTransport: ClientTransport {
     return (QuietTimeStore(client: api, accountID: quietAccountID, clock: clock, dateNow: { now }), transport)
 }
 
+extension QuietTimeStore {
+    /// Saves [form] and returns what the screen then shows, or nil when the server does not hold it.
+    fileprivate func saving(_ form: WorkHoursForm) async -> WorkHoursForm? {
+        await save(form)
+        guard !saving, let workHours, workHours == form.hours else { return nil }
+        return workHoursFormState?.form
+    }
+
+    /// Saves the form on screen; true when it then shows as saved.
+    fileprivate func saveShown() async -> Bool {
+        await saveWorkHours()
+        return workHoursFormState?.saved == true
+    }
+}
+
 private func jsonObject(_ body: String) throws -> [String: Any] {
     try #require(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
 }
@@ -620,7 +635,7 @@ struct QuietTimeTests {
         let (store, transport) = quietTimeStore(backend)
         let form = WorkHoursForm(stored: nil)
 
-        let saved = await store.save(form)
+        let saved = await store.saving(form)
 
         #expect(saved == form)
         let body = try #require(await transport.lastBody("PUT", workHoursPath))
@@ -632,7 +647,7 @@ struct QuietTimeTests {
         let (store, transport) = quietTimeStore(backend)
         let form = WorkHoursForm(enabled: true, days: [7, 6, 5, 4, 3, 2, 1], start: 8 * 60 + 15, end: 17 * 60 + 45)
 
-        let saved = await store.save(form)
+        let saved = await store.saving(form)
 
         #expect(saved == form)
         let object = try await jsonObject(#require(transport.lastBody("PUT", workHoursPath)))
@@ -649,7 +664,7 @@ struct QuietTimeTests {
         let (store, _) = quietTimeStore(backend)
         let form = WorkHoursForm(enabled: false, days: [1, 2], start: 10 * 60, end: 16 * 60)
 
-        let saved = await store.save(form)
+        let saved = await store.saving(form)
 
         #expect(saved?.enabled == false)
         #expect(saved?.days == [1, 2])
@@ -665,7 +680,7 @@ struct QuietTimeTests {
         _ = try #require(store.workHoursFormState)
         store.editWorkHours { $0.enabled = false }
 
-        #expect(await store.saveWorkHours())
+        #expect(await store.saveShown())
 
         var state = try #require(store.workHoursFormState)
         #expect(state.form.enabled == false)
@@ -694,7 +709,7 @@ struct QuietTimeTests {
         #expect(await store.load())
         store.editWorkHours { $0.start = 600 }
 
-        let saving = Task { await store.saveWorkHours() }
+        let saving = Task { await store.saveShown() }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
         store.editWorkHours { form in
             form.days.insert(2)
@@ -715,9 +730,9 @@ struct QuietTimeTests {
         let backend = QuietTimeBackend()
         let (store, transport) = quietTimeStore(backend)
 
-        #expect(await store.save(WorkHoursForm(enabled: true, days: [], start: 540, end: 1080)) == nil)
+        #expect(await store.saving(WorkHoursForm(enabled: true, days: [], start: 540, end: 1080)) == nil)
         #expect(store.saveFailure == .daysRequired)
-        #expect(await store.save(WorkHoursForm(enabled: true, days: [1], start: 1080, end: 540)) == nil)
+        #expect(await store.saving(WorkHoursForm(enabled: true, days: [1], start: 1080, end: 540)) == nil)
         #expect(store.saveFailure == .endBeforeStart)
         #expect(await transport.count("PUT", workHoursPath) == 0)
     }
@@ -728,7 +743,7 @@ struct QuietTimeTests {
             status: 400, body: quietErrorJSON(400, code: "validation.failed", issue: "work_hours.end_before_start"))
         let (store, _) = quietTimeStore(backend)
 
-        #expect(await store.save(WorkHoursForm(enabled: true, days: [1], start: 540, end: 1080)) == nil)
+        #expect(await store.saving(WorkHoursForm(enabled: true, days: [1], start: 540, end: 1080)) == nil)
         #expect(store.saveFailure == .endBeforeStart)
         #expect(!store.saving)
     }
@@ -745,7 +760,7 @@ struct QuietTimeTests {
         }
         await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
 
-        #expect(!(await store.saveWorkHours()))
+        #expect(!(await store.saveShown()))
 
         #expect(await transport.count("GET", workHoursPath) == 2)
         #expect(store.workHours??.days == [1])
@@ -765,7 +780,7 @@ struct QuietTimeTests {
         let (store, _) = quietTimeStore(backend)
         #expect(await store.load())
         store.editWorkHours { $0.start = 600 }
-        #expect(!(await store.saveWorkHours()))
+        #expect(!(await store.saveShown()))
         #expect(store.saveFailure == .general)
 
         store.editWorkHours { $0.end = 900 }
@@ -812,7 +827,7 @@ struct QuietTimeTests {
 
         await backend.failNextHoursWrite(status: 404, body: quietErrorJSON(404, code: "users.work_hours_not_found"))
         await backend.failHoursReads(status: 503)
-        #expect(await store.save(WorkHoursForm(enabled: false, days: [1, 2], start: 600, end: 960)) == nil)
+        #expect(await store.saving(WorkHoursForm(enabled: false, days: [1, 2], start: 600, end: 960)) == nil)
 
         #expect(!store.workHoursLoaded)
         #expect(store.workHoursFormState == nil)
@@ -834,7 +849,7 @@ struct QuietTimeTests {
         await backend.cancelNext("hoursPut")
         let (store, transport) = quietTimeStore(backend)
 
-        #expect(await store.save(WorkHoursForm(enabled: true, days: [1], start: 540, end: 1080)) == nil)
+        #expect(await store.saving(WorkHoursForm(enabled: true, days: [1], start: 540, end: 1080)) == nil)
 
         #expect(store.saveFailure == nil)
         #expect(await transport.count("GET", workHoursPath) == 1)
@@ -846,10 +861,10 @@ struct QuietTimeTests {
         let (store, transport) = quietTimeStore(backend)
         let form = WorkHoursForm(enabled: true, days: [1], start: 540, end: 1080)
 
-        let saving = Task { await store.save(form) }
+        let saving = Task { await store.saving(form) }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
         #expect(store.saving)
-        #expect(await store.save(form) == nil)
+        #expect(await store.saving(form) == nil)
         await backend.release("hoursPut")
         #expect(await saving.value != nil)
 
@@ -959,7 +974,7 @@ struct QuietTimeTests {
         #expect(!(await store.load()))
         #expect(!(await store.setDnd(.hour)))
         #expect(!(await store.clearDnd()))
-        #expect(await store.save(WorkHoursForm(stored: nil)) == nil)
+        #expect(await store.saving(WorkHoursForm(stored: nil)) == nil)
 
         #expect(await transport.sent.isEmpty)
     }
@@ -1014,7 +1029,7 @@ struct QuietTimeTests {
         let state = try #require(store.workHoursFormState)
         #expect(state.form == WorkHoursForm(enabled: true, days: [6, 7], start: 660, end: 720))
         #expect(!state.changedElsewhere)
-        #expect(await store.saveWorkHours())
+        #expect(await store.saveShown())
         #expect(try #require(await transport.lastBody("PUT", workHoursPath)).contains("[6,7]"))
     }
 
@@ -1056,7 +1071,7 @@ struct QuietTimeTests {
         store.editWorkHours { $0.start = 540 }
         await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true)
 
-        #expect(await store.saveWorkHours())
+        #expect(await store.saveShown())
 
         #expect(store.saveFailure == nil)
         #expect(store.workHoursFormState?.phase == .saved)
@@ -1069,15 +1084,15 @@ struct QuietTimeTests {
         store.editWorkHours { $0.start = 540 }
         await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true)
         await backend.failHoursReads()
-        #expect(!(await store.saveWorkHours()))
-        #expect(store.saveFailure == .general)
+        #expect(!(await store.saveShown()))
+        #expect(store.saveFailure == .unconfirmed)
 
         await backend.clearReadFailures()
         #expect(await store.load())
 
         #expect(store.saveFailure == nil)
         #expect(store.workHoursFormState?.phase == .saved)
-        #expect(store.takeNews() == [.workHoursFailed(.general), .workHoursSaved])
+        #expect(store.takeNews() == [.workHoursFailed(.unconfirmed), .workHoursSaved])
     }
 
     @Test(arguments: [false, true])
@@ -1088,7 +1103,7 @@ struct QuietTimeTests {
         store.editWorkHours { $0.start = 540 }
         if answerLost { await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true) }
         await backend.hold("hoursPut")
-        let saving = Task { await store.saveWorkHours() }
+        let saving = Task { await store.saveShown() }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
 
         store.screenClosed(screen)
@@ -1110,7 +1125,7 @@ struct QuietTimeTests {
         store.editWorkHours { $0.start = 540 }
         await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
         await backend.hold("hoursPut")
-        let saving = Task { await store.saveWorkHours() }
+        let saving = Task { await store.saveShown() }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
         store.screenClosed(screen)
         await backend.release("hoursPut")
@@ -1136,7 +1151,7 @@ struct QuietTimeTests {
         store.editWorkHours { $0.start = 540 }
         await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
         await backend.hold("hoursPut")
-        let saving = Task { await store.saveWorkHours() }
+        let saving = Task { await store.saveShown() }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
         store.windowClosed(Self.window)
         await backend.release("hoursPut")
@@ -1155,7 +1170,7 @@ struct QuietTimeTests {
         await backend.setHours(Self.weekend)
         #expect(await store.load())
         await backend.hold("hoursPut")
-        let saving = Task { await store.saveWorkHours() }
+        let saving = Task { await store.saveShown() }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
         store.screenClosed(screen)
 
@@ -1192,7 +1207,7 @@ struct QuietTimeTests {
         let screen = UUID()
         let (store, _) = await openedStore(backend, screen)
         store.editWorkHours { $0.start = 540 }
-        #expect(await store.saveWorkHours())
+        #expect(await store.saveShown())
 
         store.screenClosed(screen)
         store.screenOpened(screen, window: Self.window)
@@ -1210,7 +1225,7 @@ struct QuietTimeTests {
 
         for _ in 0..<2 {
             let before = store.newsCount
-            #expect(!(await store.saveWorkHours()))
+            #expect(!(await store.saveShown()))
             #expect(store.newsCount == before + 1)
             #expect(store.takeNews() == [.workHoursFailed(.daysRequired)])
             // The other window sees the same change and asks too.
@@ -1255,7 +1270,7 @@ struct QuietTimeTests {
         // app a 401 that cannot be refreshed ends the session, which retires the store.
         await backend.failNextHoursWrite(status: status, body: quietErrorJSON(status))
 
-        #expect(!(await store.saveWorkHours()))
+        #expect(!(await store.saveShown()))
 
         #expect(store.saveFailure == .general)
         // After a 403 or 404 the hours are shown as read again, without the refused edit.
@@ -1268,7 +1283,7 @@ struct QuietTimeTests {
         let (store, transport) = await openedStore(backend, UUID())
         store.editWorkHours { $0.start = 540 }
         await backend.hold("hoursPut")
-        let saving = Task { await store.save(WorkHoursForm(enabled: true, days: [1], start: 540, end: 960)) }
+        let saving = Task { await store.saving(WorkHoursForm(enabled: true, days: [1], start: 540, end: 960)) }
         while !(await backend.isHolding("hoursPut")) { await Task.yield() }
         let reads = await transport.count("GET", workHoursPath)
 
@@ -1284,5 +1299,180 @@ struct QuietTimeTests {
         store.screenOpened(UUID(), window: Self.window)
         store.editWorkHours { $0.start = 1 }
         #expect(store.workHoursFormState == nil)
+    }
+
+    // MARK: The two sections do not wait for each other
+
+    /// The read that settles a lost answer is the hours' own: a DnD write that is out neither delays it
+    /// nor lets the save end without it.
+    @Test func aLostHoursAnswerIsSettledWhileADndWriteIsStillOut() async {
+        let backend = QuietTimeBackend()
+        let (store, transport) = await openedStore(backend, UUID())
+        await backend.answerDndWrite(until: "2027-01-15T10:30:00.000Z")
+        await backend.hold("dndPut")
+        let pausing = Task { await store.setDnd(.hour) }
+        while !(await backend.isHolding("dndPut")) { await Task.yield() }
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true)
+
+        #expect(await store.saveShown())
+
+        #expect(store.changingDnd)
+        #expect(!store.saving)
+        #expect(store.saveFailure == nil)
+        #expect(store.workHoursFormState?.saved == true)
+        #expect(store.takeNews() == [.workHoursSaved])
+        #expect(await transport.count("GET", workHoursPath) == 2)
+        await backend.release("dndPut")
+        #expect(await pausing.value)
+    }
+
+    /// A refresh asked while that read is out must not take its place and let the save end early.
+    @Test func aRefreshDuringTheReadAfterALostAnswerWaitsForIt() async {
+        let backend = QuietTimeBackend()
+        let (store, transport) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true)
+        await backend.hold("hoursGet")
+        let saving = Task { await store.saveShown() }
+        while !(await backend.isHolding("hoursGet")) { await Task.yield() }
+
+        #expect(!(await store.load()))
+        #expect(await transport.count("GET", workHoursPath) == 2)
+        #expect(store.saving)
+        #expect(store.takeNews().isEmpty)
+        await backend.release("hoursGet")
+        _ = await saving.value
+
+        #expect(store.saveFailure == nil)
+        #expect(store.takeNews() == [.workHoursSaved])
+        // The refresh was asked later than that read, so it is still made.
+        #expect(await transport.count("GET", workHoursPath) == 3)
+    }
+
+    @Test(arguments: ["dndGet", "hoursGet"])
+    func aSlowSectionDoesNotHoldTheOtherBack(slow: String) async {
+        let backend = QuietTimeBackend()
+        await backend.setDnd(until: "2027-01-15T10:30:00.000Z")
+        await backend.setHours(Self.monTue)
+        await backend.hold(slow)
+        let (store, _) = quietTimeStore(backend)
+        let loading = Task { await store.load() }
+        while !(await backend.isHolding(slow)) { await Task.yield() }
+
+        for _ in 0..<10_000 where !(slow == "dndGet" ? store.workHoursLoaded : store.dndLoaded) {
+            await Task.yield()
+        }
+
+        #expect(store.dndLoaded == (slow == "hoursGet"))
+        #expect(store.workHoursLoaded == (slow == "dndGet"))
+        #expect(store.loading)
+        await backend.release(slow)
+        #expect(await loading.value)
+        #expect(store.dndLoaded && store.workHoursLoaded)
+        #expect(!store.loading)
+    }
+
+    @Test func anOlderHoursReadIsDropped() async {
+        let backend = QuietTimeBackend()
+        await backend.setHours(Self.monTue)
+        await backend.hold("hoursGet")
+        let (store, _) = quietTimeStore(backend)
+        let stale = Task { await store.load() }
+        while !(await backend.isHolding("hoursGet")) { await Task.yield() }
+        await backend.setHours(Self.weekend)
+        #expect(await store.load())
+
+        await backend.release("hoursGet")
+        #expect(!(await stale.value))
+
+        #expect(store.workHours??.days == [6, 7])
+    }
+
+    @Test func anHoursReadAskedBeforeASaveIsDropped() async {
+        let backend = QuietTimeBackend()
+        let (store, transport) = await openedStore(backend, UUID())
+        await backend.hold("hoursGet")
+        let stale = Task { await store.load() }
+        while !(await backend.isHolding("hoursGet")) { await Task.yield() }
+        store.editWorkHours { $0.start = 540 }
+        await backend.hold("hoursPut")
+        let saving = Task { await store.saveShown() }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+
+        await backend.release("hoursGet")
+        #expect(!(await stale.value))
+        #expect(store.workHours??.start == 600)
+        await backend.release("hoursPut")
+        _ = await saving.value
+
+        #expect(store.workHours??.start == 540)
+        #expect(await transport.count("GET", workHoursPath) == 3)
+    }
+
+    /// The change was made on a visit that is over: it settles, but it is not the new visit's news.
+    @Test(arguments: [false, true], [false, true])
+    func aDndChangeOfAnOldVisitSettlesInSilence(turnsOn: Bool, fails: Bool) async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        await backend.setDnd(until: turnsOn ? nil : "2027-01-15T10:30:00.000Z")
+        await backend.answerDndWrite(until: "2027-01-15T10:30:00.000Z")
+        let (store, _) = await openedStore(backend, screen)
+        if fails { await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503)) }
+        let key = turnsOn ? "dndPut" : "dndDelete"
+        await backend.hold(key)
+        let changing = Task { turnsOn ? await store.setDnd(.hour) : await store.clearDnd() }
+        while !(await backend.isHolding(key)) { await Task.yield() }
+
+        store.screenClosed(screen)
+        store.screenOpened(screen, window: Self.window)
+        #expect(store.changingDnd)
+        await backend.release(key)
+        #expect(await changing.value == !fails)
+
+        #expect(store.takeNews().isEmpty)
+        #expect(store.dndFailure == nil)
+        #expect(!store.changingDnd)
+        #expect((store.activeUntil != nil) == (turnsOn != fails))
+    }
+
+    @Test(arguments: ["+9:00", "-0:30", "09:+5", "09:-0", "٠٩:00", "9:00", "24:00", "09:60"])
+    func aTimeThatIsNotTwoDigitsEachIsUnreadable(text: String) {
+        #expect(WorkHours.minutes(of: text) == nil)
+        #expect(WorkHours.minutes(of: "09:05") == 545)
+    }
+
+    /// A refusal is an answer: nothing was stored, also when the read after it fails.
+    @Test func aRefusedSaveIsNotCalledUnconfirmed() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 400, body: quietErrorJSON(400, code: "validation.failed"))
+        await backend.failHoursReads()
+
+        #expect(!(await store.saveShown()))
+
+        #expect(store.saveFailure == .general)
+    }
+
+    /// A write that fails after the sign-out owes no read: that request would be the next account's.
+    @Test(arguments: ["dndPut", "hoursPut"])
+    func aWriteThatFailsAfterSignOutAsksForNothing(key: String) async {
+        let backend = QuietTimeBackend()
+        let (store, transport) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503))
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
+        await backend.hold(key)
+        let writing = Task { key == "dndPut" ? await store.setDnd(.hour) : await store.saveShown() }
+        while !(await backend.isHolding(key)) { await Task.yield() }
+        let requests = await transport.sent.count
+
+        store.retire()
+        await backend.release(key)
+
+        #expect(!(await writing.value))
+        #expect(await transport.sent.count == requests)
+        #expect(!store.saving && !store.changingDnd && !store.loading)
     }
 }
