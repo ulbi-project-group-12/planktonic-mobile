@@ -406,32 +406,30 @@ struct ChannelPinsOrderTests {
     @Test func theFeedHearsOfEachRefusalOnce() async {
         let world = await PinWorld()
         let refusal = PinServer.Failure.answer(403, "channel.forbidden")
-        for _ in 0..<2 {
-            await world.server.fail(refusal, refusal)
-            world.pins.refetch()
+        await world.server.fail(refusal, refusal)
+        world.pins.refetch()
+        for isLast in [false, true] {
+            // The feed hears of it and reads its rows again by itself. They come, so the list is worth another try.
+            var pages = await world.server.pages
             await world.expectOut("list")
             await world.answer()
-            #expect(world.feed.accessRefused)
-            // Its page can be read, the list still cannot.
-            await world.feed.loadLatest()
             await world.expectOut("list")
+            #expect(await world.server.pages > pages)
+            await quiet()
+            // Still refused: that is no news.
+            pages = await world.server.pages
             await world.answer()
+            await world.expectNoneOut()
+            #expect(await world.server.pages == pages)
             #expect(world.pins.pins == nil)
-            #expect(!world.feed.accessRefused)
             // An event brings a list that can be read; the next refusal is news again.
             await world.store.handle(await world.server.pin(4))
             await world.expectOut("list")
             await world.answer()
             #expect(world.shown == [4, 3])
-            await world.server.fail(refusal)
+            if isLast { break }
+            await world.server.fail(refusal, refusal)
             await world.store.handle(await world.server.pin(4))
-            await world.expectOut("list")
-            await world.answer()
-            #expect(world.feed.accessRefused)
-            await world.feed.loadLatest()
-            await world.expectOut("list")
-            await world.answer()
-            #expect(world.shown == [4, 3])
         }
     }
 
@@ -816,7 +814,11 @@ struct ChannelPinsOrderTests {
         _ = await world.server.edit(4)
         let newer = await world.server.pin(4)
         let removed = await world.server.unpin(4)
+        // No list is loaded that would know the text.
+        world.pins.noteChannelRefused()
+        await world.expectOut("list")
         for event in [newer, removed, late] { await world.store.handle(event) }
+        await world.answer()
         #expect(world.pins.pins?.first?.message.body == "v2")
     }
 
