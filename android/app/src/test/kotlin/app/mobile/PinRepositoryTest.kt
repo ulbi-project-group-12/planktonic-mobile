@@ -770,6 +770,10 @@ class PinRepositoryTest {
         now()
         assertEquals(other, state!!.channelId)
         assertEquals(lists, server.lists())
+        // Of several, the one that came last.
+        for (id in listOf(other, channel, other, "${idOf("channel:third")}")) open(id)
+        pins.close("${idOf("channel:third")}")
+        assertEquals(other, state!!.channelId)
     }
 
     @Test
