@@ -403,6 +403,7 @@ struct QuietTimeTests {
         await backend.failHoursReads(status: 404)
         #expect(!(await store.load()))
         #expect(!store.workHoursLoaded)
+        #expect(store.workHoursFormState == nil)
         #expect(store.activeUntil != nil)
 
         await backend.clearReadFailures()
@@ -814,6 +815,7 @@ struct QuietTimeTests {
         #expect(await store.save(WorkHoursForm(enabled: false, days: [1, 2], start: 600, end: 960)) == nil)
 
         #expect(!store.workHoursLoaded)
+        #expect(store.workHoursFormState == nil)
     }
 
     @Test func cancelledDndWriteShowsNoFailureAndIsReadBack() async {
@@ -853,6 +855,24 @@ struct QuietTimeTests {
 
         #expect(await transport.count("PUT", workHoursPath) == 1)
         #expect(!store.saving)
+    }
+
+    @Test func loadAskedDuringAWriteRunsAfterTheWrite() async {
+        let backend = QuietTimeBackend()
+        await backend.answerDndWrite(until: "2027-01-15T10:30:00.000Z")
+        await backend.hold("dndPut")
+        let (store, transport) = quietTimeStore(backend)
+
+        let writing = Task { await store.setDnd(.hour) }
+        while !(await backend.isHolding("dndPut")) { await Task.yield() }
+
+        #expect(!(await store.load()))
+        #expect(await transport.count("GET", dndPath) == 0)
+
+        await backend.release("dndPut")
+        #expect(await writing.value)
+        #expect(store.activeUntil == isoDate("2027-01-15T10:30:00.000Z"))
+        #expect(await transport.count("GET", dndPath) == 1)
     }
 
     @Test func writeAnswerOverlappingAReadWinsAndFreshReadFollows() async {
