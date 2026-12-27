@@ -13,19 +13,25 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
@@ -40,11 +46,14 @@ import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MentionCandidate
+import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadFailure
 import app.mobile.chats.ThreadRepository
 import app.mobile.data.Clock
+import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
@@ -61,11 +70,16 @@ import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.openThread
 import app.mobile.ui.chats.removeChannel
 import app.mobile.ui.feed.ChannelFeed
+import app.mobile.ui.feed.ComposerState
+import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedItem
+import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.FeedThread
 import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.MessageActions
+import app.mobile.ui.feed.MessageEdit
 import app.mobile.ui.feed.ThreadActions
+import app.mobile.ui.feed.ThreadComposers
 import app.mobile.ui.feed.ThreadPane
 import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadUi
@@ -297,6 +311,148 @@ class ThreadUiTest {
         compose.onNodeWithText("2 new replies").assertDoesNotExist()
     }
 
+    // Writing (UL-989).
+
+    private var sends = true
+    private val composer = ComposerState()
+
+    private fun own(n: Long, body: String, status: MessageStatus = MessageStatus.SENT) =
+        item(n, body).copy(seq = null, own = true, status = status, id = "m$n".takeIf { status == MessageStatus.SENT })
+
+    private fun writingPane(dark: Boolean = false) {
+        compose.setContent {
+            AppTheme(darkTheme = dark) {
+                Box(Modifier.size(400.dp, 600.dp)) {
+                    ThreadPane(
+                        ui, beside = false, onClose = {}, connection = ConnectionState.CONNECTED, composer = composer,
+                        actions = ThreadActions(
+                            onSend = { done += "send ${it.text}"; sends },
+                            onSendAgain = { done += "again ${it.body}" },
+                            writing = MessageActions(
+                                onEdit = { done += "edit ${it.body}" }, onDelete = { done += "delete ${it.body}" },
+                                onSaveEdit = { done += "save ${it.text}"; true }, onDismissNotice = { done += "notice" },
+                                onMention = { done += "people" },
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun field() = compose.onNode(hasSetTextAction())
+
+    @Test
+    fun theFieldSendsAReplyAndKeepsWhatCannotGo() {
+        ui = ThreadUi(root = item(1))
+        writingPane(dark = true)
+        compose.onNodeWithText("Reply…").assertIsDisplayed()
+        described("Attach").assertDoesNotExist()
+        field().performTextInput("hello")
+        sends = false
+        described("Send").performClick()
+        assertEquals("hello", composer.draft.text)
+        sends = true
+        described("Send").performClick()
+        assertEquals("", composer.draft.text)
+        assertEquals(listOf("send hello", "send hello"), done)
+    }
+
+    @Test
+    fun withoutItsThreadThereIsNoField() {
+        composer.set(ComposerText("hello"))
+        ui = ThreadUi(failure = ThreadFailure.NOT_AVAILABLE)
+        writingPane()
+        field().assertDoesNotExist()
+        ui = ThreadUi(root = item(1))
+        compose.onNodeWithText("hello").assertIsDisplayed()
+        ui = ThreadUi(root = item(1), archived = true)
+        compose.onNodeWithText("This channel is archived. Sending messages is disabled.").assertIsDisplayed()
+        field().assertDoesNotExist()
+        assertEquals("hello", composer.draft.text)
+    }
+
+    @Test
+    fun aReplyThatWasNotSentSaysSoAndIsRetriedOrDeleted() {
+        ui = ThreadUi(root = item(1), written = listOf(own(2, "waits", MessageStatus.PENDING), own(3, "failed", MessageStatus.FAILED), own(4, "final", MessageStatus.FAILED).copy(isFinal = true)))
+        writingPane()
+        compose.onNodeWithText("Sending…").assertExists()
+        compose.onNodeWithText("Not sent. Tap to send again.").performClick()
+        assertEquals(listOf("again failed"), done)
+        compose.onNodeWithText("Not sent.").assertExists()
+        fun actions(body: String) = compose.onAllNodes(SemanticsMatcher("has $body") { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == body } && node.config.getOrNull(SemanticsActions.CustomActions) != null
+        }).fetchSemanticsNodes().flatMap { it.config[SemanticsActions.CustomActions] }.map { it.label }
+        // Its tap is the retry, and says so.
+        assertEquals(listOf("Delete"), actions("failed"))
+        assertEquals(listOf("Delete"), actions("final"))
+        compose.onNodeWithText("final").performTouchInput { longClick() }
+        tap("Delete")
+        compose.onNodeWithText("Delete this message?").assertIsDisplayed()
+        assertEquals("not before the answer", 1, done.size)
+        tap("Delete")
+        assertEquals("delete final", done.last())
+    }
+
+    @Test
+    fun anOwnReplyIsEditedInTheField() {
+        val edit = MessageEdit(token = 1, channelId = "c", authorId = "ada", clientMsgId = "k2", id = "m2", seq = 2, original = "old", version = 1, text = "old")
+        ui = ThreadUi(root = item(1), replies = listOf(own(2, "old"), item(3, "theirs").copy(seq = null)))
+        writingPane()
+        compose.onNodeWithText("old").performTouchInput { longClick() }
+        tap("Edit")
+        assertEquals(listOf("edit old"), done)
+        compose.onNodeWithText("theirs").performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Edit").assertDoesNotExist()
+        ui = ui.copy(editing = edit)
+        compose.onNodeWithText("Editing message").assertIsDisplayed()
+        described("Save").performClick()
+        assertEquals("save old", done.last())
+    }
+
+    @Test
+    fun theQuestionClosesWithTheArchiveAndTheThread() {
+        val shown = ThreadUi(root = item(1), replies = listOf(own(2, "old")))
+        for (next in listOf(shown.copy(archived = true), ThreadUi(failure = ThreadFailure.NOT_AVAILABLE))) {
+            ui = shown
+            if (next.archived) writingPane()
+            compose.waitForIdle()
+            compose.onNodeWithText("old").performTouchInput { longClick() }
+            tap("Delete")
+            compose.onNodeWithText("Delete this message?").assertIsDisplayed()
+            ui = next
+            compose.waitForIdle()
+            compose.onNodeWithText("Delete this message?").assertDoesNotExist()
+        }
+        assertTrue(done.isEmpty())
+    }
+
+    @Test
+    fun anAtOffersThePeopleAndANoticeIsClosed() {
+        ui = ThreadUi(root = item(1), notice = FeedNotice.OFFLINE, mentionable = MentionPeople(listOf(MentionCandidate("$ADA", "Ada Lovelace")), false))
+        writingPane()
+        tap("Close")
+        assertEquals(listOf("notice"), done)
+        field().performTextInput("@ad")
+        compose.waitForIdle()
+        assertEquals("people", done.last())
+        compose.onAllNodes(hasText("Ada Lovelace") and hasClickAction()).onLast().performClick()
+        compose.waitForIdle()
+        assertEquals("@Ada Lovelace ", composer.draft.text)
+    }
+
+    @Test
+    fun aFollowerSeesTheirOwnReply() {
+        ui = ThreadUi(root = item(1), replies = replies(1L..40L), replyCount = 40, following = true)
+        writingPane()
+        ui = ui.copy(written = listOf(own(50, "mine", MessageStatus.PENDING)))
+        compose.onNodeWithText("mine").assertIsDisplayed()
+        // Its row stays when the server has it.
+        ui = ui.copy(replies = ui.replies + own(50, "mine"), written = emptyList())
+        compose.onNodeWithText("mine").assertIsDisplayed()
+    }
+
     // In the app.
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -306,8 +462,10 @@ class ThreadUiTest {
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
     private val messages = MessageRepository(FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, tokens.signIns)
-    private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    private val conversationDao = FakeConversationDao()
+    private val conversations = ConversationRepository(conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
     private val threads = ThreadRepository(messages, conversations, SessionApi(threadsApi), tokens.signIns, scope)
+    private val composers = ThreadComposers(threads, messages, conversations, tokens.signIns, Clock { 1L }, scope)
     private val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
         override val viewModelStore = ViewModelStore()
         override val defaultViewModelProviderFactory: ViewModelProvider.Factory = viewModelFactory {
@@ -315,7 +473,7 @@ class ThreadUiTest {
                 ThreadViewModel(
                     threads, messages,
                     WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns),
-                    FakeRealtime(),
+                    FakeRealtime(), composers, conversations, Clock { 1L },
                 )
             }
         }
@@ -462,6 +620,53 @@ class ThreadUiTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun aConversationOpenedFromOutsideReplacesThemOnATabletToo() = opensFromOutside()
+
+    /** UL-989: whatever opens over the thread, what is written in it is there with it again, and is not sent by that. */
+    private fun unsentOutlivesWhatOpens() {
+        threadsApi.put(serverReply(1))
+        conversationDao.rows.value = listOf(ConversationEntity("team", "$CHANNEL", ConversationKind.CHANNEL, "general", false, true, null, null, 0, null, null, null, false))
+        compose.setContent { Shell() }
+        tap("general")
+        tap("open 1")
+        threadsApi.writes += FakeThreadsApi.Write(java.io.IOException("offline"))
+        field().performTextInput("unsent")
+        described("Send").performClick()
+        compose.waitForIdle()
+        has("unsent")
+        field().performTextInput("draft")
+        for (id in listOf("c2", "$CHANNEL")) {
+            toOpen = id
+            compose.waitForIdle()
+            lacks("unsent")
+            if (id == "c2") {
+                toOpen = "$CHANNEL"
+                compose.waitForIdle()
+            }
+            tap("open 2")
+            lacks("unsent")
+            if (compose.onAllNodes(hasContentDescription("Back")).fetchSemanticsNodes().isEmpty()) tap("open 1") else {
+                described("Back").performClick()
+                tap("open 1")
+            }
+            has("unsent")
+            compose.onNodeWithText("Not sent. Tap to send again.").assertExists()
+            field().assert(hasText("draft"))
+        }
+        assertEquals(1, threadsApi.created.size)
+        compose.onNodeWithText("Not sent. Tap to send again.").performClick()
+        compose.waitForIdle()
+        assertEquals(2, threadsApi.created.size)
+        assertEquals(1, threadsApi.created.distinct().size)
+        has("unsent")
+        compose.onNodeWithText("Not sent. Tap to send again.").assertDoesNotExist()
+    }
+
+    @Test
+    fun anUnsentReplyOutlivesWhatOpensFromOutside() = unsentOutlivesWhatOpens()
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun anUnsentReplyOutlivesWhatOpensFromOutsideOnATabletToo() = unsentOutlivesWhatOpens()
 
     /** From a notification or a new conversation, with a thread open. */
     @Test

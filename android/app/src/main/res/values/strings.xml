@@ -150,6 +150,7 @@
     <string name="group_leave_description">You’ll lose access to the conversation and its message history. Only a new group conversation can bring you back.</string>
     <string name="group_leave_confirm">Leave</string>
     <string name="group_leave_lost_draft">Your unsent draft in this group will be deleted.</string>
+    <string name="leave_something_new">Something new was written here after this question opened.</string>
     <string name="group_leave_lost_unknown">Unsent messages and drafts in this group will be deleted.</string>
     <plurals name="group_leave_lost_messages">
         <item quantity="one">%d unsent message in this group will be deleted.</item>
@@ -301,6 +302,7 @@
     <string name="thread_load_failed">Couldn\'t load the thread.</string>
     <string name="thread_not_available">This message is not available.</string>
     <string name="thread_load_more">Load more replies</string>
+    <string name="thread_composer_hint">Reply…</string>
     <string name="thread_empty">No replies yet</string>
     <string name="thread_just_now">just now</string>
     <string name="thread_last_reply">Last reply %s</string>

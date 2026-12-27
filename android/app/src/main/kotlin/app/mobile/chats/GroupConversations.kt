@@ -73,7 +73,14 @@ class NewGroups @Inject constructor(
 data class Participant(val userId: String, val name: String, val active: Boolean)
 
 /** What the user has not sent in a group and a leave deletes (UL-939): messages and chosen files. */
-data class Unsent(val messages: Int, val files: Boolean)
+data class Unsent(
+    val messages: Int,
+    val files: Boolean,
+    /** A draft or an open edit in a thread (UL-989). */
+    val threadTexts: Boolean = false,
+    /** Each of them by a name of its own: a question about some says nothing of one that came later. */
+    val names: Set<String> = emptySet(),
+)
 
 enum class LeaveResult {
     LEFT,
@@ -95,6 +102,7 @@ class GroupMembership(
     private val signIns: SignIns,
     private val io: CoroutineContext,
     private val files: Flow<Map<String, List<UploadItem>>> = flowOf(emptyMap()),
+    private val threads: Flow<Map<String, ThreadItems>> = flowOf(emptyMap()),
 ) {
     @Inject
     constructor(
@@ -104,7 +112,8 @@ class GroupMembership(
         messages: MessageRepository,
         signIns: SignIns,
         uploads: AttachmentUploads,
-    ) : this(channelsApi, leaveApi, sync, messages, signIns, Dispatchers.IO, uploads.items)
+        threadWork: ThreadWork,
+    ) : this(channelsApi, leaveApi, sync, messages, signIns, Dispatchers.IO, uploads.items, threadWork.items)
 
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
@@ -117,8 +126,15 @@ class GroupMembership(
      * [MessageStatus.SENT]; another person's are not read at all.
      */
     fun observeUnsent(channelId: String): Flow<Unsent> =
-        combine(messages.observeConfirmed(channelId), files) { rows, files ->
-            Unsent(rows.count { it.status != MessageStatus.SENT }, files[channelId.lowercase()].orEmpty().isNotEmpty())
+        combine(messages.observeConfirmed(channelId), files, threads) { rows, files, threads ->
+            val unsent = rows.filter { it.status != MessageStatus.SENT }.map { it.clientMsgId }
+            val attached = files[channelId.lowercase()].orEmpty().map { it.id }
+            val written = threads[channelId.lowercase()] ?: ThreadItems()
+            Unsent(
+                unsent.size + written.unsent.size, attached.isNotEmpty(),
+                threadTexts = written.drafts.isNotEmpty() || written.edits.isNotEmpty(),
+                names = unsent.toSet() + attached + written.names,
+            )
         }.distinctUntilChanged()
 
     /**

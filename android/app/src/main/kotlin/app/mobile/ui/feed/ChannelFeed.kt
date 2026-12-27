@@ -160,7 +160,7 @@ data class MessageActions(
     val onReact: (FeedItem, String) -> Unit = { _, _ -> },
     /** Opens the thread of a message (UL-600); null where there is no place for one. */
     val onOpenThread: ((FeedItem) -> Unit)? = null,
-    /** "Reply in thread" on a message without replies; null hides it. The feed gives it with the text field of a thread (UL-989). */
+    /** "Reply in thread" on a message without replies; null hides it. */
     val onStartThread: ((FeedItem) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
@@ -258,6 +258,7 @@ fun ChannelFeedRoute(channelId: String, onOpenThread: ((rootId: String) -> Unit)
             onDelete = viewModel::delete,
             onReact = viewModel::react,
             onOpenThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
+            onStartThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
             onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
@@ -335,19 +336,8 @@ fun ChannelFeed(
     LaunchedEffect(state.archived) { if (state.archived && deleting?.status != MessageStatus.FAILED) deleting = null }
     deleting?.let { item ->
         // The names may still be loading: one that comes while the question is open shows in it.
-        val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName ?: stringResource(R.string.feed_delete_others_unknown)
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text(stringResource(if (item.own) R.string.feed_delete_title else R.string.feed_delete_others_title)) },
-            text = { Text(if (item.own) stringResource(R.string.feed_delete_body) else stringResource(R.string.feed_delete_others_body, author)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = null
-                    actions.onDelete(item)
-                }) { Text(stringResource(R.string.feed_action_delete), color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.action_cancel)) } },
-        )
+        val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName
+        DeleteQuestion(item, author, onDelete = actions.onDelete, onDismiss = { deleting = null })
     }
     reacting?.let { item ->
         ReactionPickerSheet(
@@ -417,17 +407,7 @@ fun ChannelFeed(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
-        state.notice?.let { notice ->
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(noticeText(notice)),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = actions.onDismissNotice) { Text(stringResource(R.string.action_close)) }
-            }
-        }
+        state.notice?.let { NoticeRow(it, actions.onDismissNotice) }
         Composer(field, composer, onSend, state, actions, uploadActions, mentions, fieldFocus)
     }
 
@@ -457,6 +437,37 @@ fun ChannelFeed(
                 },
             )
         }
+    }
+}
+
+/** Before a message or a reply is deleted. */
+@Composable
+internal fun DeleteQuestion(item: FeedItem, author: String?, onDelete: (FeedItem) -> Unit, onDismiss: () -> Unit) {
+    val name = author ?: stringResource(R.string.feed_delete_others_unknown)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(if (item.own) R.string.feed_delete_title else R.string.feed_delete_others_title)) },
+        text = { Text(if (item.own) stringResource(R.string.feed_delete_body) else stringResource(R.string.feed_delete_others_body, name)) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onDelete(item)
+            }) { Text(stringResource(R.string.feed_action_delete), color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
+}
+
+@Composable
+internal fun NoticeRow(notice: FeedNotice, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            stringResource(noticeText(notice)),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
     }
 }
 
@@ -1036,15 +1047,15 @@ private fun NewMessagesPill(count: Int, backOnly: Boolean, onClick: () -> Unit, 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageView(
+internal fun MessageView(
     item: FeedItem,
     onRetry: (FeedItem) -> Unit,
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
-    onReact: (FeedItem, String) -> Unit,
-    onAddReaction: (FeedItem) -> Unit,
+    onReact: (FeedItem, String) -> Unit = { _, _ -> },
+    onAddReaction: (FeedItem) -> Unit = {},
     /** Null: its thread has a line to tap, or none can be opened. */
-    onStartThread: ((FeedItem) -> Unit)?,
+    onStartThread: ((FeedItem) -> Unit)? = null,
     attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
@@ -1101,7 +1112,7 @@ private fun MessageView(
                     stringResource(
                         when {
                             item.filesInvalid -> R.string.feed_failed_files
-                            item.archived -> R.string.feed_failed_archived
+                            item.archived || item.isFinal -> R.string.feed_failed_archived
                             else -> R.string.feed_failed
                         },
                     ),
@@ -1197,7 +1208,7 @@ internal fun MessageContent(
 
 /** The draft in [composer], or a copy of the open edit while there is one. */
 @Composable
-private fun rememberComposerField(composer: ComposerState, editing: MessageEdit?, people: MentionPeople?, archived: Boolean): ComposerField {
+internal fun rememberComposerField(composer: ComposerState, editing: MessageEdit?, people: MentionPeople?, archived: Boolean): ComposerField {
     // The text field stays when an edit begins or ends, and says nothing of the focus it has kept.
     val focus = remember { ComposerFocus() }
     val field = remember(composer, editing?.token) { ComposerField(composer, editing?.field(), focus) }
@@ -1208,15 +1219,16 @@ private fun rememberComposerField(composer: ComposerState, editing: MessageEdit?
     return field
 }
 
-private fun changeField(field: ComposerField, next: ComposerText, editing: Boolean, actions: MessageActions) {
+internal fun changeField(field: ComposerField, next: ComposerText, editing: Boolean, actions: MessageActions) {
     // A pick may leave the text as it was, and is sent as something else; a moved caret writes nothing.
     val typed = next.text != field.text.text || next.picks != field.text.picks
     field.set(next)
     if (editing) actions.onEditText(next) else if (typed) actions.onDraft()
 }
 
+/** The field of a channel, or of a thread, where [attaches] is false. */
 @Composable
-private fun Composer(
+internal fun Composer(
     field: ComposerField,
     composer: ComposerState,
     onSend: (ComposerText) -> Boolean,
@@ -1225,6 +1237,8 @@ private fun Composer(
     uploadActions: UploadActions,
     mentions: MentionNames,
     focus: FocusRequester,
+    attaches: Boolean = true,
+    hint: Int = R.string.feed_composer_hint,
 ) {
     val editing = state.editing
     // An edit cannot add files: they wait, out of sight, until it ends.
@@ -1271,12 +1285,12 @@ private fun Composer(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            if (editing == null) AttachButton(uploads.size, uploadActions, enabled = !state.archived)
+            if (attaches && editing == null) AttachButton(uploads.size, uploadActions, enabled = !state.archived)
             OutlinedTextField(
                 value = text.value,
                 enabled = !state.archived,
                 onValueChange = { changeField(field, field.text.typed(it), editing != null, actions) },
-                placeholder = { Text(stringResource(R.string.feed_composer_hint)) },
+                placeholder = { Text(stringResource(hint)) },
                 supportingText = if (body.length > MESSAGE_BODY_MAX_LENGTH - COUNTER_FROM) {
                     { Text("${body.length} / $MESSAGE_BODY_MAX_LENGTH") }
                 } else {
