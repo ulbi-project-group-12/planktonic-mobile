@@ -1,6 +1,12 @@
 package app.mobile
 
 import android.app.Application
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,6 +28,7 @@ import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.theme.AppTheme
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -99,6 +106,44 @@ class AdaptiveNavigationTest {
         // The title of the chat stands where its pane begins.
         val pane = compose.onAllNodesWithText("mobile").fetchSemanticsNodes().maxOf { it.boundsInRoot.left }
         assertTrue(with(compose.density) { button.getBoundsInRoot().right.toPx() } < pane)
+    }
+
+    /** The thread takes the place of the list, so the button would stand over the composer of the chat. "About channel" does not. */
+    @Test
+    @Config(qualifiers = "w891dp-h411dp")
+    fun besideAThreadTheButtonIsGone() {
+        var attached = 0
+        var asked = 0
+        compose.setContent {
+            AppTheme {
+                MainScaffold(
+                    chats = chats,
+                    profile = {},
+                    onNewMessage = { asked += 1 },
+                    conversation = { _, onOpenThread ->
+                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { onOpenThread("m1") }) { Text("open") }
+                            TextButton(onClick = { attached += 1 }) { Text("Attach") }
+                        }
+                    },
+                    thread = { _, _, _, onClose -> TextButton(onClick = onClose) { Text("close") } },
+                    channelInfo = { _, _, _ -> Text("about") },
+                )
+            }
+        }
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithText("open").performClick()
+        compose.onNodeWithText("general").assertDoesNotExist()
+        compose.onNodeWithText("Attach").performClick()
+        assertEquals("the tap reaches the composer", 1 to 0, attached to asked)
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertDoesNotExist()
+
+        compose.onNodeWithText("close").performClick()
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("About channel").performClick()
+        compose.onNodeWithText("about").assertIsDisplayed()
+        compose.onNodeWithText("general").assertIsDisplayed()
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test

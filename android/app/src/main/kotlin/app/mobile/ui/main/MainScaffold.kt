@@ -40,6 +40,7 @@ import app.mobile.R
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.ThreadKey
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.removeChannel
@@ -132,10 +133,11 @@ fun MainScaffold(
         },
         navigationSuiteType = suiteType,
         // Above a bottom bar the button floats, and would cover the Send button of a conversation or a thread. Beside one it
-        // stands over the list; with one pane it goes.
+        // stands over the list; with one pane it goes, and with a thread, which takes the place of the list.
         primaryActionContentHorizontalAlignment = if (floats && twoPane) Alignment.Start else Alignment.End,
         primaryActionContent = primaryAction@{
-            if (destination == Destination.CHATS && chatsBackStack.size > 1 && floats && !twoPane) return@primaryAction
+            val isOverComposer = if (twoPane) chatsBackStack.any { it is ThreadKey } else chatsBackStack.size > 1
+            if (destination == Destination.CHATS && floats && isOverComposer) return@primaryAction
             // A collapsed rail is narrower than the label: the button shows its icon, which then names it.
             val narrow = suiteType == NavigationSuiteType.NavigationRail ||
                 suiteType == NavigationSuiteType.WideNavigationRailCollapsed

@@ -1,6 +1,7 @@
 package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
+import app.mobile.auth.SecretFile
 import app.mobile.chats.ThreadRemovals
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.SavedTexts
@@ -127,6 +128,35 @@ class ThreadTextsTest {
         composer.draft.set(ComposerText("on a full disk"))
         now()
         assertEquals("on a full disk" to null, next(MemorySecretFile()).restored(copy()))
+    }
+
+    @Test
+    fun everyRemovalCountsForItsChannel() {
+        val disk = MemorySecretFile()
+        val other = "$ADA"
+        val removals = ThreadRemovals(disk)
+        removals.note(other, null)
+        repeat(2) { removals.note("$CHANNEL", null) }
+        val next = ThreadRemovals(disk)
+        assertEquals(1 to 2, next.count(other) to next.count("$CHANNEL"))
+        assertTrue(next.took("$CHANNEL", 1, "draft") && !next.took("$CHANNEL", 2, "draft"))
+    }
+
+    /** The process may end in between: the texts would be gone here and come back from the saved copy. */
+    @Test
+    fun aRemovalIsOnTheDiskBeforeTheTextsGo() = threadWorld {
+        val there = mutableListOf<Boolean>()
+        lateinit var first: ThreadComposers
+        val disk = object : SecretFile {
+            override fun read(): ByteArray? = null
+
+            override fun write(bytes: ByteArray?): Boolean = there.add(first.items.value.isNotEmpty())
+        }
+        first = ThreadComposers(threads, base.messages, base.conversations, base.tokens.signIns, { 1L }, base.scope, ThreadRemovals(disk))
+        first.open(base.channel, rootId)!!.draft.set(ComposerText("draft"))
+        first.removeChannel(base.channel)
+        assertEquals(listOf(true), there)
+        assertTrue(first.items.value.isEmpty())
     }
 
     /** The removals of a sign-in end with it. */
