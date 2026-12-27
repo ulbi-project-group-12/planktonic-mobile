@@ -262,7 +262,7 @@ class PushTest {
         val pending = PendingPushOpen()
         pending.set(PushTarget(WORKSPACE, PUSH_CHANNEL))
 
-        assertEquals(PushTarget(WORKSPACE, PUSH_CHANNEL), pending.take())
+        assertEquals(PushTarget(WORKSPACE, PUSH_CHANNEL), pending.take()?.target)
         assertNull(pending.take())
     }
 

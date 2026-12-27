@@ -70,6 +70,8 @@ class UnreadCountsRandomTest {
 
             override suspend fun slugOf(id: String) = stored.slugOf(id)
 
+            override suspend fun idOf(slug: String) = stored.idOf(slug)
+
             override suspend fun nextPosition() = stored.nextPosition()
         }
         private val workspaces = WorkspaceRepository(workspaceDao, MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)

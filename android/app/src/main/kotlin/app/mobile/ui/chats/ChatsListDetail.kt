@@ -159,7 +159,7 @@ fun ChatsListDetail(
                     showBack = !twoPane,
                     onBack = { backStack.removeLastOrNull() },
                     content = conversation?.let { feed -> @Composable { feed(key.id) } },
-                    // Only a group has something to show there yet (UL-625).
+                    // Not for a direct message (UL-625, UL-621).
                     onInfo = info?.let {
                         // A second tap during the transition must not stack the screen twice.
                         { if (backStack.lastOrNull() !is ChannelInfoKey) backStack.add(ChannelInfoKey(key.id)) }
@@ -324,7 +324,7 @@ fun ChannelPane(
                 }
             },
             actions = {
-                if (onInfo != null && channel?.kind == ConversationKind.GROUP) {
+                if (onInfo != null && channel != null && channel.kind != ConversationKind.DIRECT) {
                     IconButton(onClick = onInfo) {
                         Icon(painterResource(R.drawable.ic_info), contentDescription = stringResource(R.string.channel_info))
                     }
