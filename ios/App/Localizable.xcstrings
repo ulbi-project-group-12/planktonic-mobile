@@ -6401,6 +6401,16 @@
         }
       }
     },
+    "Working hours were changed elsewhere. Saving will replace them.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рабочие часы изменены в другом месте. Сохранение их заменит."
+          }
+        }
+      }
+    },
     "Choose at least one day": {
       "localizations": {
         "ru": {

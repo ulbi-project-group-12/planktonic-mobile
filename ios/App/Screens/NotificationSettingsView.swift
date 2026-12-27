@@ -6,6 +6,9 @@ import SwiftUI
 struct NotificationSettingsView: View {
     let quietTime: QuietTimeStore
     let user: CurrentUser?
+    /// The window this screen is in: another one may show the same store.
+    let window: UUID
+    @State private var screenID = UUID()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsCustomDnd = false
 
@@ -22,18 +25,18 @@ struct NotificationSettingsView: View {
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task { await quietTime.load() }
-        .onAppear { quietTime.dismissFailures() }
-        .onDisappear { quietTime.dismissFailures() }
+        // Unsaved working hours live while a settings screen is open: the store counts them.
+        .onAppear { quietTime.screenOpened(screenID, window: window) }
+        .onDisappear { quietTime.screenClosed(screenID) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await quietTime.load() } }
         }
-        .onChange(of: quietTime.dndFailure) { _, failure in
-            guard let failure else { return }
-            AccessibilityNotification.Announcement(QuietTimeCopy.dndFailure(failure)).post()
-        }
-        .onChange(of: quietTime.saveFailure) { _, failure in
-            guard let failure else { return }
-            AccessibilityNotification.Announcement(QuietTimeCopy.workHoursFailure(failure)).post()
+        // Every window sees the count change; the first to ask gets the news, so it is said once.
+        .onChange(of: quietTime.newsCount) {
+            let news = quietTime.takeNews().map(QuietTimeCopy.news)
+            guard !news.isEmpty else { return }
+            // In one announcement: a second one would cut the first short.
+            AccessibilityNotification.Announcement(news.joined(separator: " ")).post()
         }
         .sheet(isPresented: $showsCustomDnd) {
             CustomDndSheet(quietTime: quietTime, zone: zone)
@@ -68,6 +71,27 @@ enum QuietTimeCopy {
             String(localized: "Check your internet connection and try again.")
         case .general:
             String(localized: "Couldn’t save working hours")
+        }
+    }
+
+    static var changedElsewhere: String {
+        String(localized: "Working hours were changed elsewhere. Saving will replace them.")
+    }
+
+    static func news(_ news: QuietTimeNews) -> String {
+        switch news {
+        case .dndOn:
+            String(localized: "Do not disturb is on")
+        case .dndOff:
+            String(localized: "Do not disturb is off")
+        case .dndFailed(let failure):
+            dndFailure(failure)
+        case .workHoursSaved:
+            String(localized: "Working hours saved")
+        case .workHoursFailed(let failure):
+            workHoursFailure(failure)
+        case .workHoursChangedElsewhere:
+            changedElsewhere
         }
     }
 

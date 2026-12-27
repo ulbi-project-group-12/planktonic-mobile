@@ -7,6 +7,7 @@ struct ProfileView: View {
     let configuration: AppConfiguration
     let session: SessionStore
     let user: CurrentUser?
+    let window: UUID
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsSettings = false
     @State private var showsEditor = false
@@ -31,7 +32,7 @@ struct ProfileView: View {
                     }
                     if let quietTime = session.quietTime {
                         NavigationLink {
-                            NotificationSettingsView(quietTime: quietTime, user: user)
+                            NotificationSettingsView(quietTime: quietTime, user: user, window: window)
                         } label: {
                             Label {
                                 Text(verbatim: notificationRowTitle(quietTime, user: user))
@@ -338,5 +339,6 @@ extension AppEnvironment {
             client: APIFactory.authenticatedClient(
                 configuration: configuration, tokens: tokens, onSessionEnded: {}, onUpdateRequired: { _ in }),
             tokens: tokens),
-        user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: false))
+        user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: false),
+        window: UUID())
 }

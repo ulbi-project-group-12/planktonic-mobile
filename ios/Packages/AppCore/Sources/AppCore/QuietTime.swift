@@ -150,6 +150,11 @@ public struct WorkHoursForm: Equatable, Sendable {
             end: stored?.end ?? Self.defaultEnd)
     }
 
+    /// What the server stores for this form: nothing while the switch is off.
+    var hours: WorkHours? {
+        enabled ? WorkHours(days: days, start: start, end: end) : nil
+    }
+
     public func validate() -> WorkHoursFormError? {
         guard enabled else { return nil }
         if days.isEmpty { return .daysRequired }
@@ -170,72 +175,200 @@ public struct WorkHoursForm: Equatable, Sendable {
     }
 }
 
-/// The working-hours editor's state. It is deliberately separate from the server's value: null
-/// stored hours carry no hidden days or times, so a null answer may change only the switch. A read
-/// made by another lifecycle event replaces a clean form, never text being edited; the answer to
-/// our own save settles the form only when nothing newer was typed while that save was out.
+/// The working-hours editor as a state machine; the store feeds it every event. It is separate from the
+/// server's value because null stored hours carry no days or times: null changes only the switch.
+///
+/// Unsaved edits live as long as a settings screen is open (`left`), as on the web. A save that outlives
+/// its visit settles the form in silence: "saved" is never said on a later visit, and a failure only once a
+/// read shows that the stored hours differ from what was sent.
 public struct WorkHoursFormState: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        case clean, dirty, saving, savingWithNewerEdits, saved, failed
+    }
+
+    /// A save from its request to the end of the read that follows a failed one.
+    private struct Save: Equatable, Sendable {
+        let sent: WorkHoursForm
+        /// It got no good answer; the read after it is out.
+        var failed = false
+        /// Nil for a cancelled save: nothing is said about it in its own visit.
+        var failure: WorkHoursSaveFailure?
+    }
+
     public private(set) var form: WorkHoursForm
-    public private(set) var dirty: Bool
-    public private(set) var saved: Bool
+    public private(set) var saved = false
+    public private(set) var failure: WorkHoursSaveFailure?
+    /// A 403 or 404: nothing of the hours may show until a later read succeeds.
+    public private(set) var hidden = false
     /// The last settled server state, plus the local hours kept behind an off switch.
     private var baseline: WorkHoursForm
-    private var saveInFlight = false
+    /// The stored hours the edits on screen started from.
+    private var seen: WorkHours?
+    private var save: Save?
+    /// Forms sent without a good answer, the latest last: the server may have stored any of them.
+    private var unconfirmed: [WorkHoursForm] = []
+    /// No settings screen is open.
+    private var left = false
+    /// The last save outlived the visit it was made in.
+    private var saveOutlivedVisit = false
+    /// Such a save failed, and only a read can tell whether that is worth saying.
+    private var awaitsVerdict = false
+    /// The form of the last save was dropped since: what is on screen came from the server.
+    private var formDropped = false
 
     public init(stored: WorkHours?) {
         let form = WorkHoursForm(stored: stored)
         self.form = form
         baseline = form
-        dirty = false
-        saved = false
+        seen = stored
     }
+
+    public var dirty: Bool { form != baseline }
+
+    var saveIsOut: Bool { save != nil }
+
+    public var phase: Phase {
+        if let save { return form == save.sent ? .saving : .savingWithNewerEdits }
+        if failure != nil { return .failed }
+        if saved { return .saved }
+        return dirty ? .dirty : .clean
+    }
+
+    /// The stored hours are no longer those the edits started from: Save would overwrite the newer ones.
+    public var changedElsewhere: Bool { !hidden && dirty && baseline.hours != seen }
 
     mutating func edit(_ edit: (inout WorkHoursForm) -> Void) {
         edit(&form)
         saved = false
-        dirty = form != baseline
+        failure = nil
+        formDropped = false
+        if !dirty { seen = baseline.hours }
     }
 
-    /// A server value not known to be the answer to this screen's own save. A read that overlaps
-    /// a save may predate that write, so it is ignored; the store reads again after the write.
+    /// The form cannot be sent as it is.
+    mutating func refusedLocally(_ problem: WorkHoursSaveFailure) {
+        saved = false
+        failure = problem
+        formDropped = false
+    }
+
+    /// A server value that is not the answer to this form's own save. One that arrives before that answer
+    /// may predate the write, so it is ignored; the store reads again after a write.
     mutating func serverRead(_ stored: WorkHours?) {
-        guard !saveInFlight else { return }
-        let read = Self.form(for: stored, keepingHoursOf: baseline)
-        guard read != baseline else { return }
-        baseline = read
-        if !dirty { form = read }
-        dirty = form != baseline
-        saved = false
-    }
-
-    mutating func saveStarted() {
-        saveInFlight = true
-        saved = false
-    }
-
-    /// The answer to the form sent by this screen. Values replace the sent form. Null means only
-    /// "off": the days and times stay behind the switch, because the server does not store them.
-    /// Anything typed after [sent] left is newer than this answer and is not thrown away.
-    mutating func ownSaveSucceeded(answer: WorkHours?, sent: WorkHoursForm) {
-        saveInFlight = false
-        let replacement: WorkHoursForm
-        if let answer {
-            replacement = WorkHoursForm(stored: answer)
-        } else {
-            replacement = WorkHoursForm(
-                enabled: false, days: sent.days, start: sent.start, end: sent.end)
+        if let save, !save.failed { return }
+        if hidden {
+            hidden = false
+            form = WorkHoursForm(stored: stored)
+            baseline = form
+            seen = stored
         }
-        let nothingNewerWasTyped = form == sent
-        baseline = replacement
-        if nothingNewerWasTyped { form = replacement }
-        dirty = form != baseline
-        saved = !dirty
+        if let sent = unconfirmed.last, sent.hours == stored {
+            settle(as: sent)
+            return
+        }
+        let read = Self.form(for: stored, keepingHoursOf: baseline)
+        if read != baseline {
+            let keepsForm = !left && (dirty || (!formDropped && (failure != nil || save != nil)))
+            baseline = read
+            saved = false
+            if !keepsForm {
+                form = read
+                seen = stored
+            } else if form.hours == stored {
+                // The same hours were set there: nothing is left to save.
+                baseline = form
+                seen = stored
+            } else if unconfirmed.contains(where: { $0.hours == stored }) {
+                // An earlier save of ours that got no answer, not another device's change.
+                seen = stored
+            }
+        }
+        if awaitsVerdict {
+            awaitsVerdict = false
+            failure = .general
+        }
     }
 
-    mutating func ownSaveFailed() {
-        saveInFlight = false
+    mutating func saveStarted(_ sent: WorkHoursForm) {
+        save = Save(sent: sent)
         saved = false
-        dirty = form != baseline
+        failure = nil
+        saveOutlivedVisit = false
+        awaitsVerdict = false
+        formDropped = false
+    }
+
+    /// The answer to the save that is out. Values replace the sent form; null means only "off", and the
+    /// days and times stay behind the switch. Anything typed after the form left is newer and is kept.
+    mutating func ownSaveSucceeded(answer: WorkHours?) {
+        guard let sent = save?.sent else { return }
+        settle(as: Self.form(for: answer, keepingHoursOf: sent))
+    }
+
+    /// The save got no good answer. Nothing is said yet: the read that follows may find it stored.
+    mutating func ownSaveFailed(_ failure: WorkHoursSaveFailure?) {
+        guard let sent = save?.sent else { return }
+        save?.failed = true
+        save?.failure = failure
+        unconfirmed.append(sent)
+        if saveOutlivedVisit { awaitsVerdict = true }
+    }
+
+    /// The read after a failed save has ended, whatever it found.
+    mutating func saveChecked() {
+        guard let ended = save else { return }
+        save = nil
+        if left {
+            form = baseline
+            formDropped = true
+        }
+        if !saveOutlivedVisit { failure = ended.failure }
+    }
+
+    /// 403 or 404: what was typed goes with the hours it belonged to.
+    mutating func hide() {
+        hidden = true
+        saved = false
+        form = WorkHoursForm(stored: nil)
+        baseline = form
+        seen = nil
+        formDropped = true
+    }
+
+    mutating func screenOpened() {
+        left = false
+    }
+
+    /// The last settings screen closed. Edits go, except those a save is sending right now.
+    mutating func lastScreenClosed() {
+        left = true
+        saved = false
+        failure = nil
+        if let save {
+            saveOutlivedVisit = true
+            if save.failed { awaitsVerdict = true }
+            if !hidden { form = save.sent }
+        } else {
+            form = baseline
+            formDropped = true
+            seen = baseline.hours
+            if !awaitsVerdict { unconfirmed = [] }
+        }
+    }
+
+    /// The server holds [stored], which came from this form.
+    private mutating func settle(as stored: WorkHoursForm) {
+        // While the save is out any difference from what it sent is newer typing, even back to the old hours.
+        let newer = save.map { form != $0.sent } ?? (dirty && form != unconfirmed.last)
+        let keepsForm = !left && !formDropped && newer
+        baseline = stored
+        if !keepsForm { form = stored }
+        seen = stored.hours
+        save = nil
+        unconfirmed = []
+        failure = nil
+        awaitsVerdict = false
+        saved = !dirty && !saveOutlivedVisit
     }
 
     private static func form(for stored: WorkHours?, keepingHoursOf current: WorkHoursForm) -> WorkHoursForm {
@@ -244,6 +377,16 @@ public struct WorkHoursFormState: Equatable, Sendable {
         }
         return WorkHoursForm(stored: stored)
     }
+}
+
+/// Something that happened while a settings screen was open and that VoiceOver says once.
+public enum QuietTimeNews: Equatable, Sendable {
+    case dndOn
+    case dndOff
+    case dndFailed(DndFailure)
+    case workHoursSaved
+    case workHoursFailed(WorkHoursSaveFailure)
+    case workHoursChangedElsewhere
 }
 
 /// Why one section of the quiet-time settings could not be read.
@@ -309,13 +452,19 @@ public final class QuietTimeStore {
     public private(set) var workHours: WorkHours??
     /// The editable form and its dirty/saved rules. This is not the server value itself: null
     /// stored hours do not carry the days and times kept behind an off switch.
-    public private(set) var workHoursFormState: WorkHoursFormState?
+    public var workHoursFormState: WorkHoursFormState? {
+        guard let hoursForm, !hoursForm.hidden else { return nil }
+        return hoursForm
+    }
+    private var hoursForm: WorkHoursFormState?
     public private(set) var loading = false
     public private(set) var loadFailure: QuietTimeLoadFailure?
     public private(set) var dndFailure: DndFailure?
-    public private(set) var saveFailure: WorkHoursSaveFailure?
+    public var saveFailure: WorkHoursSaveFailure? { hoursForm?.failure }
     public private(set) var saving = false
     public private(set) var changingDnd = false
+    /// Grows with every piece of news; a screen that sees it change calls `takeNews()`.
+    public private(set) var newsCount = 0
 
     public let accountID: String
     private let client: Client
@@ -327,6 +476,9 @@ public final class QuietTimeStore {
     private var loadAfterWrite = false
     private var expiryTask: Task<Void, Never>?
     private var dndExpired = true
+    /// The open settings screens and the window each is in: two iPad windows may show the same store.
+    @ObservationIgnored private var screens: [UUID: UUID] = [:]
+    @ObservationIgnored private var news: [QuietTimeNews] = []
     @ObservationIgnored public private(set) var retired = false
 
     public init(
@@ -377,10 +529,12 @@ public final class QuietTimeStore {
             failure = Self.dndFailure(error, choice: choice)
         }
         await finishWrite(failed: writeFailed)
-        guard !retired else { return failure == nil }
+        guard !retired else { return false }
         changingDnd = false
         dndFailure = failure
-        return failure == nil && !writeFailed
+        if let failure { post(.dndFailed(failure)) }
+        if !writeFailed { post(.dndOn) }
+        return !writeFailed
     }
 
     /// Switches DnD off. True means the server's answer was applied.
@@ -399,54 +553,56 @@ public final class QuietTimeStore {
             failure = Self.dndFailure(error, choice: nil)
         }
         await finishWrite(failed: writeFailed)
-        guard !retired else { return failure == nil }
+        guard !retired else { return false }
         changingDnd = false
         dndFailure = failure
-        return failure == nil && !writeFailed
+        if let failure { post(.dndFailed(failure)) }
+        if !writeFailed { post(.dndOff) }
+        return !writeFailed
     }
 
-    /// Saves working hours. The returned form is what the screen may settle to after the server's
-    /// answer; nil means a failure is in `saveFailure` and the form on screen must stay as typed.
+    /// Saves working hours. The returned form is what the server holds now; nil means it was not saved,
+    /// and the form on screen stays as typed.
     @discardableResult
-    public func save(_ form: WorkHoursForm) async -> WorkHoursForm? {
-        if let invalid = form.validate() {
-            saveFailure = invalid == .daysRequired ? .daysRequired : .endBeforeStart
-            return nil
-        }
+    func save(_ form: WorkHoursForm) async -> WorkHoursForm? {
         guard !retired, !saving else { return nil }
         if workHoursFormState == nil {
-            var state = WorkHoursFormState(stored: workHours.flatMap { $0 })
-            state.edit { $0 = form }
-            workHoursFormState = state
+            hoursForm = WorkHoursFormState(stored: workHours.flatMap { $0 })
+            updateHours { state in state.edit { $0 = form } }
         }
-        workHoursFormState?.saveStarted()
+        if let invalid = form.validate() {
+            // Cleared first: the same refusal again is news again.
+            updateHours { $0.edit { _ in } }
+            updateHours { $0.refusedLocally(invalid == .daysRequired ? .daysRequired : .endBeforeStart) }
+            return nil
+        }
+        updateHours { $0.saveStarted(form) }
         saving = true
-        saveFailure = nil
         beginSharedWrite()
         var writeFailed = false
-        var failure: WorkHoursSaveFailure?
-        var saved: WorkHoursForm?
         do {
             let answer = try await client.workHoursSet(body: .json(form.requestBody())).ok.body.json
             if let parsed = Self.parseWorkHours(answer.workHours) {
-                if !retired { applyOwnWorkHoursAnswer(parsed, sent: form) }
-                saved = workHoursFormState?.form ?? WorkHoursForm(stored: parsed)
+                if !retired {
+                    workHours = .some(parsed)
+                    updateHours { $0.ownSaveSucceeded(answer: parsed) }
+                }
             } else {
                 writeFailed = true
-                failure = .general
-                workHoursFormState?.ownSaveFailed()
+                updateHours { $0.ownSaveFailed(.general) }
             }
         } catch {
             writeFailed = true
+            updateHours { $0.ownSaveFailed(Self.workHoursFailure(error)) }
             if hidesAfter(error) { clearWorkHoursState() }
-            failure = Self.workHoursFailure(error)
-            workHoursFormState?.ownSaveFailed()
         }
         await finishWrite(failed: writeFailed)
-        guard !retired else { return saved }
+        guard !retired else { return nil }
+        // The answer settled the form, or the read after a lost answer found the hours stored.
+        let stored = hoursForm?.saveIsOut == false
+        updateHours { $0.saveChecked() }
         saving = false
-        saveFailure = failure
-        return saved
+        return stored ? hoursForm?.form : nil
     }
 
     /// Saves the form currently on screen. True means that exact visible form is settled as saved;
@@ -459,22 +615,67 @@ public final class QuietTimeStore {
     }
 
     public func editWorkHours(_ edit: (inout WorkHoursForm) -> Void) {
-        saveFailure = nil
-        workHoursFormState?.edit(edit)
+        guard workHoursFormState != nil else { return }
+        updateHours { $0.edit(edit) }
     }
 
     public func dismissDndFailure() {
         dndFailure = nil
     }
 
-    public func dismissSaveFailure() {
-        saveFailure = nil
+    // MARK: Screens
+
+    /// A settings screen appeared. The app going to the background closes none.
+    public func screenOpened(_ screen: UUID, window: UUID) {
+        guard !retired else { return }
+        let first = screens.isEmpty
+        screens[screen] = window
+        guard first else { return }
+        // An old change's failure is not this visit's news.
+        dndFailure = nil
+        updateHours { $0.screenOpened() }
+        // Found out while no screen was open.
+        if let failure = saveFailure { post(.workHoursFailed(failure)) }
+        if workHoursFormState?.changedElsewhere == true { post(.workHoursChangedElsewhere) }
     }
 
-    /// The user left the screen or sheet: an old write failure is not the next visit's news.
-    public func dismissFailures() {
-        dismissDndFailure()
-        dismissSaveFailure()
+    public func screenClosed(_ screen: UUID) {
+        guard screens.removeValue(forKey: screen) != nil else { return }
+        if screens.isEmpty { lastScreenClosed() }
+    }
+
+    /// The window's scene ended; its screens may never say that they disappeared.
+    public func windowClosed(_ window: UUID) {
+        for (screen, itsWindow) in screens where itsWindow == window { screenClosed(screen) }
+    }
+
+    /// What VoiceOver has to say. Whichever window asks first gets it, so that it is said once.
+    public func takeNews() -> [QuietTimeNews] {
+        defer { news = [] }
+        return news
+    }
+
+    private func lastScreenClosed() {
+        dndFailure = nil
+        news = []
+        updateHours { $0.lastScreenClosed() }
+    }
+
+    private func post(_ item: QuietTimeNews) {
+        guard !retired, !screens.isEmpty else { return }
+        news.append(item)
+        newsCount += 1
+    }
+
+    /// Every event of the form goes through here, so that what it changes for the eye is also said.
+    private func updateHours(_ event: (inout WorkHoursFormState) -> Void) {
+        guard !retired, var state = hoursForm else { return }
+        let before = state
+        event(&state)
+        hoursForm = state
+        if state.saved, !before.saved { post(.workHoursSaved) }
+        if let failure = state.failure, before.failure != failure { post(.workHoursFailed(failure)) }
+        if state.changedElsewhere, !before.changedElsewhere { post(.workHoursChangedElsewhere) }
     }
 
     /// Ends the store with its sign-in. Requests not sent yet are never sent, answers already on
@@ -492,10 +693,11 @@ public final class QuietTimeStore {
         expiryTask = nil
         dndUntil = nil
         workHours = nil
-        workHoursFormState = nil
+        hoursForm = nil
         loadFailure = nil
         dndFailure = nil
-        saveFailure = nil
+        screens = [:]
+        news = []
     }
 
     private func beginDndWrite() -> Bool {
@@ -603,24 +805,16 @@ public final class QuietTimeStore {
 
     private func applyWorkHours(_ value: WorkHours?) {
         workHours = .some(value)
-        if workHoursFormState == nil {
-            workHoursFormState = WorkHoursFormState(stored: value)
+        if hoursForm == nil {
+            hoursForm = WorkHoursFormState(stored: value)
         } else {
-            workHoursFormState?.serverRead(value)
+            updateHours { $0.serverRead(value) }
         }
-    }
-
-    private func applyOwnWorkHoursAnswer(_ value: WorkHours?, sent: WorkHoursForm) {
-        workHours = .some(value)
-        if workHoursFormState == nil {
-            workHoursFormState = WorkHoursFormState(stored: value)
-        }
-        workHoursFormState?.ownSaveSucceeded(answer: value, sent: sent)
     }
 
     private func clearWorkHoursState() {
         workHours = nil
-        workHoursFormState = nil
+        updateHours { $0.hide() }
     }
 
     private func hidesAfter(_ error: any Error) -> Bool {

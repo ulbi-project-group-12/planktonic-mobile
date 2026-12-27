@@ -942,7 +942,8 @@ struct QuietTimeTests {
         while !(await backend.isHolding("dndPut")) { await Task.yield() }
         store.retire()
         await backend.release("dndPut")
-        _ = await writing.value
+        // Not a success for the caller: nothing may be announced after the sign-out.
+        #expect(!(await writing.value))
 
         #expect(!store.dndLoaded)
         #expect(store.activeUntil == nil)
@@ -978,5 +979,251 @@ struct QuietTimeTests {
 
         for _ in 0..<1_000 where clock.waiting != 0 { await Task.yield() }
         #expect(clock.waiting == 0)
+    }
+
+    // MARK: Screens and the form's life
+
+    private static let window = UUID()
+    private static let monTue = QuietHours(days: [1, 2], start: "10:00", end: "16:00")
+    private static let weekend = QuietHours(days: [6, 7], start: "11:00", end: "12:00")
+
+    private func openedStore(
+        _ backend: QuietTimeBackend, _ screen: UUID
+    ) async -> (store: QuietTimeStore, transport: QuietTimeTransport) {
+        await backend.setHours(Self.monTue)
+        let (store, transport) = quietTimeStore(backend)
+        store.screenOpened(screen, window: Self.window)
+        #expect(await store.load())
+        return (store, transport)
+    }
+
+    /// The gate's steps: an unsaved "off" was shown as the stored setting on the next visit, and Save
+    /// overwrote what another device had saved meanwhile.
+    @Test func unsavedHoursDoNotOutliveTheScreenNorOverwriteNewerOnes() async throws {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, transport) = await openedStore(backend, screen)
+        store.editWorkHours { $0.enabled = false }
+        store.screenClosed(screen)
+
+        await backend.setHours(Self.weekend)
+        #expect(await store.load())
+        store.screenOpened(screen, window: Self.window)
+        #expect(await store.load())
+
+        let state = try #require(store.workHoursFormState)
+        #expect(state.form == WorkHoursForm(enabled: true, days: [6, 7], start: 660, end: 720))
+        #expect(!state.changedElsewhere)
+        #expect(await store.saveWorkHours())
+        #expect(try #require(await transport.lastBody("PUT", workHoursPath)).contains("[6,7]"))
+    }
+
+    @Test func editsLastUntilTheLastOfTwoScreensCloses() async {
+        let backend = QuietTimeBackend()
+        let (first, second, otherWindow) = (UUID(), UUID(), UUID())
+        let (store, _) = await openedStore(backend, first)
+        store.screenOpened(second, window: otherWindow)
+        store.editWorkHours { $0.start = 540 }
+
+        store.screenClosed(first)
+        #expect(store.workHoursFormState?.phase == .dirty)
+        // The scene of the second window ends; the late onDisappear of its screen changes nothing more.
+        store.windowClosed(otherWindow)
+        #expect(store.workHoursFormState?.phase == .clean)
+        store.screenOpened(first, window: Self.window)
+        store.editWorkHours { $0.start = 540 }
+        store.screenClosed(second)
+        #expect(store.workHoursFormState?.phase == .dirty)
+    }
+
+    @Test func anotherDevicesChangeUnderEditsIsShownAndSaidOnce() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.setHours(Self.weekend)
+
+        #expect(await store.load())
+        #expect(await store.load())
+
+        #expect(store.workHoursFormState?.form.start == 540)
+        #expect(store.workHoursFormState?.changedElsewhere == true)
+        #expect(store.takeNews() == [.workHoursChangedElsewhere])
+    }
+
+    @Test func lostHoursAnswerThatReachedTheServerSettlesAsSaved() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true)
+
+        #expect(await store.saveWorkHours())
+
+        #expect(store.saveFailure == nil)
+        #expect(store.workHoursFormState?.phase == .saved)
+        #expect(store.takeNews() == [.workHoursSaved])
+    }
+
+    @Test func lostHoursAnswerIsSettledByALaterReadWhenTheFirstFailed() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true)
+        await backend.failHoursReads()
+        #expect(!(await store.saveWorkHours()))
+        #expect(store.saveFailure == .general)
+
+        await backend.clearReadFailures()
+        #expect(await store.load())
+
+        #expect(store.saveFailure == nil)
+        #expect(store.workHoursFormState?.phase == .saved)
+        #expect(store.takeNews() == [.workHoursFailed(.general), .workHoursSaved])
+    }
+
+    @Test(arguments: [false, true])
+    func aSaveAnsweredAfterTheScreenClosedSaysNothingWhenItWasStored(answerLost: Bool) async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        store.editWorkHours { $0.start = 540 }
+        if answerLost { await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503), apply: true) }
+        await backend.hold("hoursPut")
+        let saving = Task { await store.saveWorkHours() }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+
+        store.screenClosed(screen)
+        #expect(store.workHoursFormState?.phase == .saving)
+        await backend.release("hoursPut")
+        #expect(!(await saving.value))
+        store.screenOpened(screen, window: Self.window)
+        #expect(await store.load())
+
+        #expect(store.workHoursFormState?.phase == .clean)
+        #expect(store.workHoursFormState?.form.start == 540)
+        #expect(store.takeNews().isEmpty)
+    }
+
+    @Test func aSaveThatFailedAfterTheScreenClosedIsSaidOnceOnReturn() async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        store.editWorkHours { $0.start = 540 }
+        await backend.failNextHoursWrite(status: 503, body: quietErrorJSON(503))
+        await backend.hold("hoursPut")
+        let saving = Task { await store.saveWorkHours() }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+        store.screenClosed(screen)
+        await backend.release("hoursPut")
+        #expect(!(await saving.value))
+        #expect(store.takeNews().isEmpty)
+
+        store.screenOpened(screen, window: Self.window)
+        #expect(store.saveFailure == .general)
+        #expect(store.workHoursFormState?.form.start == 600)
+        #expect(store.takeNews() == [.workHoursFailed(.general)])
+
+        store.screenClosed(screen)
+        store.screenOpened(screen, window: Self.window)
+        #expect(store.saveFailure == nil)
+        #expect(store.takeNews().isEmpty)
+    }
+
+    @Test func savedIsNotSaidOnTheNextVisit() async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        store.editWorkHours { $0.start = 540 }
+        #expect(await store.saveWorkHours())
+
+        store.screenClosed(screen)
+        store.screenOpened(screen, window: Self.window)
+
+        #expect(store.workHoursFormState?.phase == .clean)
+        #expect(store.workHoursFormState?.form.start == 540)
+        #expect(store.takeNews().isEmpty)
+    }
+
+    @Test func theSameRefusalIsSaidAgainAndTwoWindowsSayItOnce() async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.screenOpened(UUID(), window: UUID())
+        store.editWorkHours { $0.days = [] }
+
+        for _ in 0..<2 {
+            let before = store.newsCount
+            #expect(!(await store.saveWorkHours()))
+            #expect(store.newsCount == before + 1)
+            #expect(store.takeNews() == [.workHoursFailed(.daysRequired)])
+            // The other window sees the same change and asks too.
+            #expect(store.takeNews().isEmpty)
+        }
+    }
+
+    @Test func dndNewsIsSaidPerChangeAndNeverAfterTheScreenOrTheSignIn() async {
+        let backend = QuietTimeBackend()
+        let screen = UUID()
+        let (store, _) = await openedStore(backend, screen)
+        await backend.answerDndWrite(until: "2027-01-15T10:30:00.000Z")
+        #expect(await store.setDnd(.hour))
+        #expect(await store.clearDnd())
+        #expect(store.takeNews() == [.dndOn, .dndOff])
+        for _ in 0..<2 {
+            await backend.failNextDndWrite(status: 503, body: quietErrorJSON(503))
+            #expect(!(await store.setDnd(.hour)))
+            #expect(store.takeNews() == [.dndFailed(.general)])
+        }
+
+        store.screenClosed(screen)
+        #expect(await store.setDnd(.hour))
+        #expect(store.takeNews().isEmpty)
+
+        store.screenOpened(screen, window: Self.window)
+        await backend.hold("dndDelete")
+        let clearing = Task { await store.clearDnd() }
+        while !(await backend.isHolding("dndDelete")) { await Task.yield() }
+        store.retire()
+        await backend.release("dndDelete")
+        #expect(!(await clearing.value))
+        #expect(store.takeNews().isEmpty)
+    }
+
+    @Test(arguments: [401, 403, 404])
+    func aRefusedHoursSaveIsShownAndNothingTypedPassesForStored(status: Int) async {
+        let backend = QuietTimeBackend()
+        let (store, _) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        // This client has no session middleware, so a 401 reaches the store as any other refusal; in the
+        // app a 401 that cannot be refreshed ends the session, which retires the store.
+        await backend.failNextHoursWrite(status: status, body: quietErrorJSON(status))
+
+        #expect(!(await store.saveWorkHours()))
+
+        #expect(store.saveFailure == .general)
+        // After a 403 or 404 the hours are shown as read again, without the refused edit.
+        #expect(store.workHoursFormState?.form.start == (status == 401 ? 540 : 600))
+        #expect(store.workHoursFormState?.dirty == (status == 401))
+    }
+
+    @Test func hoursAnswerAfterSignOutChangesNothing() async {
+        let backend = QuietTimeBackend()
+        let (store, transport) = await openedStore(backend, UUID())
+        store.editWorkHours { $0.start = 540 }
+        await backend.hold("hoursPut")
+        let saving = Task { await store.save(WorkHoursForm(enabled: true, days: [1], start: 540, end: 960)) }
+        while !(await backend.isHolding("hoursPut")) { await Task.yield() }
+        let reads = await transport.count("GET", workHoursPath)
+
+        store.retire()
+        await backend.release("hoursPut")
+
+        #expect(await saving.value == nil)
+        #expect(store.workHoursFormState == nil)
+        #expect(!store.workHoursLoaded)
+        #expect(store.saveFailure == nil)
+        #expect(store.takeNews().isEmpty)
+        #expect(await transport.count("GET", workHoursPath) == reads)
+        store.screenOpened(UUID(), window: Self.window)
+        store.editWorkHours { $0.start = 1 }
+        #expect(store.workHoursFormState == nil)
     }
 }

@@ -71,24 +71,12 @@ struct DndSection: View {
     }
 
     private func turnOnDnd(_ choice: DndChoice) {
-        Task {
-            if await quietTime.setDnd(choice) { announceDndOn() }
-        }
+        Task { await quietTime.setDnd(choice) }
     }
 
     private func turnOffDnd() {
-        Task {
-            if await quietTime.clearDnd() { announceDndOff() }
-        }
+        Task { await quietTime.clearDnd() }
     }
-}
-
-private func announceDndOn() {
-    AccessibilityNotification.Announcement(String(localized: "Do not disturb is on")).post()
-}
-
-private func announceDndOff() {
-    AccessibilityNotification.Announcement(String(localized: "Do not disturb is off")).post()
 }
 
 /// The exact-time sheet. The picker is shown and edited in the profile zone; the value itself is
@@ -143,10 +131,7 @@ struct CustomDndSheet: View {
 
     private func turnOn() {
         Task {
-            if await quietTime.setDnd(.until(picked)) {
-                announceDndOn()
-                dismiss()
-            }
+            if await quietTime.setDnd(.until(picked)) { dismiss() }
         }
     }
 }
@@ -212,6 +197,12 @@ private struct WorkHoursEditor: View {
             DatePicker("workingHours.end", selection: timeBinding(\.end), displayedComponents: .hourAndMinute)
                 .environment(\.timeZone, zone)
                 .disabled(!form.enabled)
+            if state?.changedElsewhere == true {
+                Text(verbatim: QuietTimeCopy.changedElsewhere)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let failure = quietTime.saveFailure {
                 QuietTimeFailureText(text: QuietTimeCopy.workHoursFailure(failure))
             }
@@ -308,10 +299,6 @@ private struct WorkHoursEditor: View {
     }
 
     private func save() {
-        Task {
-            if await quietTime.saveWorkHours() {
-                AccessibilityNotification.Announcement(String(localized: "Working hours saved")).post()
-            }
-        }
+        Task { await quietTime.saveWorkHours() }
     }
 }
