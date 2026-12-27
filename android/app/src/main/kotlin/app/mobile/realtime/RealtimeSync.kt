@@ -522,12 +522,13 @@ class RealtimeSync @Inject constructor(
                 )
             }
             if (removed) {
+                // Before the note is done: else a process that ends here would leave them to the next one.
+                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null })
                 removals.finish(note)
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it
                 // was no part of the answer, and stays: the server refuses it, and the composer says so.
                 if (closesChat && note.only == null) uploads?.removeChannels(listOf(channelId)) else uploads?.removeAll(channelId, files)
-                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null })
             }
         }
         // [LostChannels] asks once for all it removes.

@@ -4,10 +4,12 @@ import android.app.Application
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -20,6 +22,7 @@ import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.theme.AppTheme
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +75,9 @@ class AdaptiveNavigationTest {
         compose.onNodeWithText("mobile").performClick()
         // It would cover the Send button (UL-989).
         compose.onNodeWithText("New message", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Tasks").performClick()
+        compose.onNodeWithText("New message", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Chats").performClick()
         compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertIsDisplayed()
         compose.onNodeWithText("general").assertDoesNotExist()
@@ -79,6 +85,20 @@ class AdaptiveNavigationTest {
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("general").assertIsDisplayed()
+    }
+
+    /** A phone on its side: a bottom bar, and the chat beside the list. The button stays, over the list. */
+    @Test
+    @Config(qualifiers = "w891dp-h411dp")
+    fun withTwoPanesTheButtonLeavesTheChatFree() {
+        shell()
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        val button = compose.onNodeWithText("New message", useUnmergedTree = true).assertIsDisplayed()
+        // The title of the chat stands where its pane begins.
+        val pane = compose.onAllNodesWithText("mobile").fetchSemanticsNodes().maxOf { it.boundsInRoot.left }
+        assertTrue(with(compose.density) { button.getBoundsInRoot().right.toPx() } < pane)
     }
 
     @Test
@@ -100,6 +120,7 @@ class AdaptiveNavigationTest {
         compose.onNodeWithText("Select a conversation").assertIsDisplayed()
 
         compose.onNodeWithText("mobile").performClick()
+        compose.onNode(hasContentDescription("New message") and hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))).assertIsDisplayed()
         compose.onNodeWithText("general").assertIsDisplayed()
         compose.onNodeWithText("Messages arrive with the next version.").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()

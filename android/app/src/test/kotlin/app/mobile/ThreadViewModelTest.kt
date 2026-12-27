@@ -235,6 +235,25 @@ class ThreadViewModelTest {
         assertTrue("in the thread and in the feed", !model.ui.value.replies.first().canDelete && !base.item(2).canDelete)
     }
 
+    /** The deletion of somebody else came first: the reply is gone, and the right too. */
+    @Test
+    fun theRightGoesWithARefusalOfADeletedReplyToo() = threadWorld {
+        val model = moderator()
+        base.open()
+        base.channelsApi.byId = { channelDetails(canManage = false) }
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>().also { api.heldWrite = it }
+        api.writes += FakeThreadsApi.Write(httpError(403, """{"code":"message.forbidden"}"""))
+        model.delete(model.ui.value.replies.first())
+        now()
+        hear(serverReply(1, version = 2, deleted = true))
+        api.heldWrite = null
+        gate.complete(Unit)
+        now()
+        assertEquals(null, model.ui.value.notice)
+        assertTrue(model.ui.value.replies.first().deleted)
+        assertTrue("in the thread and in the feed", !model.ui.value.replies[1].canDelete && !base.item(2).canDelete)
+    }
+
     /** The question was open when the right went. */
     @Test
     fun aDeletionWithoutTheRightIsNotAskedFor() = threadWorld {

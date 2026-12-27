@@ -527,15 +527,17 @@ Versions without a path in their filter leave its links to the browser.
     along what it stopped, in its place. A refusal (400, 403, 404, 409, 413, 422) concerns that reply only: it goes again on
     its own press, and after a 409 it can only be deleted. Before each request the app looks whether the channel is still
     listed and not archived. Deleting a row whose try had no clear answer reads the thread again.
-  - An own reply past the pages loaded shows below "Load more replies" (`ThreadState.ahead`) while the thread is read up to it.
+  - An own reply past the pages loaded shows below "Load more replies" (`ThreadState.ahead`) while the thread is read up to it,
+    whichever of the three brought it.
   - A 403 or 404 of a write that is not about the reply itself hides the thread until a read asked for after it succeeds.
   - Edits are those of the feed (`ui/feed/MessageEditor.kt`). After a lost answer, a 409 or "not found" the server's copy decides,
     also one that an event brought while the thread was closed.
   - A leave counts what is written in threads (`chats/ThreadWork.kt`): each thing has a name, a deletion that names what it takes
     names these too, and the question of the leave shows again when something new was written after it opened.
-  - After the end of the process drafts and open edits come back (`ThreadTextsViewModel`, in the room of `SavedTexts`). Unsent
-    replies do not: they are in memory only. Keeping them needs a Room table with a migration and the worker of the
-    send queue.
+  - After the end of the process drafts and open edits come back (`ThreadTextsViewModel`, in the room of `SavedTexts`), without what
+    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies do not: they are in memory only until
+    UL-1046 (a Room table with a migration and the worker of the send queue). The text of a deleted reply that was sent as a new
+    one stays saved as that edit, with the key of the new reply, until the server has it or the user deletes it.
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
   Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the

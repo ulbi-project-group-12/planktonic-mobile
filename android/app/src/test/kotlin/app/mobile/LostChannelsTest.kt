@@ -100,8 +100,14 @@ class LostChannelsTest {
 
         fun write(vararg names: String) = items.update { mapOf(lost to ThreadItems(unsent = this.names + names)) }
 
-        override suspend fun removeChannel(channelId: String, only: Set<String>?) = items.update { all ->
-            if (only == null) all - channelId else mapOf(channelId to ThreadItems(unsent = all[channelId]?.names.orEmpty() - only))
+        /** Notes on the disk at the last removal. */
+        var noted: String? = null
+
+        override suspend fun removeChannel(channelId: String, only: Set<String>?) {
+            noted = preferences.file("channels").read()?.decodeToString()
+            items.update { all ->
+                if (only == null) all - channelId else mapOf(channelId to ThreadItems(unsent = all[channelId]?.names.orEmpty() - only))
+            }
         }
     }
 
@@ -377,6 +383,8 @@ class LostChannelsTest {
 
         assertTrue(stored().isEmpty())
         assertEquals(setOf("during it"), threadWork.names)
+        assertTrue("a process that ends there does it again", threadWork.noted.orEmpty().contains(lost))
+        assertNull(app.removals.of(lost))
     }
 
     @Test

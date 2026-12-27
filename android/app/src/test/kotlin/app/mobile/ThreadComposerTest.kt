@@ -2,6 +2,7 @@ package app.mobile
 
 import app.mobile.chats.ThreadFailure
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.thread
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.EditProblem
 import app.mobile.ui.feed.FeedItem
@@ -311,6 +312,43 @@ class ThreadComposerTest {
         assertEquals(replyBodies(1..120) + "better", model.lines())
         delete(model, "better")
         assertEquals(replyBodies(1..120) + "–", model.lines())
+    }
+
+    /** Before the create's answer, and for good when that is lost. */
+    @Test
+    fun theEventOfAnOwnReplyPastTheLoadedPagesKeepsItOnScreen() {
+        for (isLost in listOf(false, true)) threadWorld(count = 120) {
+            val model = shown()
+            val pages = hold()
+            val gate = holdWrites()
+            if (isLost) fail(offline(), isDone = true)
+            send(model, "mine")
+            hear(stored(121), count = 121)
+            assertEquals("the event", replyBodies(1..50) + "mine", model.lines())
+            assertTrue(model.ui.value.loadingMore)
+            releaseWrites(gate)
+            assertEquals("the answer", replyBodies(1..50) + "mine", model.lines())
+            assertTrue(composers.items.value.isEmpty())
+            release(pages)
+            settle()
+            assertEquals(replyBodies(1..120) + "mine", model.lines())
+        }
+    }
+
+    /** The create fails before the main thread has heard of the event. */
+    @Test
+    fun aFailureAfterTheEventKeepsTheReplyPastTheLoadedPages() = threadWorld(count = 120) {
+        val model = shown()
+        val composer = model.composer.value!!
+        threads.onStored = { _, _, replies -> replies.forEach(composer::hear) }
+        val pages = hold()
+        val gate = holdWrites()
+        fail(offline(), isDone = true)
+        send(model, "mine")
+        hear(stored(121), count = 121)
+        releaseWrites(gate)
+        assertEquals(replyBodies(1..50) + "mine", model.lines())
+        release(pages)
     }
 
     /** No loop: the reader asks again. */
@@ -731,6 +769,15 @@ class ThreadComposerTest {
         assertEquals("a deleted one counts", 6, counter())
     }
 
+    /** Each name once, whoever wrote before. */
+    @Test
+    fun theAuthorOfAnOwnReplyIsItsLastReplier() = threadWorld {
+        base.open()
+        val model = shown()
+        send(model, "one", "two")
+        assertEquals(listOf("$ME", "$ADA"), row().thread()?.repliers)
+    }
+
     @Test
     fun theFirstReplyMakesTheLine() = threadWorld {
         base.open()
@@ -760,6 +807,20 @@ class ThreadComposerTest {
         hear(first)
         assertEquals("the older event says nothing", listOf("elsewhere"), model.own())
         assertEquals(listOf("edit 4"), api.changed)
+    }
+
+    @Test
+    fun aNewerCopyShowsOverAnEditOnItsWay() = threadWorld {
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = shown()
+        val gate = holdWrites()
+        fail(offline())
+        edit(model, "old", "new")
+        assertEquals(listOf("new"), model.own())
+        hear(serverReply(4, author = ME, body = "elsewhere", version = 2))
+        assertEquals(listOf("elsewhere"), model.own())
+        releaseWrites(gate)
+        assertEquals(EditProblem.CONFLICT to "elsewhere", model.ui.value.editing?.let { it.problem to it.latest?.body })
     }
 
     @Test
@@ -927,6 +988,28 @@ class ThreadComposerTest {
         model.noteHidden(keeps = false)
         now()
         assertEquals("nobody reads it there", FeedNotice.FORBIDDEN, shown().ui.value.notice)
+    }
+
+    /** Else the reply would be back without a word. */
+    @Test
+    fun aDeletionThatFailsWithItsThreadClosedSaysSo() {
+        for ((error, notice) in listOf(offline() to FeedNotice.OFFLINE, forbidden() to FeedNotice.FORBIDDEN)) threadWorld {
+            api.put(serverReply(4, author = ME, body = "old"))
+            val model = shown()
+            val gate = holdWrites()
+            fail(error)
+            delete(model, "old")
+            model.noteHidden(keeps = false)
+            now()
+            releaseWrites(gate)
+            val again = shown()
+            assertEquals(listOf("old"), again.own())
+            assertEquals(notice, again.ui.value.notice)
+            again.consumeNotice()
+            again.noteHidden(keeps = false)
+            now()
+            assertNull("read once", shown().ui.value.notice)
+        }
     }
 
     /** The edit was given up while the newer text was read; that answer is older than the deletion. */

@@ -12,7 +12,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.WindowAdaptiveInfo
+import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteItem
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
@@ -68,6 +70,7 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * shell opens it, then calls [onOpenedHandled]. [departed] names the conversations the user left
  * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed].
  */
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun MainScaffold(
     chats: ChatsUi,
@@ -113,6 +116,8 @@ fun MainScaffold(
         onOpenedTaskHandled()
     }
     val suiteType: NavigationSuiteType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
+    val floats = suiteType in BOTTOM_BARS
+    val twoPane = calculatePaneScaffoldDirective(adaptiveInfo).maxHorizontalPartitions > 1
     NavigationSuiteScaffold(
         navigationItems = {
             Destination.entries.forEach { item ->
@@ -126,9 +131,11 @@ fun MainScaffold(
             }
         },
         navigationSuiteType = suiteType,
+        // Above a bottom bar the button floats, and would cover the Send button of a conversation or a thread. Beside one it
+        // stands over the list; with one pane it goes.
+        primaryActionContentHorizontalAlignment = if (floats && twoPane) Alignment.Start else Alignment.End,
         primaryActionContent = primaryAction@{
-            // Above a bottom bar it floats, and would cover the Send button of a conversation or a thread.
-            if (destination == Destination.CHATS && chatsBackStack.size > 1 && suiteType in BOTTOM_BARS) return@primaryAction
+            if (destination == Destination.CHATS && chatsBackStack.size > 1 && floats && !twoPane) return@primaryAction
             // A collapsed rail is narrower than the label: the button shows its icon, which then names it.
             val narrow = suiteType == NavigationSuiteType.NavigationRail ||
                 suiteType == NavigationSuiteType.WideNavigationRailCollapsed

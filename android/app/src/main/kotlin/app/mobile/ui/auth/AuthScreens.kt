@@ -91,10 +91,10 @@ fun SessionRoot(
     signedIn: @Composable (user: User?, onSignOut: () -> Unit) -> Unit = { user, onSignOut ->
         // The chats tab lists the workspace's conversations (UL-516) and opens their feeds
         // (UL-517); the profile tab holds the account (UL-511/UL-512).
+        // First: what an ended process had written in threads is there before a screen asks, also behind an invitation.
+        viewModel<ThreadTextsViewModel>()
         WorkspaceGate { workspaces, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
-            // First: what an ended process had written in threads is there before a screen asks.
-            viewModel<ThreadTextsViewModel>()
             val tasksViewModel: TasksViewModel = viewModel()
             val host = rememberChatsHost(chatsViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
