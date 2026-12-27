@@ -19,6 +19,7 @@ import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
+import app.mobile.tasks.TaskRepository
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +64,7 @@ class RealtimeSync @Inject constructor(
     private val uploads: AttachmentUploads? = null,
     private val random: Random = Random.Default,
     private val removals: PendingRemovals = PendingRemovals(),
+    private val tasks: TaskRepository? = null,
     private val threads: ThreadRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
@@ -142,6 +144,7 @@ class RealtimeSync @Inject constructor(
             }
         }
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
+        scope.launch { tasks?.projectListReloads?.collect { askForList() } }
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
         scope.launch { lostChannels.run() }
@@ -265,6 +268,7 @@ class RealtimeSync @Inject constructor(
         }
         step { messages.resumeSending() }
         step { readListOfConnect() }
+        step { currentSlug()?.let { tasks?.refresh(it) } }
         listsServed.value = true
         // Also when that list could not be read.
         lostChannels.noteConnected()
@@ -384,6 +388,22 @@ class RealtimeSync @Inject constructor(
                 // A list read before the removal may still be on its way and bring the channel back.
                 askForList()
                 failure?.let { throw it }
+            }
+            TASK_UPDATED -> {
+                val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
+                val task = data["task"] as? JsonObject ?: return
+                val key = text(task, "key") ?: return
+                val projectKey = text(task, "projectKey") ?: return
+                // The account may have changed while the workspace was asked for.
+                if (slug == currentSlug()) write { tasks?.taskUpdated(slug, projectKey, key) }
+            }
+            PROJECT_ADDED, PROJECT_REMOVED -> {
+                val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
+                val projectKey = (data["projectKey"] as? JsonPrimitive)?.contentOrNull ?: return
+                if (slug == currentSlug()) {
+                    askForList()
+                    write { if (name == PROJECT_ADDED) tasks?.projectAdded(slug, projectKey) else tasks?.projectRemoved(slug, projectKey) }
+                }
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
@@ -811,6 +831,8 @@ class RealtimeSync @Inject constructor(
         const val FILE_READY = "file:ready"
         const val REACTION_CHANGED = "reaction:changed"
         const val PROJECT_ADDED = "project:added"
+        const val PROJECT_REMOVED = "project:removed"
+        const val TASK_UPDATED = "task:updated"
         const val THREAD_REPLY_NEW = "thread:reply:new"
         const val THREAD_REPLY_UPDATED = "thread:reply:updated"
         const val THREAD_REPLY_DELETED = "thread:reply:deleted"

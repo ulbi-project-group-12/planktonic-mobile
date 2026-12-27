@@ -49,6 +49,7 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
+import app.mobile.tasks.TaskRoute
 import app.mobile.ui.chats.ChannelKey
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChannelRow
@@ -70,6 +71,7 @@ import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadUi
 import app.mobile.ui.feed.ThreadViewModel
 import app.mobile.ui.main.MainScaffold
+import app.mobile.ui.tasks.TaskKey
 import app.mobile.ui.theme.AppTheme
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -328,6 +330,7 @@ class ThreadUiTest {
     /** What an accepted invitation (UL-621) or a tapped notification asks the shell to open, and how often it did. */
     private var toOpen by mutableStateOf<String?>(null)
     private var handled = 0
+    private var taskToOpen by mutableStateOf<TaskRoute?>(null)
 
     /** The shell with a stand-in for the feed, which has one button for each message. */
     @Composable
@@ -348,6 +351,13 @@ class ThreadUiTest {
                 onOpenedHandled = {
                     handled += 1
                     toOpen = null
+                },
+                openedTask = taskToOpen,
+                onOpenedTaskHandled = { taskToOpen = null },
+                tasks = { stack, _, openChannel ->
+                    androidx.compose.material3.TextButton(onClick = { openChannel("$CHANNEL") }) {
+                        androidx.compose.material3.Text("tasks: ${stack.filterIsInstance<TaskKey>().map { it.taskKey }}")
+                    }
                 },
             )
         }
@@ -483,6 +493,43 @@ class ThreadUiTest {
         described("Back").performClick()
         has("feed of general")
     }
+
+    /** Each tab keeps its place: the thread waits under the task, the task under the conversation (UL-635). */
+    private fun aTaskOverAThread() {
+        threadsApi.put(serverReply(1))
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Shell() }
+        tap("general")
+        tap("open 1")
+        has("reply 1")
+        taskToOpen = TaskRoute("WEB", "WEB-1")
+        compose.waitForIdle()
+        has("tasks: [WEB-1]")
+        lacks("reply 1")
+
+        restoration.emulateSavedInstanceStateRestore()
+        has("tasks: [WEB-1]")
+        tap("Chats")
+        has("reply 1")
+
+        // The message that the task was made from: its conversation, not the thread that was open there.
+        tap("Tasks")
+        tap("tasks: [WEB-1]")
+        has("feed of general")
+        lacks("reply 1")
+        tap("Tasks")
+        has("tasks: [WEB-1]")
+        toOpen = "c2"
+        compose.waitForIdle()
+        has("feed of c2")
+    }
+
+    @Test
+    fun aTaskAndAThreadKeepTheirPlaces() = aTaskOverAThread()
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aTaskAndAThreadKeepTheirPlacesOnATablet() = aTaskOverAThread()
 }
 
 private const val PHONE = "w411dp-h891dp"

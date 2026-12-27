@@ -12,7 +12,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class SavedTexts @Inject constructor() {
-    private class Text(val content: Any, val length: Int, val save: (fits: Boolean) -> Unit) {
+    private class Text(val content: Any, val length: Int, val least: Int, val save: (fits: Boolean) -> Unit) {
         var saved: Boolean? = null
     }
 
@@ -21,11 +21,12 @@ class SavedTexts @Inject constructor() {
 
     /**
      * [save] is called at once, and again whenever its answer changes. Only another [content] is a change: a caret that
-     * moved is saved too, but makes the text no newer than the others.
+     * moved is saved too, but makes the text no newer than the others. [least] of the [length] is saved in any case, so
+     * the others do not get it.
      */
-    fun put(slot: Any, content: Any, length: Int, save: (fits: Boolean) -> Unit) {
+    fun put(slot: Any, content: Any, length: Int, least: Int = 0, save: (fits: Boolean) -> Unit) {
         if (texts[slot]?.content != content) texts.remove(slot)
-        texts[slot] = Text(content, length, save)
+        texts[slot] = Text(content, length, least, save)
         share()
     }
 
@@ -34,10 +35,11 @@ class SavedTexts @Inject constructor() {
     }
 
     private fun share() {
-        var left = MAX_LENGTH
+        var left = MAX_LENGTH - texts.values.sumOf { it.least }
         for (text in texts.values.toList().asReversed()) {
-            val fits = text.length <= left
-            if (fits) left -= text.length
+            val more = text.length - text.least
+            val fits = more <= left
+            if (fits) left -= more
             if (text.saved != fits) {
                 text.saved = fits
                 text.save(fits)
