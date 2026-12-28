@@ -552,6 +552,25 @@ class ThreadComposerTest {
         assertEquals(replyBodies(1..3) + "not sent!", model.lines())
     }
 
+    /** Room fails over the change of the account: the names of the last one do not stay for the next. */
+    @Test
+    fun theNamesOfTheLastAccountGoWithIt() = threadWorld {
+        base.dao.members.value = listOf(app.mobile.data.local.MemberEntity("team", "$ADA", "Ada Lovelace"))
+        val model = shown()
+        assertEquals("Ada Lovelace", model.ui.value.memberNames["$ADA"])
+        base.dao.membersFailure = java.io.IOException("Room")
+        base.dao.members.value = listOf(app.mobile.data.local.MemberEntity("team", "$ADA", "Ada"))
+        settle()
+        assertEquals("they stay while Room fails", "Ada Lovelace", model.ui.value.memberNames["$ADA"])
+        base.tokens.signIns.change { base.tokens.save(app.mobile.auth.Tokens("next", "next")) }
+        settle()
+        val names = model.ui.value.memberNames
+        // Or Room would be asked again for ever at the end of the test.
+        base.dao.membersFailure = null
+        settle()
+        assertEquals(emptyMap<String, String>(), names)
+    }
+
     /** The user is in the channel again, and the answer is of before. */
     @Test
     fun anAnswerFromBeforeARemovalSaysNothingAfterTheReturn() {

@@ -554,6 +554,9 @@ class MessageRepository @Inject constructor(
         dao.observeHistory(channelId).map { it?.hasMoreBefore ?: false }.distinctUntilChanged()
 
     /** Member names by user id, for the authors of a workspace's feeds. */
+    /** Who is signed in, for what a screen may keep over a failure of Room but not over an account change. */
+    val signInChanges: Flow<Int?> get() = signIns.changes
+
     fun observeMemberNames(slug: String): Flow<Map<String, String>> =
         dao.observeMembers(slug).map { rows -> rows.associate { it.userId to it.name } }.distinctUntilChanged()
 

@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -110,13 +111,16 @@ class ThreadViewModel @Inject constructor(
 
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
 
-    /** By user id in lower case; the last ones when Room fails. */
-    private val names = slug.flatMapLatest { it?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
-        .map { all -> all.mapKeys { it.key.lowercase() } }
-        .retryWhen { failure, _ ->
-            if (failure !is CancellationException) delay(FeedViewModel.NAMES_PAUSE_MS)
-            failure !is CancellationException
-        }
+    /** By user id in lower case; the last ones when Room fails, but never those of another account. */
+    private val names = messages.signInChanges.flatMapLatest {
+        slug.flatMapLatest { it?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
+            .map { all -> all.mapKeys { it.key.lowercase() } }
+            .retryWhen { failure, _ ->
+                if (failure !is CancellationException) delay(FeedViewModel.NAMES_PAUSE_MS)
+                failure !is CancellationException
+            }
+            .onStart { emit(emptyMap()) }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     private val readerId = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
