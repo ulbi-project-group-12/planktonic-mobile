@@ -262,7 +262,7 @@ class NewChannelRandomTest {
                     } }
                     25 -> { what = "people"; chats.startNewMessage(); lastWish = step }
                     26 -> { what = "elsewhere in the shell"; shellShows(null, true); lastWish = step }
-                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { when (rnd.nextInt(3)) { 0 -> chats.go(); 1 -> chats.pick() }; shellShows(it, true); lastWish = step } }
+                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { when (rnd.nextInt(3)) { 0 -> chats.go(); 1 -> chats.pick(slug) }; shellShows(it, true); lastWish = step } }
                     34, 36, 37 -> {
                         // A list without it, read to its end; rather of the one that waits for the shell.
                         what = "dropped"
@@ -331,7 +331,7 @@ class NewChannelRandomTest {
                         runCurrent()
                         assertEquals("seed $seed the switch", other, current.slug.value)
                         val act = rnd.nextInt(5)
-                        when (act) { 0 -> chats.go(); 1 -> chats.pick(); 2 -> chats.leave(); 3 -> chats.show(shows, true) }
+                        when (act) { 0 -> chats.go(); 1 -> chats.pick(other); 2 -> chats.leave(); 3 -> chats.show(shows, true); 4 -> chats.pick(here) }
                         turns[1].complete(Unit)
                         runCurrent()
                         assertEquals("seed $seed did $act\n${log.takeLast(25)}", if (act < 2) other else here, current.slug.value)

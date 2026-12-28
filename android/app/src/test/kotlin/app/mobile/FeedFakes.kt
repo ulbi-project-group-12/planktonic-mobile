@@ -285,17 +285,19 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     /** Test hook after rows were written. */
     var afterUpsert: suspend () -> Unit = {}
 
-    /** A transaction commits as a whole even when its caller is cancelled meanwhile. */
     override suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) =
-        withContext(NonCancellable) { super.replaceSentUpTo(top, messages, history) }
+        asAWhole { super.replaceSentUpTo(top, messages, history) }
 
-    /** Nor does half of it stay when a write fails. */
-    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) = withContext(NonCancellable) {
-        val before = this@FakeMessageDao.messages.value
+    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) =
+        asAWhole { super.upsertWithHistory(messages, history) }
+
+    /** A transaction commits as a whole even when its caller is cancelled meanwhile, and nothing of it stays when a write fails. */
+    private suspend fun asAWhole(write: suspend () -> Unit) = withContext(NonCancellable) {
+        val before = messages.value
         try {
-            super.upsertWithHistory(messages, history)
+            write()
         } catch (error: Throwable) {
-            this@FakeMessageDao.messages.value = before
+            messages.value = before
             throw error
         }
     }

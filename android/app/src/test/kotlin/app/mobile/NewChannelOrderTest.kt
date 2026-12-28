@@ -400,7 +400,7 @@ class NewChannelOrderTest {
      */
     @Test
     fun aWorkspaceThatIsUsedWhileItWaitsToBeTakenBackStays() = runTest {
-        val uses = listOf<NewChannelProcess.() -> Unit>({ chats.go() }, { chats.pick() }, { chats.show(null, isWish = true) }, { chats.show("$CHANNEL", isWish = true) })
+        val uses = listOf<NewChannelProcess.() -> Unit>({ chats.go() }, { chats.pick("other") }, { chats.pick("team") }, { chats.show(null, isWish = true) }, { chats.show("$CHANNEL", isWish = true) })
         for ((index, use) in uses.withIndex()) {
             val busy = CompletableDeferred<Unit>()
             val process = switching {

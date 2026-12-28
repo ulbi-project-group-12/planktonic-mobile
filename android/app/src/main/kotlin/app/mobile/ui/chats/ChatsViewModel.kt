@@ -75,7 +75,7 @@ sealed interface NewMessageState {
 const val GROUP_MAX_OTHERS = 49
 
 /** The sections of the list, and the rows of the archived channels it leaves out (UL-834). */
-data class ChatsList(val sections: List<ChannelSection>, val archived: List<ChannelRow>)
+data class ChatsList(val sections: List<ChannelSection>, val archived: List<ChannelRow>, val slug: String?)
 
 /**
  * The chats tab of the current workspace (UL-516). The list comes from Room; it is refreshed when the
@@ -106,12 +106,12 @@ class ChatsViewModel @Inject constructor(
     val list: StateFlow<ChatsList?> = combine(slug, signIns.changes, ::Pair)
         .flatMapLatest { (current, signIn) ->
             val shown = if (current == null) {
-                flowOf(ChatsList(emptyList(), emptyList()))
+                flowOf(ChatsList(emptyList(), emptyList(), slug = null))
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
                 val known = signIn?.let { projects.observeForChannels(it, current) } ?: flowOf(null)
                 combine(conversations.observe(current), known, conversations.observeReadProjects(current)) { rows, listed, read ->
-                    ChatsList(sectionsOf(rows, listed, read), archivedOf(rows))
+                    ChatsList(sectionsOf(rows, listed, read), archivedOf(rows), current)
                 }
             }
             shown.map { OfSignIn<ChatsList?>(signIn, it) }
@@ -360,8 +360,8 @@ class ChatsViewModel @Inject constructor(
     /** The user opens a conversation or a message in it from another tab: that is where the last wish leads. */
     fun go() = openings.go(slug.value)
 
-    /** The user opens a conversation from the list. */
-    fun pick() = openings.pick(slug.value)
+    /** The user opens a conversation from the list of [listed]: after a switch the rows of the last workspace are still there for a moment. */
+    fun pick(listed: String?) = openings.pick(listed)
 
     /** The shell shows the conversation [channelId] now, or none; with [isWish] it was the user who went there. */
     fun show(channelId: String?, isWish: Boolean) {

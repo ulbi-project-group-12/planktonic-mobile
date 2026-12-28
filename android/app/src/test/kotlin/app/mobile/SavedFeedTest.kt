@@ -12,6 +12,7 @@ import app.mobile.ui.feed.FeedViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -30,6 +31,9 @@ import java.util.UUID
 @OptIn(ExperimentalCoroutinesApi::class)
 class SavedFeedTest {
     private class Feed(val world: SavedWorld, val model: FeedViewModel) {
+        /** The screen that shows the rows. */
+        lateinit var screen: Job
+
         fun items() = model.items.value.orEmpty()
 
         fun item(seq: Long): FeedItem = items().first { it.seq == seq }
@@ -60,7 +64,7 @@ class SavedFeedTest {
                     val feed = Feed(world, model)
                     model.open(world.channel, "visit", at)
                     model.noteShown()
-                    backgroundScope.launch { model.items.collect {} }
+                    feed.screen = backgroundScope.launch { model.items.collect {} }
                     feed.settle()
                     feed.test()
                 } finally {
@@ -361,19 +365,19 @@ class SavedFeedTest {
     /** The newest page came, and what is needed to show it fails too: never a feed that only loads. */
     @Test
     fun anEndThatCannotBeShownIsAnError() {
-        for (works in listOf(null) + (0..8)) feedTest(
+        for (isKnown in listOf(true, false)) for (works in listOf(null) + (0..8)) feedTest(
             count = 99,
             before = {
                 test.backgroundScope.launch { messages.refreshLatest(channel) }
                 now()
                 messageDao.observeFailure = IOException("Room")
-                api.accessAnswer = { IOException() }
+                if (!isKnown) api.accessAnswer = { IOException() }
                 api.listFailureFor = { _, _, around -> if (around != null) IOException() else null }
                 var reads = 0
                 if (works != null) messageDao.beforeSeqs = { if (reads++ >= works) throw IOException("Room") }
             },
         ) {
-            val text = "numbers $works"
+            val text = "end known $isKnown, numbers $works"
             assertTrue(text, model.syncFailed.value)
             world.messageDao.beforeSeqs = {}
             world.api.accessAnswer = { null }
@@ -385,6 +389,80 @@ class SavedFeedTest {
             assertTrue(text, items().any { it.seq == 99L })
             assertNull(text, model.jumpSeq.value)
         }
+    }
+
+    /** Room takes no page and hands over no row: its own end is an old one, whether or not that is on screen. */
+    @Test
+    fun theEndIsTheServersWhenRoomTakesNothing() {
+        for (isOnScreen in listOf(true, false)) feedTest(count = 99) {
+            if (isOnScreen) {
+                // The screen was away, and begins again without Room.
+                screen.cancel()
+                settle()
+                settle()
+                world.messageDao.observeFailure = IOException("Room")
+                screen = world.test.backgroundScope.launch { model.items.collect {} }
+            } else {
+                world.messageDao.observeFailure = IOException("Room")
+                world.somebodyWrites(100)
+            }
+            settle()
+            world.messageDao.upsertFailure = IOException("Room")
+            val roomsEnd = world.messageDao.maxSeq("$CHANNEL")!!
+            world.api.server += (roomsEnd + 1..400L).map { serverMessage(it) }
+            assertEquals(isOnScreen, items().any { it.seq == roomsEnd })
+            openAgain(null)
+            assertEquals(roomsEnd, world.messageDao.maxSeq("$CHANNEL"))
+            assertTrue("on screen $isOnScreen: ${items().map { it.seq }}", items().any { it.seq == 400L })
+            assertNull(model.jumpSeq.value)
+        }
+    }
+
+    /** The reader presses while neither Room nor the server answers: Room's next failure asks the server once more. */
+    @Test
+    fun whatTheReaderDoesLetsTheServerBeAskedAgain() = feedTest(
+        count = 99,
+        before = {
+            test.backgroundScope.launch { messages.refreshLatest(channel) }
+            now()
+            messageDao.observeFailure = IOException("Room")
+            api.accessAnswer = { IOException() }
+            api.listFailure = { IOException() }
+        },
+    ) {
+        // Between two tries to catch up, which would show the messages as well.
+        world.later(15_000)
+        assertTrue(items().isEmpty() && model.syncFailed.value)
+        model.jumpToLatest()
+        world.now()
+        world.api.accessAnswer = { null }
+        world.api.listFailure = null
+        settle()
+        assertTrue(items().any { it.seq == 99L })
+    }
+
+    /** The reader has gone on since a jump: Room's failure does not bring them back to it. */
+    @Test
+    fun aJumpThatIsOverIsNotMadeAgain() = feedTest(count = 99) {
+        model.jumpTo(5)
+        settle()
+        model.jumpTo(98)
+        settle()
+        model.jumpTo(5)
+        settle()
+        // The screen was away, and begins again without Room.
+        screen.cancel()
+        settle()
+        settle()
+        world.messageDao.observeFailure = IOException("Room")
+        world.api.accessAnswer = { IOException() }
+        screen = world.test.backgroundScope.launch { model.items.collect {} }
+        settle()
+        model.jumpToLatest()
+        settle()
+        settle()
+        assertNull(model.jumpSeq.value)
+        assertTrue(items().none { it.seq == 98L })
     }
 
     /** Room and the server both fail: that is said, and nobody is asked over and over. */

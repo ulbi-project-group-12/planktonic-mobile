@@ -392,6 +392,26 @@ class NewConversationShellTest {
         compose.onNodeWithText("at null").assertExists()
     }
 
+    /** The rows of the last workspace are still there under the name of the next one: a tap on one of them is not of the next. */
+    @Test
+    fun aRowOfTheLastWorkspacePicksThatOne() {
+        workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        made += channel("general")
+        val shell = channelShell()
+        val openings = shell.pushOpen.openings
+        val asked = compose.runOnIdle { openings.ask() }
+        val held = CompletableDeferred<Unit>()
+        conversationDao.beforeObserve = { held.await() }
+        runBlocking { workspaces.switchTo("other") }
+        compose.waitForIdle()
+        compose.onNodeWithText("general").performClick()
+        compose.runOnIdle {
+            assertTrue(openings.isAdopted("team", asked))
+            assertFalse(openings.isAdopted("other", asked))
+        }
+        held.complete(Unit)
+    }
+
     /** The workspace is theirs by a conversation of its list, not by another tab nor by the way back. */
     @Test
     fun aConversationOfTheListIsPicked() {

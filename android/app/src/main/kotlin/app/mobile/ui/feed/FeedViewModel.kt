@@ -1197,7 +1197,8 @@ class FeedViewModel @Inject constructor(
     private suspend fun showEndWithoutRoom(id: String, generation: Int) {
         if (!isCurrent(id, generation)) return
         val kept = keptSeqs(id) ?: return
-        val end = storedRange(id)?.last ?: orNull { messages.readNewestSeq(id) ?: 0 }
+        // Not Room's own end: it may not have taken the newest page.
+        val end = orNull { messages.readNewestSeq(id) ?: 0 }
         if (!isCurrent(id, generation)) return
         if (end == null) noteSync(failed = true) else if (end > 0 && end !in kept) jumpToInternal(id, end, generation, toEnd = true)
     }

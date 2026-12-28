@@ -41,7 +41,7 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
         takeOpened = viewModel::take,
         onPlace = viewModel::show,
         onOpen = viewModel::go,
-        onPick = viewModel::pick,
+        onPick = { viewModel.pick(list?.slug) },
         onNewMessage = viewModel::startNewMessage,
         departed = departed,
         onDepartedClosed = viewModel::consumeDeparted,
