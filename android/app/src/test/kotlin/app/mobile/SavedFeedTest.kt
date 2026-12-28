@@ -303,20 +303,22 @@ class SavedFeedTest {
 
     /** Not while the next read is out, and with a read of somebody else the old error goes too. */
     @Test
-    fun aLossLastsUntilAReadAnswers() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
-        val gate = CompletableDeferred<Unit>()
-        world.api.beforeList = { _, _, _ -> gate.await() }
-        world.messages.askRefusedAgain(world.channel)
-        settle()
-        assertFalse(world.channel in world.messages.refused.value)
-        assertTrue(model.isLost.value)
-        world.api.listFailure = null
-        gate.complete(Unit)
-        world.messages.refreshLatest(world.channel)
-        settle()
-        assertFalse(model.isLost.value)
-        assertFalse(model.syncFailed.value)
-        assertTrue(items().any { it.seq == 99L })
+    fun aLossLastsUntilAReadAnswers() {
+        for (at in listOf(5L, null)) feedTest(count = 99, at = at, before = { api.listFailure = { noChannel() } }) {
+            val gate = CompletableDeferred<Unit>()
+            world.api.beforeList = { _, _, _ -> gate.await() }
+            world.messages.askRefusedAgain(world.channel)
+            settle()
+            assertFalse(world.channel in world.messages.refused.value)
+            assertTrue(model.isLost.value)
+            world.api.listFailure = null
+            gate.complete(Unit)
+            world.messages.refreshLatest(world.channel)
+            settle()
+            assertFalse(model.isLost.value)
+            assertFalse(model.syncFailed.value)
+            assertTrue(items().any { it.seq == 99L })
+        }
     }
 
     /** A refusal that a later read has overtaken says nothing, neither now nor with the next refusal of a reaction. */
