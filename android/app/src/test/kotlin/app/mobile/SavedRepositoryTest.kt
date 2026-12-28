@@ -801,7 +801,7 @@ class SavedRepositoryTest {
                         0, 1, 2 -> {
                             wishes[seq] = random.nextBoolean()
                             log += "set $seq ${wishes[seq]}"
-                            if (random.nextInt(5) == 0) server.writes += listOf(IOException(), limited(30_000)).random(random) to random.nextBoolean()
+                            if (random.nextInt(5) == 0) server.writes += listOf(IOException(), limited(30_000), noMessage()).random(random) to random.nextBoolean()
                             set(seq, wishes.getValue(seq), fromList = random.nextBoolean())
                         }
                         3 -> { log += "open $id"; open(id) }

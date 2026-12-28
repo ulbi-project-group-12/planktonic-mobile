@@ -163,6 +163,7 @@ fun SessionRoot(
                     onLeave = tasksViewModel::leaveMessages,
                     onPlace = host.onPlace,
                     onOpen = host.onOpen,
+                    onPick = host.onPick,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
                 MadeChannelHost(newChannelViewModel, chatsViewModel, hasOtherSheet = newTask != null, isCovered = madeTask != null)

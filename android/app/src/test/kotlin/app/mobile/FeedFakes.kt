@@ -251,9 +251,13 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         .sortedWith(compareBy<MessageEntity> { it.seq == null }.thenBy { it.seq ?: 0 }.thenBy { it.createdAt })
 
     override fun observe(channelId: String): Flow<List<MessageEntity>> = messages.map {
+        onObserve()
         observeFailure?.let { failure -> throw failure }
         ordered(channelId)
     }
+
+    /** Test hook before the rows of a channel are handed over. */
+    var onObserve: () -> Unit = {}
 
     /** A query that fails for whoever starts to observe, or at the next change. */
     var observeFailure: Exception? = null

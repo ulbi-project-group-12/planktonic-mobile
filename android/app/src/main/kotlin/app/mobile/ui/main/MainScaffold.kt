@@ -86,6 +86,7 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * one too. Its isWish is true for a change that the user made: neither [openedChannel] nor [departed] is one, or an older
  * notification would count as newer than what the user asked for since (UL-619). [profile] is given the way to open a
  * conversation, also at one of its messages (UL-606), and so are the tasks: that is the user's wish, and [onOpen] is told first.
+ * [onPick] is told first of one that the user opens from the list.
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -111,6 +112,7 @@ fun MainScaffold(
     onLeave: () -> Unit = {},
     onPlace: (channelId: String?, isWish: Boolean) -> Unit = { _, _ -> },
     onOpen: () -> Unit = {},
+    onPick: () -> Unit = {},
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
@@ -211,9 +213,9 @@ fun MainScaffold(
         CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOpenRequests provides requests, LocalOnlinePeople provides online) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
                 } else {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
                 }
                 Destination.TASKS -> if (tasks != null) {
                     tasks(tasksBackStack, adaptiveInfo) { channelId -> openForUser(OpenRequest(channelId)) }

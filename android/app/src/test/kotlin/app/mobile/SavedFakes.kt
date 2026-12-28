@@ -262,6 +262,11 @@ class SavedWorld(val test: TestScope, val scope: CoroutineScope, count: Int = 4)
 
     suspend fun somebodyEdits(seq: Long, body: String) = hear("message:updated", change(seq) { it.copy(body = body, editedAt = SAVED_AT) })
 
+    suspend fun somebodyWrites(seq: Long) {
+        api.server += serverMessage(seq)
+        hear("message:new", api.server.last())
+    }
+
     suspend fun somebodyDeletes(seq: Long) = hear("message:deleted", change(seq) { it.copy(body = "", deletedAt = SAVED_AT) })
 
     suspend fun hearAgain(row: MessagesList200ResponseMessagesInner) = hear("message:updated", row)

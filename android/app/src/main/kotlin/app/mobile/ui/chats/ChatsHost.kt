@@ -41,6 +41,7 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
         takeOpened = viewModel::take,
         onPlace = viewModel::show,
         onOpen = viewModel::go,
+        onPick = viewModel::pick,
         onNewMessage = viewModel::startNewMessage,
         departed = departed,
         onDepartedClosed = viewModel::consumeDeparted,
@@ -55,6 +56,8 @@ data class ChatsHost(
     val onPlace: (channelId: String?, isWish: Boolean) -> Unit,
     /** The user opens a conversation from another tab. */
     val onOpen: () -> Unit,
+    /** The user opens a conversation from the list. */
+    val onPick: () -> Unit,
     val onNewMessage: () -> Unit,
     val departed: Set<String>,
     val onDepartedClosed: (Set<String>) -> Unit,

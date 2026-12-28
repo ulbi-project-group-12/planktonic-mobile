@@ -826,6 +826,7 @@ class SavedListTest {
                                 0 -> server.writes += IOException() to random.nextBoolean()
                                 1 -> server.writes += limited(60_000) to false
                                 2 -> server.writes += httpError(400) to false
+                                3 -> server.writes += noMessage() to false
                             }
                             pressed += seq
                             set(seq, on, fromList = random.nextBoolean())

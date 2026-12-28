@@ -223,7 +223,7 @@ class NewChannelRandomTest {
                 val p = s.all(slug).random(rnd)
                 val what: String
                 val before = vm.state.value; val at = place()
-                when (rnd.nextInt(63)) {
+                when (rnd.nextInt(64)) {
                     0, 1 -> { what = "start ${p.key}"; vm.start(p.key); if (vm.state.value != null && before == null && vm.state.value?.submitting == false) lastWish = step }
                     2, 3 -> { what = "type"; val t = "n${rnd.nextInt(6)}"; val st = vm.state.value; if (st != null && !st.submitting) typed[place()] = t; vm.updateName(t) }
                     4, 5, 6 -> { what = "press"; val b = vm.state.value; vm.submit(); val a = vm.state.value
@@ -262,7 +262,7 @@ class NewChannelRandomTest {
                     } }
                     25 -> { what = "people"; chats.startNewMessage(); lastWish = step }
                     26 -> { what = "elsewhere in the shell"; shellShows(null, true); lastWish = step }
-                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { if (rnd.nextBoolean()) chats.go(); shellShows(it, true); lastWish = step } }
+                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { when (rnd.nextInt(3)) { 0 -> chats.go(); 1 -> chats.pick() }; shellShows(it, true); lastWish = step } }
                     34, 36, 37 -> {
                         // A list without it, read to its end; rather of the one that waits for the shell.
                         what = "dropped"
@@ -310,6 +310,34 @@ class NewChannelRandomTest {
                         current.isHeld.value = false
                         stats[4]++
                     }
+                    63 -> if (chats.opened.value != null || vm.state.value?.submitting == true) what = "-" else {
+                        // A notification is overtaken while its switch waits, and the user acts in the other workspace before it is taken back.
+                        what = "workspace"
+                        runCurrent()
+                        val here = current.slug.value!!
+                        val other = if (here == "team") "other" else "team"
+                        val turns = List(2) { CompletableDeferred<Unit>() }
+                        launch { tokens.signIns.bound { write { turns[0].await() } } }
+                        runCurrent()
+                        lastWish = step
+                        val tap = push.set(PushTarget(workspace(other).id.toString(), UUID(rnd.nextLong(), rnd.nextLong()).toString()))
+                        tapped += tap
+                        runCurrent()
+                        chats.go()
+                        launch { tokens.signIns.bound { write { turns[1].await() } } }
+                        runCurrent()
+                        assertEquals("seed $seed", here, current.slug.value)
+                        turns[0].complete(Unit)
+                        runCurrent()
+                        assertEquals("seed $seed the switch", other, current.slug.value)
+                        val act = rnd.nextInt(5)
+                        when (act) { 0 -> chats.go(); 1 -> chats.pick(); 2 -> chats.leave(); 3 -> chats.show(shows, true) }
+                        turns[1].complete(Unit)
+                        runCurrent()
+                        assertEquals("seed $seed did $act\n${log.takeLast(25)}", if (act < 2) other else here, current.slug.value)
+                        assertFalse("seed $seed", tap.isOpen.await())
+                        stats[6]++
+                    }
                     27 -> { what = "open the told one"; vm.made.value?.let { lastWish = step; wishOf[it.id] = step }; vm.openMade() }
                     22, 28, 29, 30, 31, 32 -> { what = "shell"; shellTakes("seed $seed\n${log.takeLast(25).joinToString("\n")}") }
                     else -> { what = "answer"; if (gates.isNotEmpty()) repeat(1 + rnd.nextInt(3)) { if (gates.isNotEmpty()) gates.removeAt(rnd.nextInt(gates.size)).complete(Unit) } }
@@ -354,11 +382,11 @@ class NewChannelRandomTest {
             vm.viewModelScope.cancel(); chats.viewModelScope.cancel(); job.cancel(); runCurrent(); db.close()
         }
     }
-    private val stats = IntArray(6)
+    private val stats = IntArray(7)
 
     @Test fun random() {
         val from = System.getenv("RANDOM_SEED")?.toInt() ?: 0
         for (seed in from until from + (System.getenv("RANDOM_RUNS")?.toInt() ?: 100)) run(seed)
-        assertTrue("posts, opened, found, notified: ${stats.toList()}", stats[0] > 100 && stats[1] > 15 && stats[3] > 15 && stats[4] > 15 && stats[5] > 15)
+        assertTrue("posts, opened, found, notified: ${stats.toList()}", stats[0] > 100 && stats[1] > 15 && stats[3] > 15 && stats[4] > 15 && stats[5] > 15 && stats[6] > 15)
     }
 }

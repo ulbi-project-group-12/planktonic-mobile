@@ -394,10 +394,14 @@ class NewChannelOrderTest {
         assertEquals("other", process.currentWorkspace.slug.value)
     }
 
-    /** Taking it back waits for its turn too, and the user opens something in the workspace that is still shown. */
+    /**
+     * Taking it back waits for its turn too, and the user opens something in the workspace that is still shown. A change of the
+     * tab opens nothing, also when a conversation was open there.
+     */
     @Test
     fun aWorkspaceThatIsUsedWhileItWaitsToBeTakenBackStays() = runTest {
-        for (isUsed in listOf(true, false)) {
+        val uses = listOf<NewChannelProcess.() -> Unit>({ chats.go() }, { chats.pick() }, { chats.show(null, isWish = true) }, { chats.show("$CHANNEL", isWish = true) })
+        for ((index, use) in uses.withIndex()) {
             val busy = CompletableDeferred<Unit>()
             val process = switching {
                 // Asked for before the switch showed.
@@ -407,11 +411,11 @@ class NewChannelOrderTest {
             val older = process.pushOpen.set(target("general", "other"))
             runCurrent()
             assertEquals("other", process.currentWorkspace.slug.value)
-            if (isUsed) process.chats.go()
+            process.use()
             busy.complete(Unit)
             advanceUntilIdle()
             assertFalse(older.isOpen.await())
-            assertEquals(if (isUsed) "other" else "team", process.currentWorkspace.slug.value)
+            assertEquals(if (index < 2) "other" else "team", process.currentWorkspace.slug.value)
         }
     }
 

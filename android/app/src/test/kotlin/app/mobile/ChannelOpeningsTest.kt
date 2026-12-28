@@ -76,6 +76,23 @@ class ChannelOpeningsTest {
         assertEquals(listOf("waiting" to false, "slow" to false, "next" to true), answers)
     }
 
+    /** It takes nobody's turn: only the workspace is theirs. */
+    @Test
+    fun aConversationOfTheListMakesTheWorkspaceTheUsersOwn() {
+        val older = opening("older")
+        openings.go("other")
+        openings.pick("team")
+        val newer = opening("newer")
+        assertTrue(openings.isAdopted("team", older.asked))
+        assertFalse(openings.isAdopted("other", older.asked))
+        assertFalse(openings.isAdopted("team", newer.asked))
+        openings.pick("team")
+        assertFalse(openings.isOvertaken(newer.asked))
+        assertTrue(openings.isAdopted("team", newer.asked))
+        openings.offer(newer)
+        assertTrue(take(newer))
+    }
+
     @Test
     fun wishesForTheSameConversationShareItsAnswer() {
         opening("a", name = "first").also(openings::offer)

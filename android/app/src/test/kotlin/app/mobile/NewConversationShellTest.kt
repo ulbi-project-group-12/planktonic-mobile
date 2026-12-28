@@ -55,6 +55,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -139,6 +140,7 @@ class NewConversationShellTest {
                 onDepartedClosed = host.onDepartedClosed,
                 onPlace = host.onPlace,
                 onOpen = host.onOpen,
+                onPick = host.onPick,
                 tasks = { _, _, openChannel -> Button({ openChannel(idOf("general").toString()) }) { Text("channel of a task") } },
                 conversation = { id, _ ->
                     // As the feed does, once.
@@ -388,6 +390,28 @@ class NewConversationShellTest {
         compose.runOnIdle { shell.pushOpen.set(PushTarget(workspace("team").id.toString(), idOf("design").toString())) }
         showsFeedOf("design")
         compose.onNodeWithText("at null").assertExists()
+    }
+
+    /** The workspace is theirs by a conversation of its list, not by another tab nor by the way back. */
+    @Test
+    fun aConversationOfTheListIsPicked() {
+        made += channel("general")
+        val shell = channelShell()
+        val openings = shell.pushOpen.openings
+        var asked = compose.runOnIdle { openings.ask() }
+        fun isPicked() = compose.runOnIdle { openings.isAdopted("team", asked) }
+        compose.onNodeWithText("Profile").performClick()
+        compose.onNodeWithText("Chats").performClick()
+        assertFalse(isPicked())
+        compose.onNodeWithText("general").performClick()
+        showsFeedOf("general")
+        assertTrue(isPicked())
+        asked = compose.runOnIdle { openings.ask() }
+        compose.onNodeWithText("Profile").performClick()
+        compose.onNodeWithText("Chats").performClick()
+        showsFeedOf("general")
+        compose.onNodeWithContentDescription("Back").performClick()
+        assertFalse(isPicked())
     }
 
     /** In the frame of the tap the shell has an older opening waiting. */

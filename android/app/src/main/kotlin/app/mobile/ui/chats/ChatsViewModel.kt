@@ -360,6 +360,9 @@ class ChatsViewModel @Inject constructor(
     /** The user opens a conversation or a message in it from another tab: that is where the last wish leads. */
     fun go() = openings.go(slug.value)
 
+    /** The user opens a conversation from the list. */
+    fun pick() = openings.pick(slug.value)
+
     /** The shell shows the conversation [channelId] now, or none; with [isWish] it was the user who went there. */
     fun show(channelId: String?, isWish: Boolean) {
         if (isWish) leave()

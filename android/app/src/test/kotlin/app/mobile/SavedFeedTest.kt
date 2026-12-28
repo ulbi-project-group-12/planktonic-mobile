@@ -244,6 +244,178 @@ class SavedFeedTest {
         }
     }
 
+    /**
+     * Room knows the numbers of its messages and cannot hand over the messages, at all or from some look on: the server's are
+     * shown, at the message, at the first unread one or at the end, and Room takes over once it works.
+     */
+    @Test
+    fun whatRoomCannotHandOverIsShownFromTheServer() {
+        for ((at, unread) in listOf(98L to false, 5L to false, null to true, null to false)) for (failsFrom in 1..8) for (others in listOf("work", "no numbers", "no writes")) {
+            var looks = 0
+            feedTest(
+                count = 99, at = at,
+                before = {
+                    if (unread) readUpTo(90)
+                    test.backgroundScope.launch { messages.refreshLatest(channel) }
+                    now()
+                    messageDao.onObserve = { if (++looks >= failsFrom) throw IOException("Room") }
+                    if (others == "no numbers") messageDao.beforeSeqs = { throw IOException("Room") }
+                    if (others == "no writes") messageDao.upsertFailure = IOException("Room")
+                },
+            ) {
+                val text = "at $at unread $unread from look $failsFrom, others $others"
+                val expected = at ?: if (unread) 91L else 99L
+                // Also after something else has changed what is stored, so that Room is looked at again.
+                repeat(2) {
+                    assertTrue("$text: ${items().map { it.seq }}", items().any { it.seq == expected })
+                    assertEquals(text, if (at == null && !unread) null else expected, model.jumpSeq.value)
+                    world.messageDao.messages.value += unsent("mine $it").copy(channelId = "${UUID(7, 7)}")
+                    settle()
+                }
+                world.messageDao.onObserve = {}
+                world.messageDao.beforeSeqs = {}
+                world.messageDao.upsertFailure = null
+                settle()
+                if (model.syncFailed.value) model.refresh()
+                settle()
+                assertFalse(text, model.syncFailed.value)
+                assertTrue(text, items().any { it.seq == expected })
+                if (expected > 90) {
+                    world.somebodyWrites(100)
+                    settle()
+                    // As the last row on screen does.
+                    model.loadNewer()
+                    settle()
+                    assertTrue("$text live: ${items().map { it.seq }}", items().any { it.seq == 100L })
+                    assertFalse(text, model.windowActive.value)
+                }
+            }
+        }
+    }
+
+    /** The feed is open and keeps its rows; what came since is only on the server for it. */
+    @Test
+    fun aJumpWhileTheOpenFeedCannotReadItsRows() = feedTest(count = 99) {
+        world.messageDao.observeFailure = IOException("Room")
+        world.somebodyWrites(100)
+        world.somebodyWrites(101)
+        settle()
+        assertEquals((90L..99L).toList(), items().map { it.seq })
+        val token = model.jumpToken.value
+        model.jumpTo(95)
+        settle()
+        assertFalse("it is on screen", model.windowActive.value)
+        model.jumpTo(101)
+        settle()
+        assertTrue(items().any { it.seq == 101L })
+        assertEquals(101L, model.jumpSeq.value)
+        model.jumpTo(5)
+        settle()
+        assertTrue(items().any { it.seq == 5L })
+        model.jumpToLatest()
+        settle()
+        assertTrue(items().any { it.seq == 101L })
+        assertNull(model.jumpSeq.value)
+        assertTrue(model.jumpToken.value > token)
+        world.messageDao.observeFailure = null
+        settle()
+        assertTrue(items().any { it.seq == 101L })
+        assertFalse(model.windowActive.value)
+    }
+
+    /** Opened again, the channel has more than what stayed on screen; at once, not after Room's pause. */
+    @Test
+    fun aNewVisitWhileTheRowsCannotBeReadShowsWhatCameSince() {
+        for (isUnread in listOf(true, false)) feedTest(count = 99, before = { readUpTo(99) }) {
+            world.messageDao.observeFailure = IOException("Room")
+            world.somebodyWrites(100)
+            world.somebodyWrites(101)
+            settle()
+            world.conversationDao.rows.value = world.conversationDao.rows.value.map { it.copy(lastReadSeq = if (isUnread) 99 else 101, unreadCount = if (isUnread) 2 else 0) }
+            model.open(world.channel, "next")
+            world.now()
+            val text = "unread $isUnread: ${items().map { it.seq }}"
+            assertTrue(text, items().any { it.seq == 101L })
+            assertEquals(text, if (isUnread) 100L else null, model.jumpSeq.value)
+        }
+    }
+
+    /** The window is in the middle of the stored run, and goes on to the end without Room. */
+    @Test
+    fun theWayDownGoesOnWhileTheRowsCannotBeRead() = feedTest(count = 99) {
+        world.messageDao.observeFailure = IOException("Room")
+        world.somebodyWrites(100)
+        settle()
+        model.jumpTo(45)
+        settle()
+        assertTrue(items().any { it.seq == 45L } && items().none { it.seq == 99L })
+        model.loadNewer()
+        settle()
+        assertTrue(items().any { it.seq == 99L })
+        world.messageDao.observeFailure = null
+        settle()
+        assertFalse(model.windowActive.value)
+        assertTrue(items().any { it.seq == 100L })
+    }
+
+    /** The newest page came, and what is needed to show it fails too: never a feed that only loads. */
+    @Test
+    fun anEndThatCannotBeShownIsAnError() {
+        for (works in listOf(null) + (0..8)) feedTest(
+            count = 99,
+            before = {
+                test.backgroundScope.launch { messages.refreshLatest(channel) }
+                now()
+                messageDao.observeFailure = IOException("Room")
+                api.accessAnswer = { IOException() }
+                api.listFailureFor = { _, _, around -> if (around != null) IOException() else null }
+                var reads = 0
+                if (works != null) messageDao.beforeSeqs = { if (reads++ >= works) throw IOException("Room") }
+            },
+        ) {
+            val text = "numbers $works"
+            assertTrue(text, model.syncFailed.value)
+            world.messageDao.beforeSeqs = {}
+            world.api.accessAnswer = { null }
+            world.api.listFailureFor = null
+            model.refresh()
+            settle()
+            settle()
+            assertFalse(text, model.syncFailed.value)
+            assertTrue(text, items().any { it.seq == 99L })
+            assertNull(text, model.jumpSeq.value)
+        }
+    }
+
+    /** Room and the server both fail: that is said, and nobody is asked over and over. */
+    @Test
+    fun withoutRoomAndServerTheReaderTriesAgain() {
+        for (at in listOf(98L, null)) feedTest(
+            count = 99, at = at,
+            before = {
+                test.backgroundScope.launch { messages.refreshLatest(channel) }
+                now()
+                messageDao.observeFailure = IOException("Room")
+                api.listFailure = { IOException() }
+            },
+        ) {
+            assertTrue("at $at", model.syncFailed.value)
+            val asked = world.api.listArgs.size
+            world.later(60_000)
+            assertTrue("at $at", world.api.listArgs.size - asked < 6)
+            world.api.listFailure = null
+            model.refresh()
+            world.later(10_000)
+            // The message is there; that the newest page failed too is still said (UL-1055), and goes with the next press.
+            assertTrue("at $at", items().any { it.seq == (at ?: 99L) })
+            assertEquals(at, model.jumpSeq.value)
+            model.refresh()
+            world.later(10_000)
+            assertFalse("at $at", model.syncFailed.value)
+            assertTrue("at $at", items().any { it.seq == (at ?: 99L) })
+        }
+    }
+
     /** Who is it, and what is unread: those reads of Room may fail as well. */
     @Test
     fun anOpeningOutlivesAFailureOfTheOtherTables() {

@@ -1,5 +1,6 @@
 package app.mobile.chats
 
+import app.mobile.auth.GitHubSignIn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -7,6 +8,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import okhttp3.Interceptor
 import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
@@ -61,8 +63,8 @@ class ChannelAccess @Inject constructor() {
     }
 
     /**
-     * A 403 or 404 to a request for the channel, listed or not (UL-596). It may be about one message only, so nothing
-     * is deleted for it: what is known of the channel's people is asked for again.
+     * A 403 or 404 to a request for the channel, listed or not (UL-596), but not that a message is missing. It may be about
+     * something else in the channel, so nothing is deleted for it: what is known of the channel's people is asked for again.
      */
     fun noteRefused(channelId: String) = noteLoss(channelId)
 
@@ -99,13 +101,21 @@ class NoteChannelAccess(private val access: ChannelAccess, private val removals:
                 access.noteRead(channelId, askedAt)
                 removals.returned(asked, listOf(channelId))
             }
-        } else if (response.code == 403 || response.code == 404) {
+        } else if (response.code == 403 || response.code == 404 && !response.isOfMessage()) {
             access.noteRefused(channelId)
         }
         return response
     }
 
+    /** Only a message is missing. Whoever asked still reads the whole body. */
+    private fun Response.isOfMessage(): Boolean = try {
+        GitHubSignIn.errorCode(peekBody(ERROR_BYTES).string()) == "message.not_found"
+    } catch (_: IOException) {
+        false
+    }
+
     private companion object {
+        const val ERROR_BYTES = 1024 * 1024L
         val CHANNEL = Regex("/channels/([0-9a-fA-F-]{36})(?:/|$)")
     }
 }
