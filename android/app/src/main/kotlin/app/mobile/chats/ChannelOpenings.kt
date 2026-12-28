@@ -76,21 +76,12 @@ class ChannelOpenings {
     fun ask(): Int = ++asks
 
     /**
-     * The user asks for a conversation that opens at once (a saved message, UL-606): nothing asked for before leads
-     * elsewhere. [slug] is the workspace on screen.
+     * The user asks for a conversation that opens at once, from the list or as a saved message (UL-606): nothing asked for
+     * before leads elsewhere, and the workspace [slug] on screen is the user's own.
      */
     @Synchronized
     fun go(slug: String?) {
         won = ++asks
-        pick(slug)
-    }
-
-    /**
-     * The user opens a conversation from the list of [slug], the workspace on screen: what was asked for before may still lead
-     * elsewhere, but the workspace is the user's own.
-     */
-    @Synchronized
-    fun pick(slug: String?) {
         usedIn = slug
         usedAt = asks
     }

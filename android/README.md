@@ -268,7 +268,7 @@ Versions without a path in their filter leave its links to the browser.
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
   newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
   Another tab, conversation or sheet is a wish too, but not where the shell goes by itself. `MainScaffold.onPlace` tells
-  which, and what is open now: a notice is left out only while its channel is on screen. A saved message (UL-606) or the
+  which, and what is open now: a notice is left out only while its channel is on screen. A row of the list, a saved message (UL-606) or the
   channel of a task opens at once, without the hand-over, and counts as a wish that was reached (`onOpen`): nothing asked
   for before opens over it. The
   shell asks again when it takes one (sign-in, workspace, order, not lost since), and whoever asked is told once whether it opened.

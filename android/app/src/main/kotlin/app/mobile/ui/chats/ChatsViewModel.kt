@@ -364,7 +364,7 @@ class ChatsViewModel @Inject constructor(
     fun go() = openings.go(slug.value)
 
     /** The user opens a conversation from the list of [listed]: after a switch the rows of the last workspace are still there for a moment. */
-    fun pick(listed: String?) = openings.pick(listed)
+    fun pick(listed: String?) = openings.go(listed)
 
     /** The shell shows the conversation [channelId] now, or none; with [isWish] it was the user who went there. */
     fun show(channelId: String?, isWish: Boolean) {

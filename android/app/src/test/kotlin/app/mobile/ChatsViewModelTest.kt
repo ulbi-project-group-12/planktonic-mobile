@@ -103,6 +103,20 @@ class ChatsViewModelTest {
         assertFalse(viewModel.syncFailed.value)
     }
 
+    /** A tapped notification that is ready late does not take the user away from the row they tapped after it. */
+    @Test
+    fun aRowTappedAfterANotificationIsTheNewerWish() = runTest {
+        signedInto("team")
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        val tapped = pushOpen.openings.ask()
+        viewModel.pick("team")
+        var isOpen: Boolean? = null
+        pushOpen.openings.offer(app.mobile.chats.ChannelOpening("general", 1, "team", tapped) { isOpen = it })
+        assertEquals(false, isOpen)
+        assertEquals(null, pushOpen.openings.waiting.value)
+    }
+
     /** Its place in the list stays, and nothing in it tells what it is (UL-1055). */
     @Test
     fun aClosedChannelHasARowWithoutAName() = runTest {
