@@ -20,6 +20,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.UUID
 
 /** Saved messages in a feed (UL-606): the marks, what the menu offers, what the reader is told, and opening at a message. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -32,6 +33,11 @@ class SavedFeedTest {
         fun marked() = items().filter { it.saved == true }.map { it.seq }
 
         fun settle() = world.later(5_000)
+
+        fun openAgain(at: Long?) {
+            model.open(world.channel, "again ${UUID.randomUUID()}", at)
+            settle()
+        }
     }
 
     private fun feedTest(count: Int = 4, saved: List<Long> = emptyList(), at: Long? = null, before: SavedWorld.() -> Unit = {}, test: suspend Feed.() -> Unit) {
@@ -179,6 +185,179 @@ class SavedFeedTest {
         assertEquals(2L, model.jumpSeq.value)
         assertFalse(model.windowActive.value)
         assertEquals(4, items().size)
+    }
+
+    /** Room may fail at any one read: at a message, at the first unread one, and at the end. */
+    @Test
+    fun anOpeningOutlivesAnyFailureOfRoom() {
+        for ((at, unread) in listOf(5L to false, 98L to false, null to true, null to false)) for (failing in 1..12) for (isStored in listOf(false, true)) {
+            var reads = 0
+            fun read() {
+                reads += 1
+                if (reads == failing) throw IOException("Room")
+            }
+            feedTest(
+                count = 99, at = at,
+                before = {
+                    if (unread) readUpTo(90)
+                    if (isStored) test.backgroundScope.launch { messages.refreshLatest(channel) }
+                    now()
+                    messageDao.beforeSeqs = { read() }
+                },
+            ) {
+                val text = "at $at unread $unread read $failing stored $isStored"
+                world.messageDao.beforeSeqs = {}
+                if (model.syncFailed.value) {
+                    model.refresh()
+                    settle()
+                }
+                val expected = at ?: if (unread) 91L else null
+                assertEquals(text, expected, model.jumpSeq.value)
+                assertTrue(text, items().any { it.seq == (expected ?: 99L) })
+                assertFalse(text, model.syncFailed.value)
+            }
+        }
+    }
+
+    /** The server alone brings the reader to the message; without it too, the jump waits for "Try again". */
+    @Test
+    fun anOpeningWithoutRoomGoesToTheMessage() {
+        feedTest(count = 99, at = 5, before = { messageDao.beforeSeqs = { throw IOException("Room") } }) {
+            assertEquals(5L, model.jumpSeq.value)
+            assertTrue(items().any { it.seq == 5L })
+        }
+        feedTest(count = 99, at = 5, before = { messageDao.beforeSeqs = { throw IOException("Room") }; api.listFailure = { IOException() } }) {
+            assertTrue(model.syncFailed.value)
+            assertFalse(model.isLost.value)
+            world.messageDao.beforeSeqs = {}
+            world.api.listFailure = null
+            model.refresh()
+            settle()
+            assertEquals(5L, model.jumpSeq.value)
+        }
+        feedTest(count = 99, before = { messageDao.beforeSeqs = { throw IOException("Room") } }) { assertTrue(items().isEmpty() || model.syncFailed.value || items().any { it.seq == 99L }) }
+    }
+
+    /** Who is it, and what is unread: those reads of Room may fail as well. */
+    @Test
+    fun anOpeningOutlivesAFailureOfTheOtherTables() {
+        for (at in listOf(5L, null)) for (failing in 1..4) feedTest(count = 99, before = { readUpTo(90) }) {
+            var reads = 0
+            val read = { if (++reads == failing) throw IOException("Room") }
+            world.conversationDao.beforeObserveChannel = { read() }
+            openAgain(at)
+            assertTrue("conversations $failing", reads > 1)
+            world.conversationDao.beforeObserveChannel = {}
+            settle()
+            assertTrue("conversations $failing", items().isNotEmpty())
+            reads = 0
+            world.users.onRead = read
+            openAgain(at)
+            assertTrue("users $failing", reads > 0 && items().isNotEmpty())
+            if (at != null) assertEquals("users $failing", at, model.jumpSeq.value)
+        }
+    }
+
+    @Test
+    fun aRefusedOpeningIsALostChannelUntilItIsReadAgain() {
+        val refusals = listOf(noChannel(), httpError(403, """{"code":"channel.forbidden"}"""))
+        for (refusal in refusals) for (at in listOf(5L, null)) for (isStored in listOf(false, true)) feedTest(
+            count = 99, at = at,
+            before = {
+                listChannel()
+                if (isStored) test.backgroundScope.launch { messages.refreshLatest(channel) }
+                now()
+                api.listFailure = { refusal }
+                api.accessAnswer = { IOException() }
+            },
+        ) {
+            val text = "${refusal.code()} at $at stored $isStored"
+            assertTrue(text, model.isLost.value)
+            // Nothing is deleted for it.
+            assertEquals(text, if (isStored) 10 else 0, world.messageDao.messages.value.count { it.channelId == world.channel })
+            // Coming back asks again, and as long as the answer is the same nothing shows, also while it is out.
+            val seen = mutableListOf<Boolean>()
+            val watching = world.test.backgroundScope.launch { model.isLost.collect { seen += it } }
+            model.refresh()
+            settle()
+            assertEquals(text, listOf(true), seen)
+            watching.cancel()
+            world.api.listFailure = null
+            world.api.accessAnswer = { null }
+            model.refresh()
+            settle()
+            assertFalse(text, model.isLost.value)
+            assertFalse(text, model.syncFailed.value)
+            assertTrue(text, items().isNotEmpty())
+        }
+    }
+
+    /** The page around the message was refused, and the newest one did not come: that is the refusal. */
+    @Test
+    fun aRefusedPageCountsAlsoWhenTheNextReadOnlyFails() = feedTest(
+        count = 99, at = 5, before = { api.listFailureFor = { _, _, around -> if (around != null) noChannel() else IOException() } },
+    ) {
+        assertTrue(model.isLost.value)
+    }
+
+    @Test
+    fun aPassingFailureIsNoLoss() {
+        for (failure in listOf(IOException(), httpError(503), httpError(500), httpError(408), httpError(429))) feedTest(
+            count = 99, at = 5, before = { api.listFailure = { failure } },
+        ) {
+            assertFalse("$failure", model.isLost.value)
+            assertTrue("$failure", model.syncFailed.value)
+            world.api.listFailure = null
+            model.refresh()
+            settle()
+            assertEquals(5L, model.jumpSeq.value)
+        }
+    }
+
+    /** A refused reaction or pin hides those alone while the messages can be read. */
+    @Test
+    fun aRefusalOfSomethingElseHidesNoMessages() = feedTest {
+        world.api.listFailure = { IOException() }
+        world.messages.noteRefused(world.channel, world.messages.reactions.nextMoment())
+        settle()
+        assertTrue(world.messages.reactions.isRefused(world.channel))
+        assertFalse(model.isLost.value)
+    }
+
+    /** The list of chats is read once for a loss, which takes the channel off it. */
+    @Test
+    fun aLossReadsTheListOfChatsOnce() {
+        var lists = 0
+        feedTest(
+            count = 99, at = 5,
+            before = {
+                listChannel()
+                channelsApi.directMessages = { lists += 1; emptyList() }
+                lists = 0
+                api.listFailure = { noChannel() }
+            },
+        ) {
+            assertEquals(1, lists)
+            assertTrue(world.conversationDao.rows.value.isEmpty())
+            model.refresh()
+            settle()
+            assertEquals(1, lists)
+        }
+    }
+
+    /** Another person, or another workspace: nothing of the loss, and nothing of the jump, is left. */
+    @Test
+    fun aLossEndsWithTheSignIn() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
+        assertTrue(model.isLost.value)
+        world.signOut()
+        world.signIn("next")
+        settle()
+        assertFalse(model.isLost.value)
+        world.workspaces.switchTo("other")
+        world.api.listFailure = null
+        openAgain(null)
+        assertFalse(model.syncFailed.value)
+        assertTrue(items().any { it.seq == 99L })
     }
 
     @Test

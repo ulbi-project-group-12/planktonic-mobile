@@ -313,6 +313,7 @@
     <string name="pins_unclear">No answer from the server. Open the pinned messages to check.</string>
 
     <!-- Saved messages (UL-606) -->
+    <string name="feed_lost">This conversation was not found, or you no longer have access to it.</string>
     <string name="saved_title">Saved</string>
     <string name="saved_add">Add to saved</string>
     <string name="saved_remove">Remove from saved</string>

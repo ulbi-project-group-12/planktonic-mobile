@@ -150,7 +150,8 @@ class SavedWorld(val test: TestScope, val scope: CoroutineScope, count: Int = 4)
     val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
     val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
-    val messages = MessageRepository(FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns)
+    val messageDao = FakeMessageDao()
+    val messages = MessageRepository(messageDao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns)
     val conversationDao = FakeConversationDao()
     val channelsApi = FakeChannelsApi()
     val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)

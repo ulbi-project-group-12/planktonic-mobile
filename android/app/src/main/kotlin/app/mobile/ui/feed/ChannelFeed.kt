@@ -153,6 +153,8 @@ data class FeedUi(
     val mentionable: MentionPeople? = null,
     val memberNames: Map<String, String> = emptyMap(),
     val readerId: String? = null,
+    /** The server refuses to read the channel (UL-606); [items] are empty then. */
+    val isLost: Boolean = false,
 )
 
 /** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
@@ -217,6 +219,7 @@ fun ChannelFeedRoute(
     // Asked for while the channel is open.
     LaunchedEffect(requests?.waiting) { requests?.take(channelId)?.let(viewModel::jumpTo) }
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val isLost by viewModel.isLost.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
     val loadingOlder by viewModel.loadingOlder.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
@@ -248,7 +251,7 @@ fun ChannelFeedRoute(
     val skippedUploads by viewModel.skippedUploads.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
-            items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
+            if (isLost) emptyList() else items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
             firstUnreadToken, markAllOutcome,
@@ -260,6 +263,7 @@ fun ChannelFeedRoute(
             mentionable = mentionable,
             memberNames = memberNames,
             readerId = readerId,
+            isLost = isLost,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -374,7 +378,7 @@ fun ChannelFeed(
     }
     Column(modifier.fillMaxSize()) {
         ConnectionBanner(state.connection)
-        if (state.syncFailed) {
+        if (state.syncFailed && !state.isLost) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -393,8 +397,8 @@ fun ChannelFeed(
                 val items = state.items
                 when {
                     items == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    items.isEmpty() && !state.hasMoreBefore -> Text(
-                        stringResource(R.string.feed_empty),
+                    state.isLost || items.isEmpty() && !state.hasMoreBefore -> Text(
+                        stringResource(if (state.isLost) R.string.feed_lost else R.string.feed_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

@@ -2,6 +2,7 @@ package app.mobile.ui.saved
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.SignIns
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SavedEntry
 import app.mobile.chats.SavedListState
@@ -34,6 +35,7 @@ class SavedViewModel @Inject constructor(
     private val saved: SavedRepository,
     private val messages: MessageRepository,
     workspaces: WorkspaceRepository,
+    private val signIns: SignIns,
 ) : ViewModel() {
     private val slug = workspaces.current.map { it?.slug }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -55,7 +57,9 @@ class SavedViewModel @Inject constructor(
     private var showing: Job? = null
 
     init {
-        viewModelScope.launch { saved.notices.filter { it.fromList && it.slug == slug.value }.collect { noticeState.value = it } }
+        viewModelScope.launch { saved.notices.filter { it.fromList && it.slug == slug.value && it.signIn == signIns.current }.collect { noticeState.value = it } }
+        // Also while the screen is closed: this model outlives the sign-in.
+        viewModelScope.launch { signIns.changes.collect { current -> noticeState.update { notice -> notice?.takeIf { it.signIn == current } } } }
     }
 
     /** The screen appeared; it follows the workspace until [hide]. */

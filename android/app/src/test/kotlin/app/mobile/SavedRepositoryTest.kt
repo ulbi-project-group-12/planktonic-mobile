@@ -2,6 +2,7 @@ package app.mobile
 
 import app.mobile.chats.SavedNotice.Kind
 import app.mobile.chats.SavedRepository
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -603,6 +604,51 @@ class SavedRepositoryTest {
         open()
         assertEquals(false, mark(2))
         assertEquals(emptyList<Kind>(), notices)
+    }
+
+    /** Between the clearing of a sign-out and its end: nothing of the press may wait for the next person. */
+    @Test
+    fun aPressDuringTheSignOutHoldsUpNoLaterOne() = savedWorld {
+        tokens.signIns.change {
+            saved.onSignOut()
+            saved.set(channel, "${server.row(2).id}", on = true)
+            tokens.save(null)
+        }
+        now()
+        signIn("next")
+        set(2, on = true)
+        assertEquals(listOf("save 2"), server.names())
+        assertEquals(listOf(2L), server.all())
+    }
+
+    /** The failure is told where the last press was. */
+    @Test
+    fun aPressFromAnotherWorkspaceTakesTheNoticeAlong() = savedWorld {
+        saves(1)
+        val slugs = mutableListOf<String?>()
+        scope.launch { saved.notices.collect { slugs += it.slug } }
+        val next = hold()
+        set(1, on = false, fromList = true)
+        workspaces.switchTo("other")
+        now()
+        server.writes += httpError(400) to false
+        set(1, on = true, fromList = true)
+        set(1, on = false, fromList = true)
+        answer(next)
+        server.set(1, on = true)
+        answerAll()
+        // The first request did it, so nothing is left to fail.
+        assertEquals(emptyList<String?>(), slugs)
+        hold()
+        server.writes += httpError(400) to false
+        workspaces.switchTo("team")
+        now()
+        set(1, on = false, fromList = true)
+        workspaces.switchTo("other")
+        now()
+        set(1, on = false, fromList = true)
+        answerAll()
+        assertEquals(listOf<String?>("other"), slugs)
     }
 
     /** The channel and the person are the same, and the last press is the reader's word. */

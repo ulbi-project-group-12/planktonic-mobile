@@ -285,7 +285,7 @@ class SavedScreenTest {
         runBlocking { world.workspaces.refresh() }
         owner.defaultViewModelProviderFactory = viewModelFactory {
             initializer { FeedViewModel(world.messages, world.workspaces, FakeRealtime(), world.conversations, world.tokens, Clock { 1L }, saved = world.saved) }
-            initializer { SavedViewModel(world.saved, world.messages, world.workspaces) }
+            initializer { SavedViewModel(world.saved, world.messages, world.workspaces, world.tokens.signIns) }
         }
         return world
     }
@@ -417,6 +417,59 @@ class SavedScreenTest {
         compose.onNodeWithText(text).assertDoesNotExist()
         described("Remove from saved the message by").assertExists()
         assertEquals(listOf(5L), world.server.all())
+    }
+
+    /** Left by a tap on another tab, and nobody closed the notice. */
+    @Test
+    fun aNoticeEndsWithTheSignInAlsoWhenTheListIsClosed() {
+        val world = shell(5)
+        val text = "Couldn't remove it from saved. Try again."
+        compose.setContent(content)
+        tap("Profile")
+        world.server.writes += httpError(400) to false
+        described("Remove from saved the message by").performClick()
+        compose.onNodeWithText(text).assertIsDisplayed()
+        tap("Chats")
+        tap("Profile")
+        compose.onNodeWithText(text).assertIsDisplayed()
+        tap("Chats")
+        runBlocking {
+            world.signOut()
+            world.signIn("next")
+        }
+        tap("Profile")
+        described("general. ").assertExists()
+        compose.onNodeWithText(text).assertDoesNotExist()
+        // Nor with the list on screen.
+        world.server.writes += httpError(400) to false
+        described("Remove from saved the message by").performClick()
+        compose.onNodeWithText(text).assertIsDisplayed()
+        runBlocking {
+            world.signOut()
+            world.signIn("third")
+        }
+        compose.onNodeWithText(text).assertDoesNotExist()
+    }
+
+    /** The list of chats still has the channel, and nothing of it was read here. */
+    @Test
+    fun aChannelThatTheServerRefusesIsNotFoundAndKeepsTheDraft() {
+        val world = shell(5)
+        compose.setContent(content)
+        world.api.listFailure = { noChannel() }
+        tap("Profile")
+        described("general. ").performClick()
+        compose.waitForIdle()
+        val lost = "This conversation was not found, or you no longer have access to it."
+        compose.onNodeWithText(lost).assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("No messages yet", substring = true).assertDoesNotExist()
+        compose.runOnUiThread { model().composer("$CHANNEL").set(app.mobile.ui.feed.ComposerText("draft")) }
+        world.api.listFailure = null
+        compose.runOnUiThread { model().refresh() }
+        compose.onNodeWithText(lost).assertDoesNotExist()
+        compose.onNodeWithText("m99").assertIsDisplayed()
+        compose.onNodeWithText("draft").assertExists()
     }
 
     @Test

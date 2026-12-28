@@ -66,7 +66,7 @@ data class SavedListState(
 )
 
 /** Why a save or a removal did not go through, for the screen it was pressed on: a feed, or the list of the workspace [slug]. */
-data class SavedNotice(val channelId: String, val kind: Kind, val fromList: Boolean, val slug: String?) {
+data class SavedNotice(val channelId: String, val kind: Kind, val fromList: Boolean, val slug: String?, val signIn: Int) {
     enum class Kind {
         SAVE_FAILED,
         REMOVE_FAILED,
@@ -129,7 +129,7 @@ class SavedRepository @Inject constructor(
         var awaitsListing = false
     }
 
-    private class Write(val channelId: String, val messageId: String, var wish: Boolean, var fromList: Boolean) {
+    private class Write(val channelId: String, val messageId: String, var wish: Boolean, var fromList: Boolean, val signIn: Int) {
         /** The workspace of the last press. */
         var slug: String? = null
 
@@ -491,7 +491,7 @@ class SavedRepository @Inject constructor(
     /** Saves the message for the reader, or removes it. In the application's scope: it goes through also when the screen is left. */
     fun set(channelId: String, messageId: String, on: Boolean, fromList: Boolean = false) {
         val signIn = signIns.current ?: return
-        val write = Write(channelId.lowercase(), messageId.lowercase(), on, fromList)
+        val write = Write(channelId.lowercase(), messageId.lowercase(), on, fromList, signIn)
         change {
             val before = writes[write.messageId]
             if (before != null && before.lostAt == null) {
@@ -520,7 +520,11 @@ class SavedRepository @Inject constructor(
                 val goesOn = change {
                     hold(answer, signIn)
                     // Signed out, or removed from the channel.
-                    if (writes[write.messageId] !== write || signIn != signIns.current) return@launch
+                    if (writes[write.messageId] !== write || signIn != signIns.current) {
+                        // One that came in as the sign-out was clearing them: it must hold up no later press.
+                        writes.remove(write.messageId, write)
+                        return@launch
+                    }
                     isNews = answer != null && isOfChannel(answer) && refuse(channel(write.channelId), write.at)
                     settle(write, isDone = failure == null, answer)
                 }
@@ -571,7 +575,7 @@ class SavedRepository @Inject constructor(
 
     private fun end(write: Write, notice: SavedNotice.Kind?) {
         writes.remove(write.messageId, write)
-        notice?.let { noticesFlow.tryEmit(SavedNotice(write.channelId, it, write.fromList, write.slug)) }
+        notice?.let { noticesFlow.tryEmit(SavedNotice(write.channelId, it, write.fromList, write.slug, write.signIn)) }
         if (write.listLacks) wantList()
     }
 
