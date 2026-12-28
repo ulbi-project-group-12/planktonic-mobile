@@ -153,7 +153,7 @@ data class FeedUi(
     val mentionable: MentionPeople? = null,
     val memberNames: Map<String, String> = emptyMap(),
     val readerId: String? = null,
-    /** The server refuses to read the channel (UL-606); [items] are empty then. */
+    /** The server refuses to read the channel (UL-606): none of [items] shows. */
     val isLost: Boolean = false,
 )
 
@@ -251,7 +251,7 @@ fun ChannelFeedRoute(
     val skippedUploads by viewModel.skippedUploads.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
-            if (isLost) emptyList() else items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
+            items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
             firstUnreadToken, markAllOutcome,
@@ -442,7 +442,7 @@ fun ChannelFeed(
         Composer(field, composer, onSend, state, actions, uploadActions, mentions, fieldFocus)
     }
 
-    val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
+    val openedMessage = openedImageMessageKey?.takeUnless { state.isLost }?.let { key -> state.items?.firstOrNull { it.key == key } }
     val openedImages = openedMessage
         ?.takeIf { !it.deleted && it.status == MessageStatus.SENT }
         ?.attachments

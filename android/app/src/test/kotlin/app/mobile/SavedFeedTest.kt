@@ -6,6 +6,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.FeedViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -298,6 +299,43 @@ class SavedFeedTest {
         count = 99, at = 5, before = { api.listFailureFor = { _, _, around -> if (around != null) noChannel() else IOException() } },
     ) {
         assertTrue(model.isLost.value)
+    }
+
+    /** Not while the next read is out, and with a read of somebody else the old error goes too. */
+    @Test
+    fun aLossLastsUntilAReadAnswers() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
+        val gate = CompletableDeferred<Unit>()
+        world.api.beforeList = { _, _, _ -> gate.await() }
+        world.messages.askRefusedAgain(world.channel)
+        settle()
+        assertFalse(world.channel in world.messages.refused.value)
+        assertTrue(model.isLost.value)
+        world.api.listFailure = null
+        gate.complete(Unit)
+        world.messages.refreshLatest(world.channel)
+        settle()
+        assertFalse(model.isLost.value)
+        assertFalse(model.syncFailed.value)
+        assertTrue(items().any { it.seq == 99L })
+    }
+
+    /** A refusal that a later read has overtaken says nothing, neither now nor with the next refusal of a reaction. */
+    @Test
+    fun anOlderRefusalIsNoLoss() = feedTest(count = 99) {
+        val gate = CompletableDeferred<Unit>()
+        world.api.beforeList = { _, _, around -> if (around != null) gate.await() }
+        world.api.listFailureFor = { _, _, around -> if (around != null) noChannel() else null }
+        model.jumpTo(5)
+        settle()
+        world.messages.refreshLatest(world.channel)
+        gate.complete(Unit)
+        settle()
+        assertFalse(model.isLost.value)
+        world.api.listFailure = { IOException() }
+        world.messages.noteRefused(world.channel, world.messages.reactions.nextMoment())
+        settle()
+        assertTrue(world.messages.reactions.isRefused(world.channel))
+        assertFalse(model.isLost.value)
     }
 
     @Test

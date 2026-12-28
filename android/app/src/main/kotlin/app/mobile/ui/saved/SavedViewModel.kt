@@ -57,7 +57,7 @@ class SavedViewModel @Inject constructor(
     private var showing: Job? = null
 
     init {
-        viewModelScope.launch { saved.notices.filter { it.fromList && it.slug == slug.value && it.signIn == signIns.current }.collect { noticeState.value = it } }
+        viewModelScope.launch { saved.notices.filter { it.fromList && it.slug == slug.value }.collect { noticeState.value = it } }
         // Also while the screen is closed: this model outlives the sign-in.
         viewModelScope.launch { signIns.changes.collect { current -> noticeState.update { notice -> notice?.takeIf { it.signIn == current } } } }
     }

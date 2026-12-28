@@ -353,6 +353,25 @@ class AttachmentUiTest {
         compose.onNodeWithContentDescription("Zoom in").assertDoesNotExist()
     }
 
+    /** The server refuses the channel (UL-606): neither its rows nor the open image, and no way to ask for more. */
+    @Test
+    fun nothingShowsOfALostChannel() {
+        imageLoader()
+        ui = FeedUi(listOf(message(1, listOf(image))), hasMoreBefore = true, attachmentLinks = mapOf(image.fileId to link("v1")))
+        show()
+
+        compose.onNodeWithContentDescription("pic.png").performClick()
+        compose.onNodeWithContentDescription("Zoom in").assertExists()
+        ui = ui.copy(isLost = true, syncFailed = true)
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Zoom in").assertDoesNotExist()
+        compose.onNodeWithContentDescription("pic.png").assertDoesNotExist()
+        compose.onNodeWithText("msg 1").assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("This conversation was not found, or you no longer have access to it.").assertExists()
+    }
+
     @Test
     fun aReSignedLinkKeepsTheImageOnScreenWhileItLoads() {
         imageLoader(holdVariant = "v2")
