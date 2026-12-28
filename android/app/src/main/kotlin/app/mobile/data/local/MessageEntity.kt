@@ -272,6 +272,9 @@ abstract class MessageDao {
     @Query("SELECT * FROM members WHERE workspaceSlug = :slug")
     abstract fun observeMembers(slug: String): Flow<List<MemberEntity>>
 
+    @Query("SELECT * FROM members WHERE userId IN (:userIds)")
+    abstract suspend fun membersOf(userIds: List<String>): List<MemberEntity>
+
     @Query("DELETE FROM members WHERE workspaceSlug = :slug")
     abstract suspend fun clearMembers(slug: String)
 

@@ -93,6 +93,7 @@ import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
 import app.mobile.chats.unreadBarLimit
 import app.mobile.chats.ChannelClosure
+import app.mobile.chats.LostText
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
 import app.mobile.ui.tasks.MessageTasks
@@ -156,12 +157,16 @@ data class FeedUi(
     val readerId: String? = null,
     /** Unless it is open, nothing of the channel shows (UL-1055). */
     val closure: ChannelClosure = ChannelClosure.OPEN,
+    /** Told in the closed channel. */
+    val lost: List<LostText> = emptyList(),
     /** Something unsent, attached or edited is kept in the closed channel. */
     val keepsText: Boolean = false,
 )
 
 /** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
 data class MessageActions(
+    /** The notice of what went with the channel is read (UL-1055). */
+    val onCloseLost: (keys: List<String>) -> Unit = {},
     val onEdit: (FeedItem) -> Unit = {},
     val onDelete: (FeedItem) -> Unit = {},
     /** Puts an emoji on a message, or takes it back (UL-602). */
@@ -223,6 +228,7 @@ fun ChannelFeedRoute(
     LaunchedEffect(requests?.waiting) { requests?.take(channelId)?.let(viewModel::jumpTo) }
     val items by viewModel.items.collectAsStateWithLifecycle()
     val closure by viewModel.closure.collectAsStateWithLifecycle()
+    val lost by viewModel.lostTexts.collectAsStateWithLifecycle()
     val keepsText by viewModel.keepsText.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
     val loadingOlder by viewModel.loadingOlder.collectAsStateWithLifecycle()
@@ -268,6 +274,7 @@ fun ChannelFeedRoute(
             memberNames = memberNames,
             readerId = readerId,
             closure = closure,
+            lost = lost,
             keepsText = keepsText,
         ),
         onLoadOlder = viewModel::loadOlder,
@@ -297,6 +304,7 @@ fun ChannelFeedRoute(
             onReadLatestText = viewModel::readLatestText,
             onSendEditAsNew = { viewModel.sendEditAsNew(it) },
             onCancelEdit = viewModel::cancelEdit,
+            onCloseLost = viewModel::closeLost,
             onDismissNotice = viewModel::consumeNotice,
             onDraft = viewModel::noteDraft,
             onMention = viewModel::askMentionable,
@@ -377,7 +385,7 @@ fun ChannelFeed(
         Column(modifier.fillMaxSize()) {
             ConnectionBanner(state.connection)
             val keepsText = state.keepsText || state.editing != null || composer.draft.text.isNotBlank()
-            ClosedChannel(state.closure, isTrying = state.refreshing || state.navigationLoading, keepsText = keepsText, onRetry = onRefresh)
+            ClosedChannel(state.closure, isTrying = state.refreshing || state.navigationLoading, keepsText = keepsText, onRetry = onRefresh, lost = state.lost, onCloseLost = actions.onCloseLost)
         }
         return
     }

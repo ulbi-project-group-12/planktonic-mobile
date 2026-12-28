@@ -9,6 +9,7 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.isChannelRefusal
 import app.mobile.chats.DepartedChats
 import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
@@ -339,7 +340,7 @@ class AttachmentUploads @Inject constructor(
     private suspend fun <T> askedFor(channelId: String, request: suspend () -> T): T = try {
         asked(request)
     } catch (error: UploadApiException) {
-        if (error.status == 403 || error.status == 404) access.noteRefused(channelId)
+        if (error.isChannelRefusal) access.noteRefused(channelId)
         throw error
     }
 

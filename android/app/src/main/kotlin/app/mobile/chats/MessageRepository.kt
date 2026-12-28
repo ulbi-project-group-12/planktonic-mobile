@@ -327,6 +327,7 @@ class MessageRepository @Inject constructor(
     val plaques: TaskPlaques = TaskPlaques(),
     /** Of which channels nothing shows (UL-1055): [reactions] decides it. */
     val closedChannels: ClosedChannels = ClosedChannels(),
+    val lostTexts: LostTexts = LostTexts(),
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
@@ -345,6 +346,9 @@ class MessageRepository @Inject constructor(
 
     /** Written in this process and never asked to be sent: the server cannot have them yet, also after a sign-out. */
     private val neverSent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** On which the user pressed Send or Retry in this process, and which the server has not confirmed. */
+    private val pressedHere = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Settlements whose message rows have not arrived yet (`file:ready` is at most once), bounded like
@@ -553,10 +557,10 @@ class MessageRepository @Inject constructor(
     fun observeHasMoreBefore(channelId: String): Flow<Boolean> =
         dao.observeHistory(channelId).map { it?.hasMoreBefore ?: false }.distinctUntilChanged()
 
-    /** Member names by user id, for the authors of a workspace's feeds. */
     /** Who is signed in, for what a screen may keep over a failure of Room but not over an account change. */
     val signInChanges: Flow<Int?> get() = signIns.changes
 
+    /** Member names by user id, for the authors of a workspace's feeds. */
     fun observeMemberNames(slug: String): Flow<Map<String, String>> =
         dao.observeMembers(slug).map { rows -> rows.associate { it.userId to it.name } }.distinctUntilChanged()
 
@@ -1336,6 +1340,7 @@ class MessageRepository @Inject constructor(
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 neverSent += message.clientMsgId
+                pressedHere += message.clientMsgId
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
                 try {
                     scheduler.schedule(channelId)
@@ -1361,6 +1366,7 @@ class MessageRepository @Inject constructor(
             val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED && !it.hasInvalidFiles() } ?: return
             withContext(NonCancellable) {
                 dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
+                pressedHere += clientMsgId
                 scheduler.schedule(failed.channelId)
             }
         }
@@ -1520,6 +1526,9 @@ class MessageRepository @Inject constructor(
                 // Not once the session is over, not even to delete it: its author may be back, with the message as
                 // unsent and nothing to put in its place. [settleKept] finds it on the server.
                 val row = entityFromWire(saved)
+                pressedHere -= message.clientMsgId
+                // Deleted with the channel while the request was out.
+                lostTexts.close(listOf(message.clientMsgId))
                 if (isFirst) {
                     row.id?.let { reactions.noteNew(row.channelId, it) }
                     write { storeAnswer(row.copy(reactionsJson = NO_REACTIONS), askedAt = askedAt) }
@@ -1846,24 +1855,56 @@ class MessageRepository @Inject constructor(
      * it names or, null, all; it is given the ones there are): when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
      * a Send waits, and is refused when the user is out. [closesChat], asked once the rows are gone:
-     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`.
+     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`. [isLoss]: nobody
+     * asked the user, so what they have just sent is told, see [LostTexts].
      */
     suspend fun leaveChannel(
         channelId: String,
+        isLoss: Boolean = false,
         closesChat: () -> Boolean = { true },
         removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean,
     ): Boolean =
         runMutex.withLock {
             withContext(NonCancellable) {
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
-                val isRemoved = removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }
+                var lost = emptyList<LostText>()
+                val isRemoved = removeRow(unsent) { only ->
+                    if (isLoss) lost = justSent(channelId, only)
+                    dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only)
+                }
                 if (!isRemoved) return@withContext false
+                tellLost(lost)
                 if (closesChat()) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
                 true
             }
         }
+
+    /** Under [runMutex]: what the user has sent in this process and the server has not confirmed; of it, what [only] names. */
+    private suspend fun justSent(channelId: String, only: Set<String>?): List<LostText> {
+        val signIn = signIns.current ?: return emptyList()
+        return dao.unsent()
+            .filter { it.channelId == channelId && it.signInId == signIns.currentId && it.clientMsgId in pressedHere && (only == null || it.clientMsgId in only) }
+            .map { LostText(it.clientMsgId, channelId, rootId = null, signIn, it.body, hasFiles = it.attachments().isNotEmpty()) }
+    }
+
+    /** These went with their channel. The mentions of a message become names again, as they were typed. */
+    suspend fun tellLost(texts: List<LostText>) {
+        if (texts.isEmpty()) return
+        pressedHere -= texts.mapTo(mutableSetOf()) { it.key }
+        val ids = texts.filterNot { it.isEdit }.flatMap { mentionedUserIds(it.text) }.distinct()
+        val people = try {
+            if (ids.isEmpty()) emptyList() else dao.membersOf(ids).distinctBy { it.userId }.map { MentionCandidate(it.userId, it.name) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The text matters more than the names in it.
+            emptyList()
+        }
+        val named = withMentionLabels(people)
+        lostTexts.add(texts.map { if (it.isEdit) it else it.copy(text = decodeMentions(it.text, named).first) })
+    }
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
 
@@ -1908,8 +1949,10 @@ class MessageRepository @Inject constructor(
             countRemoval(id)
             var isDeleted = false
             try {
+                val lost = justSent(id, only = null)
                 dao.deleteChannel(id, signIns.currentId, clock.now())
                 isDeleted = true
+                tellLost(lost)
             } finally {
                 // Also of rows that stay: whoever is back finds them stale. At once: the deletion of the next one may throw.
                 forgetState(listOf(id), isDeleted)
@@ -2057,6 +2100,8 @@ class MessageRepository @Inject constructor(
                 reactions.clear(keepsClosed = true)
                 threads.clear()
                 plaques.clear()
+                lostTexts.clear()
+                pressedHere.clear()
                 stored()
                 reactions.clear()
                 newestLive.clear()

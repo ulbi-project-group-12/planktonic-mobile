@@ -11,6 +11,7 @@ import app.mobile.chats.ChangeResult
 import app.mobile.chats.ChannelReadTracker
 import app.mobile.chats.ChannelReadPosition
 import app.mobile.chats.ChannelClosure
+import app.mobile.chats.LostText
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.HistoryWindow
 import app.mobile.chats.LiveMessage
@@ -529,6 +530,12 @@ class FeedViewModel @Inject constructor(
         uploads,
     ) { unsent, files -> unsent || files.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    /** What was sent here and went with the channel. */
+    val lostTexts: StateFlow<List<LostText>> = combine(channel, messages.lostTexts.of(signIn)) { id, all -> all.filter { it.channelId.equals(id, ignoreCase = true) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun closeLost(keys: List<String>) = messages.lostTexts.close(keys)
+
     private fun isClosed(): Boolean = channel.value?.let { it in messages.closedChannels } == true
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
@@ -748,6 +755,21 @@ class FeedViewModel @Inject constructor(
 
     init {
         restoreDrafts()
+        viewModelScope.launch {
+            // The edit stays here, but nobody gets back to it.
+            var told = 0
+            combine(closure, editor.state, ::Pair).collect { (closure, edit) ->
+                if (edit == null || !edit.channelId.equals(channel.value, ignoreCase = true)) return@collect
+                val signIn = tokens.session.value?.signIn ?: return@collect
+                if (closure == ChannelClosure.LOST && edit.isUnsaved && told != edit.token) {
+                    told = edit.token
+                    messages.tellLost(listOf(LostText("edit:${edit.key}", edit.channelId, rootId = null, signIn, edit.text, isEdit = true)))
+                } else if (closure == ChannelClosure.OPEN && told == edit.token) {
+                    told = 0
+                    closeLost(listOf("edit:${edit.key}"))
+                }
+            }
+        }
         viewModelScope.launch {
             // Deleted with the chat, as the question before leaving says (UL-939).
             messages.left.collect { left ->

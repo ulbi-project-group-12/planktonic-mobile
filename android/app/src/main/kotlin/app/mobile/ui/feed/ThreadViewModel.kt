@@ -3,6 +3,7 @@ package app.mobile.ui.feed
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.chats.ChannelClosure
+import app.mobile.chats.LostText
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
@@ -73,6 +74,8 @@ data class ThreadUi(
     val mentionable: MentionPeople? = null,
     /** Unless it is open, nothing else is here (UL-1055). */
     val closure: ChannelClosure = ChannelClosure.OPEN,
+    /** Sent here, and gone with the channel. */
+    val lost: List<LostText> = emptyList(),
     /** Something written in the closed thread is kept. */
     val keepsText: Boolean = false,
 )
@@ -151,15 +154,19 @@ class ThreadViewModel @Inject constructor(
         root?.let { messages.withFileSettlements(own.over(it), settlements) }
     }
 
-    private data class Reader(val id: String?, val names: Map<String, String>, val closure: ChannelClosure)
+    private data class Reader(val id: String?, val names: Map<String, String>, val closure: ChannelClosure, val lost: List<LostText>)
 
     private val closure = open.flatMapLatest { thread ->
         thread?.let { messages.closedChannels.observe(it.channelId, conversations.observeLost(it.channelId)) } ?: flowOf(ChannelClosure.OPEN)
     }
 
-    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, closure, ::Reader), writing) { state, root, follow, who, writing ->
-        val (reader, names, closure) = who
-        if (closure != ChannelClosure.OPEN) return@combine ThreadUi(closure = closure, keepsText = writing.written.unsent.isNotEmpty() || writing.editing != null)
+    private val lost = combine(open, messages.lostTexts.of(messages.signInChanges)) { thread, all -> all.filter { thread != null && it.rootId.equals(thread.rootId, ignoreCase = true) } }
+
+    fun closeLost(keys: List<String>) = messages.lostTexts.close(keys)
+
+    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, closure, lost, ::Reader), writing) { state, root, follow, who, writing ->
+        val (reader, names, closure, lost) = who
+        if (closure != ChannelClosure.OPEN) return@combine ThreadUi(closure = closure, lost = lost, keepsText = writing.written.unsent.isNotEmpty() || writing.editing != null)
         fun List<ThreadReply>.shown() = map { writing.written.changes[it.id].over(it).toItem(names, reader, writing.moderates, writing.archived) }
         val replies = state.replies.shown()
         val ahead = state.ahead.shown()

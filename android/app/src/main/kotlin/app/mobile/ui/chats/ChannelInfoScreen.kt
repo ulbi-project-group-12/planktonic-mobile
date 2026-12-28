@@ -189,7 +189,7 @@ fun ChannelInfoScreen(
                 item(key = "refused") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         Text(stringResource(R.string.channel_closed), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                        if (!state.isLost) TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
             } else if (members == null) {

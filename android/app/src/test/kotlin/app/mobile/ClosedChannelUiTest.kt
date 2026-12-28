@@ -1,5 +1,8 @@
 package app.mobile
 
+import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.ChannelListPane
+import app.mobile.chats.LostText
 import android.app.Application
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -169,6 +172,62 @@ class ClosedChannelUiTest {
         compose.onNodeWithText("Leave", substring = true).assertIsDisplayed()
     }
 
+    /** Nothing to try once the loss is certain, as in the feed. */
+    @Test
+    fun aboutALostChannelThereIsNothingToTry() {
+        val state = ChannelInfoState("$CHANNEL", slug = "team", kind = ConversationKind.GROUP, isRefused = true, isLost = true)
+        compose.setContent { AppTheme { ChannelInfoScreen(state, onBack = {}, onRetry = {}, onLeave = {}) } }
+        compose.onNodeWithText(CLOSED).assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+    }
+
+    private fun lost(key: String, text: String = "text $key", hasFiles: Boolean = false, isEdit: Boolean = false) =
+        LostText(key, "$CHANNEL", rootId = null, signIn = 1, text, hasFiles, isEdit)
+
+    private fun clipboard() = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        .getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text
+
+    @Test
+    fun whatWasNotSentIsToldAndCopied() {
+        ui = ui.copy(items = null, closure = ChannelClosure.LOST, lost = listOf(lost("a"), lost("b", hasFiles = true), lost("c", isEdit = true)))
+        compose.setContent { AppTheme { ChannelFeed(ui, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}, actions = MessageActions(onCloseLost = { done += it })) } }
+        compose.onNodeWithText("2 messages of yours were not sent. The attached files were not sent. Your edit was not saved.")
+            .assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithText("Copy my text").performClick()
+        assertEquals("text a\n\ntext b\n\ntext c", clipboard())
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        assertEquals(listOf("a", "b", "c"), done)
+    }
+
+    @Test
+    fun ofFilesAloneThereIsNothingToCopy() {
+        ui = ui.copy(items = null, closure = ChannelClosure.LOST, lost = listOf(lost("a", text = "", hasFiles = true)))
+        feed()
+        compose.onNodeWithText("The attached files were not sent.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Copy my text").assertDoesNotExist()
+        compose.onNodeWithText("Close").assertIsDisplayed()
+    }
+
+    /** The reader may have left it by then, and the list has no such channel. The closed one beside the list tells it itself. */
+    @Test
+    fun theListTellsItWithoutTheChannel() {
+        var selected by mutableStateOf<String?>(null)
+        compose.setContent { AppTheme { ChannelListPane(ChatsUi(emptyList(), lost = listOf(lost("a"))), selected, {}) } }
+        compose.onNodeWithText("You have lost access to a channel. 1 message of yours was not sent.").assertIsDisplayed()
+        selected = "$CHANNEL"
+        compose.waitForIdle()
+        compose.onNodeWithText("Copy my text").assertDoesNotExist()
+    }
+
+    @Test
+    fun aClosedThreadTellsItToo() {
+        compose.setContent {
+            AppTheme { ThreadPane(ThreadUi(closure = ChannelClosure.LOST, lost = listOf(lost("a"))), beside = false, onClose = {}) }
+        }
+        compose.onNodeWithText("Copy my text").assertIsDisplayed()
+    }
+
     @Test
     @Config(qualifiers = "ru")
     fun itIsSaidInRussian() {
@@ -176,5 +235,8 @@ class ClosedChannelUiTest {
         ui = ui.copy(items = null, closure = ChannelClosure.REFUSED, keepsText = true)
         compose.onNodeWithText("Этот канал вам недоступен", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Повторить").assertIsDisplayed()
+        ui = ui.copy(lost = listOf(lost("a"), lost("b")))
+        compose.onNodeWithText("Не отправлены 2 ваших сообщения.").assertExists()
+        compose.onNodeWithText("Скопировать мой текст").assertExists()
     }
 }

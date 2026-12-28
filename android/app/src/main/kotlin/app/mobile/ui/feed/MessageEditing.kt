@@ -99,6 +99,9 @@ data class MessageEdit(
     /** [text] as the server gets it. */
     val body: String get() = encodeMentions(text, picks)
 
+    /** Save was pressed, and the server has not taken it: what is not typed since. */
+    val isUnsaved: Boolean get() = saving || problem != null
+
     fun with(field: ComposerText): MessageEdit = copy(
         text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,
     )

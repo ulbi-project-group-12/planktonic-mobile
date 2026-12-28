@@ -346,6 +346,16 @@
     <string name="channel_closed">This channel is not available to you.</string>
     <string name="channel_closed_kept">What you have not sent is kept on this device.</string>
     <string name="channel_closed_name">Unavailable channel</string>
+    <string name="lost_texts_where">You have lost access to a channel.</string>
+    <plurals name="lost_texts_messages">
+        <item quantity="one">%1$d message of yours was not sent.</item>
+        <item quantity="other">%1$d messages of yours were not sent.</item>
+    </plurals>
+    <string name="lost_texts_files">The attached files were not sent.</string>
+    <string name="lost_texts_edit">Your edit was not saved.</string>
+    <string name="lost_texts_copy">Copy my text</string>
+    <string name="lost_texts_copied">Text copied.</string>
+    <string name="lost_texts_not_copied">Could not copy the text.</string>
     <string name="saved_title">Saved</string>
     <string name="saved_add">Add to saved</string>
     <string name="saved_remove">Remove from saved</string>

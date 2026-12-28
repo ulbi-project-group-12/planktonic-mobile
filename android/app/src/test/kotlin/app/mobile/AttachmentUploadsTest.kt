@@ -137,6 +137,12 @@ class AttachmentUploadsTest {
         runCurrent()
         assertEquals(listOf(1, 0), listOf(access.count(channel), access.count(other)))
         assertEquals("a loss of that channel only", listOf(0, 1), listOf(channel, other).map { access.observeLosses(it).first() })
+
+        // Of the account, not of the channel.
+        api.createAnswer = { throw httpError(403, """{"code":"auth.email_not_verified"}""") }
+        uploads.attach(channel, listOf(text()))
+        runCurrent()
+        assertEquals(0, access.observeLosses(channel).first())
     }
 
     @Test

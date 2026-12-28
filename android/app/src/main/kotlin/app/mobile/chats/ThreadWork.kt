@@ -28,8 +28,8 @@ interface ThreadWork {
     /** By channel id in lower case; a channel without any is not in it. */
     val items: StateFlow<Map<String, ThreadItems>>
 
-    /** The user is out of the channel: its work goes, or, of it, what [only] names. */
-    suspend fun removeChannel(channelId: String, only: Set<String>? = null)
+    /** The user is out of the channel: its work goes, or, of it, what [only] names. [isLoss]: see [MessageRepository.leaveChannel]. */
+    suspend fun removeChannel(channelId: String, only: Set<String>? = null, isLoss: Boolean = false)
 }
 
 fun ThreadWork?.of(channelId: String): ThreadItems = this?.items?.value?.get(channelId.lowercase()) ?: ThreadItems()

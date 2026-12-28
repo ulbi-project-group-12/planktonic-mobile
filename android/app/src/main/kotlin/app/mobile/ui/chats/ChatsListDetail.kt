@@ -50,6 +50,8 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import app.mobile.R
+import app.mobile.chats.LostText
+import app.mobile.ui.feed.LostTextsNotice
 import app.mobile.data.local.ConversationKind
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.realtime.ConnectionBanner
@@ -98,6 +100,9 @@ data class ChatsUi(
     /** Archived channels (UL-834): not in the list, but an open one is named by its row. */
     val archived: List<ChannelRow> = emptyList(),
     val onNewChannel: (projectKey: String) -> Unit = {},
+    /** Sent into channels that are lost (UL-1055). */
+    val lost: List<LostText> = emptyList(),
+    val onCloseLost: (keys: List<String>) -> Unit = {},
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
 
@@ -235,6 +240,9 @@ fun ChannelListPane(
         TopAppBar(title = title)
         ConnectionBanner(chats.connection)
         notice()
+        // The closed channel beside the list tells its own.
+        val told = selectedId?.takeIf { chats.rowOf(it)?.isClosed != false }
+        LostTextsNotice(chats.lost.filterNot { it.channelId.equals(told, ignoreCase = true) }, chats.onCloseLost, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), isInList = true)
         PullToRefreshBox(isRefreshing = chats.refreshing, onRefresh = chats.onRefresh, modifier = Modifier.fillMaxSize()) {
             // Always a list, even when empty, so that a pull works on every state.
             LazyColumn(Modifier.fillMaxSize()) {

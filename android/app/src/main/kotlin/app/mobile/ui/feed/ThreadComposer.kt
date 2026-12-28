@@ -2,6 +2,7 @@ package app.mobile.ui.feed
 
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.LostText
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadItems
 import app.mobile.chats.ThreadRemovals
@@ -249,6 +250,7 @@ class ThreadComposer internal constructor(
                 }
             } ?: return failAll()
             // First the server's copy, then the row goes: it is on screen all the time.
+            messages.lostTexts.close(listOf(reply.clientMsgId))
             val stays = place == place()
             if (stays) threads.showOwn(rootId, copy)
             drop(reply.clientMsgId)
@@ -504,6 +506,14 @@ class ThreadComposer internal constructor(
         noteTyped()
     }
 
+    /** What the user has sent or saved here and the server has not confirmed; of it, what [only] names. */
+    internal fun justSent(only: Set<String>?): List<LostText> {
+        fun goes(name: String?) = only == null || name in only
+        val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body) }
+        val edit = editor.state.value?.takeIf { it.isUnsaved && goes(editName) }
+        return replies + listOfNotNull(edit?.let { LostText("edit:${it.key}", channelId, rootId, signIn, it.text, isEdit = true) })
+    }
+
     /** The user is out of the channel: everything goes, or what [only] names. */
     internal fun remove(only: Set<String>?) {
         if (only == null) {
@@ -608,10 +618,13 @@ class ThreadComposers @Inject constructor(
     }
 
     /** On any thread. */
-    override suspend fun removeChannel(channelId: String, only: Set<String>?) {
+    override suspend fun removeChannel(channelId: String, only: Set<String>?, isLoss: Boolean) {
         removals.note(channelId, only)
         withContext(Dispatchers.Main.immediate) {
-            composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }.forEach { it.remove(only) }
+            val gone = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
+            val lost = if (isLoss) gone.flatMap { it.justSent(only) } else emptyList()
+            gone.forEach { it.remove(only) }
+            messages.tellLost(lost)
         }
     }
 

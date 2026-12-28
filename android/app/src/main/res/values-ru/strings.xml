@@ -362,6 +362,18 @@
     <string name="channel_closed">Этот канал вам недоступен.</string>
     <string name="channel_closed_kept">Неотправленное сохранено на этом устройстве.</string>
     <string name="channel_closed_name">Недоступный канал</string>
+    <string name="lost_texts_where">Один из каналов вам больше недоступен.</string>
+    <plurals name="lost_texts_messages">
+        <item quantity="one">Не отправлено %1$d ваше сообщение.</item>
+        <item quantity="few">Не отправлены %1$d ваших сообщения.</item>
+        <item quantity="many">Не отправлено %1$d ваших сообщений.</item>
+        <item quantity="other">Не отправлено %1$d ваших сообщений.</item>
+    </plurals>
+    <string name="lost_texts_files">Прикреплённые файлы не отправлены.</string>
+    <string name="lost_texts_edit">Ваша правка не сохранена.</string>
+    <string name="lost_texts_copy">Скопировать мой текст</string>
+    <string name="lost_texts_copied">Текст скопирован.</string>
+    <string name="lost_texts_not_copied">Не удалось скопировать текст.</string>
     <string name="saved_title">Избранное</string>
     <string name="saved_add">В избранное</string>
     <string name="saved_remove">Убрать из избранного</string>

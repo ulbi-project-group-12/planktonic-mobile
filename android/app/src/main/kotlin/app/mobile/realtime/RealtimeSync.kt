@@ -475,7 +475,7 @@ class RealtimeSync @Inject constructor(
                 counting {
                     val noted = signIns.currentId?.let { removals.note(it, ids) }.orEmpty()
                     uploads?.removeChannels(ids)
-                    ids.forEach { threadWork?.removeChannel(it) }
+                    ids.forEach { threadWork?.removeChannel(it, isLoss = true) }
                     val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
                     if (done { conversations.removeChannels(ids) }) {
                         noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
@@ -607,7 +607,7 @@ class RealtimeSync @Inject constructor(
                 if (closesChat && note.only != null) closesChat = messages.writings(channelId) == writings && uploads?.closeIfEmpty(channelId) != false
                 return closesChat
             }
-            removed = messages.leaveChannel(channelId, ::closes) { unsent, delete ->
+            removed = messages.leaveChannel(channelId, isLoss = !isLeave, ::closes) { unsent, delete ->
                 // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
                 conversations.removeChannels(
                     listOf(channelId),
@@ -629,7 +629,7 @@ class RealtimeSync @Inject constructor(
             }
             if (removed) {
                 // Before the note is done: else a process that ends here would leave them to the next one.
-                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null })
+                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null }, isLoss = !isLeave)
                 removals.finish(note)
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it

@@ -11,6 +11,8 @@ import app.mobile.chats.Conversation
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
+import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.Member
 import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenResult
@@ -95,6 +97,7 @@ class ChatsViewModel @Inject constructor(
     private val departedChats: DepartedChats,
     private val projects: ProjectRepository = ProjectRepository(),
     closedChannels: ClosedChannels = ClosedChannels(),
+    private val lostTexts: LostTexts = LostTexts(),
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -121,6 +124,11 @@ class ChatsViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
         .onlyFor(signIns.changes) { signIns.current }
+
+    /** What was sent into channels that are lost: the list has none of them any more. */
+    val lost: StateFlow<List<LostText>> = lostTexts.of(signIns.changes).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun closeLost(keys: List<String>) = lostTexts.close(keys)
 
     private val refreshingState = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = refreshingState.asStateFlow()

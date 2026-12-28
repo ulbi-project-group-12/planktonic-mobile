@@ -20,10 +20,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.mobile.R
 import app.mobile.chats.ChannelClosure
+import app.mobile.chats.LostText
 
 /** In place of all that is in a channel which is not open to the reader (UL-1055). [keepsText]: something of theirs is written and hidden. */
 @Composable
-internal fun ClosedChannel(closure: ChannelClosure, isTrying: Boolean, keepsText: Boolean, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ClosedChannel(closure: ChannelClosure, isTrying: Boolean, keepsText: Boolean, onRetry: () -> Unit, modifier: Modifier = Modifier, lost: List<LostText> = emptyList(), onCloseLost: (keys: List<String>) -> Unit = {}) {
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
@@ -37,6 +38,7 @@ internal fun ClosedChannel(closure: ChannelClosure, isTrying: Boolean, keepsText
             textAlign = TextAlign.Center,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+        LostTextsNotice(lost, onCloseLost)
         // A removal is certain: there is nothing to try.
         if (closure == ChannelClosure.REFUSED) TextButton(onClick = onRetry, enabled = !isTrying) { Text(stringResource(R.string.action_retry)) }
     }

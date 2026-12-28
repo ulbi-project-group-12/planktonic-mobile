@@ -467,6 +467,8 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     /** As [observeFailure], for the members. */
     var membersFailure: Exception? = null
 
+    override suspend fun membersOf(userIds: List<String>): List<MemberEntity> = members.value.filter { it.userId in userIds }
+
     override suspend fun clearMembers(slug: String) {
         members.value = members.value.filterNot { it.workspaceSlug == slug }
     }

@@ -3,6 +3,7 @@ package app.mobile.ui.chats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
@@ -16,6 +17,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
@@ -56,8 +59,11 @@ data class ChannelInfoState(
     val unsentFailed: Boolean = false,
     /** The channel is not open to the user (UL-1055): who is in it is not told. Leaving it is possible. */
     val isRefused: Boolean = false,
+    /** And that for certain: there is nothing to try. */
+    val isLost: Boolean = false,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class ChannelInfoViewModel @Inject constructor(
     private val workspaces: WorkspaceRepository,
@@ -91,6 +97,10 @@ class ChannelInfoViewModel @Inject constructor(
                 mutableState.update { if (it.channelId != id) it else it.copy(isRefused = isRefused, participants = it.participants.takeUnless { isRefused }) }
                 if (wasRefused && !isRefused) load(id)
             }
+        }
+        viewModelScope.launch {
+            state.map { it.channelId }.distinctUntilChanged().flatMapLatest { id -> closedChannels.observe(id, conversations.observeLost(id)).map { id to (it == ChannelClosure.LOST) } }
+                .collect { (id, isLost) -> mutableState.update { if (it.channelId != id) it else it.copy(isLost = isLost) } }
         }
         // After a failed leave: the group may have gone meanwhile, and a later removal may change no title.
         viewModelScope.launch {

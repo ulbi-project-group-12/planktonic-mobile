@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.of
 import app.mobile.chats.ThreadFailure
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.thread
@@ -550,6 +551,39 @@ class ThreadComposerTest {
         settle()
         assertEquals(app.mobile.chats.ChannelClosure.OPEN, model.ui.value.closure)
         assertEquals(replyBodies(1..3) + "not sent!", model.lines())
+    }
+
+    /** A reply and a saved edit that go with the channel are told; what was only typed is not, nor anything after a leave (UL-1055). */
+    @Test
+    fun aLossTellsWhatWasJustSent() = threadWorld {
+        val model = shown()
+        fail(offline())
+        send(model, "not sent")
+        val told = { base.messages.lostTexts.all.value.map { it.text } }
+        composers.removeChannel(base.channel, emptySet(), isLoss = true)
+        assertEquals("nothing went", emptyList<String>(), told())
+        composers.removeChannel(base.channel, composers.of(base.channel).names, isLoss = true)
+        now()
+        assertEquals(listOf("not sent"), told())
+        base.messages.lostTexts.clear()
+        api.put(serverReply(6, author = ME, body = "old"))
+        reconnect()
+        model.startEdit(model.item("old"))
+        model.setEditText(ComposerText("typed"))
+        composers.removeChannel(base.channel, composers.of(base.channel).names, isLoss = true)
+        now()
+        assertEquals("only typed", emptyList<String>(), told())
+        fail(offline())
+        edit(model, "old", "newer")
+        composers.removeChannel(base.channel, composers.of(base.channel).names, isLoss = true)
+        now()
+        assertEquals(listOf("newer"), told())
+        base.messages.lostTexts.clear()
+        fail(offline())
+        send(model, "left")
+        composers.removeChannel(base.channel)
+        now()
+        assertEquals(emptyList<String>(), told())
     }
 
     /** Room fails over the change of the account: the names of the last one do not stay for the next. */
