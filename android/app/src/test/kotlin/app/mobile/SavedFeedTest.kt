@@ -385,6 +385,29 @@ class SavedFeedTest {
         }
     }
 
+    /** The channel is back: the reader need not wait for the next list of chats to write in it. */
+    @Test
+    fun aChannelThatIsBackIsInTheListAgain() = feedTest(count = 99, before = { listChannel(); api.listFailure = { noChannel() } }) {
+        assertTrue(world.conversationDao.rows.value.isEmpty())
+        world.workspaceApi.projects = { listOf(project("PLAN")) }
+        world.channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+        world.api.listFailure = null
+        model.refresh()
+        settle()
+        assertEquals(listOf(world.channel), world.conversationDao.rows.value.map { it.id })
+    }
+
+    /** Leaving a lost channel is not the end of its loss, and says nothing of the next one. */
+    @Test
+    fun aLossEndsNoErrorOfTheNextChannel() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
+        assertTrue(model.isLost.value)
+        world.api.listFailure = { IOException() }
+        model.open("${UUID(7, 7)}", "next", 5)
+        settle()
+        assertFalse(model.isLost.value)
+        assertTrue(model.syncFailed.value)
+    }
+
     /** Another person, or another workspace: nothing of the loss, and nothing of the jump, is left. */
     @Test
     fun aLossEndsWithTheSignIn() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {

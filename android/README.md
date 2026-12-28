@@ -590,7 +590,7 @@ Versions without a path in their filter leave its links to the browser.
   without it. When the server refuses the messages (403, 404), whoever asked, the feed shows only that the conversation
   was not found (`FeedViewModel.isLost`), without "Try again", until a read asked for later works: the return to the
   screen, the repair of `RealtimeSync` or a new visit. Rows, unsent messages and the draft stay on the device; the list of
-  chats is read once, and deleting is up to `LostChannels` (UL-889). Any other failure keeps "Try again".
+  chats is read at the loss and at its end, and deleting is up to `LostChannels` (UL-889). Any other failure keeps "Try again".
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
   column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message

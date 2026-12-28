@@ -485,18 +485,23 @@ class FeedViewModel @Inject constructor(
     /** The channel whose page around a message the server refused (403, 404). */
     private val refusedPage = MutableStateFlow<String?>(null)
 
-    /**
-     * The server refused to read the open channel: nothing of it shows until a read asked for later succeeds. Nothing is
-     * deleted for it, neither rows nor unsent text; that takes the question of `LostChannels`.
-     */
-    val isLost: StateFlow<Boolean> = channel.flatMapLatest { id ->
-        if (id == null) return@flatMapLatest flowOf(false)
+    /** The open channel while [isLost], else null. */
+    private val lostChannel: StateFlow<String?> = channel.flatMapLatest { id ->
+        if (id == null) return@flatMapLatest flowOf(null)
         combine(messages.refused, refusedPage, messages.reactions.changes) { refused, page, _ ->
             (id in refused || id == page) to messages.reactions.isRefused(id.lowercase())
         }
             // It leaves [MessageRepository.refused] already when it is about to be read again.
             .scan(false) { wasLost, (isRefusedRead, isRefused) -> isRefused && (wasLost || isRefusedRead) }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+            .map { lost -> id.takeIf { lost } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * The server refused to read the open channel: nothing of it shows until a read asked for later succeeds. Nothing is
+     * deleted for it, neither rows nor unsent text; that takes the question of `LostChannels`.
+     */
+    val isLost: StateFlow<Boolean> = combine(channel, lostChannel) { id, lost -> lost != null && lost == id }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
     private enum class SyncErrorOf { NEWER_PAGE, JUMP }
@@ -838,19 +843,19 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            var wasLost = false
-            isLost.collectLatest { lost ->
-                if (lost) {
-                    wasLost = true
-                    // The stored list may still have the channel, and there may be nothing else of it here to ask about.
-                    orNull { slug.first()?.let { conversations.refresh(it) } }
-                } else if (wasLost) {
+            var before: String? = null
+            lostChannel.collectLatest { lost ->
+                val ended = before.takeIf { lost == null }
+                before = lost
+                if (ended != null && ended == channel.value) {
                     // A read has worked: the errors of those before it go with the loss.
-                    wasLost = false
                     refusedPage.value = null
                     failedJump = null
                     noteSync(failed = false)
                 }
+                // The stored list may still have a lost channel, with nothing else of it here to ask about, or lack one
+                // that is back.
+                if (lost != null || ended != null) orNull { slug.first()?.let { conversations.refresh(it) } }
             }
         }
         viewModelScope.launch {
@@ -1717,7 +1722,7 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 // Rows that Room has already are on their way to the screen, and ask again from there.
-                val ahead = (storedRange(id)?.last ?: 0) > end
+                val ahead = (messages.seqRange(id)?.last ?: 0) > end
                 if (channel.value == id) {
                     // Some that came to the screen meanwhile found this look under way: their turn now.
                     val moved = shownItems().mapNotNull { it.seq }.maxOrNull() != end
