@@ -2338,7 +2338,8 @@ public final class MessageFeed: ComposerDraft {
 
     /// A message that arrived live (UL-506, `message:new`). One that does not join what is shown
     /// (messages were missed) triggers a catch-up instead of leaving a hole. False when that
-    /// catch-up failed: the message is shown anyway and the caller tries the catch-up again.
+    /// catch-up did not get to the end: the message is shown anyway, unless the rows are short of the end now, and
+    /// the caller tries the catch-up again.
     @discardableResult
     public func receive(_ message: FeedMessage) async -> Bool {
         guard let seq = message.seq else { return true }
@@ -2355,15 +2356,16 @@ public final class MessageFeed: ComposerDraft {
         if hasNewer {
             // A window is a snapshot: a live row is never appended across the gap below it. Its
             // seq counts what waits below; repeated or out-of-order events do not count twice.
-            let countedThrough = highestArrivalSeq ?? messages.last?.seq ?? 0
-            if seq > countedThrough {
-                newBelowCount += Int(seq - countedThrough)
-                highestArrivalSeq = seq
-            }
+            countBelow(seq)
             return true
         }
         if let end = catchUpEnd, seq > end + 1 {
             if await catchUp() { return true }
+            if hasNewer {
+                // The catch-up kept the rows for a reader up in them: the message waits below, as above.
+                countBelow(seq)
+                return false
+            }
             merge([message])
             highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
             return false
@@ -2371,6 +2373,13 @@ public final class MessageFeed: ComposerDraft {
         merge([message])
         highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
         return true
+    }
+
+    private func countBelow(_ seq: Int64) {
+        let countedThrough = highestArrivalSeq ?? messages.last?.seq ?? 0
+        guard seq > countedThrough else { return }
+        newBelowCount += Int(seq - countedThrough)
+        highestArrivalSeq = seq
     }
 
     /// The reader wrote [message] after they set out for the destination: the newer wish.

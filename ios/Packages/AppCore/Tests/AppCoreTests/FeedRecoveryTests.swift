@@ -2133,6 +2133,52 @@ struct ClosedChannelScreensTests {
         if refused { #expect(feed.takeHeldPlace(on: world.screen) == 120) }
     }
 
+    /// The same when a live message tells of the gap: it waits below and joins no rows past the hole.
+    @Test(arguments: [30, 60, 186], [false, true]) func aLiveMessageAfterAGap(missed: Int, reconnectFailed: Bool) async {
+        let world = await RecoveryWorld(200)
+        let other = MessageFeed.ReadingScreen(window: UUID())
+        let feed = await up(world)
+        await feed.beginVisit(unread: nil, on: other)
+        feed.noteVisible(seq: 200, on: other)
+        await world.server.post(missed)
+        if reconnectFailed {
+            await world.server.fail("afterSeq", .unavailable, times: 1)
+            #expect(await !feed.catchUp())
+        }
+        let seq = await world.server.post()
+        await world.arrive(seq)
+        if missed > 50 { #expect(feed.newBelowCount == missed + 1) }
+        var (stayed, last) = (true, 200)
+        let arrived = await world.pass(upTo: 60) {
+            // The other window follows the last row.
+            if let now = world.seqs().last, now != last {
+                feed.noteVisible(seq: Int64(now), on: other)
+                feed.noteHidden(seq: Int64(last), on: other)
+                last = now
+            }
+            stayed = stayed && world.seqs() == Array(101...last)
+            return last == seq && !feed.hasNewer
+        }
+        #expect(arrived && stayed && !feed.followsEnd(on: world.screen))
+    }
+
+    /// A jump opened a window meanwhile, and the catch-up failed.
+    @Test func aLiveMessageAfterAGapWaitsBelowAWindowToo() async {
+        let world = await RecoveryWorld(200)
+        let feed = await up(world)
+        await world.server.post(100)
+        let seq = await world.server.post()
+        await world.server.fail("afterSeq", .unavailable, times: 1)
+        let forward = await world.server.hold("afterSeq")
+        let arriving = Task { await world.arrive(seq) }
+        #expect(await until { await forward.reached.raised == 1 })
+        #expect(await feed.jump(to: 20) == .opened)
+        let rows = world.seqs()
+        await forward.release.raise()
+        await arriving.value
+        #expect(world.seqs() == rows && feed.hasNewer && feed.newBelowCount == seq - rows.last!)
+    }
+
     /// Live rows past the hole are fetched on the way to the end, unless the reader is among them.
     @Test func aRowPastTheHoleComesBackInItsPlace() async {
         let world = await RecoveryWorld(200)
@@ -2673,6 +2719,34 @@ struct ClosedChannelScreensTests {
         _ = await loading.value
         #expect(feed.isClosed && world.shown == [])
         await open(world)
+    }
+
+    /// "Not found" about the message alone is no news of the channel: the page opens it.
+    @Test(arguments: ["thread", "reaction", "copy"]) func aMissingMessageThatHasGoneClosesNothing(what: String) async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await feed.pins.idle()
+        let part = ["thread": "/replies", "reaction": "/reactions"][what] ?? "/messages?afterSeq=2&limit=1"
+        let first = feed.accessMoment
+        let page = await world.server.hold("/messages")
+        let loading = Task { await feed.loadLatest() }
+        #expect(await until { await page.reached.raised == 1 })
+        await world.server.fail(part, Fault(status: 404, code: "message.not_found"), times: 1)
+        let late = await world.server.hold(part)
+        switch what {
+        case "thread": world.directory.showThread(ThreadTarget(channelID: channel, rootID: messageID(1)), in: world.screen.window)
+        case "reaction": feed.reactions.toggle("👍", on: messageID(1))
+        default: Task { _ = try? await feed.storedCopy(id: messageID(3), seq: 3) }
+        }
+        #expect(await until { await late.reached.raised == 1 })
+        await world.server.fail("/messages?", .unavailable)
+        await world.server.fail("/pins", .unavailable)
+        #expect(feed.noteRefused(askedAt: first))
+        await late.release.raise()
+        await quiet()
+        await page.release.raise()
+        _ = await loading.value
+        #expect(!feed.isClosed)
     }
 
     /// Not when a page asked for after it was let in.
