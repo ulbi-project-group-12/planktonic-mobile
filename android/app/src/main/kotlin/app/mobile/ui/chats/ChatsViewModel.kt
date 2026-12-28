@@ -199,6 +199,11 @@ class ChatsViewModel @Inject constructor(
                 if (shown != null) workspaces.undoSwitch(choice, shown)
                 return@boundOr
             }
+            // The user asked for something else while the switch waited its turn.
+            if (openings.isOvertaken(opening.asked)) {
+                if (shown != null) workspaces.undoSwitch(choice, shown)
+                return@boundOr
+            }
         } else {
             // A conversation that may be newer than the stored list.
             refresh()

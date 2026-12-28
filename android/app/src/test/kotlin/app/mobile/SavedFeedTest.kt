@@ -265,9 +265,66 @@ class SavedFeedTest {
         world.messageDao.observeFailure = IOException("Room")
         openAgain(null)
         assertEquals(91L, model.jumpSeq.value)
+        assertTrue(items().any { it.seq == 91L })
         world.messageDao.observeFailure = null
         settle()
         assertTrue(items().any { it.seq == 91L })
+    }
+
+    /** What the server sent is shown all the while, with its marks; without it nothing is said of the channel. */
+    @Test
+    fun aWindowIsShownWhileTheStoredRowsCannotBeRead() {
+        // The second one reaches the end of the channel.
+        for (at in listOf(5L, 98L)) feedTest(count = 99, saved = listOf(at), at = at, before = { messageDao.observeFailure = IOException("Room") }) {
+            repeat(3) {
+                assertTrue(items().any { it.seq == at })
+                assertEquals(listOf(at), marked())
+                settle()
+            }
+            // Nor is Room asked whether it has the window by now.
+            world.messageDao.beforeSeqs = { throw IOException("Room") }
+            model.setSaved(item(at + 1), on = true)
+            settle()
+            assertEquals(listOf(at, at + 1), marked())
+            assertTrue(model.windowActive.value)
+            model.open("${UUID(7, 7)}", "next")
+            settle()
+            assertNull(model.items.value)
+            world.messageDao.observeFailure = null
+            settle()
+            assertEquals(emptyList<FeedItem>(), model.items.value)
+        }
+    }
+
+    /** The rows were read once, then Room fails for everything: the profile comes back first. */
+    @Test
+    fun aWindowIsShownAgainBeforeTheStoredRowsAre() = feedTest(count = 99) {
+        model.jumpTo(5)
+        settle()
+        world.messageDao.observeFailure = IOException("Room")
+        world.users.onRead = { throw IOException("Room") }
+        world.users.user.value = world.users.user.value?.copy(name = "Me too")
+        settle()
+        world.users.onRead = {}
+        settle()
+        model.setSaved(item(6), on = true)
+        settle()
+        assertEquals(listOf(6L), marked())
+    }
+
+    /** The rows that were read before the failure stay, and change with everything else that a row shows. */
+    @Test
+    fun theLastStoredRowsStayAndTakeTheMarks() = feedTest {
+        world.messageDao.observeFailure = IOException("Room")
+        world.somebodyEdits(4, "new")
+        settle()
+        model.setSaved(item(2), on = true)
+        settle()
+        assertEquals(listOf(1L, 2L, 3L, 4L), items().map { it.seq })
+        assertEquals(listOf(2L), marked())
+        world.messageDao.observeFailure = null
+        settle()
+        assertEquals("new", item(4).body)
     }
 
     /** Never the rows of the channel before under the name of the next one. */

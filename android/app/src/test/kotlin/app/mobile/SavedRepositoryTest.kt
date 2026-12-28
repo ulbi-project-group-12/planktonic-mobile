@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.Tokens
 import app.mobile.chats.SavedNotice.Kind
 import app.mobile.chats.SavedRepository
 import kotlinx.coroutines.launch
@@ -635,6 +636,103 @@ class SavedRepositoryTest {
         assertEquals(listOf(2L), server.all())
     }
 
+    /** The hook of the saves has run, and the token is still the old one: the next account has nothing of it. */
+    @Test
+    fun aSaveAnsweredDuringTheSignOutIsNotTheNextAccounts() = savedWorld {
+        open()
+        val next = hold()
+        tokens.signIns.change {
+            saved.onSignOut()
+            set(2, on = true)
+            answer(next)
+            tokens.save(null)
+        }
+        now()
+        assertEquals(listOf("save 2"), server.names().drop(next))
+        assertNull(mark(2))
+        server.nextAccount()
+        signIn("next")
+        assertNull(mark(2))
+        // Nor does the read that it wanted come.
+        assertEquals(next + 1, server.asked.size)
+    }
+
+    @Test
+    fun aFeedOpenedDuringTheSignOutHoldsUpNoLaterOne() = savedWorld {
+        tokens.signIns.change {
+            saved.onSignOut()
+            open()
+            tokens.save(null)
+        }
+        now()
+        server.nextAccount()
+        server.set(3, on = true)
+        signIn("next")
+        open()
+        assertEquals(listOf(false, false, true, false), marks())
+    }
+
+    /** The screens are still there while the hooks run: they get no answer any more, and what they left goes with the sign-in. */
+    @Test
+    fun nothingLandsWhileTheSignOutRuns() = savedWorld {
+        saves(1)
+        val next = hold()
+        server.failures += listOf(IOException(), IOException())
+        server.writes += httpError(400) to false
+        tokens.signIns.change {
+            saved.onSignOut()
+            open()
+            openList()
+            saved.recovered("team")
+            open(DM)
+            set(2, on = true)
+            answerAll()
+            assertEquals(listOf("ids general", "list", "ids bob", "save 2"), server.names().drop(next))
+            assertEquals(listOf(null, true, null, null), marks())
+            assertEquals(listOf(null, null, null, null), marks(DM))
+            assertFalse(list!!.failed)
+            tokens.save(null)
+        }
+        now()
+        assertEquals(listOf(null, null, null, null), marks())
+        assertNull(list)
+        assertEquals(emptyList<Kind>(), notices)
+    }
+
+    /** The app may know the workspace before anybody is signed in. */
+    @Test
+    fun theWorkspaceOfBeforeTheSignInStays() = savedWorld {
+        signOut()
+        saved.openWorkspace("team")
+        signIn("next")
+        assertEquals("team", list?.slug)
+    }
+
+    /** What failed belongs to the sign-in and the feed that asked, also when the sign-out itself then fails. */
+    @Test
+    fun aFailureAfterTheSignOutLeadsToNoOtherRead() {
+        for (isOver in listOf(true, false)) savedWorld {
+            server.failures += IOException()
+            val next = hold()
+            open()
+            set(2, on = true)
+            answer(next + 1)
+            assertEquals(listOf("ids general", "save 2"), server.names().drop(next))
+            if (isOver) {
+                tokens.signIns.change {
+                    saved.onSignOut()
+                    answer(next)
+                    tokens.save(null)
+                }
+                signIn("next")
+            } else {
+                saved.onSignOut()
+                answer(next)
+            }
+            assertEquals("over: $isOver", next + 2, server.asked.size)
+        }
+    }
+
     /** The failure is told where the last press was. */
     @Test
     fun aPressFromAnotherWorkspaceTakesTheNoticeAlong() = savedWorld {
@@ -682,6 +780,86 @@ class SavedRepositoryTest {
     }
 
     // Any order.
+
+    /** New people take turns on the phone, and anything may come in the middle of a sign-out. */
+    @Test
+    fun nothingOfOneAccountShowsInTheNext() {
+        for (seed in 1..400) {
+            val random = Random(seed * 31)
+            savedWorld {
+                val log = mutableListOf<String>()
+                fun text() = "seed $seed: $log"
+                val all = listOf(1L, 2L, 3L, 101L, 102L)
+                var wishes = mutableMapOf<Long, Boolean>()
+                var people = 0
+                fun fill() = all.forEach { if (random.nextBoolean()) server.set(it, on = true) }
+                fun step() {
+                    val seq = all.random(random)
+                    val id = if (seq > 100) DM else CHANNEL
+                    server.isSlow = random.nextBoolean()
+                    when (random.nextInt(12)) {
+                        0, 1, 2 -> {
+                            wishes[seq] = random.nextBoolean()
+                            log += "set $seq ${wishes[seq]}"
+                            if (random.nextInt(5) == 0) server.writes += listOf(IOException(), limited(30_000)).random(random) to random.nextBoolean()
+                            set(seq, wishes.getValue(seq), fromList = random.nextBoolean())
+                        }
+                        3 -> { log += "open $id"; open(id) }
+                        4 -> { log += "close $id"; saved.close("$id"); now() }
+                        5 -> { log += "list"; openList() }
+                        6 -> { log += "connected"; saved.connected(); now() }
+                        7 -> { log += "fails"; server.failures += listOf(IOException(), httpError(503), limited(30_000)).random(random) }
+                        8 -> { log += "waits"; later(random.nextLong(1, 40) * 1_000) }
+                        else -> server.asked.indices.filter { !server.asked[it].gate.isCompleted }.randomOrNull(random)?.let {
+                            log += "answer $it ${server.asked[it].name}"
+                            answer(it)
+                        }
+                    }
+                }
+                fun check() {
+                    for (seq in all - wishes.keys) mark(seq)?.let { assertEquals(text(), seq in server.all(), it) }
+                    assertEquals(text(), emptyList<Long>(), rows().orEmpty() - server.all().toSet() - wishes.keys)
+                }
+                fill()
+                server.holds = true
+                repeat(40) {
+                    if (random.nextInt(8) > 0) return@repeat step().also { check() }
+                    log += "sign-out"
+                    val isSwitch = random.nextBoolean()
+                    people += 1
+                    tokens.signIns.change {
+                        saved.onSignOut()
+                        repeat(random.nextInt(4)) { step() }
+                        messages.onSignOut()
+                        tokens.save(if (isSwitch) Tokens("p$people", "p$people") else null)
+                    }
+                    now()
+                    log += "over"
+                    server.nextAccount()
+                    server.failures.clear()
+                    server.writes.clear()
+                    wishes = mutableMapOf()
+                    assertTrue(text(), all.all { mark(it) == null })
+                    assertTrue(text(), rows().isNullOrEmpty())
+                    fill()
+                    if (!isSwitch) signIn("p$people")
+                    assertTrue(text(), all.all { mark(it) == null })
+                }
+                log += "end"
+                server.failures.clear()
+                server.writes.clear()
+                answerAll()
+                later(400_000)
+                open()
+                open(DM)
+                openList()
+                disconnect()
+                connect()
+                assertEquals(text(), all.map { it in server.all() }, all.map { mark(it) })
+                assertEquals(text(), server.all(), rows())
+            }
+        }
+    }
 
     /** Without failures the server and the mark end at the last wish, whatever the order of the answers. */
     @Test

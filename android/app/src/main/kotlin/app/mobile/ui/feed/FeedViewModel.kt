@@ -82,6 +82,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
@@ -402,18 +404,25 @@ class FeedViewModel @Inject constructor(
                 val pinnedIds = pins.map { state -> state?.takeIf { it.channelId.equals(id, ignoreCase = true) }?.pins.orEmpty().mapTo(mutableSetOf()) { it.messageId } }.distinctUntilChanged()
                 val savedMarks = (saved?.marks ?: flowOf(emptyMap())).map { it[id.lowercase()] ?: SavedMarks() }.distinctUntilChanged()
                 val marks = combine(pinnedIds, savedMarks, ::Pair)
-                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, marks, extras) { rows, settlements, marked, _ ->
-                    Triple(rows.map { messages.withFileSettlements(it, settlements) }, settlements, marked)
+                // Null while Room cannot be read and has given no rows yet; else its last ones stay.
+                var hasRows = false
+                val confirmedRows = messages.observeConfirmed(id).onEach { hasRows = true }.map<List<MessageEntity>, List<MessageEntity>?> { it }
+                    .observedAgain { if (!hasRows) emit(null) }.onStart { hasRows = false }
+                val storedRows = combine(confirmedRows, messages.fileSettlements, marks, extras) { rows, settlements, marked, _ ->
+                    Triple(rows?.map { messages.withFileSettlements(it, settlements) }, settlements, marked)
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
-                    val (rows, settlements, marked) = stored
-                    val window = if (takeRun(id, rows)) windowState.value else shownWindow
+                    val (known, settlements, marked) = stored
+                    // The window came from the server: it does not wait for Room.
+                    if (known == null && shownWindow == null) return@combine loadedItems?.takeIf { it.first == id }?.second
+                    val rows = known.orEmpty()
+                    val window = if (known != null && takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
                     val presented = window?.run { copy(window = this.window.following(rows)) }
                     if (presented != window && windowState.value === window) windowState.value = presented
                     val covered = presented?.joined == true && covers(rows, presented.window)
                     if (covered && windowState.value == presented) windowState.value = null
-                    if (!covered && presented?.joined == true) dropOutrunJoin(id)
+                    if (known != null && !covered && presented?.joined == true) dropOutrunJoin(id)
                     val confirmed = if (covered || presented == null) {
                         unsentInWindow.clear()
                         rows

@@ -47,12 +47,15 @@ private val SAVED_AT: OffsetDateTime = OffsetDateTime.parse("2026-12-26T10:00:00
 
 /** The reader's saves on the server: messages 1 to 99 are of [CHANNEL], those from 101 of [DM]. */
 class FakeSavedApi(val messages: MutableList<MessagesList200ResponseMessagesInner>) : SavedMessagesApi {
-    private val saved = LinkedHashMap<UUID, OffsetDateTime>()
+    private var saved = LinkedHashMap<UUID, OffsetDateTime>()
     private var minutes = 0L
 
     /** The channels that the reader may read. */
     val readable = mutableSetOf(CHANNEL, DM)
     var pageSize = 50
+
+    /** The list numbers its messages in a way that this app does not know. */
+    var isOddlyNumbered = false
 
     /** A request whose answer the server has given, and the app gets once [gate] opens. */
     class Held(val name: String, val failure: Throwable?) {
@@ -78,7 +81,14 @@ class FakeSavedApi(val messages: MutableList<MessagesList200ResponseMessagesInne
 
     fun row(seq: Long) = messages.first { it.seq == "$seq" }
 
-    fun set(seq: Long, on: Boolean) {
+    /** Somebody without saves uses the phone from now on. What is out is still of the account before. */
+    fun nextAccount() {
+        saved = LinkedHashMap()
+    }
+
+    fun set(seq: Long, on: Boolean) = set(saved, seq, on)
+
+    private fun set(saved: MutableMap<UUID, OffsetDateTime>, seq: Long, on: Boolean) {
         val id = row(seq).id
         if (!on) saved -= id else if (id !in saved) saved[id] = SAVED_AT.plusMinutes(++minutes)
     }
@@ -105,7 +115,7 @@ class FakeSavedApi(val messages: MutableList<MessagesList200ResponseMessagesInne
             val isDirect = message.channelId == DM
             SavedMessageList200ResponseItemsInner(
                 SavedMessageList200ResponseItemsInnerChannel(message.channelId, if (isDirect) null else "general", if (isDirect) null else "CORE", if (isDirect) "DM" else "PUBLIC"),
-                message,
+                if (isOddlyNumbered) message.copy(seq = "?") else message,
                 saved.getValue(message.id),
             )
         }
@@ -127,7 +137,8 @@ class FakeSavedApi(val messages: MutableList<MessagesList200ResponseMessagesInne
             message.deletedAt != null -> noMessage()
             else -> null
         }
-        val apply = { if (refusal == null && fate?.second != false) set(message.seq.toLong(), on) }
+        val account = saved
+        val apply = { if (refusal == null && fate?.second != false) set(account, message.seq.toLong(), on) }
         val isLate = isSlow
         if (!isLate) apply()
         answer("$name ${message.seq}", fate?.first ?: refusal, Unit) { if (isLate) apply() }

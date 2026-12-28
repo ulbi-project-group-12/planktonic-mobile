@@ -348,11 +348,39 @@ class NewChannelOrderTest {
         val offered = process.pushOpen.openings.waiting.value!!
         assertTrue(process.pushOpen.openings.take(offered, process.tokens.current.signIn, "team"))
 
+        val slugs = mutableListOf<String?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { process.currentWorkspace.slug.collect { slugs += it } }
         process.chats
         advanceUntilIdle()
         assertFalse(older.isOpen.await())
         assertNull(process.opened)
-        assertEquals("nor to its workspace", "team", process.currentWorkspace.slug.value)
+        assertEquals("nor to its workspace, not even for a moment", listOf<String?>("team"), slugs)
+    }
+
+    /** The switch waited for another write, and the user pressed something meanwhile: it is taken back. */
+    @Test
+    fun aNotificationOvertakenWhileItSwitchesTakesTheUserNowhere() = runTest {
+        for (chosen in listOf(null, "other")) {
+            val process = NewChannelProcess()
+            process.start()
+            process.chats
+            advanceUntilIdle()
+            val busy = CompletableDeferred<Unit>()
+            backgroundScope.launch { process.tokens.signIns.bound { write { busy.await() } } }
+            runCurrent()
+            val older = process.pushOpen.set(target("general", "other"))
+            runCurrent()
+            process.pushOpen.openings.go()
+            // Their own choice of the same workspace stands.
+            chosen?.let { backgroundScope.launch { process.workspaces.switchTo(it) } }
+            runCurrent()
+            assertEquals("team", process.currentWorkspace.slug.value)
+            busy.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(older.isOpen.await())
+            assertNull(process.opened)
+            assertEquals(chosen ?: "team", process.currentWorkspace.slug.value)
+        }
     }
 
     /** The Tasks tab reads the same lists: it got the projects, and not the channels of the new one. */

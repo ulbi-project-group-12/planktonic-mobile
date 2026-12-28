@@ -190,6 +190,9 @@ class SavedRepository @Inject constructor(
     private var listing: Listing? = null
     private var isListShown = false
 
+    /** The sign-in that all this is of. */
+    private var owner = signIns.current
+
     /** By message. */
     private val writes = mutableMapOf<String, Write>()
     private var removals = messages.removalCounts.value
@@ -206,7 +209,7 @@ class SavedRepository @Inject constructor(
 
     init {
         scope.launch { messages.answers.collect(::applyCopy) }
-        scope.launch { combine(ledger.changes, messages.removalCounts) { _, _ -> }.collect { change {} } }
+        scope.launch { combine(ledger.changes, messages.removalCounts, signIns.changes) { _, _, _ -> }.collect { change {} } }
         scope.launch {
             conversations.storedLists.collect { listed ->
                 change {
@@ -219,14 +222,33 @@ class SavedRepository @Inject constructor(
         }
     }
 
-    /** Everything goes through here: first what became of the channels, at the end what shows. */
+    /**
+     * Everything goes through here: first what became of the sign-in and the channels, at the end what shows.
+     * Never a [SignedIn.write] in it: the lock of the sign-ins comes before this one.
+     */
     private inline fun <T> change(block: () -> T): T = synchronized(lock) {
+        checkOwner()
         checkChannels()
         try {
             block()
         } finally {
             show()
         }
+    }
+
+    /**
+     * [change] with the answer to a request of [signIn]; null, and nothing changes, once that sign-in is over. A sign-out
+     * is not halfway meanwhile: what comes after [onSignOut] but before the next sign-in would be shown in that one.
+     */
+    private suspend fun <T : Any> land(signIn: Int, block: () -> T): T? = signIns.boundOr(null, signIn) { write { change(block) } }
+
+    /** What a screen left here between [onSignOut] and the end of its sign-in is not the next one's. */
+    private fun checkOwner() {
+        val now = signIns.current
+        if (now == owner) return
+        // Without a sign-in there was only the workspace.
+        if (owner != null) clear()
+        owner = now
     }
 
     // The channels.
@@ -394,14 +416,14 @@ class SavedRepository @Inject constructor(
         scope.launch {
             val failure = attempt(signIn) {
                 val ids = savedApi { savedMessageListInChannel(UUID.fromString(channel.id)) }.messageIds
-                change { land(channel, reading, ids.mapTo(HashSet()) { it.toString() }) }
+                write { change { land(channel, reading, ids.mapTo(HashSet()) { it.toString() }) } }
             } ?: return@launch
             val answer = answerOf(failure)
-            val isNews = change {
-                hold(answer, signIn)
+            val isNews = land(signIn) {
+                hold(answer)
                 fail(channel, reading, answer)
             }
-            if (isNews) noteRefused(channel.id, signIn, reading.at)
+            if (isNews == true) noteRefused(channel.id, signIn, reading.at)
         }
     }
 
@@ -464,8 +486,8 @@ class SavedRepository @Inject constructor(
      * After a 429 no read goes out by itself before the server's time, or after a pause that grows. What the reader
      * presses does: they are owed an answer now, also when that is another 429.
      */
-    private fun hold(answer: UploadApiException?, signIn: Int) {
-        if (answer?.status != 429 || signIn != signIns.current) return
+    private fun hold(answer: UploadApiException?) {
+        if (answer?.status != 429) return
         val wait = answer.retryAfterMs ?: (FIRST_PAUSE_MS shl limited.coerceAtMost(PAUSE_DOUBLINGS)).coerceAtMost(LONGEST_PAUSE_MS)
         limited += 1
         val pause = scope.launch(start = CoroutineStart.LAZY) {
@@ -517,19 +539,18 @@ class SavedRepository @Inject constructor(
                 val failure = attempt(signIn) { savedApi { if (wish) savedMessageSave(channel, message) else savedMessageRemove(channel, message) } }
                 val answer = failure?.let(::answerOf)
                 var isNews = false
-                val goesOn = change {
-                    hold(answer, signIn)
-                    // Signed out, or removed from the channel.
-                    if (writes[write.messageId] !== write || signIn != signIns.current) {
-                        // One that came in as the sign-out was clearing them: it must hold up no later press.
-                        writes.remove(write.messageId, write)
-                        return@launch
+                val goesOn = land(signIn) {
+                    hold(answer)
+                    // Else the reader was removed from the channel.
+                    if (writes[write.messageId] === write) {
+                        isNews = answer != null && isOfChannel(answer) && refuse(channel(write.channelId), write.at)
+                        settle(write, isDone = failure == null, answer)
+                    } else {
+                        false
                     }
-                    isNews = answer != null && isOfChannel(answer) && refuse(channel(write.channelId), write.at)
-                    settle(write, isDone = failure == null, answer)
                 }
                 if (isNews) noteRefused(write.channelId, signIn, write.at)
-            } while (goesOn)
+            } while (goesOn == true)
         }
     }
 
@@ -608,21 +629,41 @@ class SavedRepository @Inject constructor(
         scope.launch {
             val failure = attempt(signIn) {
                 val rows = mutableMapOf<String, Row>()
+                val ids = mutableSetOf<String>()
                 var read = 0
                 do {
                     val at = ledger.nextMoment()
                     val page = savedApi { savedMessageList(list.slug, cursor, PAGE_LIMIT) }
                     page.items.mapNotNull(::entryOf).forEach { rows[it.messageId] = Row(at, it) }
+                    page.items.mapTo(ids) { "${it.message.id}" }
                     cursor = page.nextCursor
                     read += 1
                 } while (cursor != null && read < pages && synchronized(lock) { list.reading === reading })
-                change { landList(list, reading, rows, cursor, read) }
+                write {
+                    change {
+                        if (!isOlder && cursor == null) noteRemoved(list, reading, ids)
+                        landList(list, reading, rows, cursor, read)
+                    }
+                }
             } ?: return@launch
             val answer = answerOf(failure)
-            change {
-                hold(answer, signIn)
+            land(signIn) {
+                hold(answer)
                 failList(list, reading, answer)
             }
+        }
+    }
+
+    /**
+     * The whole list was read, and has only [ids]: what was in it before was removed elsewhere, unless something asked
+     * for or answered later says otherwise. A list with more pages says nothing of what it lacks.
+     */
+    private fun noteRemoved(list: Listing, reading: ListReading, ids: Set<String>) {
+        for ((id, row) in list.rows.orEmpty()) {
+            val channel = channel(row.entry.message.channelId)
+            // The list has nothing of a channel that is refused, saved or not.
+            if (id in ids || row.at <= bar(channel) || ledger.isRefused(channel.id)) continue
+            if ((channel.words[id]?.at ?: 0) < reading.at) channel.words[id] = Evidence(reading.at, false)
         }
     }
 
@@ -736,7 +777,11 @@ class SavedRepository @Inject constructor(
         }
     }
 
-    override suspend fun onSignOut(): Unit = change {
+    override suspend fun onSignOut(): Unit = change(::clear)
+
+    private fun clear() {
+        // Also for the sign-in that goes on, when the sign-out fails: a read of before leads to no other.
+        channels.values.forEach { it.reading = null }
         channels.clear()
         writes.clear()
         listing?.reading = null

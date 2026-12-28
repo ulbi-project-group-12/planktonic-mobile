@@ -596,6 +596,7 @@ Versions without a path in their filter leave its links to the browser.
   conditions of a pin, a mark on saved rows, and "Saved" on the profile tab with the list of the workspace
   (`ui/saved/SavedScreen.kt`). `chats/SavedRepository.kt` keeps both in memory only. The server sends no event for a save.
   - Whether a message is saved is what the latest word says: the read of a channel's saves, the list, or an ended write. A
+    whole list also tells what was removed elsewhere; one with more pages says nothing of what it lacks. A
     read counts from when it was asked for, a write from its answer, by the moments of `ReactionLedger`. Without a word it is
     not known: no mark, and the menu offers both.
   - A message has one request out at a time. The last wish shows at once in the feed and goes out after it; the list keeps a
@@ -608,10 +609,12 @@ Versions without a path in their filter leave its links to the browser.
     leave and a sign-out drop everything, with the writes that wait. A request that is on its way already may still reach
     the server; the next read shows that. A workspace switch drops no press, but a failure of one
     is told only in the feed of its channel or in the list of its workspace; elsewhere the next read shows the truth.
+  - An answer lands in `SignedIn.write`, before the repository's own lock and never inside it, so nothing of one account
+    reaches the next, also when it comes while the sign-out runs.
   - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
     the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
 - **Opening a channel that cannot be read** (UL-606): Room may fail at any read on the way, and the server's page is shown
-  without it; what the feed observes in Room is asked for again after a pause. When a message is to be opened and the server
+  without it; what the feed observes in Room is asked for again after a pause, and the server's page or the last rows stay meanwhile. When a message is to be opened and the server
   answers `channel.not_found`, the error says so (`FeedViewModel.notFound`) until a read of the channel asked for later works.
   Only the words differ: "Try again", the stored and unsent rows and the composer stay. Hiding a refused channel is UL-1055.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,

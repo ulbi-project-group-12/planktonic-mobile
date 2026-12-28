@@ -582,6 +582,117 @@ class SavedListTest {
         assertNull(rows())
     }
 
+    @Test
+    fun aListAnsweredDuringTheSignOutIsNotShown() = savedWorld {
+        saves(1)
+        tokens.signIns.change {
+            saved.onSignOut()
+            openList()
+            assertEquals(listOf("list"), server.names())
+            assertNull(rows())
+            tokens.save(null)
+        }
+        now()
+        assertNull(list)
+    }
+
+    // What the list says of the marks.
+
+    @Test
+    fun aWholeListTellsWhatWasRemovedElsewhere() = savedWorld {
+        saves(1, 2)
+        open()
+        openList()
+        server.set(1, on = false)
+        openList()
+        assertEquals(listOf(2L), rows())
+        assertEquals(listOf(false, true, false, false), marks())
+        server.set(2, on = false)
+        openList()
+        assertEquals(emptyList<Long>(), rows())
+        assertEquals(listOf(false, false, false, false), marks())
+    }
+
+    @Test
+    fun aListWithMorePagesTellsNothingOfWhatItLacks() = savedWorld {
+        saves(1, 2)
+        server.pageSize = 2
+        open()
+        openList()
+        server.set(3, on = true)
+        server.set(4, on = true)
+        openList()
+        assertEquals(listOf(4L, 3L), rows())
+        assertTrue(list!!.hasOlder)
+        assertEquals(listOf(true, true, true, true), marks())
+    }
+
+    /** The list was asked for before the save: it does not have it, and says nothing against it. */
+    @Test
+    fun aSaveOutOrDoneSinceTheListWasAskedForStays() {
+        for (isAnswered in listOf(true, false)) savedWorld {
+            saves(1)
+            open()
+            openList()
+            server.set(1, on = false)
+            val next = hold()
+            openList()
+            set(1, on = true)
+            assertEquals(listOf("list", "save 1"), server.names().drop(next))
+            if (isAnswered) answer(next + 1)
+            answer(next)
+            assertEquals(true, mark(1))
+            answerAll()
+            assertEquals(true, mark(1))
+            assertEquals(listOf(1L), rows())
+        }
+    }
+
+    @Test
+    fun theLaterAskedOfListAndFeedTells() = savedWorld {
+        saves(1)
+        open()
+        openList()
+        server.set(1, on = false)
+        val next = hold()
+        openList()
+        server.set(1, on = true)
+        saved.close(channel)
+        open()
+        assertEquals(listOf("list", "ids general"), server.names().drop(next))
+        answer(next + 1)
+        answer(next)
+        assertEquals(true, mark(1))
+    }
+
+    /** The server sent the row, only this app cannot show it. */
+    @Test
+    fun aRowThatCannotBeShownIsNotRemoved() = savedWorld {
+        saves(101)
+        open(DM)
+        openList()
+        server.isOddlyNumbered = true
+        openList()
+        assertEquals(emptyList<Long>(), rows())
+        assertEquals(true, mark(101))
+    }
+
+    /** The server leaves out the rows of a channel that it refuses, saved or not. */
+    @Test
+    fun aListWithoutARefusedChannelTellsNothingOfIt() = savedWorld {
+        saves(1)
+        open()
+        openList()
+        api.listFailure = { noChannel() }
+        server.readable -= CHANNEL
+        saved.close(channel)
+        open()
+        assertNull(mark(1))
+        openList()
+        assertEquals(emptyList<Long>(), rows())
+        assertNull(mark(1))
+    }
+
     // Any order.
 
     /** Nothing but presses: the open list ends as the server's by itself, without a reconnect. */
