@@ -345,7 +345,7 @@ class PinRepository @Inject constructor(
 
     private suspend fun fail(channelId: String, signIn: Int, reading: Reading, error: Exception) {
         val answer = (error as? HttpException)?.let(UploadApiException::of)
-        val isRefusal = answer?.status in REFUSALS
+        val isRefusal = answer?.isChannelRefusal == true
         val isNews = synchronized(lock) {
             val isCurrent = isCurrent(reading)
             hold(answer, signIn)
@@ -360,19 +360,9 @@ class PinRepository @Inject constructor(
         if (isNews) noteRefused(channelId, signIn, reading.at)
     }
 
-    /** The rest of the channel hears it: its feed hides what a refusal hides, and its own read decides. The [watcher] hears of both. */
-    private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) {
-        signIns.boundOr(Unit, signIn) {
-            if (messages.noteRefused(channelId, askedAt)) {
-                try {
-                    messages.refreshLatest(channelId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
+    /** The feed's own read decides whether the channel is lost, and the [watcher] hears of it. */
+    private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) =
+        signIns.boundOr(Unit, signIn) { messages.askAfterRefusal(channelId, askedAt) }
 
     /**
      * Under [lock]: after a 429, of a list or of a write, no list is asked for before the server's time, whatever the
@@ -541,7 +531,7 @@ class PinRepository @Inject constructor(
             // The channel is gone from the device, and the message with it.
             if (write.removals != messages.removals(write.channelId)) return end(write)
             if (isUnclear) return lose(write)
-            val isOfChannel = status in REFUSALS && !code.startsWith("pin.") && code != "message.not_found"
+            val isOfChannel = answer.isChannelRefusal
             val isRefusal = isOfChannel && !(write.channelId == channelId && answeredAt > write.at)
             end(write)
             tell(
@@ -640,8 +630,6 @@ class PinRepository @Inject constructor(
     }
 
     internal companion object {
-        private val REFUSALS = setOf(403, 404)
-
         /** Reads after a refusal that the rest of the channel does not share. */
         const val REFUSED_TRIES = 3
         private const val DEFAULT_PAUSE_MS = 10_000L

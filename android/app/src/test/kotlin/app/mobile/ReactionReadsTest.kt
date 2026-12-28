@@ -230,6 +230,8 @@ class ReactionReadsTest {
         hearEdit(4)
         page.complete(Unit)
         reading.await()
+        // The channel was closed when it came: it is read once more.
+        testAdvance(1)
         assertEquals(listOf("new", "[]"), listOf(row(4).body, row(4).reactionsJson))
         hear(server.react(BOB, "👍", 4))
         assertEquals("👍1", chips(4))
@@ -269,7 +271,7 @@ class ReactionReadsTest {
         hearEdit(4)
         page.complete(Unit)
         reading.await()
-        assertNull(row(4).reactionsJson)
+        // The feed, which has nothing of it any more, reads it once more itself.
         feed.noteVisibleSeqs(setOf(1L, 2L, 3L, 4L))
         settle()
         assertEquals("👍1*", chips(4))
@@ -555,6 +557,8 @@ class ReactionReadsTest {
     fun aPartialPageAfterARefusalLeavesNoOldChipsOfTheOthers() = reactionWorld(count = 9, before = { react(BOB, "👍", 9); react(BOB, "👍", 4) }) {
         messages.loadOlder(channel)
         assertEquals(listOf("👍1", "👍1"), listOf(stored(4), stored(9)))
+        // On screen the feed would read all its rows again.
+        feed.noteHidden()
         dao.reactionsFailure = IOException("disk full")
         messages.noteRefused(channel, messages.reactions.asking())
         server.react(BOB, "🎉", 9)
@@ -665,8 +669,10 @@ class ReactionReadsTest {
         ledger.forget(listOf(row.channelId))
         assertNull(ledger.sending(waiting))
         for (end in listOf<ReactionLedger.(ReactionToggle) -> Unit>({ land(it, listOf(Reaction("🎉", 1, mine = true))) }, { assertFalse(fail(it, unclear = true)) })) {
+            ledger.take(row.channelId, listOf(row), ledger.asking())
             val sent = ledger.sent(row, "🎉")
             ledger.forget(listOf(row.channelId))
+            ledger.take(row.channelId, listOf(row), ledger.asking())
             ledger.apply(event(BOB, "👍", true, ReactionCount("👍", 2)), "$ME")
             ledger.end(sent)
             assertEquals("👍2", ledger.shown(row).text())

@@ -216,7 +216,7 @@ class ThreadWorld(val base: ReactionWorld, count: Int) {
     fun row(seq: Long = 1): MessageEntity = base.dao.messages.value.first { it.seq == seq }
 
     /** The counter that the feed shows, null without a line. */
-    fun counter(seq: Long = 1): Int? = base.item(seq).thread?.replyCount
+    fun counter(seq: Long = 1): Int? = if (base.feed.items.value == null) null else base.item(seq).thread?.replyCount
 }
 
 fun threadWorld(count: Int = 3, messages: Int = 3, test: suspend ThreadWorld.() -> Unit) = reactionWorld(messages) {

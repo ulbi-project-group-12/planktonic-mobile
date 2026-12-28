@@ -25,7 +25,7 @@ class TaskPlaquesFeedTest {
 
     private fun List<MessageTask>.text() = joinToString(" ") { "${it.key}:${it.title}" }
 
-    private fun ReactionWorld.shown(seq: Long) = item(seq).tasks.text()
+    private fun ReactionWorld.shown(seq: Long) = if (feed.items.value == null) "" else item(seq).tasks.text()
 
     private fun ReactionWorld.inRoom(seq: Long) = dao.messages.value.first { it.seq == seq }.tasks().text()
 

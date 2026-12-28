@@ -771,7 +771,7 @@ class LostChannelsTest {
         assertEquals(0, app.messages.removals(lost))
         advanceTimeBy(10_001)
         assertEquals("a later answer decides", goesLater, stored().isEmpty())
-        assertEquals(if (goesLater) 2 else 1, questions.size)
+        assertEquals(2, questions.size)
     }
 
     @Test
@@ -787,6 +787,32 @@ class LostChannelsTest {
     fun aListThatHasTheChannelAgainDuringTheQuestion() = overtaken(goesLater = false) {
         listing(lost)
         conversations.refresh("team")
+        nextQuestionIsReadable()
+    }
+
+    private fun nextQuestionIsReadable() {
+        val asked = questions.size
+        val first = messagesApi.accessAnswer
+        messagesApi.accessAnswer = { if (questions.size <= asked) first(it) else null }
+    }
+
+    /** Each removal asks for the list, and each list is a reason to ask: neither may go on without end. */
+    @Test
+    fun aListThatKeepsNamingWhatTheServerRefusesIsNoLoop() = runLostTest {
+        val app = loaded()
+        app.connect()
+        listing(lost)
+        messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
+        lists = 0
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        advanceTimeBy(5_000)
+        assertTrue("${questions.size} questions, $lists lists", questions.size <= 3 && lists <= 3)
+        advanceTimeBy(3_600_000)
+        assertTrue("${questions.size} questions, $lists lists", questions.size <= 15 && lists <= 15)
+        assertTrue(lost in app.messages.closedChannels)
+        messagesApi.accessAnswer = { null }
+        advanceTimeBy(600_001)
+        assertFalse(lost in app.messages.closedChannels)
     }
 
     /** Another list of the same refresh fails, so nothing of it is stored. */
@@ -827,6 +853,7 @@ class LostChannelsTest {
         channelsApi.open = { ChannelOpenDirectMessage200Response(CHANNEL) }
         conversations.openDirectMessage("team", idOf("user:Ada").toString())
         conversations.addCreated("team", lost, ConversationKind.DIRECT, "Ada")
+        nextQuestionIsReadable()
     }
 
     @Test
@@ -983,7 +1010,7 @@ class LostChannelsTest {
         runCurrent()
 
         assertEquals(listOf("back"), stored().filter { it.seq == null }.map { it.body })
-        assertEquals(1, questions.size)
+        assertEquals("and once when a list had it again", 2, questions.size)
     }
 
     /** Listed again in either way, read again, or another user: what the removal said about later messages is over, and a loss is asked about. */
@@ -1038,6 +1065,7 @@ class LostChannelsTest {
         listing(lost)
         app.conversations.refresh("team")
         app.messages.send(lost, "back")
+        nextQuestionIsReadable()
 
         release.complete(Unit)
         runCurrent()

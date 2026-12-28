@@ -3,6 +3,7 @@ package app.mobile.ui.chats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
@@ -52,6 +54,8 @@ data class ChannelInfoState(
     val unsent: Unsent? = null,
     /** The read of [unsent] has failed: what is there is not known. */
     val unsentFailed: Boolean = false,
+    /** The channel is not open to the user (UL-1055): who is in it is not told. Leaving it is possible. */
+    val isRefused: Boolean = false,
 )
 
 @HiltViewModel
@@ -60,6 +64,7 @@ class ChannelInfoViewModel @Inject constructor(
     private val membership: GroupMembership,
     private val conversations: ConversationRepository,
     signIns: SignIns,
+    private val closedChannels: ClosedChannels = ClosedChannels(),
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChannelInfoState())
     val state: StateFlow<ChannelInfoState> = mutableState.asStateFlow()
@@ -80,6 +85,13 @@ class ChannelInfoViewModel @Inject constructor(
                 mutableState.value = ChannelInfoState()
             }
         }
+        viewModelScope.launch {
+            combine(state.map { it.channelId }.distinctUntilChanged(), closedChannels.ids) { id, closed -> id to (id.lowercase() in closed) }.distinctUntilChanged().collect { (id, isRefused) ->
+                val wasRefused = mutableState.value.isRefused
+                mutableState.update { if (it.channelId != id) it else it.copy(isRefused = isRefused, participants = it.participants.takeUnless { isRefused }) }
+                if (wasRefused && !isRefused) load(id)
+            }
+        }
         // After a failed leave: the group may have gone meanwhile, and a later removal may change no title.
         viewModelScope.launch {
             state.map { it.channelId.takeIf { _ -> it.leaveFailed } }.distinctUntilChanged().collectLatest { failed ->
@@ -89,7 +101,7 @@ class ChannelInfoViewModel @Inject constructor(
     }
 
     private fun show(channelId: String) =
-        mutableState.update { if (it.channelId == channelId) it else ChannelInfoState(channelId) }
+        mutableState.update { if (it.channelId == channelId) it else ChannelInfoState(channelId, isRefused = channelId in closedChannels) }
 
     /**
      * Follows what a leave of [channelId] would delete, while the screen is shown: this model lives as long as the
@@ -117,6 +129,9 @@ class ChannelInfoViewModel @Inject constructor(
         mutableState.update { it.copy(unsent = null, unsentFailed = false) }
     }
 
+    /** "Try again" of a channel that is not open. */
+    fun retryAccess() = closedChannels.retry(mutableState.value.channelId)
+
     /** Reads who is in [channelId], again when the screen or the name in the list changes. */
     fun load(channelId: String) {
         loadJob?.cancel()
@@ -137,9 +152,9 @@ class ChannelInfoViewModel @Inject constructor(
                     return@launch
                 }
                 mutableState.update { it.copy(slug = slug, kind = row?.kind ?: it.kind, isPrivate = row?.isPrivate ?: it.isPrivate) }
-                if (mutableState.value.kind == ConversationKind.CHANNEL) return@launch
+                if (mutableState.value.kind == ConversationKind.CHANNEL || channelId in closedChannels) return@launch
                 val participants = membership.participants(slug, channelId)
-                mutableState.update { it.copy(participants = participants) }
+                mutableState.update { it.copy(participants = participants.takeUnless { _ -> channelId in closedChannels }) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -103,6 +103,28 @@ class ChatsViewModelTest {
         assertFalse(viewModel.syncFailed.value)
     }
 
+    /** Its place in the list stays, and nothing in it tells what it is (UL-1055). */
+    @Test
+    fun aClosedChannelHasARowWithoutAName() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general"), channel("history")) }
+        val closed = app.mobile.chats.ClosedChannels()
+        val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats(), closedChannels = closed)
+        backgroundScope.launch { viewModel.list.collect {} }
+        advanceUntilIdle()
+        fun rows() = viewModel.list.value?.sections?.flatMap { it.rows }.orEmpty().map { Triple(it.name, it.isClosed, it.unread) }
+
+        ledger.refuse(idOf("general").toString(), ledger.nextMoment())
+        advanceUntilIdle()
+        assertEquals(listOf(Triple("", true, null), Triple("history", false, 0)), rows())
+        ledger.take(idOf("general").toString(), emptyList(), ledger.asking())
+        advanceUntilIdle()
+        assertEquals(listOf("general", "history"), rows().map { it.first })
+        assertFalse(rows().any { it.second })
+    }
+
     @Test
     fun archivedChannelsAreNotListedButStayNamed() = runTest {
         signedInto("team")

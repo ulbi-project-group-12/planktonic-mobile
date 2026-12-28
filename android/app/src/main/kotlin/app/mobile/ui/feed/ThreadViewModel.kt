@@ -2,6 +2,7 @@ package app.mobile.ui.feed
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
@@ -69,6 +70,10 @@ data class ThreadUi(
     val archived: Boolean = false,
     /** Whom an `@` offers. */
     val mentionable: MentionPeople? = null,
+    /** Unless it is open, nothing else is here (UL-1055). */
+    val closure: ChannelClosure = ChannelClosure.OPEN,
+    /** Something written in the closed thread is kept. */
+    val keepsText: Boolean = false,
 )
 
 /**
@@ -142,10 +147,15 @@ class ThreadViewModel @Inject constructor(
         root?.let { messages.withFileSettlements(own.over(it), settlements) }
     }
 
-    private data class Reader(val id: String?, val names: Map<String, String>)
+    private data class Reader(val id: String?, val names: Map<String, String>, val closure: ChannelClosure)
 
-    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, ::Reader), writing) { state, root, follow, who, writing ->
-        val (reader, names) = who
+    private val closure = open.flatMapLatest { thread ->
+        thread?.let { messages.closedChannels.observe(it.channelId, conversations.observeLost(it.channelId)) } ?: flowOf(ChannelClosure.OPEN)
+    }
+
+    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, closure, ::Reader), writing) { state, root, follow, who, writing ->
+        val (reader, names, closure) = who
+        if (closure != ChannelClosure.OPEN) return@combine ThreadUi(closure = closure, keepsText = writing.written.unsent.isNotEmpty() || writing.editing != null)
         fun List<ThreadReply>.shown() = map { writing.written.changes[it.id].over(it).toItem(names, reader, writing.moderates, writing.archived) }
         val replies = state.replies.shown()
         val ahead = state.ahead.shown()
@@ -239,6 +249,11 @@ class ThreadViewModel @Inject constructor(
         composerState.value = null
         open.value?.let(threads::close)
         open.value = null
+    }
+
+    /** "Try again" of a channel that is not open; the thread is read when it opens. */
+    fun retryAccess() {
+        open.value?.let { messages.closedChannels.retry(it.channelId) }
     }
 
     fun reload() {

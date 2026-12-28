@@ -10,6 +10,7 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ChannelAnswer
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
@@ -173,10 +174,12 @@ class RealtimeSync @Inject constructor(
         scope.launch { lostChannels.run() }
         // Feeds of every workspace are read, also when its list is old.
         scope.launch { messages.refused.collect { if (it.isNotEmpty()) lostChannels.ask() } }
+        scope.launch { followClosed() }
+        scope.launch { answerPresses() }
         scope.launch {
             conversations.storedLists.collect { listed ->
+                messages.noteListed(listed)
                 lostChannels.ask()
-                messages.retryRefused(listed)
             }
         }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
@@ -217,36 +220,73 @@ class RealtimeSync @Inject constructor(
         saved?.recovered(missed.slug)
     }
 
-    private enum class Repair { NONE, BEHIND, REFUSED }
+    /** A channel that closes is asked about, by [lostChannels] alone. One that opens again reads what it missed, and a list that lacks it is read. */
+    private suspend fun followClosed() {
+        var closed = messages.closedChannels.ids.value
+        var signIn = signIns.current
+        combine(messages.closedChannels.ids, messages.refused, signIns.changes) { _, _, _ -> }.collect {
+            // As they are now, of one moment.
+            val ids = messages.closedChannels.ids.value
+            // Those that the end of a sign-in opened are nobody's to read.
+            if (signIn != signIns.current) closed = ids
+            val now = signIns.current
+            signIn = now
+            if (now == null) return@collect
+            val opened = closed - ids
+            // Not those that were removed: there is nothing to ask before a list has them.
+            lostChannels.noteClosed((ids - closed).intersect(messages.closedChannels.refused))
+            closed = ids
+            if (opened.isNotEmpty() || messages.refused.value.any { it.lowercase() !in ids }) messages.catchUpOpened(opened, now)
+            if (opened.isEmpty()) return@collect
+            val isListed = try {
+                conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() }.containsAll(opened)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!isListed) lostChannels.askForList()
+        }
+    }
+
+    /** "Try again" of a closed channel goes out at once, also in the time of a 429; one at a time for each. */
+    private suspend fun answerPresses() {
+        val asked = ConcurrentHashMap.newKeySet<String>()
+        messages.closedChannels.presses.collect { channelId ->
+            if (!asked.add(channelId)) return@collect
+            scope.launch {
+                try {
+                    val answer = messages.askAccess(channelId)
+                    if (answer == ChannelAnswer.Lost || answer == ChannelAnswer.Refused) lostChannels.askSoon(channelId)
+                } catch (_: SignInChangedException) {
+                } finally {
+                    asked -= channelId
+                }
+            }
+        }
+    }
+
+    private enum class Repair { NONE, BEHIND }
 
     /**
      * A feed that lacks messages reads them, at once and then with a growing pause: the connection can
-     * outlive a failed read, and nothing else would ask again. One that the server refuses is asked for
-     * seldom. One coroutine per channel, so one that cannot be read holds up no other; it waits while
+     * outlive a failed read, and nothing else would ask again. One that the server refuses waits for
+     * [lostChannels]. One coroutine per channel, so one that cannot be read holds up no other; it waits while
      * nothing is missing, and without a connection, since the next one catches up. The pauses vary, so
      * feeds that failed together do not all ask together, and only [REPAIRS_AT_ONCE] ask at one time.
      */
     private suspend fun repairFeeds() {
         val watched = mutableSetOf<String>()
         val turns = Semaphore(REPAIRS_AT_ONCE)
-        combine(messages.behind, messages.refused) { behind, refused -> behind + refused }.collect { channels ->
+        messages.behind.collect { channels ->
             for (channelId in channels.filter(watched::add)) {
                 scope.launch {
-                    combine(connected, messages.behind, messages.refused) { up, behind, refused ->
-                        when {
-                            !up -> Repair.NONE
-                            channelId in behind -> Repair.BEHIND
-                            channelId in refused -> Repair.REFUSED
-                            else -> Repair.NONE
-                        }
+                    combine(connected, messages.behind) { up, behind ->
+                        if (up && channelId in behind) Repair.BEHIND else Repair.NONE
                     }.distinctUntilChanged().collectLatest { repair ->
                         when (repair) {
                             Repair.NONE -> Unit
                             Repair.BEHIND -> repairFeed(channelId, turns)
-                            Repair.REFUSED -> {
-                                delay(REFUSED_PAUSE_MS)
-                                messages.askRefusedAgain(channelId)
-                            }
                         }
                     }
                 }
@@ -923,9 +963,6 @@ class RealtimeSync @Inject constructor(
 
         internal const val FIRST_SETTLE_PAUSE_MS = 2_000L
         internal const val LONGEST_SETTLE_PAUSE_MS = 60_000L
-
-        /** How long a refused channel waits before it is asked for again, unless a list or an event says more. */
-        internal const val REFUSED_PAUSE_MS = 600_000L
 
         /** Feeds that are read at one time to make up for what they lack. */
         internal const val REPAIRS_AT_ONCE = 4

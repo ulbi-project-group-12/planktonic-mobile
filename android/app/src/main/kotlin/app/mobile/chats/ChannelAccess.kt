@@ -1,18 +1,38 @@
 package app.mobile.chats
 
 import app.mobile.auth.GitHubSignIn
+import app.mobile.files.UploadApiException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import okhttp3.Interceptor
 import okhttp3.Response
+import retrofit2.HttpException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Codes of a 403 or 404 that say nothing of the way into the channel: one message, one right, the account, the session or the platform. */
+private val NOT_OF_CHANNEL = listOf("message.", "pin.", "auth.", "impersonation.", "platform.")
+
+/** The server refused the channel itself, by the [status] and [code] of an answer to a request for it. */
+internal fun isChannelRefusal(status: Int, code: String?): Boolean = (status == 403 || status == 404) && NOT_OF_CHANNEL.none { code?.startsWith(it) == true }
+
+internal val UploadApiException.isChannelRefusal: Boolean get() = isChannelRefusal(status, code)
+
+/** The code of the answer. The body stays for whoever reads it next. */
+internal fun HttpException.peekCode(): String? = try {
+    GitHubSignIn.errorCode(response()?.errorBody()?.source()?.peek()?.readUtf8())
+} catch (_: IOException) {
+    null
+}
+
+internal fun HttpException.isChannelRefusal(): Boolean = (code() == 403 || code() == 404) && isChannelRefusal(code(), peekCode())
 
 /**
  * How often the server let the user into each channel (UL-938): a leave must not go by an older "not found".
@@ -27,7 +47,7 @@ class ChannelAccess @Inject constructor() {
     private val everywhere = AtomicInteger()
 
     /** The number of the last removal of each channel, by lowercase id, until the user is seen in it again. */
-    private val removed = ConcurrentHashMap<String, Int>()
+    private val removed = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val removals = AtomicInteger()
 
     /** How often each channel was removed, or the server refused a request for it, by lowercase id. */
@@ -55,15 +75,26 @@ class ChannelAccess @Inject constructor() {
     }
 
     /** The channel was removed from the device in this sign-in, and neither a list nor a read has had it since (UL-889). */
-    fun isRemoved(channelId: String): Boolean = removed.containsKey(channelId.lowercase())
+    fun isRemoved(channelId: String): Boolean = channelId.lowercase() in removed.value
+
+    /** Of the removed ones, those that a list read since then lacks. */
+    private val lost = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Whether the loss is certain: the channel was removed, and a list read since then lacks it. */
+    fun observeLost(channelId: String): Flow<Boolean> = combine(removed, lost) { removed, lost -> channelId.lowercase().let { it in removed && it in lost } }.distinctUntilChanged()
+
+    /** A list without these was stored, asked for after their removal. */
+    fun noteMissing(channelIds: Collection<String>) = lost.update { all -> all + channelIds.map { it.lowercase() } }
 
     fun noteRemoved(channelId: String) {
-        removed[channelId.lowercase()] = removals.incrementAndGet()
+        val number = removals.incrementAndGet()
+        lost.update { it - channelId.lowercase() }
+        removed.update { it + (channelId.lowercase() to number) }
         noteLoss(channelId)
     }
 
     /**
-     * A 403 or 404 to a request for the channel, listed or not (UL-596), but not that a message is missing. It may be about
+     * A 403 or 404 to a request for the channel, listed or not (UL-596), see [isChannelRefusal]. It may be about
      * something else in the channel, so nothing is deleted for it: what is known of the channel's people is asked for again.
      */
     fun noteRefused(channelId: String) = noteLoss(channelId)
@@ -78,10 +109,14 @@ class ChannelAccess @Inject constructor() {
 
     /** The server let the user read the channel. A removal after [askedAt] is newer than that answer. */
     fun noteRead(channelId: String, askedAt: Int = lastRemoval()) {
-        removed.computeIfPresent(channelId.lowercase()) { _, number -> number.takeIf { it > askedAt } }
+        val id = channelId.lowercase()
+        removed.update { all -> if ((all[id] ?: return) > askedAt) all else all - id }
     }
 
-    fun forgetRemovals() = removed.clear()
+    fun forgetRemovals() {
+        removed.value = emptyMap()
+        lost.value = emptySet()
+    }
 }
 
 /**
@@ -101,17 +136,17 @@ class NoteChannelAccess(private val access: ChannelAccess, private val removals:
                 access.noteRead(channelId, askedAt)
                 removals.returned(asked, listOf(channelId))
             }
-        } else if (response.code == 403 || response.code == 404 && !response.isOfMessage()) {
+        } else if ((response.code == 403 || response.code == 404) && isChannelRefusal(response.code, response.errorCode())) {
             access.noteRefused(channelId)
         }
         return response
     }
 
-    /** Only a message is missing. Whoever asked still reads the whole body. */
-    private fun Response.isOfMessage(): Boolean = try {
-        GitHubSignIn.errorCode(peekBody(ERROR_BYTES).string()) == "message.not_found"
+    /** Whoever asked still reads the whole body. */
+    private fun Response.errorCode(): String? = try {
+        GitHubSignIn.errorCode(peekBody(ERROR_BYTES).string())
     } catch (_: IOException) {
-        false
+        null
     }
 
     private companion object {

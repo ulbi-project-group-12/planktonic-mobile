@@ -344,13 +344,13 @@ class ChannelRemovalRetryTest {
     }
 
     @Test
-    fun aLaterListWithTheChannelKeepsTheMessagesWhateverTheServerSaysThen() = runRetryTest {
+    fun aLaterListWithTheChannelKeepsTheMessagesOnceTheChannelIsRead() = runRetryTest {
         val app = process()
         app.lostWithoutDeletion()
         // What the first lists asked for is over.
         runCurrent()
         messageDao.deleteChannelFailure = null
-        listing(lost)
+        serverSaysIn()
         val before = questions()
 
         app.conversations.refresh("team")
@@ -358,7 +358,8 @@ class ChannelRemovalRetryTest {
 
         assertEquals(3, stored().size)
         assertTrue(app.removals.notes.isEmpty())
-        assertEquals(before, questions())
+        assertEquals("closed since the removal", before + 1, questions())
+        assertFalse(lost in app.messages.closedChannels)
     }
 
     @Test
@@ -513,7 +514,7 @@ class ChannelRemovalRetryTest {
 
     @Test
     fun aListWithTheChannelDuringTheQuestionKeepsTheMessages() = changedDuringTheQuestion(noteStays = false) {
-        listing(lost)
+        serverSaysIn()
         conversations.refresh("team")
     }
 

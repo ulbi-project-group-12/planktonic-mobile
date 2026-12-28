@@ -471,7 +471,8 @@ class OpenThread internal constructor(
 
     private suspend fun fail(error: Exception, read: Read, asked: Asked) {
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
-        if (refusal?.status == 403 || refusal?.status == 404) return refuse(isMessage = refusal.code == "message.not_found", asked)
+        val isMessage = refusal?.status == 404 && refusal.code == "message.not_found"
+        if (isMessage || refusal?.isChannelRefusal == true) return refuse(isMessage, asked)
         change {
             val missed = asked.misses != misses
             when {

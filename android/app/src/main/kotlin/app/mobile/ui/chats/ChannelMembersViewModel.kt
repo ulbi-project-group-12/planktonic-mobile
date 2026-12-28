@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
 import app.mobile.chats.ChannelMembers
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MemberChange
 import app.mobile.chats.MembersRead
@@ -18,8 +19,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -77,6 +80,7 @@ class ChannelMembersViewModel @Inject constructor(
     private val members: ChannelMembers,
     private val conversations: ConversationRepository,
     signIns: SignIns,
+    private val closedChannels: ClosedChannels = ClosedChannels(),
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChannelMembersState())
     val state: StateFlow<ChannelMembersState> = mutableState.asStateFlow()
@@ -107,6 +111,23 @@ class ChannelMembersViewModel @Inject constructor(
                 changeJob?.cancel()
                 rest?.cancel()
                 mutableState.value = ChannelMembersState()
+            }
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            var wasClosed = false
+            closedChannels.ids.map { channelId in closedChannels }.distinctUntilChanged().collect { isClosed ->
+                if (isClosed) {
+                    readJob?.cancel()
+                    doubt = null
+                    unsettled = emptyList()
+                    mutableState.update { ChannelMembersState(busy = it.busy) }
+                } else if (wasClosed && watchJob != null) {
+                    load()
+                }
+                wasClosed = isClosed
             }
         }
     }
@@ -144,7 +165,8 @@ class ChannelMembersViewModel @Inject constructor(
 
     /** Nothing beside a change, which reads at its end. */
     fun load(isAsked: Boolean = true): Job? {
-        if (mutableState.value.busy != null) return null
+        // A closed channel is read when it opens.
+        if (mutableState.value.busy != null || channelId in closedChannels) return null
         readJob?.cancel()
         return viewModelScope.launch { read(isAsked) }.also { readJob = it }
     }
@@ -273,6 +295,7 @@ class ChannelMembersViewModel @Inject constructor(
 
     private suspend fun read(isAsked: Boolean): MembersRead {
         val read = members.read(slug, channelId)
+        if (channelId in closedChannels) return read
         rest?.cancel()
         val waitMs = (read as? MembersRead.Failed)?.waitMs ?: (read as? MembersRead.Loaded)?.waitMs
         rest = waitMs?.let { viewModelScope.launch { delay(it) } }

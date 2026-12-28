@@ -388,7 +388,7 @@ class FeedFailedJumpTest {
     }
 
     @Test
-    fun aRepeatedJumpToALoadedMessageKeepsTheErrorOfTheEnd() = runTest {
+    fun aRepeatedJumpToALoadedMessageReadsTheEndToo() = runTest {
         val viewModel = opened()
         realtime.state.value = ConnectionState.OFFLINE
         api.listFailure = { IOException("offline") }
@@ -400,10 +400,7 @@ class FeedFailedJumpTest {
         viewModel.refresh()
         advanceUntilIdle()
         assertEquals(195L, viewModel.jumpSeq.value)
-        assertTrue(viewModel.syncFailed.value)
-
-        // "Retry" reads the newest page now.
-        assertComingBackStays(viewModel)
+        assertFalse("one press is enough", viewModel.syncFailed.value)
     }
 
     /** The screen goes while a message is on its way to the queue and a jump loads. */

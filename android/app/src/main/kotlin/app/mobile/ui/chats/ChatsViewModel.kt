@@ -8,6 +8,7 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.onlyFor
 import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.Member
@@ -93,6 +94,7 @@ class ChatsViewModel @Inject constructor(
     private val groups: NewGroups,
     private val departedChats: DepartedChats,
     private val projects: ProjectRepository = ProjectRepository(),
+    closedChannels: ClosedChannels = ClosedChannels(),
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -110,8 +112,9 @@ class ChatsViewModel @Inject constructor(
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
                 val known = signIn?.let { projects.observeForChannels(it, current) } ?: flowOf(null)
-                combine(conversations.observe(current), known, conversations.observeReadProjects(current)) { rows, listed, read ->
-                    ChatsList(sectionsOf(rows, listed, read), archivedOf(rows), current)
+                combine(conversations.observe(current), known, conversations.observeReadProjects(current), closedChannels.ids) { rows, listed, read, closed ->
+                    fun List<ChannelRow>.told() = map { if (it.id.lowercase() in closed) it.untold() else it }
+                    ChatsList(sectionsOf(rows, listed, read).map { it.copy(rows = it.rows.told()) }, archivedOf(rows).told(), current)
                 }
             }
             shown.map { OfSignIn<ChatsList?>(signIn, it) }
@@ -415,6 +418,8 @@ class ChatsViewModel @Inject constructor(
 
         /** The rows [sectionsOf] leaves out. */
         fun archivedOf(list: List<Conversation>): List<ChannelRow> = list.filter { it.archived }.map(::rowOf)
+
+        private fun ChannelRow.untold() = copy(name = "", preview = null, active = true, unread = null, mentions = null, isClosed = true)
 
         private fun rowOf(conversation: Conversation) = ChannelRow(
             id = conversation.id,

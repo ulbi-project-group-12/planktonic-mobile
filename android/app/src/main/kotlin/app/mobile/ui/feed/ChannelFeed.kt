@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -92,6 +92,7 @@ import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
 import app.mobile.chats.unreadBarLimit
+import app.mobile.chats.ChannelClosure
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
 import app.mobile.ui.tasks.MessageTasks
@@ -153,8 +154,10 @@ data class FeedUi(
     val mentionable: MentionPeople? = null,
     val memberNames: Map<String, String> = emptyMap(),
     val readerId: String? = null,
-    /** The channel of the message that was to be opened is not found (UL-606); the rest of the feed works as ever. */
-    val notFound: Boolean = false,
+    /** Unless it is open, nothing of the channel shows (UL-1055). */
+    val closure: ChannelClosure = ChannelClosure.OPEN,
+    /** Something unsent, attached or edited is kept in the closed channel. */
+    val keepsText: Boolean = false,
 )
 
 /** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
@@ -219,7 +222,8 @@ fun ChannelFeedRoute(
     // Asked for while the channel is open.
     LaunchedEffect(requests?.waiting) { requests?.take(channelId)?.let(viewModel::jumpTo) }
     val items by viewModel.items.collectAsStateWithLifecycle()
-    val notFound by viewModel.notFound.collectAsStateWithLifecycle()
+    val closure by viewModel.closure.collectAsStateWithLifecycle()
+    val keepsText by viewModel.keepsText.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
     val loadingOlder by viewModel.loadingOlder.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
@@ -263,7 +267,8 @@ fun ChannelFeedRoute(
             mentionable = mentionable,
             memberNames = memberNames,
             readerId = readerId,
-            notFound = notFound,
+            closure = closure,
+            keepsText = keepsText,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -335,9 +340,20 @@ fun ChannelFeed(
     uploadActions: UploadActions = UploadActions(),
     composer: ComposerState = remember { ComposerState() },
 ) {
+    // Out of the list, which goes while the channel is closed: the reader comes back to the same place. Any other time
+    // without rows makes both anew.
+    var listVisit by remember { mutableIntStateOf(0) }
+    val place = rememberFeedPlace(state.restorationId, listVisit)
+    val isClosed = state.closure != ChannelClosure.OPEN
+    SideEffect {
+        if (isClosed) {
+            place.isKept = true
+        } else if (state.items == null && !place.isKept) {
+            if (place.isUsed) listVisit += 1
+        }
+    }
     val unknownName = stringResource(R.string.feed_unknown_author)
     val mentions = remember(state.memberNames, state.readerId, unknownName) { MentionNames(state.memberNames, state.readerId, unknownName) }
-    val field = rememberComposerField(composer, state.editing, state.mentionable, state.archived)
     val fieldFocus = remember { FocusRequester() }
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
     // The message whose picker is open, by its key: the sheet goes with the right to react or the message itself.
@@ -351,6 +367,21 @@ fun ChannelFeed(
     // One opening of the viewer. What it saved may stay unclaimed when the process ends with it open,
     // because the feed comes back without messages first; the next opening must not take that over.
     var openedImageVisit by rememberSaveable { mutableStateOf("") }
+    if (isClosed) {
+        SideEffect {
+            deleting = null
+            reactingKey = null
+            openedImageMessageKey = null
+            openedImageFileId = null
+        }
+        Column(modifier.fillMaxSize()) {
+            ConnectionBanner(state.connection)
+            val keepsText = state.keepsText || state.editing != null || composer.draft.text.isNotBlank()
+            ClosedChannel(state.closure, isTrying = state.refreshing || state.navigationLoading, keepsText = keepsText, onRetry = onRefresh)
+        }
+        return
+    }
+    val field = rememberComposerField(composer, state.editing, state.mentionable, state.archived)
     // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
     // the page's focus too. Leaving the composition uncovers: nothing else would.
     val covered = deleting != null || reacting != null || !LocalWindowInfo.current.isWindowFocused
@@ -378,13 +409,13 @@ fun ChannelFeed(
     }
     Column(modifier.fillMaxSize()) {
         ConnectionBanner(state.connection)
-        if (state.syncFailed || state.notFound) {
+        if (state.syncFailed) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    stringResource(if (state.notFound) R.string.feed_not_found else R.string.feed_sync_failed),
+                    stringResource(R.string.feed_sync_failed),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),
@@ -397,7 +428,7 @@ fun ChannelFeed(
                 val items = state.items
                 when {
                     items == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    items.isEmpty() && !state.hasMoreBefore -> if (!state.notFound) Text(
+                    items.isEmpty() && !state.hasMoreBefore -> Text(
                         stringResource(R.string.feed_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -405,7 +436,7 @@ fun ChannelFeed(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     )
                     else -> MessageList(
-                        items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
+                        items, state, place, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
                         onJumpToFirstUnread, onMarkAllRead,
                         onEdit = actions.onEdit,
                         onDelete = { deleting = it },
@@ -580,6 +611,26 @@ private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
     }
 }
 
+/** Where the reader is in the feed, and which moves of the list are done. */
+private class FeedPlace(val listState: LazyListState, val handledJumpToken: MutableIntState, val handledOwnSendToken: MutableIntState) {
+    val composed = ComposedRows()
+
+    /** A list was shown with it. */
+    var isUsed = false
+
+    /** The channel was closed, and the list has not come back yet. */
+    var isKept = false
+    var isAtEnd = false
+}
+
+@Composable
+private fun rememberFeedPlace(restorationId: String, visit: Int): FeedPlace {
+    val listState = rememberSaveable(visit, saver = LazyListState.Saver) { LazyListState() }
+    val jumps = key(restorationId) { rememberSaveable(visit) { mutableIntStateOf(0) } }
+    val ownSends = key(restorationId) { rememberSaveable(visit) { mutableIntStateOf(0) } }
+    return remember(listState, jumps, ownSends) { FeedPlace(listState, jumps, ownSends) }
+}
+
 /** What the list composed last, for [keepPlace]. */
 private class ComposedRows {
     var newestFirst = emptyList<FeedItem>()
@@ -629,6 +680,7 @@ private fun keepPlace(listState: LazyListState, before: ComposedRows, newestFirs
 private fun MessageList(
     items: List<FeedItem>,
     state: FeedUi,
+    place: FeedPlace,
     onLoadOlder: () -> Unit,
     onLoadNewer: () -> Boolean,
     onJumpToLatest: () -> Unit,
@@ -655,7 +707,7 @@ private fun MessageList(
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
-    val listState = rememberLazyListState()
+    val listState = place.listState
     val scope = rememberCoroutineScope()
     val currentComposing by rememberUpdatedState(composing)
     val newestFirstState = rememberUpdatedState(newestFirst)
@@ -666,8 +718,8 @@ private fun MessageList(
     var atBottom by remember { mutableStateOf(true) }
     var previousNewestSeq by remember { mutableStateOf<Long?>(null) }
     var wasDetached by remember { mutableStateOf(state.windowActive || state.hasMoreAfter) }
-    var handledJumpToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
-    var handledOwnSendToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
+    var handledJumpToken by place.handledJumpToken
+    var handledOwnSendToken by place.handledOwnSendToken
     var newerReached by remember { mutableStateOf(false) }
     /** At the list's end a tall unsent message covers messages still to be seen. */
     var newestCovered by remember { mutableStateOf(false) }
@@ -712,10 +764,12 @@ private fun MessageList(
     val shownBar = state.unreadAbove?.takeIf { barRoom > 0 }
     val currentShownBar by rememberUpdatedState(shownBar)
 
-    val composed = remember { ComposedRows() }
+    val composed = place.composed
     SideEffect {
+        place.isUsed = true
         // A jump in the same composition is placed after this and decides the position itself.
-        keepPlace(listState, composed, newestFirst, newerRows)
+        if (place.isKept && place.isAtEnd && !state.windowActive && !state.hasMoreAfter) listState.requestScrollToItem(0) else keepPlace(listState, composed, newestFirst, newerRows)
+        place.isKept = false
         composed.newestFirst = newestFirst
         composed.inWindow = state.windowActive || state.hasMoreAfter
     }
@@ -837,6 +891,7 @@ private fun MessageList(
                 atBottom = visible.endVisible
             }
             wasDetached = detached
+            place.isAtEnd = atBottom && !detached
             // A navigation drops the page that was out, so its end is a reason to ask again.
             if ((!visible.newerVisible && !visible.loadingNewer) || visible.navigationLoading) newerReached = false
             if (visible.newerVisible && !newerReached && visible.jumpSettled && !visible.refreshing &&

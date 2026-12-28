@@ -9,6 +9,7 @@ import app.mobile.chats.ThreadReply
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.Uuid7
+import app.mobile.chats.isChannelRefusal
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -302,8 +303,8 @@ class ThreadComposer internal constructor(
     private fun noteRefusal(refusal: UploadApiException?, place: Any, ofReply: Boolean) {
         if (refusal == null || place != place()) return
         val hides = when (refusal.status) {
-            403 -> refusal.code?.startsWith("message.") != true
-            404 -> !(ofReply && refusal.code == "message.not_found")
+            404 if !ofReply && refusal.code == "message.not_found" -> true
+            403, 404 -> refusal.isChannelRefusal
             else -> false
         }
         if (hides) threads.noteRefusedWrite(rootId)

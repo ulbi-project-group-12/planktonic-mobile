@@ -40,6 +40,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ChannelOpening
 import app.mobile.chats.SavedEntry
 import app.mobile.chats.SavedListState
@@ -475,17 +476,21 @@ class SavedScreenTest {
         compose.onNodeWithText(text).assertDoesNotExist()
     }
 
-    /** A written message ends the error of the jump, not the words. */
+    /** Until the loss is certain; the rows of the last frame do not show either. */
     @Test
-    fun notFoundAlwaysHasTryAgain() {
-        show { ChannelFeed(FeedUi(items = listOf(item(1, saved = false)), notFound = true), onLoadOlder = {}, onRefresh = { done += "again" }, onSend = { true }, onRetry = {}) }
-        compose.onNodeWithText("This conversation was not found, or you no longer have access to it.").assertIsDisplayed()
-        compose.onNodeWithText("msg 1").assertIsDisplayed()
+    fun aRefusedChannelHasTryAgain() {
+        var closure by mutableStateOf(ChannelClosure.REFUSED)
+        show { ChannelFeed(FeedUi(items = listOf(item(1, saved = false)), closure = closure), onLoadOlder = {}, onRefresh = { done += "again" }, onSend = { true }, onRetry = {}) }
+        compose.onNodeWithText("This channel is not available to you.").assertIsDisplayed()
+        compose.onNodeWithText("msg 1").assertDoesNotExist()
         tap("Try again")
         assertEquals(listOf("again"), done)
+        closure = ChannelClosure.LOST
+        compose.onNodeWithText("This channel is not available to you.").assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
     }
 
-    /** No hidden sent text: the composer takes it, so the feed must show what became of it. */
+    /** No text goes without a word: the closed channel says that it is kept, and the feed shows it once it is back. */
     @Test
     fun aTextSentAfterARefusedOpeningShows() {
         val world = shell(5)
@@ -499,9 +504,15 @@ class SavedScreenTest {
         compose.runOnUiThread { model().send(ComposerText("my long text")) }
         compose.waitForIdle()
         runBlocking { world.messages.drain(world.channel) }
+        // Hidden with the channel, and said so.
+        compose.onNodeWithText("my long text").assertDoesNotExist()
+        compose.onNodeWithText("What you have not sent is kept on this device.", substring = true).assertIsDisplayed()
+        world.api.listFailure = null
+        world.api.accessAnswer = { null }
+        tap("Try again")
+        compose.waitForIdle()
         compose.onNodeWithText("my long text").assertIsDisplayed()
         compose.onNodeWithText("Not sent", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Try again").assertIsDisplayed()
     }
 
     /** "Try again" stays: nothing of the channel is stored, and no list says what became of it. */
@@ -514,7 +525,7 @@ class SavedScreenTest {
         tap("Profile")
         described("general. ").performClick()
         compose.waitForIdle()
-        val text = "This conversation was not found, or you no longer have access to it."
+        val text = "This channel is not available to you."
         compose.onNodeWithText(text).assertIsDisplayed()
         compose.onNodeWithText("No messages yet", substring = true).assertDoesNotExist()
         tap("Try again")

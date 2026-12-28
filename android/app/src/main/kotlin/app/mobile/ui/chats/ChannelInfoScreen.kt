@@ -73,12 +73,12 @@ fun ChannelInfoRoute(
     LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
     val slug = state.slug
     if (state.kind == ConversationKind.CHANNEL && slug != null) {
-        ProjectChannelInfo(state, slug, onBack = onBack, onLeave = viewModel::leave, typed = typed)
+        ProjectChannelInfo(state, slug, onBack = onBack, onRetryAccess = viewModel::retryAccess, onLeave = viewModel::leave, typed = typed)
     } else {
         ChannelInfoScreen(
             state,
             onBack = onBack,
-            onRetry = { viewModel.load(channelId) },
+            onRetry = { if (state.isRefused) viewModel.retryAccess() else viewModel.load(channelId) },
             onLeave = viewModel::leave,
             typed = typed,
             isKnown = state.kind != null || state.loadFailed,
@@ -92,6 +92,7 @@ private fun ProjectChannelInfo(
     state: ChannelInfoState,
     slug: String,
     onBack: () -> Unit,
+    onRetryAccess: () -> Unit,
     onLeave: () -> Unit,
     typed: Set<String>,
     viewModel: ChannelMembersViewModel = viewModel(key = "members:${state.channelId}"),
@@ -107,7 +108,7 @@ private fun ProjectChannelInfo(
             onRemove = viewModel::remove,
         )
     }
-    ChannelInfoScreen(state, onBack = onBack, onRetry = actions.onRetry, onLeave = onLeave, typed = typed, members = members, actions = actions)
+    ChannelInfoScreen(state, onBack = onBack, onRetry = if (state.isRefused) onRetryAccess else actions.onRetry, onLeave = onLeave, typed = typed, members = members, actions = actions)
 }
 
 /** Tells [viewModel] when its screen is in front, and when it is left for good. */
@@ -161,6 +162,15 @@ fun ChannelInfoScreen(
     var revoking by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var removing by rememberSaveable { mutableStateOf<List<String>?>(null) }
     val isGroup = members == null
+    // What names somebody goes with the channel.
+    LaunchedEffect(state.isRefused) {
+        if (state.isRefused) {
+            inviting = false
+            inviteDraft = InviteDraft()
+            revoking = null
+            removing = null
+        }
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
             title = { Text(stringResource(R.string.channel_info), modifier = Modifier.semantics { heading() }) },
@@ -175,7 +185,14 @@ fun ChannelInfoScreen(
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            if (members == null) {
+            if (state.isRefused) {
+                item(key = "refused") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        Text(stringResource(R.string.channel_closed), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                    }
+                }
+            } else if (members == null) {
                 participants(state, onRetry)
             } else {
                 channelMembers(
@@ -223,7 +240,7 @@ fun ChannelInfoScreen(
             }
         }
     }
-    if (inviting && members != null) {
+    if (inviting && members != null && !state.isRefused) {
         InviteSheet(
             members,
             inviteDraft,
@@ -235,7 +252,7 @@ fun ChannelInfoScreen(
             },
         )
     }
-    revoking?.let { (id, name) ->
+    revoking?.takeUnless { state.isRefused }?.let { (id, name) ->
         ConfirmDialog(
             title = stringResource(R.string.channel_revoke_question, name),
             text = null,
@@ -244,7 +261,7 @@ fun ChannelInfoScreen(
             onDismiss = { revoking = null },
         )
     }
-    removing?.let { (id, name) ->
+    removing?.takeUnless { state.isRefused }?.let { (id, name) ->
         ConfirmDialog(
             title = stringResource(R.string.channel_remove_question, name),
             text = stringResource(R.string.channel_remove_description),

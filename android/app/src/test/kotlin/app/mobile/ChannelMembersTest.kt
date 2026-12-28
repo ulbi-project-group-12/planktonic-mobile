@@ -69,9 +69,11 @@ class ChannelMembersTest {
     private val conversations = ConversationRepository(
         FakeConversationDao(), SessionApi(api), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns,
     )
+    private val closed = app.mobile.chats.ClosedChannels()
+    private val ledger = app.mobile.chats.ReactionLedger(closing = closed)
     private val viewModel by lazy {
         val members = ChannelMembers(SessionApi(api), tokens.signIns, AppConfiguration.Ready(AppEnvironment.PROD, "https://app.example.com"))
-        ChannelMembersViewModel(members, conversations, tokens.signIns)
+        ChannelMembersViewModel(members, conversations, tokens.signIns, closed)
     }
 
     @Before
@@ -112,6 +114,23 @@ class ChannelMembersTest {
     }
 
     // Reading.
+
+    /** The people go at once, no read of theirs brings them back, and they are read again when the channel opens (UL-1055). */
+    @Test
+    fun aClosedChannelNamesNobody() = runTest {
+        start()
+        assertTrue("Ada" in names.orEmpty())
+        ledger.refuse(channelId.toString(), ledger.nextMoment())
+        runCurrent()
+        assertNull(state.roster)
+        assertNull(state.invitations)
+        viewModel.load()
+        runCurrent()
+        assertNull(state.roster)
+        ledger.take(channelId.toString(), emptyList(), ledger.asking())
+        runCurrent()
+        assertTrue("Ada" in names.orEmpty())
+    }
 
     @Test
     fun anAdminSeesPeopleCandidatesAndInvitationsWithTheirLinks() = runTest {

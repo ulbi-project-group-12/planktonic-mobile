@@ -359,7 +359,9 @@
     <string name="pins_unclear">Сервер не ответил. Проверьте список закреплённых сообщений.</string>
 
     <!-- Saved messages (UL-606) -->
-    <string name="feed_not_found">Разговор не найден, или у вас больше нет к нему доступа.</string>
+    <string name="channel_closed">Этот канал вам недоступен.</string>
+    <string name="channel_closed_kept">Неотправленное сохранено на этом устройстве.</string>
+    <string name="channel_closed_name">Недоступный канал</string>
     <string name="saved_title">Избранное</string>
     <string name="saved_add">В избранное</string>
     <string name="saved_remove">Убрать из избранного</string>
@@ -371,6 +373,7 @@
     <string name="saved_unclear_here">Сервер не ответил. Список мог устареть.</string>
     <string name="saved_hint">Сообщения, которые вы сохранили для себя. Этот список видите только вы.</string>
     <string name="saved_empty">Пока ничего нет. Выберите «В избранное» в меню сообщения, чтобы оно появилось здесь.</string>
+    <string name="saved_all_closed">Сохранённые здесь сообщения — из каналов, которые вам недоступны.</string>
     <string name="saved_loading">Загружаем избранное</string>
     <string name="saved_load_failed">Не удалось загрузить избранное.</string>
     <string name="saved_older">Показать раньше</string>

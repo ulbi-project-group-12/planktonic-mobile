@@ -1,6 +1,7 @@
 package app.mobile
 
 import androidx.lifecycle.viewModelScope
+import app.mobile.chats.ChannelClosure
 import app.mobile.auth.Tokens
 import app.mobile.data.Clock
 import app.mobile.data.local.MemberEntity
@@ -236,7 +237,7 @@ class SavedFeedTest {
         }
         feedTest(count = 99, at = 5, before = { messageDao.beforeSeqs = { throw IOException("Room") }; api.listFailure = { IOException() } }) {
             assertTrue(model.syncFailed.value)
-            assertFalse(model.notFound.value)
+            assertFalse(model.isShut)
             world.messageDao.beforeSeqs = {}
             world.api.listFailure = null
             model.refresh()
@@ -699,6 +700,7 @@ class SavedFeedTest {
             world.disconnect()
             world.api.listFailure = { noChannel() }
             world.api.accessAnswer = { noChannel() }
+            world.channelsApi.channels = { lists += 1; emptyList() }
             lists = 0
             world.connect()
             world.later(1_000)
@@ -721,13 +723,12 @@ class SavedFeedTest {
             },
         ) {
             val text = "stored $isStored"
-            assertTrue(text, model.notFound.value)
+            assertTrue(text, model.isShut)
             assertTrue(text, model.syncFailed.value)
-            // Nothing is hidden for it.
-            assertEquals(text, if (isStored) (90L..99L).toList() else emptyList<Long>(), items().map { it.seq })
+            assertEquals(text, null, model.items.value)
             // "Try again", with the same answer: also while it is out.
             val seen = mutableListOf<Boolean>()
-            val watching = world.test.backgroundScope.launch { model.notFound.collect { seen += it } }
+            val watching = world.test.backgroundScope.launch { model.closure.collect { seen += it != ChannelClosure.OPEN } }
             model.refresh()
             settle()
             assertEquals(text, listOf(true), seen)
@@ -735,7 +736,7 @@ class SavedFeedTest {
             world.api.listFailure = null
             model.refresh()
             settle()
-            assertFalse(text, model.notFound.value)
+            assertFalse(text, model.isShut)
             assertFalse(text, model.syncFailed.value)
             assertEquals(text, 5L, model.jumpSeq.value)
         }
@@ -747,9 +748,9 @@ class SavedFeedTest {
         for (newest in listOf(IOException(), null)) feedTest(
             count = 99, at = 5, before = { api.listFailureFor = { _, _, around -> if (around != null) noChannel() else newest } },
         ) {
-            assertEquals(newest != null, model.notFound.value)
+            assertEquals(newest != null, model.isShut)
+            assertEquals(newest != null, model.items.value == null)
             // "Try again" still leads to the message.
-            assertTrue(model.syncFailed.value)
             world.api.listFailureFor = null
             model.refresh()
             settle()
@@ -758,20 +759,20 @@ class SavedFeedTest {
         }
     }
 
-    /** The repair read the channel. A refusal of something else later does not bring the words back. */
+    /** The repair read the channel; a later refusal closes it again. */
     @Test
-    fun aReadOfSomebodyElseEndsNotFoundForGood() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
-        assertTrue(model.notFound.value)
+    fun aReadOfSomebodyElseOpensTheChannel() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
+        assertTrue(model.isShut)
         world.api.listFailure = null
         world.messages.refreshLatest(world.channel)
         settle()
-        assertFalse(model.notFound.value)
+        assertFalse(model.isShut)
         assertTrue(items().any { it.seq == 99L })
         world.api.listFailure = { IOException() }
         world.messages.noteRefused(world.channel, world.messages.reactions.nextMoment())
         settle()
-        assertTrue(world.messages.reactions.isRefused(world.channel))
-        assertFalse(model.notFound.value)
+        assertTrue(model.isShut)
+        assertNull(model.items.value)
     }
 
     /** The loss is confirmed and the stored rows go, with all that is known of the channel: that is no read of it. */
@@ -788,16 +789,17 @@ class SavedFeedTest {
     ) {
         assertTrue(world.conversations.isRemoved(world.channel))
         assertTrue(world.messageDao.messages.value.none { it.channelId == world.channel })
-        assertTrue(model.notFound.value)
+        assertTrue(model.isShut)
         model.refresh()
         settle()
-        assertTrue(model.notFound.value)
+        assertTrue(model.isShut)
         // Back in the channel. The answer passes `NoteChannelAccess` first.
         world.api.listFailure = null
+        world.api.accessAnswer = { null }
         world.api.beforeList = { _, _, _ -> world.access.noteRead(world.channel) }
         model.refresh()
         settle()
-        assertFalse(model.notFound.value)
+        assertFalse(model.isShut)
         assertFalse(model.syncFailed.value)
         assertTrue(items().any { it.seq == 99L })
     }
@@ -817,18 +819,18 @@ class SavedFeedTest {
         world.api.beforeList = { _, _, around -> if (around != null) gate.await() else newest.await() }
         gate.complete(Unit)
         settle()
-        assertFalse(model.notFound.value)
+        assertFalse(model.isShut)
         newest.complete(Unit)
         settle()
-        assertFalse(model.notFound.value)
+        assertFalse(model.isShut)
         assertTrue(model.syncFailed.value)
     }
 
     @Test
     fun anyOtherFailureOfAnOpeningIsTheOrdinaryOne() {
-        val failures = listOf(IOException(), httpError(503), httpError(500), httpError(408), httpError(429), httpError(404), noMessage(), httpError(403, """{"code":"channel.forbidden"}"""))
+        val failures = listOf(IOException(), httpError(503), httpError(500), httpError(408), httpError(429), noMessage(), httpError(403, """{"code":"auth.email_not_verified"}"""), httpError(403, """{"code":"impersonation.forbidden"}"""))
         for (failure in failures) feedTest(count = 99, at = 5, before = { api.listFailure = { failure } }) {
-            assertFalse("$failure", model.notFound.value)
+            assertFalse("$failure", model.isShut)
             assertTrue("$failure", model.syncFailed.value)
             world.api.listFailure = null
             model.refresh()
@@ -837,12 +839,11 @@ class SavedFeedTest {
         }
     }
 
-    /** At the end or at the first unread message a refusal is an ordinary failure, as before (UL-1055). */
     @Test
-    fun aRefusedVisitWithoutAMessageIsAnOrdinaryFailure() {
+    fun aRefusedVisitWithoutAMessageFindsTheChannelClosedToo() {
         for (unread in listOf(false, true)) feedTest(count = 99, before = { if (unread) readUpTo(90); api.listFailure = { noChannel() } }) {
-            assertFalse(model.notFound.value)
-            assertTrue(model.syncFailed.value)
+            assertTrue(model.isShut)
+            assertNull(model.items.value)
         }
     }
 
@@ -851,27 +852,30 @@ class SavedFeedTest {
         var lists = 0
         world.channelsApi.directMessages = { lists += 1; emptyList() }
         openAgain(5)
-        assertTrue(model.notFound.value)
+        assertTrue(model.isShut)
         assertEquals(0, lists)
     }
 
     @Test
-    fun notFoundIsOfOneOpening() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
-        assertTrue(model.notFound.value)
+    fun aClosedChannelStaysClosedForAnotherOpeningButNotForAnotherAccount() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
+        assertTrue(model.isShut)
         world.api.listFailure = { IOException() }
         openAgain(5)
-        assertFalse(model.notFound.value)
+        assertTrue(model.isShut)
         world.api.listFailure = { noChannel() }
         openAgain(5)
-        assertTrue(model.notFound.value)
+        assertTrue(model.isShut)
+        world.api.listFailure = null
         model.open("${UUID(7, 7)}", "next")
         settle()
-        assertFalse(model.notFound.value)
+        assertFalse(model.isShut)
+        world.api.listFailure = { noChannel() }
         openAgain(5)
+        assertTrue(model.isShut)
         world.signOut()
         world.signIn("next")
         settle()
-        assertFalse(model.notFound.value)
+        assertFalse(model.isShut)
         assertFalse(model.syncFailed.value)
     }
 
@@ -892,3 +896,5 @@ private fun SavedWorld.readUpTo(seq: Long) {
     listChannel()
     conversationDao.rows.value = conversationDao.rows.value.map { it.copy(lastReadSeq = seq, unreadCount = (99 - seq).toInt()) }
 }
+
+private val FeedViewModel.isShut: Boolean get() = closure.value != ChannelClosure.OPEN

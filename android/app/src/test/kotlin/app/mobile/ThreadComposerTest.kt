@@ -534,6 +534,24 @@ class ThreadComposerTest {
         assertNull("the late answer is not kept for a return either", threads.reply(rootId, "${stored(5).id}"))
     }
 
+    /** The thread shows nothing of a closed channel, says that what is written is kept, and is there again with it (UL-1055). */
+    @Test
+    fun aClosedChannelHidesTheThreadAndKeepsWhatIsWritten() = threadWorld {
+        val model = shown()
+        fail(offline())
+        send(model, "not sent")
+        base.messages.noteRefused(base.channel, base.messages.reactions.nextMoment())
+        now()
+        val ui = model.ui.value
+        assertEquals(app.mobile.chats.ChannelClosure.REFUSED, ui.closure)
+        assertTrue(ui.keepsText)
+        assertTrue(ui.root == null && ui.replies.isEmpty() && ui.written.isEmpty() && ui.memberNames.isEmpty())
+        base.messages.refreshLatest(base.channel)
+        settle()
+        assertEquals(app.mobile.chats.ChannelClosure.OPEN, model.ui.value.closure)
+        assertEquals(replyBodies(1..3) + "not sent!", model.lines())
+    }
+
     /** The user is in the channel again, and the answer is of before. */
     @Test
     fun anAnswerFromBeforeARemovalSaysNothingAfterTheReturn() {
@@ -544,6 +562,7 @@ class ThreadComposerTest {
             send(model, "one")
             removed()
             api.replies.getValue(1).removeAll { it.threadSeq == 4 }
+            base.messages.refreshLatest(base.channel)
             model.reload()
             settle()
             val asked = api.asked.size
@@ -577,6 +596,7 @@ class ThreadComposerTest {
             }
             removed()
             api.put(old)
+            base.messages.refreshLatest(base.channel)
             model.reload()
             settle()
             assertEquals(way, listOf("old"), model.own())

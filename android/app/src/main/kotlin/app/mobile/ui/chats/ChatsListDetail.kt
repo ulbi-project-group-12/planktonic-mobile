@@ -66,6 +66,8 @@ data class ChannelRow(
     val unread: Int? = null,
     val mentions: Int? = null,
     val archived: Boolean = false,
+    /** Not open to the reader (UL-1055): nothing of it is told, its name neither. */
+    val isClosed: Boolean = false,
 )
 
 sealed interface SectionTitle {
@@ -333,9 +335,9 @@ private fun ChannelListItem(channel: ChannelRow, selected: Boolean, onOpen: (Str
         }
     }
     ListItem(
-        headlineContent = { Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(if (channel.isClosed) stringResource(R.string.channel_closed_name) else channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = supporting?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-        leadingContent = { WithOnlineDot({ it.isPeerOnline(channel.id) }) { ChannelIcon(channel) } },
+        leadingContent = { WithOnlineDot({ !channel.isClosed && it.isPeerOnline(channel.id) }) { ChannelIcon(channel) } },
         trailingContent = badges,
         colors = if (selected) {
             ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -373,9 +375,13 @@ fun ChannelPane(
             title = {
                 // One node for a screen reader: an archived channel's name and its mark.
                 Column(Modifier.semantics(mergeDescendants = true) {}) {
-                    val name = channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found)
+                    val name = when {
+                        channel == null -> if (loading) "" else stringResource(R.string.chats_not_found)
+                        channel.isClosed -> stringResource(R.string.channel_closed_name)
+                        else -> channel.name
+                    }
                     if (channel?.kind == ConversationKind.DIRECT) {
-                        NameWithOnlineDot(name) { it.isPeerOnline(channel.id) }
+                        NameWithOnlineDot(name) { !channel.isClosed && it.isPeerOnline(channel.id) }
                     } else {
                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -392,7 +398,7 @@ fun ChannelPane(
                 }
             },
             actions = {
-                if (channel != null) pins?.invoke()
+                if (channel != null && !channel.isClosed) pins?.invoke()
                 if (onInfo != null && channel != null && channel.kind != ConversationKind.DIRECT) {
                     IconButton(onClick = onInfo) {
                         Icon(painterResource(R.drawable.ic_info), contentDescription = stringResource(R.string.channel_info))

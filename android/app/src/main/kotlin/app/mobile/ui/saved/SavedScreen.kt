@@ -129,7 +129,7 @@ internal fun SavedScreen(
                 return@LazyColumn
             }
             if (entries.isEmpty() && !state.hasOlder) {
-                item(key = "empty") { Hint(R.string.saved_empty) }
+                item(key = "empty") { Hint(if (state.hidesClosed) R.string.saved_all_closed else R.string.saved_empty) }
                 return@LazyColumn
             }
             item(key = "hint") { Hint(R.string.saved_hint) }

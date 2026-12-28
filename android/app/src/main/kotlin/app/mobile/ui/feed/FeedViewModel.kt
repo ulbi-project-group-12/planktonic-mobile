@@ -10,6 +10,7 @@ import app.mobile.auth.onlyFor
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ChannelReadTracker
 import app.mobile.chats.ChannelReadPosition
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.HistoryWindow
 import app.mobile.chats.LiveMessage
@@ -32,7 +33,7 @@ import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
 import app.mobile.chats.hasInvalidFiles
-import app.mobile.chats.isChannelNotFound
+import app.mobile.chats.isChannelRefusal
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
@@ -429,6 +430,10 @@ class FeedViewModel @Inject constructor(
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
                     val (known, settlements, marked) = stored
+                    if (id in messages.closedChannels) {
+                        loadedItems = null
+                        return@combine null
+                    }
                     // The window came from the server: it does not wait for Room.
                     if (known == null && shownWindow == null) return@combine loadedItems?.takeIf { it.isOf(id, signIn) }?.items
                     val rows = known.orEmpty()
@@ -513,15 +518,18 @@ class FeedViewModel @Inject constructor(
         failed || (state == ConnectionState.CONNECTED && id in failing)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The open channel, when a message was to be opened in it and the server knows no such channel. */
-    private val refusedOpening = MutableStateFlow<String?>(null)
+    /** Whether the channel is open to the reader (UL-1055); while it is not, [items] is null and nothing counts as read. */
+    val closure: StateFlow<ChannelClosure> = channel
+        .flatMapLatest { id -> id?.let { messages.closedChannels.observe(it, conversations.observeLost(it)) } ?: flowOf(ChannelClosure.OPEN) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ChannelClosure.OPEN)
 
-    /**
-     * The message could not be opened because its channel is not found for the reader. Only the words of the error change,
-     * until a read of the channel asked for later succeeds, whoever asked: the rows, the composer and "Try again" stay.
-     */
-    val notFound: StateFlow<Boolean> = refusedOpening.map { it != null }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /** Something unsent or attached is in the channel: the words of a closed one say that it is kept. */
+    val keepsText: StateFlow<Boolean> = combine(
+        channel.flatMapLatest { id -> id?.let { messages.observeConfirmed(it) }?.map { rows -> rows.any { it.status != MessageStatus.SENT } }?.observedAgain() ?: flowOf(false) }.onStart { emit(false) },
+        uploads,
+    ) { unsent, files -> unsent || files.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    private fun isClosed(): Boolean = channel.value?.let { it in messages.closedChannels } == true
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
     private enum class SyncErrorOf { NEWER_PAGE, JUMP }
@@ -867,10 +875,28 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // Also one that a read asked for later had overtaken: the read of the newest page is such a change. The deletion of
-            // a lost channel forgets the refusal too, but that is no read.
-            messages.reactions.changes.collect {
-                if (refusedOpening.value?.let { messages.reactions.isRefused(it.lowercase()) || conversations.isRemoved(it) } == false) refusedOpening.value = null
+            var last = Triple<String?, Boolean, Int?>(null, false, null)
+            combine(channel, messages.closedChannels.ids) { id, _ -> Triple(id, isClosed(), tokens.session.value?.signIn) }.distinctUntilChanged().collect { now ->
+                // The end of a sign-in opens nothing to anybody.
+                val opens = last.second && last.first == now.first && last.third == now.third
+                last = now
+                updateReadingActivity()
+                if (now.second) {
+                    doubtRun()
+                    rereads.coroutineContext.cancelChildren()
+                } else if (opens) {
+                    // Said under the closed channel, of what is long past.
+                    noticeState.value = null
+                    // Nothing was heard of it meanwhile, as without a connection.
+                    noteConnectionChange()
+                    now.first?.let { id ->
+                        rereadChannelLater(id)
+                        // The removal took all of it.
+                        viewModelScope.launch { if (retrying { messages.seqRange(id) } == null) fetchLatest(id) }
+                    }
+                    checkVisibleLater()
+                    noteCaughtUp()
+                }
             }
         }
         viewModelScope.launch {
@@ -1066,7 +1092,6 @@ class FeedViewModel @Inject constructor(
             roster.forget()
         }
         visitSignIn = tokens.session.value?.signIn
-        refusedOpening.value = null
         channel.value = channelId
         visits.value = channelId to Any()
         doubtRun()
@@ -1251,13 +1276,12 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return
         if (seq <= 0) return
         val generation = beginNavigation(suppressReads = true, retried = retried)
-        val wasRefused = refusedOpening.value == id
         viewModelScope.launch {
             val isThere = jumpToInternal(id, seq, generation, toFirstUnread)
             if (!isThere || !isCurrent(id, generation)) return@launch
             if (announced) firstUnreadTokenState.value = jumpTokenState.value
-            // The newest page was refused with the message, and its error would stay.
-            if (wasRefused) fetchLatest(id)
+            // The newest page failed with the message, and its error would stay.
+            if (id in messages.failing.value) fetchLatest(id)
         }
     }
 
@@ -1313,7 +1337,6 @@ class FeedViewModel @Inject constructor(
                     if (toEnd && isCurrent(id, generation)) {
                         noteSync(failed = true)
                     } else if (isCurrent(id, generation)) {
-                        if (!toFirstUnread && (failure as? HttpException)?.isChannelNotFound() == true) refusedOpening.value = id
                         // The fallback is the end, with the ordinary sync error left visible.
                         failedJump = FailedJump(target, toFirstUnread)
                         endReadInstead = false
@@ -1742,7 +1765,7 @@ class FeedViewModel @Inject constructor(
     }
 
     /** The rows on screen are really in front of the reader. */
-    private fun canRead(): Boolean = readingActive && !feedCovered && !navigationLoadingState.value
+    private fun canRead(): Boolean = readingActive && !feedCovered && !navigationLoadingState.value && !isClosed()
 
     /** Creates the per-visit contiguous tracker, pinned to the channel and the sign-in. */
     private fun ensureReadTracker(): ChannelReadTracker? {
@@ -1754,7 +1777,7 @@ class FeedViewModel @Inject constructor(
         val pinnedSend: suspend (Long) -> Unit = { seq ->
             // The mark belongs to this channel and sign-in, whatever is open when it goes out: the
             // last one of a visit may leave after the next channel has opened.
-            if (!conversations.markRead(id, seq, signIn)) throw MarkNotTaken()
+            if (!markRead(id, seq, signIn)) throw MarkNotTaken()
         }
         val tracker = ChannelReadTracker(
             active = canRead(),
@@ -1774,6 +1797,17 @@ class FeedViewModel @Inject constructor(
         tracker.notePassable(shownItems().filter { it.own || it.deleted }.mapNotNull { it.seq })
         visibleSeqs.forEach { tracker.update(it, onScreen = true) }
         return tracker
+    }
+
+    /** A refusal of the mark is about the channel: it closes. */
+    private suspend fun markRead(id: String, seq: Long, signIn: Int): Boolean {
+        val askedAt = messages.reactions.nextMoment()
+        return try {
+            conversations.markRead(id, seq, signIn)
+        } catch (error: HttpException) {
+            if (error.isChannelRefusal()) messages.noteRefused(id, askedAt)
+            throw error
+        }
     }
 
     private fun updateReadState(state: ChannelUnread?) {
@@ -1902,7 +1936,7 @@ class FeedViewModel @Inject constructor(
             var ok = false
             var all: Boolean? = false
             try {
-                ok = conversations.markRead(id, end, signIn)
+                ok = markRead(id, end, signIn)
                 if (ok) all = null
                 all = ok && (conversations.unreadCount(id) ?: 0) == 0
             } catch (cancelled: CancellationException) {
@@ -1931,8 +1965,8 @@ class FeedViewModel @Inject constructor(
      * reader sees otherwise or comes to from the window. Neither waits for the other, whose pages may fail.
      */
     private fun rereadChannelLater(id: String) {
-        rereadOwed = offScreen
-        if (offScreen) return
+        rereadOwed = offScreen || isClosed()
+        if (rereadOwed) return
         detachedWindow()?.let { rereadWindowLater(id, it) }
         val removals = messages.removals(id)
         reread { key -> retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals, key) } }
@@ -1941,7 +1975,7 @@ class FeedViewModel @Inject constructor(
     private fun rereadWindowLater(id: String, shown: PresentedWindow) {
         val first = shown.window.firstSeq ?: return
         val last = shown.window.endSeq ?: return
-        if (offScreen) {
+        if (offScreen || isClosed()) {
             rereadOwed = true
             return
         }
@@ -2090,7 +2124,7 @@ class FeedViewModel @Inject constructor(
      */
     private fun checkVisibleLater() {
         val id = channel.value ?: return
-        if (offScreen || visibleCheck?.isActive == true || messages.unverifiedAt(id, onScreen()) == null) return
+        if (offScreen || isClosed() || visibleCheck?.isActive == true || messages.unverifiedAt(id, onScreen()) == null) return
         visibleCheck = rereads.launch { checkVisible(id) }
     }
 

@@ -294,7 +294,7 @@ class UnreadMarkTest {
     @Test
     fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = runFailingTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        readStateApi.answer = { _, _ -> throw httpError(403) }
+        readStateApi.answer = { _, _ -> throw httpError(409) }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
@@ -417,7 +417,8 @@ class UnreadMarkTest {
             assertEquals("$code", 2, marks().size)
         }
         for (code in listOf(400, 403, 404, 409, 422)) {
-            readStateApi.answer = { _, _ -> throw httpError(code) }
+            // Not about the channel, which would close it.
+            readStateApi.answer = { _, _ -> throw httpError(code, """{"code":"message.not_found"}""") }
             readStateApi.marks.clear()
             // Past the half second between two marks.
             advanceTimeBy(501)

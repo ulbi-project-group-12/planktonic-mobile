@@ -1,0 +1,310 @@
+package app.mobile
+
+import androidx.lifecycle.viewModelScope
+import app.mobile.chats.ChannelClosure
+import app.mobile.chats.ClosedChannels
+import app.mobile.chats.ReactionLedger
+import app.mobile.data.Clock
+import app.mobile.ui.feed.FeedViewModel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+/** A channel that the server refuses shows nothing until a read asked for later works (UL-1055). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ClosedChannelTest {
+    private class Feed(val world: SavedWorld, val model: FeedViewModel) {
+        val api = world.api
+        val seqs get() = model.items.value?.map { it.seq }
+        val isOpen get() = model.closure.value == ChannelClosure.OPEN && model.items.value != null
+        val isClosed get() = model.closure.value != ChannelClosure.OPEN && model.items.value == null
+        val questions get() = api.accessQuestions.size
+
+        fun refuses(error: () -> Throwable = ::noChannel) {
+            api.listFailure = error
+            api.accessAnswer = { error() }
+        }
+
+        fun allows() {
+            api.listFailure = null
+            api.accessAnswer = { null }
+        }
+
+        fun settle() = world.later(5_000)
+
+        suspend fun read(): Throwable? = runCatching { world.messages.refreshLatest(world.channel) }.exceptionOrNull().also { world.now() }
+    }
+
+    private fun feedTest(count: Int = 4, at: Long? = null, test: suspend Feed.() -> Unit) {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            runTest {
+                val world = SavedWorld(this, backgroundScope, count)
+                world.listChannel()
+                world.workspaceApi.projects = { listOf(project("CORE")) }
+                world.channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+                world.workspaces.refresh()
+                world.connect()
+                val model = FeedViewModel(
+                    world.messages, world.workspaces, FakeRealtime(onState = world.messages::noteConnection), world.conversations, world.tokens, Clock { 1L }, saved = world.saved,
+                )
+                try {
+                    val feed = Feed(world, model)
+                    model.open(world.channel, "visit", at)
+                    model.noteShown()
+                    backgroundScope.launch { model.items.collect {} }
+                    backgroundScope.launch { model.keepsText.collect {} }
+                    feed.settle()
+                    assertTrue(feed.isOpen)
+                    feed.test()
+                } finally {
+                    model.viewModelScope.cancel()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun aRefusalHidesAtOnceAndTheNextReadThatWorksShows() {
+        for (error in listOf(::noChannel, { httpError(403, """{"code":"channel.forbidden"}""") }, { httpError(404) })) feedTest {
+            refuses(error)
+            read()
+            assertTrue("before any answer of the question", isClosed)
+            assertEquals(ChannelClosure.REFUSED, model.closure.value)
+            allows()
+            world.later(30_000)
+            assertTrue(isOpen)
+            assertEquals(listOf(1L, 2L, 3L, 4L), seqs?.filterNotNull()?.sorted())
+        }
+    }
+
+    @Test
+    fun whatIsNoWordOnTheChannelHidesNothing() {
+        val codes = listOf("message.not_found", "pin.not_found", "auth.required", "impersonation.forbidden", "platform.blocked")
+        val errors = codes.flatMap { code -> listOf(403, 404).map { status -> { httpError(status, """{"code":"$code"}""") } } } +
+            listOf(429, 500, 503, 408).map { status -> { httpError(status) } } + { IOException("offline") }
+        feedTest {
+            for (error in errors) {
+                refuses(error)
+                assertNotNull(read())
+                assertTrue("${error()}", isOpen)
+            }
+        }
+    }
+
+    /** The order of asking decides: a page of before the refusal comes late, also one asked for between two refusals. */
+    @Test
+    fun aPageAskedForBeforeARefusalOpensNothing() = feedTest {
+        fun hold(): CompletableDeferred<Unit> {
+            val gate = CompletableDeferred<Unit>()
+            api.afterList = { gate.await() }
+            backgroundRead()
+            api.afterList = null
+            return gate
+        }
+        val first = hold()
+        refuses()
+        read()
+        api.listFailure = null
+        val between = hold()
+        api.listFailure = ::noChannel
+        read()
+        for (gate in listOf(first, between)) {
+            gate.complete(Unit)
+            world.now()
+            assertTrue(isClosed)
+        }
+        allows()
+        read()
+        assertTrue(isOpen)
+    }
+
+    private fun Feed.backgroundRead() {
+        world.scope.launch { runCatching { world.messages.refreshLatest(world.channel) } }
+        world.now()
+    }
+
+    /** And a refusal that was asked for before a read that worked closes nothing. */
+    @Test
+    fun aRefusalOlderThanAReadHidesNothing() = feedTest {
+        val gate = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, _ -> gate.await().also { throw noChannel() } }
+        backgroundRead()
+        api.beforeList = null
+        read()
+        gate.complete(Unit)
+        world.now()
+        assertTrue(isOpen)
+    }
+
+    /** One loop with growing pauses, which asks nobody twice at a time. */
+    @Test
+    fun theLoopAsksWithGrowingPauses() = feedTest {
+        refuses { httpError(403) }
+        read()
+        val start = questions
+        val counts = listOf(9_000L, 2_000, 20_000, 40_000, 80_000).map {
+            world.later(it)
+            questions - start
+        }
+        assertEquals(listOf(0, 1, 2, 3, 4), counts)
+        val lists = api.listArgs.size - questions
+        world.later(3_600_000)
+        assertTrue("${questions - start}", questions - start <= 12)
+        assertEquals("the feed asks nothing itself", lists, api.listArgs.size - questions)
+        allows()
+        world.later(600_000)
+        assertTrue(isOpen)
+    }
+
+    /** The time of a 429 is the server's; a press goes out all the same, and only one at a time. */
+    @Test
+    fun aPressGoesOutDuringTheTimeOfTheServer() = feedTest {
+        refuses()
+        api.accessAnswer = { httpError(429, """{"retryAfterSeconds":1800}""") }
+        read()
+        world.later(1_000)
+        val asked = questions
+        world.later(1_700_000)
+        assertEquals("the loop waits", asked, questions)
+        assertEquals(ChannelClosure.REFUSED, model.closure.value)
+        allows()
+        val gate = CompletableDeferred<Unit>()
+        api.accessAnswer = { gate.await().let { null } }
+        repeat(3) { world.messages.closedChannels.retry(world.channel) }
+        world.now()
+        assertEquals(asked + 1, questions)
+        gate.complete(Unit)
+        settle()
+        assertTrue(isOpen)
+    }
+
+    /** A reader of old messages comes back to the same ones; what waits to be sent is there again. */
+    @Test
+    fun theWindowAndTheTextAreThereAgain() = feedTest(count = 99, at = 40) {
+        assertTrue(40L in seqs.orEmpty())
+        val before = seqs?.filterNotNull()
+        world.messages.send(world.channel, "unsent")
+        settle()
+        val jump = model.jumpToken.value
+        refuses { httpError(403) }
+        read()
+        assertTrue(isClosed)
+        assertTrue(model.keepsText.value)
+        allows()
+        world.later(10_000)
+        assertTrue(isOpen)
+        assertEquals("not moved to the end or the message again", jump, model.jumpToken.value)
+        assertTrue("$before ${model.items.value?.map { it.seq }}", seqs.orEmpty().containsAll(before.orEmpty()))
+        assertTrue(world.messageDao.messages.value.any { it.body == "unsent" })
+    }
+
+    /** An event of a removal is certain once a list lacks the channel; until then it can be tried. A read brings it back. */
+    @Test
+    fun aRemovedChannelIsClosedUntilARead() = feedTest {
+        world.channelsApi.channels = { emptyList() }
+        refuses()
+        world.remove()
+        assertTrue(isClosed)
+        world.conversations.refresh("team")
+        settle()
+        assertEquals(ChannelClosure.LOST, model.closure.value)
+        allows()
+        read()
+        assertTrue(isOpen)
+    }
+
+    /** Pins, saved ones and members have refusals of their own: the messages are read, and that decides. */
+    @Test
+    fun aRefusalOfSomethingElseIsAskedAbout() = feedTest {
+        val reads = api.listArgs.size
+        world.messages.askAfterRefusal(world.channel, world.messages.reactions.nextMoment())
+        world.now()
+        assertTrue(isOpen)
+        assertEquals(reads + 1, api.listArgs.size)
+        val old = world.messages.reactions.nextMoment()
+        read()
+        world.messages.askAfterRefusal(world.channel, old)
+        assertEquals("a read asked for later has answered that", reads + 2, api.listArgs.size)
+        refuses()
+        world.messages.askAfterRefusal(world.channel, world.messages.reactions.nextMoment())
+        world.now()
+        assertTrue(isClosed)
+    }
+
+    @Test
+    fun aNewMessageOfAClosedChannelDoesNotShow() = feedTest {
+        refuses { httpError(403) }
+        read()
+        world.somebodyWrites(5)
+        assertTrue(isClosed)
+        allows()
+        world.later(10_000)
+        assertTrue(5L in seqs.orEmpty())
+    }
+
+    @Test
+    fun theNextAccountIsRefusedNothing() = feedTest {
+        refuses()
+        read()
+        assertTrue(world.channel in world.messages.closedChannels)
+        world.signOut()
+        assertEquals(emptySet<String>(), world.messages.closedChannels.ids.value)
+    }
+
+    // What the next process knows.
+
+    @Test
+    fun aRefusedChannelIsClosedInTheNextProcess() {
+        val preferences = FakePreferences()
+        val before = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
+        before.refuse("a", before.nextMoment())
+        before.refuse("b", before.nextMoment())
+        before.forget(listOf("c"))
+        val old = before.asking()
+        before.take("b", emptyList(), old)
+        preferences.restart()
+        val closed = ClosedChannels(preferences.file("closed"))
+        val next = ReactionLedger(closing = closed)
+        assertEquals("the removed one has nothing on the device", setOf("a"), closed.ids.value)
+        next.take("a", emptyList(), next.asking())
+        assertFalse("a" in closed)
+        preferences.restart()
+        assertEquals(emptySet<String>(), ClosedChannels(preferences.file("closed")).ids.value)
+    }
+
+    @Test
+    fun aWriteThatFailedIsRepeatedWithTheNextChange() {
+        val preferences = FakePreferences().apply { failing = 1 }
+        val ledger = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
+        ledger.refuse("a", ledger.nextMoment())
+        ledger.refuse("a", ledger.nextMoment())
+        preferences.restart()
+        assertEquals(setOf("a"), ClosedChannels(preferences.file("closed")).ids.value)
+    }
+
+    @Test
+    fun rowsThatRoomCouldNotDeleteStayClosed() {
+        val preferences = FakePreferences()
+        val ledger = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
+        ledger.forget(listOf("a"), isDeleted = false)
+        preferences.restart()
+        assertTrue("a" in ClosedChannels(preferences.file("closed")))
+        assertNull(preferences.file("other").read())
+    }
+}
