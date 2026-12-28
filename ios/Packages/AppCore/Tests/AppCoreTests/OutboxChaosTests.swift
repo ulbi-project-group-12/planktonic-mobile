@@ -18,6 +18,8 @@ struct OutboxChaosTests {
         func pct(_ n: Int) -> Bool { Int.random(in: 0..<100, using: &rng) < n }
         let device = await Device.started()
         var written: [Msg] = [], gone: Set<String> = [], unsure: Set<String> = [], frozen: [String: Int] = [:]
+        /// Deleted by the reader, and kept by the device as not to be sent: only their own Retry sends them.
+        var unwanted: Set<String> = []
         var log: [String] = []
         var level = 0
         let fm = FileManager.default
@@ -68,7 +70,7 @@ struct OutboxChaosTests {
         }
         /// A new reply and a Retry take the failed ones of their thread along.
         func pressed(_ ch: String, _ root: String) {
-            for m in device.app.replies(ch, to: root) { frozen[m.clientMsgId] = nil }
+            for m in device.app.replies(ch, to: root) where !unwanted.contains(m.clientMsgId) { frozen[m.clientMsgId] = nil }
         }
         func enter() async {
             let n = pct(55) ? "ada" : "grace"; log.append("in:\(n)")
@@ -105,13 +107,20 @@ struct OutboxChaosTests {
             case 9:
                 guard me() != nil, let (root, m) = device.app.everything(ch).filter({ $0.message.delivery == .failed }).randomElement(using: &rng) else { break }
                 frozen[m.clientMsgId] = nil
+                unwanted.remove(m.clientMsgId)
                 if let root {
                     device.app.thread(ch, root).retry(m.clientMsgId)
                     pressed(ch, root)
                 } else { device.app.feed(ch).retry(m.clientMsgId) }
             case 10:
                 guard me() != nil, let (root, m) = device.app.everything(ch).filter({ $0.message.delivery == .failed }).randomElement(using: &rng) else { break }
-                if root.map({ device.app.thread(ch, $0).discard(m.clientMsgId) }) ?? device.app.feed(ch).discard(m.clientMsgId) { gone.insert(m.clientMsgId) }
+                if root.map({ device.app.thread(ch, $0).discard(m.clientMsgId) }) ?? device.app.feed(ch).discard(m.clientMsgId) { gone.insert(m.clientMsgId) } else if
+                    let record = device.files.first(where: { $0.clientMsgId == m.clientMsgId }), record.failed,
+                    record.rootId == nil ? record.retryAt == nil : record.refused == true
+                {
+                    unwanted.insert(m.clientMsgId)
+                    frozen[m.clientMsgId] = await posts(m.clientMsgId)
+                }
             case 11...13: // the server ends it
                 guard let who = me() else { break }
                 await device.settle()

@@ -64,7 +64,7 @@ public final class Outbox {
     @ObservationIgnored let notes: LeaveNotes
     /// What is typed and not sent, in every channel and thread of the sign-in (UL-611).
     let drafts: DraftStore
-    /// Messages held back at the start for a note, that the device could not store as not sent.
+    /// Not to be sent, which the device could not store: held back at the start for a note, or not deleted.
     @ObservationIgnored private var unsaved: Set<String> = []
     /// The messages whose records were read at the start or written since; nil: there are no others.
     @ObservationIgnored private var seen: Set<String>?
@@ -314,12 +314,11 @@ public final class Outbox {
         return .waited
     }
 
-    /// The server's own time holds the channel, and after a 429 everything else too. True: it was a 429 with a
-    /// time, so the reply may be sent again after that.
+    /// The server's own time holds the channel, and after a 429 everything else too. True: it was a 429, so the reply
+    /// may be sent again after that.
     func noteReplyFailure(_ error: any Error, in channelID: String) -> Bool {
-        guard !retired, let api = error.apiError, !Self.refusals.contains(api.status), let asked = api.retryAfter
-        else { return false }
-        hold(channelID, for: asked, everyone: api.status == 429)
+        guard !retired, let api = error.apiError, !Self.refusals.contains(api.status) else { return false }
+        noteServersTime(api, in: channelID)
         return api.status == 429
     }
 
@@ -512,9 +511,9 @@ public final class Outbox {
 
     /// Removes a failed message of [channelID]: marked as never to be sent, then deleted, so either is
     /// enough. False when the device could do neither: it stays in sight, since it would be back after
-    /// a restart, and is no longer sent by itself. If that last write fails as well, the record still
-    /// holds its automatic retry: after a restart the app may send it by itself (UL-823). Nothing on
-    /// the device can stop that when no write works.
+    /// a restart, and is no longer sent by itself. If that last write fails as well, it is tried
+    /// again (`retryNotes`); until then the record still holds its automatic retry, and after a restart the app
+    /// may send it by itself (UL-823). Nothing on the device can stop that when no write works.
     @discardableResult
     func discard(_ clientMsgId: String, in channelID: String) -> Bool {
         guard
@@ -528,7 +527,7 @@ public final class Outbox {
         guard marked || deleted else {
             // The user asked for it not to go: only a Retry sends it now.
             entries[index].retryAt = nil
-            try? save(entries[index])
+            if (try? save(entries[index])) == nil { oweSave(clientMsgId) }
             dropIdlePause(channelID)
             return false
         }
@@ -548,6 +547,9 @@ public final class Outbox {
         waits.removeValue(forKey: channelID)?.task.cancel()
         resetCount(channelID)
     }
+
+    /// Its record must say that it is not to be sent, and could not be written.
+    func oweSave(_ clientMsgId: String) { unsaved.insert(clientMsgId) }
 
     private func revoke(_ clientMsgIds: Set<String>) throws {
         guard let storage else { return }
@@ -598,7 +600,8 @@ public final class Outbox {
             try? save(entry)
         }
         for var reply in replies where !done.contains(reply.clientMsgId) {
-            reply.failed = true
+            // Its own Retry only, as the messages above.
+            (reply.failed, reply.refused) = (true, true)
             try? store(reply)
         }
         notes.settle(done)
@@ -805,9 +808,7 @@ public final class Outbox {
                 // The server's own wait, whatever became of this message meanwhile, as long as the sign-in
                 // is the same (UL-823). A refusal is about its message only. This channel's backoff is no
                 // reason for the others to wait.
-                if !refused, let asked = error.apiError?.retryAfter {
-                    hold(channelID, for: asked, everyone: status == 429)
-                }
+                if !refused, let api = error.apiError { noteServersTime(api, in: channelID) }
                 // Forgotten or confirmed meanwhile: the answer says nothing else about what waits now.
                 guard entries.contains(where: { $0.message.clientMsgId == key && $0.message.delivery == .sending })
                 else { continue }
@@ -823,7 +824,7 @@ public final class Outbox {
                 let tries = attempts[channelID, default: 0] + 1
                 attempts[channelID] = tries
                 let wait = tries < Self.maxAttempts ? Self.wait(after: error, attempt: tries) : nil
-                if let wait, status == 429, error.apiError?.retryAfter != nil, wait <= Self.waitInPlace {
+                if let wait, status == 429, wait <= Self.waitInPlace {
                     // Still "sending", and stored, so a restart waits and counts too (UL-823).
                     let until = clock.now + wait
                     for index in entries.indices
@@ -922,6 +923,14 @@ public final class Outbox {
 
     private static func seconds(_ duration: Duration) -> Double {
         Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+
+    /// What an answer that is no refusal says about the time. A 429 that names none holds for a short one
+    /// (`APIError.limitedFor`), or everything else would go on asking.
+    private func noteServersTime(_ api: APIError, in channelID: String) {
+        let isLimit = api.status == 429
+        guard let asked = isLimit ? Self.seconds(api.limitedFor) : api.retryAfter else { return }
+        hold(channelID, for: asked, everyone: isLimit)
     }
 
     /// The channel waits for [asked], up to a day; after a 429 [everyone] does, at most `sharedHold`.

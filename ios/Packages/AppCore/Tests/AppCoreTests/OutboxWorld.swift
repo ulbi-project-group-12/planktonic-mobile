@@ -325,6 +325,8 @@ actor OutboxServer {
 
     func makeGroup() { hasGroup = true }
     func makeDirect() { hasDirect = true }
+    /// Not in the list any more, though still open to the reader.
+    func unlistDirect() { hasDirect = false }
     func failConversations(_ fails: Bool) { conversationsFail = fails }
     func leave(_ how: Leave) { leave = how }
     func archive(_ channel: String) { archived.insert(channel) }

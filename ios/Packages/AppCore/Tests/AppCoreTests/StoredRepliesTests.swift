@@ -419,6 +419,38 @@ struct StoredRepliesTests {
         #expect(await until { await self.stored(device) == ["one", "two"] })
     }
 
+    /// The reader opens a direct message that no list of this run has named, and the lists cannot be read: the
+    /// row added for it is no list. The next list that names it lets the reply go.
+    @Test func aConversationJustOpenedIsNoList() async throws {
+        let device = await Device.started()
+        await device.server.makeDirect()
+        await device.app.directory.load(workspace: "team")
+        device.app.life.end(after: 100)
+        _ = device.app.reply("mine", in: World.direct)
+        device.app.life.end()
+        await device.server.unlistDirect()
+        await device.restart()
+        #expect(shown(device, World.direct) == ["mine sending"])
+        await device.server.failLists(true)
+        await device.app.directory.load(workspace: "team")
+        device.app.directory.noteOpened(
+            Conversation(id: World.direct, people: ["Grace"], isGroup: false, active: true),
+            members: [MentionCandidate(userId: World.grace, name: "Grace")])
+        _ = device.app.thread(World.direct)
+        await device.app.session.refreshProfile()
+        device.app.directory.askAboutLostChannels()
+        await quiet(rounds: 10)
+        #expect(await posts(device).isEmpty)
+        #expect(shown(device, World.direct) == ["mine sending"])
+        // The failed read is owed, and made by itself.
+        await device.server.makeDirect()
+        await device.server.failLists(false)
+        #expect(await until {
+            device.clock.advance(by: .seconds(60))
+            return await self.stored(device) == ["mine"]
+        })
+    }
+
     @Test func repliesOfAnotherWorkspaceWait() async throws {
         let device = await Device.started()
         _ = try await interrupted("mine", on: device)
@@ -529,6 +561,36 @@ struct StoredRepliesTests {
         }
     }
 
+    /// A 429 that names no time: 10 seconds for everybody, and then no third try by the app.
+    @Test(arguments: [false, true]) func aLimitWithoutATimeHoldsTheOthersToo(again: Bool) async throws {
+        let device = await Device.started()
+        await device.server.limit(body: "", header: nil)
+        await device.server.failReplies(again ? [.limited, .limited] : [.limited])
+        _ = device.app.reply("one")
+        #expect(await until { device.clock.waiting == 1 })
+        #expect(shown(device) == ["one sending"])
+        _ = device.app.reply("two", to: World.otherRoot)
+        _ = device.app.feed(World.random).send("elsewhere")
+        await quiet(rounds: 10)
+        #expect(await posts(device) == ["one"])
+        #expect(await device.server.posts.isEmpty)
+        device.clock.advance(by: .milliseconds(9_999))
+        await quiet(rounds: 10)
+        #expect(await posts(device) == ["one"])
+        device.clock.advance(by: .milliseconds(1))
+        #expect(await until { await self.posts(device).count >= 2 })
+        guard again else {
+            #expect(await until { await Set(self.stored(device)) == ["one", "two"] })
+            return #expect(await until { await device.server.posts.count == 1 })
+        }
+        await quiet(rounds: 10)
+        for _ in 0..<5 {
+            device.clock.advance(by: .seconds(60))
+            await quiet(rounds: 10)
+        }
+        #expect(await posts(device).count <= 4)
+    }
+
     @Test(arguments: [false, true]) func aLimitToTheChannelHoldsTheReplies(long: Bool) async throws {
         let device = await Device.started()
         if long { await device.server.limit(body: #","retryAfterMs":60000"#, header: nil) }
@@ -625,6 +687,61 @@ struct StoredRepliesTests {
         #expect(shown(device) == ["mine failed"])
     }
 
+    enum Press: CaseIterable { case newReply, retryOfAnother }
+
+    /// The reader asked for it not to go. [recordFails]: nor could that be written then, but once the disk is
+    /// well again.
+    @Test(arguments: Press.allCases, [(false, false), (true, false), (true, true)])
+    func aReplyNotDeletedGoesOnlyByItsOwnRetry(press: Press, _ how: (restarts: Bool, recordFails: Bool)) async throws {
+        let device = await Device.started()
+        let id = try await failed("unwanted", on: device)
+        if press == .retryOfAnother {
+            await device.server.failReplies([.offline])
+            // Behind it, so it was stopped and not refused.
+            await device.server.failReplies([.offline])
+            _ = device.app.reply("other")
+            #expect(await until { self.shown(device) == ["unwanted failed", "other failed"] })
+            await device.server.heal()
+        }
+        let before = await device.server.replyPosts.count { $0.key == id }
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, how.recordFails) }
+        #expect(!device.app.thread().discard(id))
+        device.app.storage.faults.withLock { $0 = .init() }
+        // Every read of the lists writes what is owed.
+        if how.recordFails { await device.app.directory.load(workspace: "team") }
+        if how.restarts { await device.restart() }
+        if press == .retryOfAnother {
+            let other = try #require(device.app.replies().last?.id)
+            device.app.directory.retry(other, of: device.app.feed(), thread: device.app.thread())
+        } else { _ = device.app.reply("other") }
+        #expect(await until { await self.stored(device).contains("other") })
+        await quiet(rounds: 10)
+        #expect(await device.server.replyPosts.count { $0.key == id } == before)
+        #expect(shown(device) == ["unwanted failed"])
+        device.app.directory.retry(id, of: device.app.feed(), thread: device.app.thread())
+        #expect(await until { await self.stored(device) == ["other", "unwanted"] })
+        #expect(await until { device.files.isEmpty })
+    }
+
+    /// The record said "sending" when the deletion failed, and nothing could be written: once the disk is well,
+    /// a restart does not send it.
+    @Test func aReplyNotDeletedIsWrittenDownLater() async throws {
+        let device = await Device.started()
+        await device.server.failReplies([.offline])
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
+        let id = try #require(device.app.reply("unwanted").id)
+        device.app.storage.faults.withLock { $0.save = true }
+        #expect(await until { self.shown(device) == ["unwanted failed"] })
+        #expect(!device.app.thread().discard(id))
+        #expect(device.files.map(\.failed) == [false])
+        device.app.storage.faults.withLock { $0 = .init() }
+        await device.app.directory.load(workspace: "team")
+        await device.restart()
+        await quiet(rounds: 10)
+        #expect(shown(device) == ["unwanted failed"])
+        #expect(await posts(device).count == 1)
+    }
+
     // MARK: erased
 
     @Test(arguments: [false, true]) func aSignOutErasesTheReplies(onItsWay: Bool) async throws {
@@ -718,6 +835,21 @@ struct StoredRepliesTests {
         await quiet(rounds: 10)
         #expect(device.files.isEmpty && device.app.replies().isEmpty)
         #expect(await posts(device).isEmpty)
+    }
+
+    /// Nor could the notes be written: with the access back, the reply is in sight and goes only by its own Retry.
+    @Test func aRemovedReplyIsNotTakenAlong() async throws {
+        let device = await Device.started()
+        let id = try await failed("removed", on: device)
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.notes) = (true, true, true) }
+        await device.app.realtime.handle(removal(general))
+        await device.restart()
+        #expect(shown(device) == ["removed failed"])
+        _ = device.app.reply("new")
+        #expect(await until { await self.stored(device).contains("new") })
+        await quiet(rounds: 10)
+        #expect(await device.server.replyPosts.count { $0.key == id } == 1)
+        #expect(shown(device) == ["removed failed"])
     }
 
     /// The app ends during a leave: what was unsent then is not sent by itself, and goes with the loss.

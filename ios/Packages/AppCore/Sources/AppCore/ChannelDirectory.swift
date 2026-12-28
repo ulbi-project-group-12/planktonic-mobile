@@ -1018,7 +1018,9 @@ public final class ChannelDirectory {
     /// of them wait for the reader.
     private func tellLists(lost: Set<String> = []) {
         guard let outbox = outbox?(), loadedSlug != nil, loadedSlug == workspaceSlug else { return }
-        outbox.noteLists(listedIDs.subtracting(removed), archived: archivedChannels, lost: lost)
+        // Not what `noteOpened` added: no list has named that yet.
+        let named = listedIDs.intersection(namedAt.keys).subtracting(removed)
+        outbox.noteLists(named, archived: archivedChannels, lost: lost)
     }
 
     private var listedIDs: Set<String> {

@@ -61,7 +61,8 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// The message whose thread this is a reply in; nil for a message of the channel. Only through `asReply`. A
     /// reply has none of the retry times, positions and files above.
     private(set) var rootId: String? = nil
-    /// A reply that the server refused: it goes only when it is itself retried, or never if [isFinal].
+    /// A reply that the server refused, or that could not be deleted: it goes only when it is itself retried, or
+    /// never if [isFinal].
     var refused: Bool? = nil
     /// Its key is taken by another message: a retry would get the same refusal.
     var isFinal: Bool? = nil

@@ -131,7 +131,8 @@ public final class ThreadComposer: ComposerDraft {
 
     public func canRetry(_ id: String) -> Bool { records[id]?.isFinal != true }
 
-    /// Sends a failed reply again, under its own `clientMsgId`. A refused one goes only when it is asked for.
+    /// Sends a failed reply again, under its own `clientMsgId`. One that was refused, or not deleted, goes only when
+    /// it is asked for.
     func retry(_ id: String) {
         guard canSend, canRetry(id), unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return }
         records[id]?.refused = nil
@@ -162,8 +163,9 @@ public final class ThreadComposer: ComposerDraft {
     public func discard(_ id: String) -> Bool {
         guard unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return true }
         if let outbox, !outbox.discardReply(id) {
-            // The user asked for it not to go: only a Retry sends it now.
-            save(id)
+            // The user asked for it not to go: only its own Retry sends it now.
+            records[id]?.refused = true
+            if !save(id) { outbox.oweSave(id) }
             return false
         }
         remove(id)
