@@ -156,6 +156,32 @@ struct StoredRepliesTests {
         #expect(await stored(device) == ["mine"])
     }
 
+    /// The app ends after a press of Retry, before the answer.
+    @Test func aPressedRetryIsKept() async throws {
+        let device = await Device.started()
+        let id = try await failed("mine", on: device)
+        device.app.life.end(after: 100)
+        device.app.directory.retry(id, of: device.app.feed(), thread: device.app.thread())
+        device.app.life.end()
+        #expect(device.files.map(\.failed) == [false])
+        await device.restart()
+        #expect(await until { await self.stored(device) == ["mine"] })
+    }
+
+    /// The server may have it from before the restart, further on than what is loaded.
+    @Test func aDeletedReplyIsLookedFor() async throws {
+        let device = await Device.started()
+        let id = try await failed("mine", on: device)
+        await device.restart()
+        _ = device.app.feed()
+        device.app.directory.showThread(ThreadTarget(channelID: general, rootID: root), in: UUID())
+        #expect(await until { device.app.feed().threads[self.root]?.root != nil })
+        await quiet(rounds: 10)
+        let reads = await device.server.threadReads
+        #expect(device.app.thread().discard(id))
+        #expect(await until { await device.server.threadReads > reads })
+    }
+
     @Test(arguments: [(true, false), (false, true), (true, true)])
     func aSentReplyIsNeitherARowNorADraft(record: Bool, draft: Bool) async {
         let device = await Device.started()
@@ -379,6 +405,20 @@ struct StoredRepliesTests {
         #expect(await until { await device.server.isHolding })
         await device.server.answerReads((503, "{}"))
         await device.server.close(general)
+        await device.app.directory.load(workspace: "team")
+        await device.server.release()
+        #expect(await until { self.shown(device) == ["two failed"] })
+        #expect(await posts(device) == ["one"])
+    }
+
+    /// Going out with no feed, and then the channel is archived.
+    @Test func anArchiveStopsTheQueueWithoutAFeed() async throws {
+        let device = await Device.started()
+        _ = try await interrupted("one", "two", on: device)
+        await device.server.hold()
+        await device.restart()
+        #expect(await until { await device.server.isHolding })
+        await device.server.archive(general)
         await device.app.directory.load(workspace: "team")
         await device.server.release()
         #expect(await until { self.shown(device) == ["two failed"] })
