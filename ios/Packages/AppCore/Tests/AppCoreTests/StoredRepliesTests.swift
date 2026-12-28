@@ -174,6 +174,25 @@ struct StoredRepliesTests {
         #expect(await posts(device) == ["once"])
     }
 
+    /// The device could not erase the draft at Send, nor note that it is over: only the record says so, and it
+    /// goes with the answer.
+    @Test func theDraftGoesBeforeTheRecord() async {
+        let device = await Device.started()
+        device.app.thread().draft = "once"
+        device.app.session.outbox?.saveDrafts()
+        device.app.drafts.faults.withLock { ($0.save, $0.delete, $0.saveMarks) = (true, true, true) }
+        await device.server.hold()
+        _ = device.app.directory.sendReply(of: device.app.thread(), in: device.app.feed())
+        #expect(await until { await device.server.isHolding })
+        #expect(device.drafts == ["once"])
+        device.app.drafts.faults.withLock { $0 = .init() }
+        await device.server.release()
+        #expect(await until { device.files.isEmpty })
+        #expect(device.drafts.isEmpty)
+        await device.restart()
+        #expect(device.app.thread().draft.isEmpty)
+    }
+
     /// The live event or a read of the thread, also for a reply of an earlier run.
     @Test(arguments: [false, true]) func theServersCopyTakesTheRecord(live: Bool) async throws {
         let device = await Device.started()
@@ -320,6 +339,21 @@ struct StoredRepliesTests {
         await device.app.directory.load(workspace: "team")
         #expect(await until { !feed.isClosed })
         #expect(await until { await self.stored(device) == ["mine"] })
+    }
+
+    /// Closed and open again before any list of this run came: a read of the messages is no list.
+    @Test func anOpenedChannelStillWaitsForTheList() async throws {
+        let device = await Device.started()
+        _ = try await interrupted("mine", on: device)
+        await device.server.failLists(true)
+        await device.restart()
+        let feed = device.app.feed()
+        feed.noteRefused()
+        #expect(feed.isClosed)
+        await feed.loadLatest()
+        #expect(await until { !feed.isClosed })
+        await quiet(rounds: 10)
+        #expect(await posts(device).isEmpty && shown(device) == ["mine sending"])
     }
 
     /// The channel closes while the first of two is on its way.
