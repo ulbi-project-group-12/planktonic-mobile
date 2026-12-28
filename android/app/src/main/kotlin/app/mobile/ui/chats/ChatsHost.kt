@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mobile.chats.ChannelOpening
 
 /**
  * The chats tab wired to [ChatsViewModel]: the shell gets the list and the "New message" action,
@@ -18,8 +19,6 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
     val opened by viewModel.opened.collectAsStateWithLifecycle()
-    // A channel just created is opened the same way (UL-619).
-    val created = channels?.opened?.collectAsStateWithLifecycle()?.value
     val departed by viewModel.departed.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     // ON_START after the first one: the first load already runs with the workspace.
@@ -38,8 +37,9 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
             connection = connection,
             onNewChannel = { channels?.start(it) },
         ),
-        opened = created ?: opened,
-        onOpenedHandled = { if (created != null) channels.consumeOpened() else viewModel.consumeOpened() },
+        opened = opened,
+        takeOpened = viewModel::take,
+        onLeave = viewModel::leave,
         onNewMessage = viewModel::startNewMessage,
         departed = departed,
         onDepartedClosed = viewModel::consumeDeparted,
@@ -49,8 +49,9 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
 /** What [rememberChatsHost] gives the shell. */
 data class ChatsHost(
     val chats: ChatsUi,
-    val opened: String?,
-    val onOpenedHandled: () -> Unit,
+    val opened: ChannelOpening?,
+    val takeOpened: (ChannelOpening) -> Boolean,
+    val onLeave: () -> Unit,
     val onNewMessage: () -> Unit,
     val departed: Set<String>,
     val onDepartedClosed: (Set<String>) -> Unit,

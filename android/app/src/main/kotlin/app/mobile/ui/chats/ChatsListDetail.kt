@@ -82,6 +82,8 @@ data class ChannelSection(
     val rows: List<ChannelRow>,
     /** The key of the project, where the user may create a channel in it (UL-619). */
     val newChannelIn: String? = null,
+    /** Its channels were read: without rows it has none. */
+    val isRead: Boolean = false,
 )
 
 /** What the chats tab shows and how it asks for fresh data. */
@@ -250,8 +252,8 @@ fun ChannelListPane(
                     stickyHeader(key = "header:${section.key}") {
                         SectionHeader(section.title, onNewChannel = section.newChannelIn?.let { { chats.onNewChannel(it) } })
                     }
-                    // Not while the list is on its way or could not be read: then nobody knows.
-                    if (section.rows.isEmpty() && !chats.refreshing && !chats.syncFailed) {
+                    // Not while the list is on its way or could not be read, whoever read it: then nobody knows.
+                    if (section.rows.isEmpty() && section.isRead && !chats.refreshing && !chats.syncFailed) {
                         item(key = "${section.key}:none") {
                             Text(
                                 stringResource(R.string.chats_no_channels),

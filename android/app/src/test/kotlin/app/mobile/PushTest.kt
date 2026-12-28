@@ -257,7 +257,15 @@ class PushTest {
         assertTrue(older.isOpen.isCompleted)
         assertFalse(older.isOpen.await())
         assertFalse(newer.isOpen.isCompleted)
-        assertEquals(2, pending.count)
+        assertTrue(older.asked < newer.asked)
+    }
+
+    @Test
+    fun aSignOutDropsWhatWaitsForTheShell() = runTest {
+        val pending = PendingPushOpen()
+        pending.openings.offer(openingOf("a"))
+        pending.onSignOut()
+        assertNull(pending.openings.waiting.value)
     }
 
     @Test

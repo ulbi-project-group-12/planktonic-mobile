@@ -64,6 +64,7 @@ import app.mobile.auth.User
 import app.mobile.ui.chats.ChannelInfoRoute
 import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.MadeChannelHost
 import app.mobile.ui.chats.NewChannelHost
 import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.ui.chats.NewMessageHost
@@ -120,7 +121,7 @@ fun SessionRoot(
                     online = rememberOnlinePeople(viewModel()),
                     onNewMessage = host.onNewMessage,
                     openedChannel = host.opened,
-                    onOpenedHandled = host.onOpenedHandled,
+                    takeOpened = host.takeOpened,
                     departed = host.departed,
                     onDepartedClosed = host.onDepartedClosed,
                     conversation = { channelId, onOpenThread ->
@@ -156,10 +157,16 @@ fun SessionRoot(
                     },
                     openedTask = openedTask,
                     onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
-                    onLeave = tasksViewModel::leaveMessages,
+                    onLeave = {
+                        tasksViewModel.leaveMessages()
+                        host.onLeave()
+                    },
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
+                MadeChannelHost(newChannelViewModel, chatsViewModel, isCovered = newTask != null || madeTask != null)
             }
+            // Another sheet is a newer wish than a channel that is still being created.
+            LaunchedEffect(newTask != null) { if (newTask != null) host.onLeave() }
             NewMessageHost(chatsViewModel)
             NewChannelHost(newChannelViewModel)
             newTask?.let { state ->

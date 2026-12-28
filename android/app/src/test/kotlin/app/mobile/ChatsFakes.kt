@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ChannelOpening
+import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
@@ -306,3 +308,12 @@ class FakeChannelsApi : ChannelsApi {
         channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest,
     ): Unit = unused()
 }
+
+/** For a shell without the view models behind it. */
+fun openingOf(channelId: String) = ChannelOpening(channelId, signIn = 1, slug = "team", asked = 1)
+
+/** The conversation that the shell is to open. */
+val ChatsViewModel.openedId: String? get() = opened.value?.channelId
+
+/** What the shell does with it. */
+fun ChatsViewModel.showOpened(): Boolean = opened.value?.let(::take) == true

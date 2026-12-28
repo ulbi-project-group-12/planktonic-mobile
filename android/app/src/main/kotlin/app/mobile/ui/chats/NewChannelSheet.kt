@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.R
+import app.mobile.ui.tasks.MadeNotice
 
 /** The "New channel" sheet while it is open. */
 @Composable
@@ -55,6 +56,19 @@ fun NewChannelHost(viewModel: NewChannelViewModel) {
             onDismiss = viewModel::dismiss,
         )
     }
+}
+
+/**
+ * "Channel … created", when the user went on to something else meanwhile. It waits for the sheets, which would cover it:
+ * these two, and with [isCovered] any other.
+ */
+@Composable
+fun MadeChannelHost(viewModel: NewChannelViewModel, chats: ChatsViewModel, isCovered: Boolean = false) {
+    val made by viewModel.made.collectAsStateWithLifecycle()
+    val sheet by viewModel.state.collectAsStateWithLifecycle()
+    val newMessage by chats.newMessage.collectAsStateWithLifecycle()
+    if (isCovered || sheet != null || newMessage != null) return
+    made?.let { MadeNotice(it, stringResource(R.string.new_channel_made, it.name), onOpen = viewModel::openMade, onClose = viewModel::forgetMade) }
 }
 
 data class NewChannelActions(
@@ -99,7 +113,7 @@ fun NewChannelForm(state: NewChannelState, actions: NewChannelActions) {
             // Also on a sheet opened during the wait, which has no failure of its own.
             state.resting -> Message(stringResource(R.string.new_channel_rate_limited))
             state.access == ProjectAccess.GONE -> Message(stringResource(R.string.new_channel_gone))
-            state.access == ProjectAccess.FORBIDDEN || state.failure == NewChannelFailure.FORBIDDEN -> Message(stringResource(R.string.new_channel_forbidden))
+            state.access == ProjectAccess.FORBIDDEN -> Message(stringResource(R.string.new_channel_forbidden))
             state.failure != null && !state.failure.isOfName && !state.failure.isOfDescription && state.failure !in SAID_ELSEWHERE ->
                 Message(stringResource(textOf(state.failure)))
         }
@@ -143,7 +157,13 @@ fun NewChannelForm(state: NewChannelState, actions: NewChannelActions) {
             Switch(checked = state.isPrivate, onCheckedChange = null, enabled = !state.submitting)
         }
         Button(onClick = actions.onSubmit, enabled = state.canSubmit, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(if (state.submitting) R.string.new_message_creating else R.string.new_channel_submit))
+            val label = when {
+                state.submitting -> R.string.new_message_creating
+                // In the button, so that nothing moves for the moment it takes.
+                state.access == ProjectAccess.OPEN && !state.isListRead -> R.string.new_channel_list_loading
+                else -> R.string.new_channel_submit
+            }
+            Text(stringResource(label))
         }
     }
 }
@@ -210,7 +230,6 @@ private fun textOf(failure: NewChannelFailure): Int = when (failure) {
     NewChannelFailure.NAME_REFUSED -> R.string.new_channel_name_refused
     NewChannelFailure.DESCRIPTION_TOO_LONG -> R.string.new_channel_description_too_long
     NewChannelFailure.DESCRIPTION_REFUSED -> R.string.new_channel_description_refused
-    NewChannelFailure.FORBIDDEN -> R.string.new_channel_forbidden
     NewChannelFailure.REFUSED -> R.string.new_channel_failed
     NewChannelFailure.RATE_LIMITED -> R.string.new_channel_rate_limited
     NewChannelFailure.OFFLINE -> R.string.error_offline

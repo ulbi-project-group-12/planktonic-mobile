@@ -13,6 +13,7 @@ import app.mobile.ui.feed.SavedTexts
 import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.tasks.ProjectRepository
 import app.mobile.chats.NewChannels
+import app.mobile.api.models.ChannelList200ResponseInner
 import app.mobile.api.models.ChannelUpdate200Response
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
@@ -23,6 +24,8 @@ import app.mobile.chats.NewGroups
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.push.PendingPushOpen
+import app.mobile.push.PushTarget
+import app.mobile.ui.chats.MadeChannelHost
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.rememberChatsHost
@@ -86,7 +89,7 @@ class NewConversationShellTest {
                 chats = host.chats,
                 profile = { Text("the profile") },
                 openedChannel = host.opened,
-                onOpenedHandled = host.onOpenedHandled,
+                takeOpened = host.takeOpened,
                 departed = host.departed,
                 onDepartedClosed = host.onDepartedClosed,
                 conversation = { id, _ -> Text("feed of $id") },
@@ -96,17 +99,22 @@ class NewConversationShellTest {
         return viewModel
     }
 
-    /** UL-619: the shell opens a channel that was just created, over whatever tab it is on. */
-    @Test
-    fun aCreatedChannelIsOpenedOnce() {
-        workspaceApi.projects = { listOf(project("CORE")) }
-        channelsApi.createChannel = { ChannelUpdate200Response(archivedAt = null, description = "", id = idOf("design"), name = "design", type = "PUBLIC") }
+    private val made = mutableListOf<ChannelList200ResponseInner>()
+
+    private class ChannelShell(val chats: ChatsViewModel, val channels: NewChannelViewModel, val pushOpen: PendingPushOpen)
+
+    /** The shell with "New channel" in it (UL-619). */
+    private fun channelShell(): ChannelShell {
+        workspaceApi.projects = { listOf(project("CORE"), project("WEB")) }
+        channelsApi.createChannel = { ChannelUpdate200Response(archivedAt = null, description = "", id = idOf(it.name), name = it.name, type = "PUBLIC").also { made += channel(it.name) } }
+        channelsApi.channels = { key -> if (key == "CORE") made.toList() else emptyList() }
         val projects = ProjectRepository()
         val listed = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, projects = projects)
         runBlocking { workspaces.refresh() }
-        val chats = ChatsViewModel(workspaces, listed, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), departed, projects)
+        val pushOpen = PendingPushOpen()
+        val chats = ChatsViewModel(workspaces, listed, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), departed, projects)
         val channels = NewChannelViewModel(
-            workspaces, listed, projects, NewChannels(SessionApi(channelsApi), tokens.signIns), PendingPushOpen(), tokens.signIns, SavedStateHandle(), SavedTexts(),
+            workspaces, listed, projects, NewChannels(SessionApi(channelsApi), tokens.signIns), pushOpen, tokens.signIns, SavedStateHandle(), SavedTexts(),
         )
         compose.setContent {
             val host = rememberChatsHost(chats, channels)
@@ -114,19 +122,124 @@ class NewConversationShellTest {
                 chats = host.chats,
                 profile = { Text("the profile") },
                 openedChannel = host.opened,
-                onOpenedHandled = host.onOpenedHandled,
+                takeOpened = host.takeOpened,
+                onLeave = host.onLeave,
                 conversation = { id, _ -> Text("feed of $id") },
             )
+            MadeChannelHost(channels, chats)
         }
+        compose.waitForIdle()
+        return ChannelShell(chats, channels, pushOpen)
+    }
+
+    private fun showsFeedOf(name: String) = compose.onNodeWithText("feed of ${idOf(name)}").assertExists()
+
+    /** UL-619: the shell opens a channel that was just created, over whatever tab it is on. */
+    @Test
+    fun aCreatedChannelIsOpenedOnce() {
+        val shell = channelShell()
         compose.onNodeWithContentDescription("New channel in Core").performClick()
         compose.runOnIdle {
-            channels.updateName("design")
-            channels.submit()
+            shell.channels.updateName("design")
+            shell.channels.submit()
         }
 
-        compose.onNodeWithText("feed of ${idOf("design")}").assertExists()
-        assertNull(channels.opened.value)
+        showsFeedOf("design")
+        assertNull(shell.chats.opened.value)
+        compose.onNodeWithText("created", substring = true).assertDoesNotExist()
     }
+
+    /** Both wait for the shell in the same frame; then another channel is created. */
+    @Test
+    fun aNotificationOfTheNewChannelIsAnsweredWithItAndNothingStaysBehind() {
+        val shell = channelShell()
+        val tapped = compose.runOnIdle {
+            shell.channels.start("CORE")
+            shell.channels.updateName("design")
+            shell.channels.submit()
+            assertEquals("the shell has not taken it yet", idOf("design").toString(), shell.chats.openedId)
+            shell.pushOpen.set(PushTarget(workspace("team").id.toString(), idOf("design").toString()))
+        }
+        showsFeedOf("design")
+        compose.onNodeWithText("created", substring = true).assertDoesNotExist()
+        assertEquals(true, runBlocking { tapped.isOpen.await() })
+
+        compose.runOnIdle {
+            shell.channels.start("CORE")
+            shell.channels.updateName("later")
+            shell.channels.submit()
+        }
+        showsFeedOf("later")
+        assertNull(shell.chats.opened.value)
+    }
+
+    @Test
+    fun aNotificationOfAnotherChannelWinsAndTheNewOneIsTold() {
+        val shell = channelShell()
+        val tapped = compose.runOnIdle {
+            shell.channels.start("CORE")
+            shell.channels.updateName("design")
+            shell.channels.submit()
+            shell.pushOpen.set(PushTarget(workspace("team").id.toString(), idOf("general").toString()))
+        }
+        showsFeedOf("general")
+        assertEquals(true, runBlocking { tapped.isOpen.await() })
+
+        compose.onNodeWithText("Channel “design” created").assertExists()
+        compose.onNodeWithText("Open").performClick()
+        showsFeedOf("design")
+        compose.onNodeWithText("Channel “design” created").assertDoesNotExist()
+    }
+
+    @Test
+    fun anOpeningThatIsOutOfDateWhenTheShellGetsToItOpensNothing() {
+        val shell = channelShell()
+        compose.runOnIdle {
+            shell.channels.start("CORE")
+            shell.channels.updateName("design")
+            shell.channels.submit()
+            assertEquals(idOf("design").toString(), shell.chats.openedId)
+            shell.chats.leave()
+        }
+        compose.onNodeWithText("Channel “design” created").assertExists()
+        compose.onNodeWithText("feed of", substring = true).assertDoesNotExist()
+    }
+
+    /** The list is slow to take the new row, and the user goes on. */
+    @Test
+    fun aNewChannelDoesNotTakeTheUserFromWhereTheyWentAndIsToldOnceNoSheetCoversIt() {
+        for (way in listOf("tab", "channel sheet", "people sheet")) {
+            val shell = if (way == "tab") channelShell().also { last = it } else last!!
+            val held = CompletableDeferred<Unit>()
+            conversationDao.beforeRows = { held.await() }
+            compose.runOnIdle {
+                shell.channels.start("CORE")
+                shell.channels.updateName("n of $way")
+                shell.channels.submit()
+            }
+            when (way) {
+                "tab" -> compose.onNodeWithText("Profile").performClick()
+                "channel sheet" -> compose.runOnIdle { shell.channels.start("WEB") }
+                else -> compose.runOnIdle { shell.chats.startNewMessage() }
+            }
+            compose.waitForIdle()
+            compose.runOnIdle { conversationDao.beforeRows = {}; held.complete(Unit) }
+            compose.waitForIdle()
+
+            compose.onNodeWithText("feed of", substring = true).assertDoesNotExist()
+            val notice = compose.onNodeWithText("Channel “n of $way” created")
+            if (way != "tab") notice.assertDoesNotExist()
+            compose.runOnIdle {
+                shell.channels.dismiss()
+                shell.chats.dismissNewMessage()
+            }
+            notice.assertExists()
+            compose.onNodeWithContentDescription("Close").performClick()
+            notice.assertDoesNotExist()
+        }
+    }
+
+    private var last: ChannelShell? = null
 
     private fun leavesTheUserWhereTheyWent(vararg picked: String) {
         val viewModel = shell()

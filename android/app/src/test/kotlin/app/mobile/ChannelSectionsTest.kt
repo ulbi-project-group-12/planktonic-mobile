@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import org.robolectric.RuntimeEnvironment
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import app.mobile.chats.Conversation
@@ -109,5 +111,45 @@ class ChannelSectionsTest {
         state = state.copy(failure = NewChannelFailure.NAME_TAKEN, found = FoundChannel("1", "design"))
         compose.onNodeWithText("This name is already used in the workspace.", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Open it").assertIsEnabled()
+    }
+
+    /** From the gate of #126: another reader of the lists may get the projects and not their channels. */
+    @Test
+    fun aProjectWhoseChannelsWereNotReadIsNotCalledEmpty() {
+        var chats by mutableStateOf(ChatsUi(ChatsViewModel.sectionsOf(emptyList(), known)))
+        compose.setContent { ChannelListPane(chats, null, {}) }
+        compose.onNodeWithText("No channels yet.").assertDoesNotExist()
+
+        chats = ChatsUi(ChatsViewModel.sectionsOf(emptyList(), known, read = setOf("CORE")))
+        compose.onNodeWithText("No channels yet.").assertIsDisplayed()
+
+        chats = chats.copy(refreshing = true)
+        compose.onNodeWithText("No channels yet.").assertDoesNotExist()
+
+        chats = chats.copy(refreshing = false, syncFailed = true)
+        compose.onNodeWithText("No channels yet.").assertDoesNotExist()
+    }
+
+    @Test
+    fun theButtonSaysThatItWaitsForTheList() {
+        var state by mutableStateOf(NewChannelState("CORE", access = ProjectAccess.OPEN, isListRead = false))
+        compose.setContent { NewChannelForm(state, NewChannelActions()) }
+        compose.onNodeWithText("Loading the channel list…").assertIsNotEnabled()
+
+        state = state.copy(isListRead = true)
+        compose.onNodeWithText("Create channel").assertIsEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp-mdpi")
+    fun theFormScrollsWhereItDoesNotFit() {
+        RuntimeEnvironment.setFontScale(2f)
+        compose.setContent {
+            NewChannelForm(
+                NewChannelState("CORE", "Core", ProjectAccess.OPEN, mayExist = true, found = FoundChannel("1", "design"), cut = true, keptInFull = false),
+                NewChannelActions(),
+            )
+        }
+        compose.onNodeWithText("Create channel").performScrollTo().assertIsDisplayed()
     }
 }

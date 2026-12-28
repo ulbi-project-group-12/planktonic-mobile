@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.CreateChannelResult
@@ -47,7 +48,6 @@ enum class NewChannelFailure {
     DESCRIPTION_TOO_LONG,
     DESCRIPTION_NULL,
     DESCRIPTION_REFUSED,
-    FORBIDDEN,
     REFUSED,
     RATE_LIMITED,
     OFFLINE,
@@ -60,14 +60,19 @@ enum class NewChannelFailure {
 
 data class FoundChannel(val id: String, val name: String)
 
+/** A channel that was created while the user went on to something else: it is told of, not opened. */
+data class MadeChannel(val id: String, val name: String)
+
 /**
  * The "New channel" sheet. [projectName] is null while the project may not be named. [mayExist]: an earlier press may
- * have made a channel; [found] is a channel of that name that the project did not have before it.
+ * have made a channel; [found] is a channel of that name that the project did not have before it. [isListRead]: the stored
+ * list was read, without which a new channel could not be told from an older one, so nothing is sent before.
  */
 data class NewChannelState(
     val projectKey: String,
     val projectName: String? = null,
     val access: ProjectAccess = ProjectAccess.LOADING,
+    val isListRead: Boolean = true,
     val name: String = "",
     val description: String = "",
     val isPrivate: Boolean = false,
@@ -79,7 +84,7 @@ data class NewChannelState(
     val cut: Boolean = false,
     val keptInFull: Boolean = true,
 ) {
-    val canSubmit: Boolean get() = access == ProjectAccess.OPEN && !submitting && !resting
+    val canSubmit: Boolean get() = access == ProjectAccess.OPEN && isListRead && !submitting && !resting
 }
 
 /**
@@ -93,7 +98,7 @@ class NewChannelViewModel @Inject constructor(
     private val conversations: ConversationRepository,
     private val projects: ProjectRepository,
     private val channels: NewChannels,
-    private val pushOpen: PendingPushOpen,
+    pushOpen: PendingPushOpen,
     private val signIns: SignIns,
     savedState: SavedStateHandle,
     savedTexts: SavedTexts,
@@ -120,19 +125,21 @@ class NewChannelViewModel @Inject constructor(
 
         fun found(): FoundChannel? {
             if (access == ProjectAccess.GONE) return null
-            return projectChannels().firstOrNull { row ->
-                !row.archived && form.doubts.any { it.name.equals(row.name, ignoreCase = true) && row.id !in it.before }
-            }?.let { FoundChannel(it.id, it.name) }
+            val doubt = form.doubt ?: return null
+            val before = doubt.before ?: return null
+            return projectChannels().firstOrNull { !it.archived && doubt.has(it.name) && it.id !in before }?.let { FoundChannel(it.id, it.name) }
         }
     }
 
     private val mutableState = MutableStateFlow<NewChannelState?>(null)
     val state: StateFlow<NewChannelState?> = mutableState.asStateFlow()
 
-    private val openedState = MutableStateFlow<String?>(null)
+    private val madeState = MutableStateFlow<MadeChannel?>(null)
 
-    /** A channel to open, once: the screen opens it, then calls [consumeOpened]. */
-    val opened: StateFlow<String?> = openedState.asStateFlow()
+    /** The channel to tell of: in its own workspace, and only while the list has it. */
+    val made: StateFlow<MadeChannel?> = madeState.asStateFlow()
+
+    private val openings = pushOpen.openings
 
     private val slug: StateFlow<String?> = workspaces.current
         .map { it?.slug }
@@ -147,6 +154,12 @@ class NewChannelViewModel @Inject constructor(
     /** Runs through the wait of a 429. */
     private var rest: Job? = null
 
+    /** What a 201 said. */
+    private class Made(val signIn: Int, val key: NewChannelKey, val id: String)
+
+    private var told: Made? = null
+    private var telling: Job? = null
+
     private val drafts = NewChannelDrafts(savedState, savedTexts) { key, fits ->
         if (sheet?.key == key) mutableState.value = mutableState.value?.copy(keptInFull = fits)
     }
@@ -157,17 +170,19 @@ class NewChannelViewModel @Inject constructor(
         viewModelScope.launch {
             combine(signIns.changes, slug) { account, workspace -> account to workspace }.distinctUntilChanged().collect { (account, workspace) ->
                 val open = sheet
+                forgetMade()
                 if (open != null && (open.signIn != account || open.key.slug != workspace)) park()
                 if (account != null && workspace != null) restore(account, workspace)
             }
         }
+        // Opened by another way: nothing is left to tell.
+        viewModelScope.launch { openings.taken.collect { if (it != null && it.channelId == told?.id) forgetMade() } }
         // The activity keeps this model across accounts.
         viewModelScope.launch {
             signIns.changes.drop(1).collect {
                 sheet?.takeIf { it.signIn != signIns.current }?.let { close() }
                 unanswered.clear()
                 rest?.cancel()
-                openedState.value = null
                 drafts.keepOnly(signIns.currentId)
             }
         }
@@ -181,19 +196,22 @@ class NewChannelViewModel @Inject constructor(
         val workspace = slug.value ?: return
         val owner = signIns.currentId ?: return
         if (projects.current(account, workspace)?.any { it.key == projectKey && it.canCreateChannel } != true) return
-        open(account, NewChannelKey(owner, workspace, projectKey))
+        val key = NewChannelKey(owner, workspace, projectKey)
+        // Another sheet is a newer wish than a channel that is still being created; the same one is not.
+        if (key !in unanswered) openings.ask()
+        open(account, key)
     }
 
-    fun updateName(value: String) = edit { it.copy(name = value) }
+    fun updateName(value: String) = edit { it.copy(name = value, nameCut = false) }
 
-    fun updateDescription(value: String) = edit { it.copy(description = value) }
+    fun updateDescription(value: String) = edit { it.copy(description = value, descriptionCut = false) }
 
     fun updatePrivate(value: Boolean) = edit { it.copy(isPrivate = value) }
 
     private fun edit(change: (ChannelForm) -> ChannelForm) {
         val open = sheet ?: return
         if (open.submitting) return
-        open.form = change(open.form).copy(cut = false)
+        open.form = change(open.form)
         open.failure = null
         show(open)
     }
@@ -216,38 +234,46 @@ class NewChannelViewModel @Inject constructor(
         show(pressed)
         if (problem != null) return
         val isPrivate = pressed.form.isPrivate
-        val tapsBefore = pushOpen.count
-        val attempt = ChannelAttempt(name, pressed.projectChannels().map { it.id })
+        val wish = openings.ask()
+        val attempt = ChannelDoubt.after(pressed.form.doubt, name, pressed.projectChannels())
         pressed.form = pressed.form.copy(sending = attempt)
         show(pressed)
         viewModelScope.launch {
+            val sent = conversations.asking()
             val result = channels.create(pressed.signIn, pressed.key.slug, pressed.key.projectKey, name, description, isPrivate)
-            answered(pressed, attempt, result, tapsBefore)
+            answered(pressed, attempt, result, wish, sent)
         }
     }
 
-    private suspend fun answered(pressed: Sheet, attempt: ChannelAttempt, result: CreateChannelResult, tapsBefore: Int) {
+    private suspend fun answered(pressed: Sheet, attempt: ChannelDoubt, result: CreateChannelResult, wish: Int, sent: ConversationRepository.Asked) {
         val key = pressed.key
+        // First, so that the sheet is not open for another press in between.
+        if (result == CreateChannelResult.Forbidden || result == CreateChannelResult.Gone) {
+            signIns.boundOr(Unit, pressed.signIn) {
+                conversations.refusedCreate(key.slug, key.projectKey, gone = result == CreateChannelResult.Gone)
+            }
+            // At once: what the sheet follows reaches it a moment later.
+            pressed.projects = projects.current(pressed.signIn, key.slug)
+        }
         unanswered.remove(key, pressed)
         pressed.submitting = false
         pressed.form = pressed.form.copy(sending = null)
         if (result is CreateChannelResult.Created) {
-            created(pressed, result, tapsBefore)
+            created(pressed, result, wish, sent)
             return
         }
         pressed.failure = when (result) {
             CreateChannelResult.NameTaken -> NewChannelFailure.NAME_TAKEN
-            CreateChannelResult.Forbidden -> NewChannelFailure.FORBIDDEN
             CreateChannelResult.NameRefused -> NewChannelFailure.NAME_REFUSED
             CreateChannelResult.DescriptionRefused -> NewChannelFailure.DESCRIPTION_REFUSED
             CreateChannelResult.Refused -> NewChannelFailure.REFUSED
             CreateChannelResult.Offline -> NewChannelFailure.OFFLINE
             CreateChannelResult.Unknown -> NewChannelFailure.UNKNOWN
             is CreateChannelResult.RateLimited -> NewChannelFailure.RATE_LIMITED
-            // Gone is said by the project's own state; a sheet of a sign-in that ended is not shown at all.
+            // Forbidden and gone are said by the project's own state, until a list says otherwise; a sheet of a sign-in that ended is not shown at all.
             else -> null
         }
-        if (result == CreateChannelResult.Unknown) pressed.form = pressed.form.copy(doubts = pressed.form.doubts + attempt)
+        if (result == CreateChannelResult.Unknown) pressed.form = pressed.form.copy(doubt = attempt)
         if (result is CreateChannelResult.RateLimited) {
             rest = viewModelScope.launch {
                 delay(result.waitMs)
@@ -256,61 +282,90 @@ class NewChannelViewModel @Inject constructor(
             }
         }
         show(pressed)
-        if (result == CreateChannelResult.Forbidden || result == CreateChannelResult.Gone) {
-            signIns.boundOr(Unit, pressed.signIn) {
-                conversations.refusedCreate(key.slug, key.projectKey, gone = result == CreateChannelResult.Gone)
-            }
-            reload(key.slug)
-        }
+        if (result == CreateChannelResult.Forbidden || result == CreateChannelResult.Gone) reload(key.slug)
         // Once, to name what a lost answer may have made.
-        if (result == CreateChannelResult.Unknown || (result == CreateChannelResult.NameTaken && pressed.form.doubts.isNotEmpty())) reload(key.slug)
+        if (result == CreateChannelResult.Unknown || (result == CreateChannelResult.NameTaken && pressed.form.doubt != null)) reload(key.slug)
     }
 
-    private suspend fun created(pressed: Sheet, made: CreateChannelResult.Created, tapsBefore: Int) {
+    private suspend fun created(pressed: Sheet, answer: CreateChannelResult.Created, wish: Int, sent: ConversationRepository.Asked) {
         val key = pressed.key
         val isShown = sheet === pressed
         val projectName = pressed.project?.name
         if (isShown) close()
         drafts.remove(key)
+        val made = Made(pressed.signIn, key, answer.channelId)
         signIns.boundOr(Unit, pressed.signIn) {
-            try {
+            val isThere = try {
                 conversations.addCreated(
-                    key.slug, made.channelId, ConversationKind.CHANNEL, made.name,
-                    projectKey = key.projectKey, projectName = projectName, isPrivate = made.isPrivate,
-                ) {
-                    // Not over what the user asked for meanwhile, and only in its own workspace.
-                    if (isShown && tapsBefore == pushOpen.count && slug.value == key.slug) openedState.value = made.channelId
-                }
+                    key.slug, made.id, ConversationKind.CHANNEL, answer.name,
+                    projectKey = key.projectKey, projectName = projectName, isPrivate = answer.isPrivate, asked = sent,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // It exists on the server; the list read brings it.
-                write { if (isShown && tapsBefore == pushOpen.count && slug.value == key.slug) openedState.value = made.channelId }
+                true
+            }
+            write {
+                when {
+                    !isThere -> Unit
+                    isShown -> openings.offer(openingOf(made, wish) { tell(made) })
+                    else -> tell(made)
+                }
             }
         }
         reload(key.slug)
+    }
+
+    /** [onLost]: the user asked for something else since. */
+    private fun openingOf(made: Made, wish: Int, onLost: () -> Unit = {}) =
+        ChannelOpening(made.id, made.signIn, made.key.slug, wish, yields = true, isWanted = { made.mayShow() }) { isOpen ->
+            // Told wherever a sign-out runs.
+            if (!isOpen) viewModelScope.launch { onLost() }
+        }
+
+    /** Neither the channel nor its project was lost since. */
+    private fun Made.mayShow(): Boolean =
+        !conversations.isRemoved(id) && projects.current(signIn, key.slug)?.none { it.key == key.projectKey } != true
+
+    private fun tell(made: Made) {
+        if (made.signIn != signIns.current || made.key.slug != slug.value || !made.mayShow()) return
+        // A notification led there already.
+        if (openings.taken.value?.channelId == made.id) return
+        forgetMade()
+        told = made
+        telling = viewModelScope.launch {
+            combine(conversations.observe(made.key.slug), projects.observe(made.signIn, made.key.slug)) { rows, _ ->
+                rows.firstOrNull { it.id == made.id && !it.archived && made.mayShow() }
+            }.collect { row ->
+                // Shown before and lost now: it does not come back later.
+                if (row == null && madeState.value != null) forgetMade() else madeState.value = row?.let { MadeChannel(it.id, it.name) }
+            }
+        }
+    }
+
+    /** It was read, or is not to be told any more. */
+    fun forgetMade() {
+        told = null
+        madeState.value = null
+        telling?.cancel()
+    }
+
+    /** Opens the channel that [made] names. */
+    fun openMade() {
+        val made = told ?: return
+        forgetMade()
+        openings.offer(openingOf(made, openings.ask()))
     }
 
     /** Opens the channel that [NewChannelState.found] names. */
     fun openFound() {
         val open = sheet ?: return
         val found = open.found() ?: return
-        if (open.submitting) return
-        viewModelScope.launch {
-            signIns.boundOr(Unit, open.signIn) {
-                write {
-                    if (sheet === open) {
-                        close()
-                        drafts.remove(open.key)
-                        openedState.value = found.id
-                    }
-                }
-            }
-        }
-    }
-
-    fun consumeOpened() {
-        openedState.value = null
+        if (open.submitting || open.signIn != signIns.current) return
+        close()
+        drafts.remove(open.key)
+        openings.offer(openingOf(Made(open.signIn, open.key, found.id), openings.ask()))
     }
 
     /** The user puts the text away, except while a request is out: what becomes of it is not known yet. */
@@ -363,15 +418,16 @@ class NewChannelViewModel @Inject constructor(
             projectKey = shown.key.projectKey,
             projectName = shown.project?.name,
             access = shown.access,
+            isListRead = shown.rows != null,
             name = form.name,
             description = form.description,
             isPrivate = form.isPrivate,
             submitting = shown.submitting,
             resting = rest?.isActive == true,
             failure = shown.failure,
-            mayExist = form.doubts.isNotEmpty(),
+            mayExist = form.doubt != null,
             found = shown.found(),
-            cut = form.cut,
+            cut = form.nameCut || form.descriptionCut,
             keptInFull = kept,
         )
     }

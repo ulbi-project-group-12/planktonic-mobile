@@ -168,6 +168,8 @@
     <string name="new_channel_unknown">The channel may have been created. Check the list before trying again.</string>
     <string name="new_channel_found">The channel “%1$s” is in this project’s list now. It may be the one you asked for.</string>
     <string name="new_channel_open">Open it</string>
+    <string name="new_channel_made">Channel “%1$s” created</string>
+    <string name="new_channel_list_loading">Loading the channel list…</string>
     <string name="new_channel_text_cut">The end of the text was lost when the app was closed by the system.</string>
     <string name="new_channel_text_not_kept">This text is too long to be kept in full if the system closes the app.</string>
     <string name="channel_info">About channel</string>

@@ -7,7 +7,11 @@ import app.mobile.api.models.ChannelList200ResponseInner
 import app.mobile.api.models.ChannelUpdate200Response
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DepartedChats
+import app.mobile.chats.NewGroups
+import app.mobile.tasks.TaskRepository
 import app.mobile.chats.NewChannels
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushTarget
@@ -44,6 +48,65 @@ import org.junit.Test
 import java.io.IOException
 import java.net.UnknownHostException
 
+/** One process of the app, with two workspaces the user is in. */
+internal class NewChannelProcess(
+    val tokens: MemoryTokenStore = signedInStore(),
+    val saved: SavedStateHandle = SavedStateHandle(),
+    val currentWorkspace: MemoryCurrentWorkspaceStore = MemoryCurrentWorkspaceStore(),
+    /** The server's channels of the project, and its project list. */
+    val server: MutableList<ChannelList200ResponseInner> = mutableListOf(),
+    tasks: TaskRepository? = null,
+) {
+    val workspaceApi = FakeWorkspaceApi()
+    val channelsApi = FakeChannelsApi()
+    var projectList = listOf(project("CORE"))
+    var listReads = 0
+    val workspaces = WorkspaceRepository(FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+    val projects = ProjectRepository()
+    val access = ChannelAccess()
+    val dao = FakeConversationDao()
+    val conversations = ConversationRepository(
+        dao, SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns,
+        projects = projects, tasks = tasks, access = access,
+    )
+    val pushOpen = PendingPushOpen()
+
+    /** The chats tab, which holds what is opened; made only when a test asks for it. */
+    val chats by lazy {
+        ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), DepartedChats(), projects)
+    }
+    val viewModel = NewChannelViewModel(
+        workspaces, conversations, projects, NewChannels(SessionApi(channelsApi), tokens.signIns), pushOpen, tokens.signIns, saved, SavedTexts(),
+    )
+    val sheet get() = viewModel.state.value
+    val opened get() = pushOpen.openings.waiting.value?.channelId
+    val posts get() = channelsApi.createdChannels
+    val listed get() = dao.rows.value.map { it.name }
+
+    suspend fun start() {
+        workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        workspaceApi.projects = { listReads++; projectList }
+        channelsApi.channels = { server.toList() }
+        workspaces.refresh()
+        currentWorkspace.set("team")
+        conversations.refresh("team")
+    }
+
+    fun answersWith(name: String, type: String = "PUBLIC") {
+        channelsApi.createChannel = {
+            server += channel(name, type)
+            ChannelUpdate200Response(archivedAt = null, description = "", id = idOf(name), name = name, type = type)
+        }
+    }
+
+    fun fails(error: Exception) {
+        channelsApi.createChannel = { throw error }
+    }
+
+    /** What the system would hand to the next process now. */
+    fun reborn() = NewChannelProcess(tokens, SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }), currentWorkspace, server)
+}
+
 /** "New channel" (UL-619) over the real repositories: the table of its states against what reaches it. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NewChannelTest {
@@ -53,70 +116,19 @@ class NewChannelTest {
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    /** One process of the app, with two workspaces the user is in. */
-    private class Process(
-        val tokens: MemoryTokenStore = signedInStore(),
-        val saved: SavedStateHandle = SavedStateHandle(),
-        val currentWorkspace: MemoryCurrentWorkspaceStore = MemoryCurrentWorkspaceStore(),
-        /** The server's channels of the project, and its project list. */
-        val server: MutableList<ChannelList200ResponseInner> = mutableListOf(),
-    ) {
-        val workspaceApi = FakeWorkspaceApi()
-        val channelsApi = FakeChannelsApi()
-        var projectList = listOf(project("CORE"))
-        var listReads = 0
-        val workspaces = WorkspaceRepository(FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
-        val projects = ProjectRepository()
-        val dao = FakeConversationDao()
-        val conversations = ConversationRepository(
-            dao, SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns,
-            projects = projects,
-        )
-        val pushOpen = PendingPushOpen()
-        val viewModel = NewChannelViewModel(
-            workspaces, conversations, projects, NewChannels(SessionApi(channelsApi), tokens.signIns), pushOpen, tokens.signIns, saved, SavedTexts(),
-        )
-        val sheet get() = viewModel.state.value
-        val posts get() = channelsApi.createdChannels
-        val listed get() = dao.rows.value.map { it.name }
-
-        suspend fun start() {
-            workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
-            workspaceApi.projects = { listReads++; projectList }
-            channelsApi.channels = { server.toList() }
-            workspaces.refresh()
-            currentWorkspace.set("team")
-            conversations.refresh("team")
-        }
-
-        fun answersWith(name: String, type: String = "PUBLIC") {
-            channelsApi.createChannel = {
-                server += channel(name, type)
-                ChannelUpdate200Response(archivedAt = null, description = "", id = idOf(name), name = name, type = type)
-            }
-        }
-
-        fun fails(error: Exception) {
-            channelsApi.createChannel = { throw error }
-        }
-
-        /** What the system would hand to the next process now. */
-        fun reborn() = Process(tokens, SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }), currentWorkspace, server)
-    }
-
-    private suspend fun TestScope.process(): Process = Process().also {
+    private suspend fun TestScope.process(): NewChannelProcess = NewChannelProcess().also {
         it.start()
         advanceUntilIdle()
     }
 
-    private fun TestScope.typed(process: Process, name: String = "design"): Process {
+    private fun TestScope.typed(process: NewChannelProcess, name: String = "design"): NewChannelProcess {
         process.viewModel.start("CORE")
         process.viewModel.updateName(name)
         runCurrent()
         return process
     }
 
-    private fun TestScope.press(process: Process) {
+    private fun TestScope.press(process: NewChannelProcess) {
         process.viewModel.submit()
         advanceUntilIdle()
     }
@@ -133,7 +145,7 @@ class NewChannelTest {
 
         assertEquals(listOf("team/CORE" to ChannelCreateRequest("Design", "drafts", ChannelCreateRequest.Type.PRIVATE)), process.posts)
         assertNull(process.sheet)
-        assertEquals(idOf("Design").toString(), process.viewModel.opened.value)
+        assertEquals(idOf("Design").toString(), process.opened)
         val row = process.dao.rows.value.single()
         assertEquals(listOf("CORE", "Core", "true"), listOf(row.projectKey, row.projectName, row.isPrivate.toString()))
         assertNull("nothing is left to send", process.saved.get<String>(NewChannelDrafts.SAVED))
@@ -157,7 +169,7 @@ class NewChannelTest {
         }
         press(process)
         assertEquals(listOf("design"), process.listed)
-        assertEquals(idOf("design").toString(), process.viewModel.opened.value)
+        assertEquals(idOf("design").toString(), process.opened)
     }
 
     @Test
@@ -257,11 +269,11 @@ class NewChannelTest {
         assertEquals(NewChannelFailure.UNKNOWN, process.sheet?.failure)
         assertEquals(true, process.sheet?.mayExist)
         assertEquals("design", process.sheet?.found?.name)
-        assertNull("nothing is opened by itself", process.viewModel.opened.value)
+        assertNull("nothing is opened by itself", process.opened)
 
         process.viewModel.openFound()
         advanceUntilIdle()
-        assertEquals(idOf("design").toString(), process.viewModel.opened.value)
+        assertEquals(idOf("design").toString(), process.opened)
         assertNull(process.sheet)
         assertNull(process.saved.get<String>(NewChannelDrafts.SAVED))
     }
@@ -326,12 +338,13 @@ class NewChannelTest {
     fun aRefusalOfTheRightHidesItUntilALaterListGivesItBack() = runTest {
         val process = typed(process())
         process.fails(httpError(403))
-        val old = CompletableDeferred<Unit>()
+        val reads = process.listReads
         process.projectList = listOf(project("CORE").copy(canCreateChannel = false))
 
         press(process)
 
         assertEquals(ProjectAccess.FORBIDDEN, process.sheet?.access)
+        assertEquals("the list is read after it", reads + 1, process.listReads)
         assertEquals("design", process.sheet?.name)
         press(process)
         assertEquals("nothing more is sent", 1, process.posts.size)
@@ -339,7 +352,7 @@ class NewChannelTest {
         process.conversations.refresh("team")
         advanceUntilIdle()
         assertEquals(ProjectAccess.OPEN, process.sheet?.access)
-        old.complete(Unit)
+        assertNull("nothing says any more that it is forbidden", process.sheet?.failure)
     }
 
     @Test
@@ -404,7 +417,7 @@ class NewChannelTest {
         assertNull(process.sheet?.found)
         process.viewModel.openFound()
         advanceUntilIdle()
-        assertNull(process.viewModel.opened.value)
+        assertNull(process.opened)
     }
 
     @Test
@@ -417,11 +430,14 @@ class NewChannelTest {
         typed(process)
         process.fails(IOException("broken"))
 
+        assertEquals(false, process.sheet?.isListRead)
+        assertEquals("the button does not offer what a press would not do", false, process.sheet?.canSubmit)
         press(process)
         assertEquals(0, process.posts.size)
 
         held.complete(Unit)
         advanceUntilIdle()
+        assertEquals(true, process.sheet?.canSubmit)
         press(process)
         assertEquals(1, process.posts.size)
         assertNull("it was there before", process.sheet?.found)
@@ -501,7 +517,7 @@ class NewChannelTest {
         held.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(process.viewModel.opened.value)
+        assertNull(process.opened)
         assertEquals(listOf("design" to "team"), process.dao.rows.value.map { it.name to it.workspaceSlug })
         assertNull(process.saved.get<String>(NewChannelDrafts.SAVED))
     }
@@ -537,7 +553,7 @@ class NewChannelTest {
             ChannelUpdate200Response(archivedAt = null, description = "", id = idOf("design"), name = "design", type = "PUBLIC")
         }
         press(process)
-        assertNull(process.viewModel.opened.value)
+        assertNull(process.opened)
         assertNull(process.sheet)
     }
 
@@ -559,7 +575,7 @@ class NewChannelTest {
         advanceUntilIdle()
 
         assertNull(process.sheet)
-        assertNull(process.viewModel.opened.value)
+        assertNull(process.opened)
         assertEquals(emptyList<String>(), process.listed)
         assertNull(process.saved.get<String>(NewChannelDrafts.SAVED))
     }
@@ -613,6 +629,14 @@ class NewChannelTest {
         assertEquals("d".repeat(1_000), next.sheet?.description)
         assertNotNull(next.sheet?.name)
         assertEquals(true, next.sheet?.cut)
+        next.viewModel.updatePrivate(true)
+        next.viewModel.updateName("another")
+        assertEquals("the lost end was of the description", true, next.sheet?.cut)
+        next.viewModel.viewModelScope.cancel()
+        val third = next.reborn()
+        third.start()
+        advanceUntilIdle()
+        assertEquals(true, third.sheet?.cut)
         next.viewModel.updateDescription("short")
         assertFalse(next.sheet!!.cut)
         assertTrue(next.sheet!!.keptInFull)

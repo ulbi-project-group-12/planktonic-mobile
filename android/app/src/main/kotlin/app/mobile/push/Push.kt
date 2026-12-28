@@ -4,6 +4,7 @@ import android.content.Context
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.chats.ChannelOpenings
 import com.google.android.gms.tasks.Task
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.google.firebase.FirebaseApp
@@ -275,20 +276,17 @@ object PushExtras {
 @Singleton
 class PendingPushOpen @Inject constructor() : SignOutHook {
     /** [isOpen] ends once: true when the shell shows the conversation, false when it will not. */
-    class Opening(val target: PushTarget) {
+    class Opening(val target: PushTarget, val asked: Int) {
         val isOpen = CompletableDeferred<Boolean>()
     }
 
     private val state = MutableStateFlow<Opening?>(null)
     val opening: StateFlow<Opening?> = state.asStateFlow()
 
-    /** How often something was asked to be opened: what the user asked for before the last time gives way to it. */
-    @Volatile
-    var count = 0
-        private set
+    /** The hand-over to the shell, and the order in which the user asked for what it is to open. */
+    val openings = ChannelOpenings()
 
-    fun set(target: PushTarget): Opening = Opening(target).also { newer ->
-        count++
+    fun set(target: PushTarget): Opening = Opening(target, openings.ask()).also { newer ->
         state.getAndUpdate { newer }?.isOpen?.complete(false)
     }
 
@@ -302,5 +300,6 @@ class PendingPushOpen @Inject constructor() : SignOutHook {
 
     override suspend fun onSignOut() {
         take()?.isOpen?.complete(false)
+        openings.clear()
     }
 }

@@ -170,6 +170,8 @@
     <string name="new_channel_unknown">Возможно, канал уже создан. Прежде чем пробовать снова, проверьте список.</string>
     <string name="new_channel_found">Канал «%1$s» сейчас есть в списке этого проекта. Возможно, это тот, что вы создавали.</string>
     <string name="new_channel_open">Открыть его</string>
+    <string name="new_channel_made">Канал «%1$s» создан</string>
+    <string name="new_channel_list_loading">Загружаем список каналов…</string>
     <string name="new_channel_text_cut">Конец текста потерян: система закрыла приложение.</string>
     <string name="new_channel_text_not_kept">Текст слишком длинный: если система закроет приложение, он сохранится не целиком.</string>
     <string name="channel_info">О канале</string>

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
+import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
@@ -107,7 +108,9 @@ class ChatsViewModel @Inject constructor(
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
                 val known = signIn?.let { projects.observe(it, current) } ?: flowOf(null)
-                combine(conversations.observe(current), known) { rows, listed -> ChatsList(sectionsOf(rows, listed), archivedOf(rows)) }
+                combine(conversations.observe(current), known, conversations.observeReadProjects(current)) { rows, listed, read ->
+                    ChatsList(sectionsOf(rows, listed, read), archivedOf(rows))
+                }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -129,21 +132,18 @@ class ChatsViewModel @Inject constructor(
     /** Grows when the picker opens, submits or closes: an answer asked before that has no place in it. */
     private var pickerGeneration = 0
 
-    /** Grows with each tapped notification: what the user asked to open before it is not opened any more. */
-    private var pushTaps = 0
-
     /** Whose picker a request was made for. */
     private data class Asked(val slug: String, val generation: Int)
 
     private val Asked.stillCurrent: Boolean get() = generation == pickerGeneration && slug == this@ChatsViewModel.slug.value
 
-    private val openedState = MutableStateFlow<String?>(null)
+    private val openings = pushOpen.openings
 
     /** Conversations to close: the screen closes them, then calls [consumeDeparted]. */
     val departed: StateFlow<Set<String>> = departedChats.ids
 
-    /** A conversation to open, once: the screen opens it, then calls [consumeOpened]. */
-    val opened: StateFlow<String?> = openedState.asStateFlow()
+    /** A conversation to open, whoever asked for it: the shell opens it if [take] says so. */
+    val opened: StateFlow<ChannelOpening?> = openings.waiting
 
     init {
         viewModelScope.launch {
@@ -159,15 +159,12 @@ class ChatsViewModel @Inject constructor(
         viewModelScope.launch {
             signIns.changes.drop(1).collect {
                 cancelNewMessage()
-                openedState.value = null
+                openings.clear()
                 departedChats.closed(departedChats.ids.value)
                 syncFailedState.value = false
             }
         }
     }
-
-    /** What [openedState] shows, when that came from [pushOpen]. */
-    private var fromPush: PendingPushOpen.Opening? = null
 
     private suspend fun openFromPush() {
         val opening = pushOpen.take() ?: return
@@ -180,7 +177,6 @@ class ChatsViewModel @Inject constructor(
 
     private suspend fun open(opening: PendingPushOpen.Opening) = signIns.boundOr(Unit) {
         val target = opening.target
-        pushTaps++
         val slugOfTarget = workspaces.slugOf(target.workspaceId) ?: run {
             // A workspace joined since the list was stored.
             try {
@@ -191,6 +187,8 @@ class ChatsViewModel @Inject constructor(
             }
             workspaces.slugOf(target.workspaceId)
         } ?: return@boundOr
+        // Nor to its workspace: the user asked for something else since, and is there.
+        if (openings.isOvertaken(opening.asked)) return@boundOr
         val shown = slug.value
         if (shown != slugOfTarget) {
             workspaces.switchTo(slugOfTarget)
@@ -206,10 +204,14 @@ class ChatsViewModel @Inject constructor(
             refresh()
         }
         ensureCurrent()
-        fromPush = opening
-        openedState.value = target.channelId
-        // Taken back before the screen opened it.
-        if (!opening.isOpen.await() && fromPush === opening) openedState.compareAndSet(target.channelId, null)
+        val handed = ChannelOpening(target.channelId, signIn, slugOfTarget, opening.asked) { opening.isOpen.complete(it) }
+        openings.offer(handed)
+        try {
+            opening.isOpen.await()
+        } finally {
+            // Taken back, or replaced by the next one, before the shell opened it.
+            openings.withdraw(handed)
+        }
     }
 
     fun refresh() {
@@ -219,6 +221,7 @@ class ChatsViewModel @Inject constructor(
     fun startNewMessage() {
         val current = slug.value ?: return
         if (creating()) return
+        openings.ask()
         val asked = nextRequest(current)
         newMessageState.value = NewMessageState.Loading
         newMessageJob = viewModelScope.launch {
@@ -267,22 +270,25 @@ class ChatsViewModel @Inject constructor(
 
     /** The sheet's button: a direct message with the one person picked, or a group with several (UL-625). */
     fun submitNewMessage() {
+        val signIn = signIns.current ?: return
         val current = slug.value ?: return
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
         if (!ready.canSubmit) return
         val asked = nextRequest(current)
         newMessageState.value = ready.copy(opening = true, failed = null)
-        val tapsBefore = pushTaps
+        val wish = openings.ask()
         newMessageJob = viewModelScope.launch {
+            val sent = conversations.asking()
             val result = if (ready.isGroup) {
                 groups.create(current, ready.picked.toList())
             } else {
                 conversations.openDirectMessage(current, ready.picked.single())
             }
             if (!asked.stillCurrent) return@launch
+            var isThere = true
             if (result is OpenResult.Opened) {
                 // Named and known for a group even when the list cannot be read.
-                list(current, result.channelId, ready)
+                isThere = list(current, result.channelId, ready, sent)
                 if (!asked.stillCurrent) return@launch
             }
             when (result) {
@@ -290,7 +296,7 @@ class ChatsViewModel @Inject constructor(
                     newMessageState.value = null
                     // At once: an opening that waited for the list could take the user away from
                     // wherever they went meanwhile, with a draft there. The list catches up behind.
-                    if (tapsBefore == pushTaps) openedState.value = result.channelId
+                    if (isThere) openings.offer(ChannelOpening(result.channelId, signIn, current, wish, yields = true))
                     refresh()
                 }
                 OpenResult.SignInEnded -> newMessageState.value = null
@@ -310,14 +316,16 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun list(slug: String, channelId: String, ready: NewMessageState.Ready) {
+    /** False when the user is out of it again. */
+    private suspend fun list(slug: String, channelId: String, ready: NewMessageState.Ready, sent: ConversationRepository.Asked): Boolean {
         val name = ready.members.filter { it.userId in ready.picked }.joinToString(", ") { it.name }
-        try {
-            conversations.addCreated(slug, channelId, if (ready.isGroup) ConversationKind.GROUP else ConversationKind.DIRECT, name)
+        return try {
+            conversations.addCreated(slug, channelId, if (ready.isGroup) ConversationKind.GROUP else ConversationKind.DIRECT, name, asked = sent)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // It exists on the server; the list read brings it.
+            true
         }
     }
 
@@ -332,10 +340,12 @@ class ChatsViewModel @Inject constructor(
 
     fun consumeDeparted(channelIds: Set<String>) = departedChats.closed(channelIds)
 
-    fun consumeOpened() {
-        fromPush?.let { it.isOpen.complete(it.target.channelId == openedState.value) }
-        fromPush = null
-        openedState.value = null
+    /** Whether the shell is to show [opening] now: only in its own workspace and sign-in, and if nothing newer was asked for. */
+    fun take(opening: ChannelOpening): Boolean = openings.take(opening, signIns.current, slug.value)
+
+    /** The user went somewhere else in the shell: what was asked for before does not take them away from there. */
+    fun leave() {
+        openings.ask()
     }
 
     private suspend fun load(current: String) {
@@ -359,9 +369,10 @@ class ChatsViewModel @Inject constructor(
 
         /**
          * Channels under their project, in the server's order; then direct messages and groups. With the project list
-         * [known], it says which projects there are: each has a section, and a channel of any other is not shown.
+         * [known], it says which projects there are: each has a section, and a channel of any other is not shown. [read]
+         * are the projects whose channels [list] has.
          */
-        fun sectionsOf(list: List<Conversation>, known: List<Project>? = null): List<ChannelSection> {
+        fun sectionsOf(list: List<Conversation>, known: List<Project>? = null, read: Set<String> = emptySet()): List<ChannelSection> {
             val (channels, direct) = list.filterNot { it.archived }.partition { it.kind == ConversationKind.CHANNEL }
             val byProject = channels.groupBy { it.projectKey }
             val sections = known?.map { project ->
@@ -370,6 +381,7 @@ class ChatsViewModel @Inject constructor(
                     SectionTitle.Project(project.name),
                     byProject[project.key].orEmpty().map(::rowOf),
                     newChannelIn = project.key.takeIf { project.canCreateChannel },
+                    isRead = project.key in read,
                 )
             } ?: byProject.map { (key, rows) ->
                 ChannelSection("project:$key", SectionTitle.Project(rows.first().projectName ?: key.orEmpty()), rows.map(::rowOf))

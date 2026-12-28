@@ -170,7 +170,7 @@ class GroupConversationsTest {
         assertEquals(listOf("team" to listOf(idOf("user:Ada"), idOf("user:Alan"))), channelsApi.created)
         assertTrue(channelsApi.opened.isEmpty())
         assertEquals(readBefore + 1, reads)
-        assertEquals(groupId, viewModel.opened.value)
+        assertEquals(groupId, viewModel.openedId)
         assertNull(viewModel.newMessage.value)
     }
 
@@ -182,7 +182,7 @@ class GroupConversationsTest {
         viewModel.submitNewMessage()
         advanceUntilIdle()
 
-        assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+        assertEquals(idOf("group:new").toString(), viewModel.openedId)
     }
 
     @Test
@@ -300,7 +300,7 @@ class GroupConversationsTest {
         advanceUntilIdle()
 
         assertNull(viewModel.newMessage.value)
-        assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+        assertEquals(idOf("group:new").toString(), viewModel.openedId)
         held.complete(Unit)
     }
 
@@ -324,12 +324,12 @@ class GroupConversationsTest {
 
         pushOpen.set(PushTarget(workspace("team").id.toString(), "tapped"))
         runCurrent()
-        assertEquals("tapped", viewModel.opened.value)
-        viewModel.consumeOpened()
+        assertEquals("tapped", viewModel.openedId)
+        viewModel.showOpened()
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
         assertNull(viewModel.newMessage.value)
     }
 
@@ -653,7 +653,7 @@ class GroupConversationsTest {
         assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
         assertEquals(1, channelsApi.created.size)
         assertEquals(readBefore + 1, reads)
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
     }
 
     @Test
@@ -705,7 +705,7 @@ class GroupConversationsTest {
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
         assertNull(viewModel.newMessage.value)
         assertEquals(readBefore, reads)
     }
@@ -725,7 +725,7 @@ class GroupConversationsTest {
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
         assertNull(viewModel.newMessage.value)
     }
 

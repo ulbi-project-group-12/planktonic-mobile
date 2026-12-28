@@ -39,6 +39,7 @@ import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.mobile.R
+import app.mobile.chats.ChannelOpening
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
@@ -73,7 +74,7 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * switching tabs.
  *
  * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
- * shell opens it, then calls [onOpenedHandled]. [departed] names the conversations the user left
+ * shell opens it if [takeOpened] says that it is still to be opened. [departed] names the conversations the user left
  * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed]. [onLeave] is told of every change of the
  * tab or of what is open in the chats, whoever made it.
  */
@@ -87,8 +88,8 @@ fun MainScaffold(
     workspaceSwitcher: (@Composable () -> Unit)? = null,
     online: OnlinePeople? = null,
     onNewMessage: () -> Unit = {},
-    openedChannel: String? = null,
-    onOpenedHandled: () -> Unit = {},
+    openedChannel: ChannelOpening? = null,
+    takeOpened: (ChannelOpening) -> Boolean = { true },
     departed: Set<String> = emptySet(),
     onDepartedClosed: (Set<String>) -> Unit = {},
     conversation: (@Composable (channelId: String, onOpenThread: (rootId: String) -> Unit) -> Unit)? = null,
@@ -112,10 +113,10 @@ fun MainScaffold(
     // Not the first of them, which a rotation or a new process restores.
     LaunchedEffect(chatsBackStack) { snapshotFlow { destination to chatsBackStack.toList() }.drop(1).collect { leave() } }
     LaunchedEffect(openedChannel) {
-        val id = openedChannel ?: return@LaunchedEffect
+        val opening = openedChannel ?: return@LaunchedEffect
+        if (!takeOpened(opening)) return@LaunchedEffect
         destination = Destination.CHATS
-        chatsBackStack.openChannel(id)
-        onOpenedHandled()
+        chatsBackStack.openChannel(opening.channelId)
     }
     LaunchedEffect(departed) {
         if (departed.isEmpty()) return@LaunchedEffect

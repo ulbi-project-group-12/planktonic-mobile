@@ -48,6 +48,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.mobile.chats.ChannelOpening
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ChannelPin
 import app.mobile.chats.ConversationRepository
@@ -445,11 +446,11 @@ class PinsSheetTest {
             initializer { FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1L }, pinned = pins) }
         }
         val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow("$CHANNEL", "Ada", kind = kind)))))
-        var opened by mutableStateOf<String?>("$CHANNEL")
+        var opened by mutableStateOf<ChannelOpening?>(openingOf("$CHANNEL"))
         show {
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                 MainScaffold(
-                    chats = chats, profile = {}, openedChannel = opened, onOpenedHandled = { opened = null },
+                    chats = chats, profile = {}, openedChannel = opened, takeOpened = { opened = null; true },
                     conversation = { id, _ -> ChannelFeedRoute(id) },
                     channelInfo = { _, _, _ -> },
                     pins = { PinsRoute(it) },

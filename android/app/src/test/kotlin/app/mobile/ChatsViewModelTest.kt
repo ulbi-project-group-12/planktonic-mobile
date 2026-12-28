@@ -154,10 +154,10 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertNull(viewModel.newMessage.value)
-        assertEquals(idOf("dm:$ada").toString(), viewModel.opened.value)
+        assertEquals(idOf("dm:$ada").toString(), viewModel.openedId)
 
-        viewModel.consumeOpened()
-        assertNull(viewModel.opened.value)
+        viewModel.showOpened()
+        assertNull(viewModel.openedId)
     }
 
     @Test
@@ -176,7 +176,7 @@ class ChatsViewModelTest {
         val state = viewModel.newMessage.value as NewMessageState.Ready
         assertEquals(OpenResult.Forbidden, state.failed)
         assertFalse(state.opening)
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
     }
 
     @Test
@@ -209,7 +209,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertEquals("other", currentWorkspace.slug.value)
-        assertEquals(idOf("general").toString(), viewModel.opened.value)
+        assertEquals(idOf("general").toString(), viewModel.openedId)
         assertNull(pushOpen.opening.value)
     }
 
@@ -225,7 +225,7 @@ class ChatsViewModelTest {
         val opened = pushOpen.set(here)
         advanceUntilIdle()
         assertFalse("the screen has not opened it yet", opened.isOpen.isCompleted)
-        viewModel.consumeOpened()
+        viewModel.showOpened()
         assertTrue(opened.isOpen.await())
 
         val unknown = pushOpen.set(PushTarget(idOf("gone").toString(), idOf("general").toString()))
@@ -236,15 +236,15 @@ class ChatsViewModelTest {
         advanceUntilIdle()
         pushOpen.withdraw(withdrawn)
         advanceUntilIdle()
-        assertNull("it does not open later", viewModel.opened.value)
+        assertNull("it does not open later", viewModel.openedId)
 
         val older = pushOpen.set(here)
         advanceUntilIdle()
         val newer = pushOpen.set(PushTarget(idOf("team").toString(), "newer"))
         advanceUntilIdle()
         assertFalse(older.isOpen.await())
-        assertEquals("newer", viewModel.opened.value)
-        viewModel.consumeOpened()
+        assertEquals("newer", viewModel.openedId)
+        viewModel.showOpened()
         assertTrue(newer.isOpen.await())
     }
 
@@ -259,7 +259,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertEquals("team", currentWorkspace.slug.value)
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
     }
 
     /** UL-619, from the gate of #109: the answer is about the conversation the screen opened. */
@@ -277,7 +277,7 @@ class ChatsViewModelTest {
         viewModel.togglePerson(idOf("user:Ada").toString())
         viewModel.submitNewMessage()
         advanceUntilIdle()
-        viewModel.consumeOpened()
+        viewModel.showOpened()
 
         assertFalse(asked.isOpen.await())
     }
