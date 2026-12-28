@@ -6,6 +6,7 @@ import app.mobile.auth.OfSignIn
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.onlyFor
+import app.mobile.push.PendingPushOpen
 import app.mobile.workspace.InviteLink
 import app.mobile.workspace.InvitePreview
 import app.mobile.workspace.PendingInvite
@@ -54,6 +55,7 @@ class WorkspaceViewModel @Inject constructor(
     private val repository: WorkspaceRepository,
     private val pendingInvite: PendingInvite,
     private val signIns: SignIns,
+    private val pushOpen: PendingPushOpen = PendingPushOpen(),
 ) : ViewModel() {
     private val synced = MutableStateFlow(false)
     private val syncFailed = MutableStateFlow(false)
@@ -124,7 +126,11 @@ class WorkspaceViewModel @Inject constructor(
         }
     }
 
-    fun select(slug: String) = submit { repository.select(slug) }
+    /** A conversation that the user opened after this choice and before its answer is where they stay. */
+    fun select(slug: String) = submit {
+        val asked = pushOpen.openings.ask()
+        repository.select(slug) { !pushOpen.openings.isOvertaken(asked) }
+    }
 
     fun startCreate() {
         clearResult()

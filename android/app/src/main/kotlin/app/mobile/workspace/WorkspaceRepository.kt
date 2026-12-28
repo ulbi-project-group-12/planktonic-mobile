@@ -174,11 +174,11 @@ class WorkspaceRepository @Inject constructor(
         return ++choices
     }
 
-    /** Switches to [slug] after the server confirms the user may open it. */
-    suspend fun select(slug: String): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
+    /** Switches to [slug] after the server confirms the user may open it, if that [isWanted] still. */
+    suspend fun select(slug: String, isWanted: () -> Boolean = { true }): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
         call {
             workspaceApi { workspaceGetBySlug(slug) }
-            write { choose(slug) }
+            write { if (isWanted()) choose(slug) }
             WorkspaceResult.Success(slug)
         }.also { result ->
             if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent()
