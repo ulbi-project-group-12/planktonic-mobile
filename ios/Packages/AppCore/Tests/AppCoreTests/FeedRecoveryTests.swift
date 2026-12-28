@@ -332,10 +332,76 @@ struct FeedRecoveryTests {
         await world.pass(seconds: 600)
         // Two questions, the rows from before the reconnect and what follows them.
         let asked = await world.server.pages - pages
-        #expect(asked <= 40)
+        #expect(asked <= 32)
         await world.server.heal()
         #expect(await world.pass(upTo: 130) { world.seqs() == [1, 2, 3, 4] })
         #expect(!world.feed.hasNewer)
+    }
+
+    /// The read of the kept rows makes way for another load, and does not begin with short pauses again.
+    @Test func aLoadInBetweenDoesNotShortenThePause() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.getStuck(.unavailable)
+        await world.server.fail("/messages", .unavailable)
+        // Again, now that no read of the rows can succeed in between.
+        world.store.apply(.reconnecting)
+        await world.store.connect()
+        await world.pass(seconds: 200)
+        func rowReads() async -> Int { await world.server.asked.count { $0.hasSuffix("afterSeq=0") } }
+        // Right after a read of the rows, so that none is due while the page sets out.
+        let earlier = await rowReads()
+        #expect(await world.pass(upTo: 70) { await rowReads() > earlier })
+        await world.pass(seconds: 3)
+        let page = await world.server.hold("/messages")
+        let loading = Task { await feed.loadLatest() }
+        #expect(await eventually { await page.reached.raised == 1 })
+        let before = await rowReads()
+        await world.pass(seconds: 70)
+        #expect(await rowReads() == before)
+        await page.release.raise()
+        _ = await loading.value
+        await world.pass(seconds: 50)
+        #expect(await rowReads() == before + 1)
+        // A new connection asks at once, and then with short pauses.
+        world.store.apply(.reconnecting)
+        await world.store.connect()
+        let connected = await rowReads()
+        await world.pass(seconds: 8)
+        #expect(await rowReads() >= connected + 3)
+    }
+
+    /// An answer ends the long pauses: one to the read of the rows, or another load that has them all.
+    @Test(arguments: [true, false])
+    func anAnswerMakesThePauseShortAgain(byRows: Bool) async {
+        let world = await RecoveryWorld(byRows ? 70 : 3)
+        let feed = await world.open()
+        await feed.loadOlder()
+        func reads() async -> Int { await world.server.asked.count { $0.contains("afterSeq=") } }
+        world.store.apply(.reconnecting)
+        await world.store.connect()
+        #expect(await world.pass(upTo: 5) { await reads() > 0 })
+        await world.pass(seconds: 5)
+        world.store.apply(.reconnecting)
+        await world.server.fail("/messages", .unavailable)
+        await world.store.connect()
+        await world.pass(seconds: 100)
+        await world.server.heal()
+        if byRows {
+            // The first page of the rows comes, the second does not.
+            let page = await world.server.hold("afterSeq=0")
+            #expect(await world.pass(upTo: 61) { await page.reached.raised == 1 })
+            await world.server.fail("/messages", .unavailable)
+            await page.release.raise()
+        } else {
+            await feed.loadLatest()
+            await world.pass(seconds: 61)
+            await world.server.fail("/messages", .unavailable)
+            feed.noteRefused()
+        }
+        let before = await reads()
+        await world.pass(seconds: 9)
+        #expect(await reads() >= before + 4)
     }
 
     /// The rows kept through a reconnect are read again no sooner than that either.

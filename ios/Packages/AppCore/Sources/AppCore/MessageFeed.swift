@@ -369,6 +369,8 @@ public final class MessageFeed: ComposerDraft {
     private var verificationPaused = false
     var unverifiedSeqsForTests: Set<Int64> { unverified }
     private var verification: Task<Void, Never>?
+    /// The pause after its next failure. Kept when it only makes way for another load.
+    private var verificationPause = MessageFeed.firstEndPause
     private var attachmentSettling: Task<Void, Never>?
     /// Page re-reads caused by one file, remembered across merges so a chatty channel cannot
     /// restart them forever. A reconnect or a later visit can add one small round, to a hard cap.
@@ -1269,6 +1271,7 @@ public final class MessageFeed: ComposerDraft {
     private func cancelVerification() {
         verification?.cancel()
         verification = nil
+        verificationPause = Self.firstEndPause
     }
 
     /// Fetches the unverified rows again, a page at a time. On screen only: a visit starts it too.
@@ -1277,16 +1280,20 @@ public final class MessageFeed: ComposerDraft {
         verification = Task { [weak self, clock] in
             let due = [self?.accessPauseEnd, self?.heldUntil].compactMap { $0 }.max()
             if let due, due > clock.now { await clock.pause(until: due) }
-            var pause = Self.firstEndPause
-            while !Task.isCancelled, let fetched = await self?.verifyPage() {
-                if fetched {
-                    pause = Self.firstEndPause
-                } else {
-                    await clock.pause(until: max(clock.now + pause, self?.heldUntil ?? clock.now))
-                    pause = min(pause * 2, Self.longestEndPause)
-                }
-            }
+            while !Task.isCancelled, let due = await self?.verifyOnce() { await clock.pause(until: due) }
         }
+    }
+
+    /// When to go on; nil: nothing is left to do now.
+    private func verifyOnce() async -> ContinuousClock.Instant? {
+        // Cancelled on its way, it has no say in the pause of the next one.
+        guard let fetched = await verifyPage(), !Task.isCancelled else { return nil }
+        guard !fetched else {
+            verificationPause = Self.firstEndPause
+            return clock.now
+        }
+        defer { verificationPause = min(verificationPause * 2, Self.longestEndPause) }
+        return max(clock.now + verificationPause, heldUntil ?? clock.now)
     }
 
     private var needsVerification: Bool {
@@ -1313,6 +1320,7 @@ public final class MessageFeed: ComposerDraft {
         // A load under way can bring these rows itself, and checks again when it ends.
         guard endLoads == 0, needsVerification else {
             verification = nil
+            if !needsVerification { verificationPause = Self.firstEndPause }
             return nil
         }
         // A closed channel without a row to ask for.
