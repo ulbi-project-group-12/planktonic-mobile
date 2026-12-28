@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ChannelOpening
+import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
@@ -84,7 +86,10 @@ class FakeConversationDao : ConversationDao() {
     var joined: Set<String>? = null
 
     override fun observe(slug: String): Flow<List<ConversationEntity>> =
-        rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }
+        rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }.onStart { beforeObserve() }
+
+    /** Test hook before the first list of a workspace is observed: Room has not read it yet. */
+    var beforeObserve: suspend () -> Unit = {}
 
     /** Test hook before the first answer of an observed channel: Room has not read the row yet. */
     var beforeObserveChannel: suspend () -> Unit = {}
@@ -178,7 +183,7 @@ class FakeChannelsApi : ChannelsApi {
     var channels: suspend (String) -> List<ChannelList200ResponseInner> = { emptyList() }
     var directMessages: suspend (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
     var groups: suspend (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
-    var open: (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
+    var open: suspend (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
     val opened = mutableListOf<Pair<String, UUID>>()
 
     override suspend fun channelList(slug: String, key: String) = channels(key)
@@ -207,8 +212,13 @@ class FakeChannelsApi : ChannelsApi {
         return ChannelUpdate200Response(archivedAt = null, description = "", id = channelId, name = "secret", type = "PRIVATE")
     }
 
-    override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response =
-        unused()
+    var createChannel: suspend (ChannelCreateRequest) -> ChannelUpdate200Response = { unused() }
+    val createdChannels = mutableListOf<Pair<String, ChannelCreateRequest>>()
+
+    override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response {
+        createdChannels += "$slug/$key" to channelCreateRequest
+        return createChannel(channelCreateRequest)
+    }
 
     var create: suspend (List<UUID>) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("group:new")) }
     val created = mutableListOf<Pair<String, List<UUID>>>()
@@ -298,3 +308,12 @@ class FakeChannelsApi : ChannelsApi {
         channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest,
     ): Unit = unused()
 }
+
+/** For a shell without the view models behind it. */
+fun openingOf(channelId: String) = ChannelOpening(channelId, signIn = 1, slug = "team", asked = 1)
+
+/** The conversation that the shell is to open. */
+val ChatsViewModel.openedId: String? get() = opened.value?.channelId
+
+/** What the shell does with it. */
+fun ChatsViewModel.showOpened(): Boolean = opened.value?.let(::take) == true

@@ -248,6 +248,30 @@ Versions without a path in their filter leave its links to the browser.
   was waiting to be sent stays "not sent". An upload the api refused (403, 404) offers Retry, so that
   the file can go after a restore. A list read that shows the channel restored undoes all of it.
   `channel:removed` deletes the row, and the name with it.
+- **New channel** (UL-619): each project has a section in the chats, also without channels, from the in-memory
+  `ProjectRepository`; with its list known, a channel of a project that is not in it is not shown. A project with
+  `canCreateChannel` has "+" in its header. The sheet (`ui/chats/NewChannelViewModel.kt`) sends one POST per press
+  through the single-shot client, always with `type`, and not before the stored list was read. After a 201 the channel is
+  listed from the answer and opened. If the user asked for something else since the press (a notification, another sheet, tab
+  or conversation), it is not opened: a notice names it, with "Open", once no sheet covers it. In another workspace it is only listed.
+  A removal noticed after the POST was sent, by an event or by a list that lacks the channel again, is newer than the 201
+  (`ConversationRepository.asking`), also until the shell takes it: then it is neither listed, opened nor told. The route has no idempotency key: without a clear answer
+  the sheet says that the channel may exist, reads the list once and names a channel of that name that the project did not
+  have before, with "Open it"; nothing is opened by itself. A name is unique in the workspace, so another press cannot
+  make a second channel of it. A 403 or 404 takes the right or the project off the chats until a list asked later says otherwise
+  (`ProjectRepository.observeForChannels`); the tasks go only by the list. A 429 is waited out. The text is kept like that of a new task (`NewChannelDrafts.kt`):
+  through rotation, a workspace switch and the process's end, until it is sent, dismissed or signed out. With it is saved
+  one list of the channels from before the first lost answer, of at most 6 000 characters for all drafts; a longer one is not
+  saved, and the next process says that a channel may exist without naming one. No event announces a new channel: others see it
+  at their next list read.
+- **One way to open a conversation** (UL-619): a tapped notification, an accepted invitation, "New message" and "New channel"
+  hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
+  newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
+  Another tab, conversation or sheet is a wish too, but not where the shell goes by itself. `MainScaffold.onPlace` tells
+  which, and what is open now: a notice is left out only while its channel is on screen. A saved message (UL-606) or the
+  channel of a task opens at once, without the hand-over, and counts as a wish that was reached (`onOpen`): nothing asked
+  for before opens over it. The
+  shell asks again when it takes one (sign-in, workspace, order, not lost since), and whoever asked is told once whether it opened.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
   make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed

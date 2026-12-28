@@ -119,9 +119,14 @@ private fun statusLabel(task: MessageTask): String = when (task.statusKind) {
 
 /** "Task WEB-12 created", over the screen the reader is on; it goes by itself, later for who needs more time. */
 @Composable
-internal fun MadeTaskNotice(route: TaskRoute, onOpen: () -> Unit, onClose: () -> Unit) {
+internal fun MadeTaskNotice(route: TaskRoute, onOpen: () -> Unit, onClose: () -> Unit) =
+    MadeNotice(route, stringResource(R.string.task_made, route.taskKey), onOpen, onClose)
+
+/** [made] is what the notice is about: another one gets its own time. */
+@Composable
+internal fun MadeNotice(made: Any, text: String, onOpen: () -> Unit, onClose: () -> Unit) {
     val accessibility = LocalAccessibilityManager.current
-    LaunchedEffect(route) {
+    LaunchedEffect(made) {
         delay(accessibility?.calculateRecommendedTimeoutMillis(NOTICE_MS, containsIcons = true, containsText = true, containsControls = true) ?: NOTICE_MS)
         onClose()
     }
@@ -136,7 +141,7 @@ internal fun MadeTaskNotice(route: TaskRoute, onOpen: () -> Unit, onClose: () ->
         ) {
             Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    stringResource(R.string.task_made, route.taskKey),
+                    text,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f, fill = false).padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )

@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -154,10 +155,10 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertNull(viewModel.newMessage.value)
-        assertEquals(idOf("dm:$ada").toString(), viewModel.opened.value)
+        assertEquals(idOf("dm:$ada").toString(), viewModel.openedId)
 
-        viewModel.consumeOpened()
-        assertNull(viewModel.opened.value)
+        viewModel.showOpened()
+        assertNull(viewModel.openedId)
     }
 
     @Test
@@ -176,7 +177,7 @@ class ChatsViewModelTest {
         val state = viewModel.newMessage.value as NewMessageState.Ready
         assertEquals(OpenResult.Forbidden, state.failed)
         assertFalse(state.opening)
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
     }
 
     @Test
@@ -209,7 +210,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertEquals("other", currentWorkspace.slug.value)
-        assertEquals(idOf("general").toString(), viewModel.opened.value)
+        assertEquals(idOf("general").toString(), viewModel.openedId)
         assertNull(pushOpen.opening.value)
     }
 
@@ -225,7 +226,7 @@ class ChatsViewModelTest {
         val opened = pushOpen.set(here)
         advanceUntilIdle()
         assertFalse("the screen has not opened it yet", opened.isOpen.isCompleted)
-        viewModel.consumeOpened()
+        viewModel.showOpened()
         assertTrue(opened.isOpen.await())
 
         val unknown = pushOpen.set(PushTarget(idOf("gone").toString(), idOf("general").toString()))
@@ -236,15 +237,15 @@ class ChatsViewModelTest {
         advanceUntilIdle()
         pushOpen.withdraw(withdrawn)
         advanceUntilIdle()
-        assertNull("it does not open later", viewModel.opened.value)
+        assertNull("it does not open later", viewModel.openedId)
 
         val older = pushOpen.set(here)
         advanceUntilIdle()
         val newer = pushOpen.set(PushTarget(idOf("team").toString(), "newer"))
         advanceUntilIdle()
         assertFalse(older.isOpen.await())
-        assertEquals("newer", viewModel.opened.value)
-        viewModel.consumeOpened()
+        assertEquals("newer", viewModel.openedId)
+        viewModel.showOpened()
         assertTrue(newer.isOpen.await())
     }
 
@@ -259,6 +260,63 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertEquals("team", currentWorkspace.slug.value)
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
+    }
+
+    /** UL-619, from the gate of #109: the answer is about the conversation the screen opened. */
+    @Test
+    fun anOpeningThatGaveWayToAnotherConversationIsNotReportedAsOpen() = runTest {
+        signedInto("team")
+        workspaceApi.members = { listOf(member("Ada")) }
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+
+        val asked = pushOpen.set(PushTarget(idOf("team").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+        viewModel.togglePerson(idOf("user:Ada").toString())
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+        viewModel.showOpened()
+
+        assertFalse(asked.isOpen.await())
+    }
+
+    @Test
+    fun aSwitchThatTheScreenNeverShowedIsUndone() = runTest {
+        signedInto("team", "other")
+        val pushOpen = PendingPushOpen()
+        ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        advanceUntilIdle()
+        // Still known by its id, but not in the list that the screen shows.
+        workspaceDao.hidden = "other"
+        workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+
+        pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+
+        assertEquals("team", currentWorkspace.slug.value)
+    }
+
+    /** The user chose while the notification still waited for its workspace: also the same one is their own choice. */
+    @Test
+    fun onlyItsOwnSwitchIsUndone() = runTest {
+        signedInto("team", "other", "third")
+        val pushOpen = PendingPushOpen()
+        ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        advanceUntilIdle()
+        workspaceDao.hidden = "other"
+        workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+        for (choice in listOf("other", "third")) {
+            workspaces.select("team")
+            runCurrent()
+            pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
+            runCurrent()
+            assertEquals("other", currentWorkspace.slug.value)
+            workspaces.select(choice)
+            advanceUntilIdle()
+            assertEquals(choice, currentWorkspace.slug.value)
+        }
     }
 }

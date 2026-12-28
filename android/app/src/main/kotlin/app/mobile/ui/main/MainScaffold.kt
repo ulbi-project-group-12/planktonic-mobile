@@ -22,11 +22,13 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -39,6 +41,8 @@ import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.mobile.R
+import app.mobile.chats.ChannelOpening
+import app.mobile.ui.chats.ChannelKey
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
@@ -56,7 +60,7 @@ import app.mobile.ui.feed.rememberOpenRequests
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TaskListKey
 import app.mobile.ui.tasks.openTask
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.withIndex
 
 /** The four top-level destinations (UL-536). */
 enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
@@ -76,10 +80,12 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * switching tabs.
  *
  * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
- * shell opens it, then calls [onOpenedHandled]. [departed] names the conversations the user left
+ * shell opens it if [takeOpened] says that it is still to be opened. [departed] names the conversations the user left
  * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed]. [onLeave] is told of every change of the
- * tab or of what is open in the chats, whoever made it. [profile] is given the way to open a conversation, also at one of
- * its messages (UL-606).
+ * tab or of what is open in the chats, whoever made it, and [onPlace] of the conversation that is open from then on, the first
+ * one too. Its isWish is true for a change that the user made: neither [openedChannel] nor [departed] is one, or an older
+ * notification would count as newer than what the user asked for since (UL-619). [profile] is given the way to open a
+ * conversation, also at one of its messages (UL-606), and so are the tasks: that is the user's wish, and [onOpen] is told first.
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -91,8 +97,8 @@ fun MainScaffold(
     workspaceSwitcher: (@Composable () -> Unit)? = null,
     online: OnlinePeople? = null,
     onNewMessage: () -> Unit = {},
-    openedChannel: String? = null,
-    onOpenedHandled: () -> Unit = {},
+    openedChannel: ChannelOpening? = null,
+    takeOpened: (ChannelOpening) -> Boolean = { true },
     departed: Set<String> = emptySet(),
     onDepartedClosed: (Set<String>) -> Unit = {},
     conversation: (@Composable (channelId: String, onOpenThread: (rootId: String) -> Unit) -> Unit)? = null,
@@ -103,6 +109,8 @@ fun MainScaffold(
     openedTask: TaskRoute? = null,
     onOpenedTaskHandled: () -> Unit = {},
     onLeave: () -> Unit = {},
+    onPlace: (channelId: String?, isWish: Boolean) -> Unit = { _, _ -> },
+    onOpen: () -> Unit = {},
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
@@ -119,16 +127,36 @@ fun MainScaffold(
         requests.ask(request)
         chatsBackStack.openChannel(request.channelId)
     }
+    val openForUser = { request: OpenRequest ->
+        onOpen()
+        open(request)
+    }
     val leave by rememberUpdatedState(onLeave)
-    // Not the first of them, which a rotation or a new process restores.
-    LaunchedEffect(chatsBackStack) { snapshotFlow { destination to chatsBackStack.toList() }.drop(1).collect { leave() } }
+    val tellPlace by rememberUpdatedState(onPlace)
+    val place = { destination to chatsBackStack.toList() }
+    // Where the shell went by itself, until the next change.
+    val ownPlace = remember { arrayOfNulls<Any>(1) }
+    LaunchedEffect(chatsBackStack) {
+        snapshotFlow(place).withIndex().collect { (index, now) ->
+            // Not the first of them, which a rotation or a new process restores.
+            if (index > 0) leave()
+            val (tab, stack) = now
+            val open = stack.filterIsInstance<ChannelKey>().lastOrNull()?.id
+            tellPlace(open.takeIf { tab == Destination.CHATS }, index > 0 && now != ownPlace[0])
+            ownPlace[0] = null
+        }
+    }
+    DisposableEffect(Unit) { onDispose { tellPlace(null, false) } }
     LaunchedEffect(openedChannel) {
-        open(OpenRequest(openedChannel ?: return@LaunchedEffect))
-        onOpenedHandled()
+        val opening = openedChannel ?: return@LaunchedEffect
+        if (!takeOpened(opening)) return@LaunchedEffect
+        open(OpenRequest(opening.channelId))
+        ownPlace[0] = place()
     }
     LaunchedEffect(departed) {
         if (departed.isEmpty()) return@LaunchedEffect
         departed.forEach(chatsBackStack::removeChannel)
+        ownPlace[0] = place()
         onDepartedClosed(departed)
     }
     LaunchedEffect(openedTask) {
@@ -188,12 +216,12 @@ fun MainScaffold(
                     ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins)
                 }
                 Destination.TASKS -> if (tasks != null) {
-                    tasks(tasksBackStack, adaptiveInfo) { channelId -> open(OpenRequest(channelId)) }
+                    tasks(tasksBackStack, adaptiveInfo) { channelId -> openForUser(OpenRequest(channelId)) }
                 } else {
                     ComingSoon(Destination.TASKS)
                 }
                 Destination.SEARCH -> ComingSoon(Destination.SEARCH)
-                Destination.PROFILE -> profile(open)
+                Destination.PROFILE -> profile(openForUser)
             }
         }
     }

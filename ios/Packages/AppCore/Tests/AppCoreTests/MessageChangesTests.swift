@@ -458,7 +458,9 @@ struct MessageChangesTests {
             return (200, wire(1, version: 2, deleted: true))
         }
         var told: [FeedMessage] = []
+        await server.setPins([wire(1)])
         let (feed, transport) = await openFeed(server) { told.append($0) }
+        await feed.pins.load()
         let pinReads = await transport.count("/api/channels/\(channel)/pins")
         let deleting = Task { await feed.changes.delete(feed.messages[0]) }
         await started.untilRaised()
@@ -682,7 +684,8 @@ struct MessageChangesTests {
         await server.setPins([])
         await feed.loadLatest()
         #expect(told.isEmpty)
-        #expect(feed.pins.count == 1)
+        // A deletion is final, whoever tells of it.
+        #expect(feed.pins.count == 0)
         await release.raise()
 
         #expect(await deleting.value)

@@ -170,7 +170,7 @@ class GroupConversationsTest {
         assertEquals(listOf("team" to listOf(idOf("user:Ada"), idOf("user:Alan"))), channelsApi.created)
         assertTrue(channelsApi.opened.isEmpty())
         assertEquals(readBefore + 1, reads)
-        assertEquals(groupId, viewModel.opened.value)
+        assertEquals(groupId, viewModel.openedId)
         assertNull(viewModel.newMessage.value)
     }
 
@@ -182,7 +182,7 @@ class GroupConversationsTest {
         viewModel.submitNewMessage()
         advanceUntilIdle()
 
-        assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+        assertEquals(idOf("group:new").toString(), viewModel.openedId)
     }
 
     @Test
@@ -300,8 +300,38 @@ class GroupConversationsTest {
         advanceUntilIdle()
 
         assertNull(viewModel.newMessage.value)
-        assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+        assertEquals(idOf("group:new").toString(), viewModel.openedId)
         held.complete(Unit)
+    }
+
+    /** For a direct message and for a group: a newer wish, and a removal noticed while the request was out. */
+    @Test
+    fun whatIsCreatedOpensOnlyIfNothingNewerWasAskedForAndTheUserIsStillInIt() = runTest {
+        for (picked in listOf(listOf("Ada"), listOf("Ada", "Alan"))) for (event in listOf("nothing", "wish", "removal")) {
+            val where = "${picked.size} $event"
+            val release = CompletableDeferred<Unit>()
+            channelsApi.open = { release.await(); ChannelOpenDirectMessage200Response(group.channelId) }
+            channelsApi.create = { release.await(); ChannelOpenDirectMessage200Response(group.channelId) }
+            conversationDao.clear()
+            val pushOpen = PendingPushOpen()
+            workspaces.refresh()
+            val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), DepartedChats())
+            advanceUntilIdle()
+            viewModel.startNewMessage()
+            runCurrent()
+            picked.forEach { viewModel.togglePerson(id(it)) }
+            viewModel.submitNewMessage()
+            runCurrent()
+            when (event) {
+                "wish" -> pushOpen.openings.ask()
+                "removal" -> conversations.removeChannels(listOf(groupId))
+            }
+            release.complete(Unit)
+            runCurrent()
+
+            assertEquals(where, groupId.takeIf { event == "nothing" }, viewModel.openedId)
+            assertNull(where, viewModel.newMessage.value)
+        }
     }
 
     /** The sheet is locked then, but a tapped notification opens its conversation under it. */
@@ -324,12 +354,12 @@ class GroupConversationsTest {
 
         pushOpen.set(PushTarget(workspace("team").id.toString(), "tapped"))
         runCurrent()
-        assertEquals("tapped", viewModel.opened.value)
-        viewModel.consumeOpened()
+        assertEquals("tapped", viewModel.openedId)
+        viewModel.showOpened()
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
         assertNull(viewModel.newMessage.value)
     }
 
@@ -653,7 +683,7 @@ class GroupConversationsTest {
         assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
         assertEquals(1, channelsApi.created.size)
         assertEquals(readBefore + 1, reads)
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
     }
 
     @Test
@@ -705,7 +735,7 @@ class GroupConversationsTest {
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
         assertNull(viewModel.newMessage.value)
         assertEquals(readBefore, reads)
     }
@@ -725,7 +755,7 @@ class GroupConversationsTest {
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertNull(viewModel.opened.value)
+        assertNull(viewModel.openedId)
         assertNull(viewModel.newMessage.value)
     }
 

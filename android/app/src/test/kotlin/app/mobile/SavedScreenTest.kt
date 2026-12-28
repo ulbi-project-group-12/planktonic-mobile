@@ -38,6 +38,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.mobile.chats.ChannelOpening
 import app.mobile.chats.SavedEntry
 import app.mobile.chats.SavedListState
 import app.mobile.chats.SavedNotice
@@ -277,7 +278,7 @@ class SavedScreenTest {
         job.cancel()
     }
 
-    private var opened by mutableStateOf<String?>(null)
+    private var opened by mutableStateOf<ChannelOpening?>(null)
     private var isListed by mutableStateOf(true)
 
     private fun shell(vararg saved: Long): SavedWorld {
@@ -302,7 +303,7 @@ class SavedScreenTest {
                         SavedRoute({ null }, open, onBack = { done += "left" })
                         TextButton(onClick = { open(OpenRequest("$CHANNEL", 3)); open(OpenRequest("$CHANNEL", 4)) }, Modifier.padding(top = 400.dp)) { Text("two") }
                     },
-                    openedChannel = opened, onOpenedHandled = { opened = null },
+                    openedChannel = opened, takeOpened = { opened = null; true },
                     conversation = { id, _ -> ChannelFeedRoute(id) },
                 )
             }
@@ -349,7 +350,7 @@ class SavedScreenTest {
         tap("two")
         compose.runOnIdle { assertEquals(4L, model().jumpSeq.value) }
         // A notification leads to the channel, not to a message.
-        opened = "$CHANNEL"
+        opened = openingOf("$CHANNEL")
         compose.waitForIdle()
         compose.runOnIdle { assertEquals(4L, model().jumpSeq.value) }
     }

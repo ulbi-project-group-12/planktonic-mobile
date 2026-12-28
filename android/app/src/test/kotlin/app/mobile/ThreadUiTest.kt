@@ -44,6 +44,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
+import app.mobile.chats.ChannelOpening
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MentionCandidate
@@ -486,7 +487,7 @@ class ThreadUiTest {
     }
 
     /** What an accepted invitation (UL-621) or a tapped notification asks the shell to open, and how often it did. */
-    private var toOpen by mutableStateOf<String?>(null)
+    private var toOpen by mutableStateOf<ChannelOpening?>(null)
     private var handled = 0
     private var taskToOpen by mutableStateOf<TaskRoute?>(null)
 
@@ -506,9 +507,10 @@ class ThreadUiTest {
                 thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
                 channelInfo = { id, _, _ -> androidx.compose.material3.Text("about ${if (id == "$CHANNEL") "general" else id}") },
                 openedChannel = toOpen,
-                onOpenedHandled = {
+                takeOpened = {
                     handled += 1
                     toOpen = null
+                    true
                 },
                 openedTask = taskToOpen,
                 onOpenedTaskHandled = { taskToOpen = null },
@@ -577,7 +579,7 @@ class ThreadUiTest {
         threadsApi.put(serverReply(1))
         compose.setContent { Shell() }
         fun ask(id: String) {
-            toOpen = id
+            toOpen = openingOf(id)
             compose.waitForIdle()
         }
         fun about() {
@@ -635,11 +637,11 @@ class ThreadUiTest {
         has("unsent")
         field().performTextInput("draft")
         for (id in listOf("c2", "$CHANNEL")) {
-            toOpen = id
+            toOpen = openingOf(id)
             compose.waitForIdle()
             lacks("unsent")
             if (id == "c2") {
-                toOpen = "$CHANNEL"
+                toOpen = openingOf("$CHANNEL")
                 compose.waitForIdle()
             }
             tap("open 2")
@@ -724,7 +726,7 @@ class ThreadUiTest {
         lacks("reply 1")
         tap("Tasks")
         has("tasks: [WEB-1]")
-        toOpen = "c2"
+        toOpen = openingOf("c2")
         compose.waitForIdle()
         has("feed of c2")
     }

@@ -64,6 +64,9 @@ public struct APIError: Error, Equatable, Sendable {
             ?? (json["retryAfterMs"] as? NSNumber).map({ $0.doubleValue / 1000 })
     }
 
+    /// After a 429: the server's whole time, or a short pause when it named none.
+    var limitedFor: Duration { retryAfter.map { .seconds(min(max($0, 0), 1e9)) } ?? .seconds(10) }
+
     /// Nil without a believable wait, as on Android.
     private static func believableSeconds(_ seconds: Double) -> Int? {
         let whole = seconds.rounded(.up)
