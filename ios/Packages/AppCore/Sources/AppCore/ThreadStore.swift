@@ -371,7 +371,7 @@ public final class ThreadStore {
                 nothingMissed: missesAtRequest == misses, knownAtRequest: knownAtRequest)
         } catch {
             guard !retired, refusalsAtRequest == refusals else { return }
-            fail(error, of: read, missed: missesAtRequest != misses, outdated: feed?.decides(access) == false)
+            fail(error, of: read, missed: missesAtRequest != misses, access: access)
         }
     }
 
@@ -422,17 +422,17 @@ public final class ThreadStore {
         }
     }
 
-    /// [missed]: a reconnect came since the request. [outdated]: the channel let the reader in since then.
-    private func fail(_ error: any Error, of read: Read, missed: Bool, outdated: Bool) {
+    /// [missed]: a reconnect came since the request. [access]: when it went out.
+    private func fail(_ error: any Error, of read: Read, missed: Bool, access: [Int]) {
         if let api = error.apiError, api.status == 403 || api.status == 404 {
             clear()
             failure = .notAvailable
             // An old answer hides the thread, but does not decide: it is asked for again.
-            if missed || outdated {
+            if missed || feed?.decides(access) == false {
                 firstWanted = true
             } else if MessageFeed.closesChannel(error) {
                 // Not only this message: the channel itself.
-                feed?.noteRefused()
+                feed?.noteRefused(askedAt: access)
             }
         } else if root == nil {
             // The reconnect asks once more.

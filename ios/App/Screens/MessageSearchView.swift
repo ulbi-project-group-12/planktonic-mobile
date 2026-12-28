@@ -63,7 +63,7 @@ private struct MessageSearchContent: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding()
-        } else if let hits = search.hits?.filter({ !directory.isClosed($0.channelID) }) {
+        } else if let hits = search.hits?.filter({ !directory.hidesName($0.channelID) }) {
             // Every loaded hit can be gone (its channel was lost) while more pages exist.
             if hits.isEmpty, !search.hasMore {
                 Text(verbatim: String(localized: "Nothing found for “\(search.query)”."))
@@ -233,7 +233,7 @@ private struct SearchFiltersSheet: View {
 
     private var channels: [ChannelSummary] {
         guard let projectID = draft.projectID else { return [] }
-        return (directory.filterChannels[projectID] ?? []).filter { !directory.isClosed($0.id) }
+        return directory.searchableChannels[projectID] ?? []
     }
 
     var body: some View {
@@ -295,7 +295,7 @@ private struct SearchFiltersSheet: View {
                 _ = search.loadMembers()
             }
             // A project or channel lost while the sheet is open must not come back with Done.
-            .onChange(of: directory.filterChannels) { _, available in
+            .onChange(of: directory.searchableChannels, initial: true) { _, available in
                 draft.keep(within: available)
             }
         }

@@ -119,6 +119,8 @@ public final class AttachmentUploads {
         var storedID: String?
         /// Counts the PUTs: what an earlier one still reports is not this one's progress.
         var puts = 0
+        /// The channel's returns when it was last asked for.
+        var returnsAtStart = 0
 
         init(source: UploadSource, root: URL) {
             self.source = source
@@ -143,6 +145,8 @@ public final class AttachmentUploads {
     @ObservationIgnored private var entries: [UUID: Entry] = [:]
     @ObservationIgnored private var retired = false
     @ObservationIgnored private var skips = 0
+    /// How often the channel was closed and came back.
+    @ObservationIgnored private var returns = 0
     /// So that the last of ten large files does not outlive its link while it waits for the network.
     @ObservationIgnored private var uploading = 0
     @ObservationIgnored private var queue: [CheckedContinuation<Void, Never>] = []
@@ -208,18 +212,21 @@ public final class AttachmentUploads {
             failure.reason.canRetry, secondsLeft(until: failure.retryAt) == 0
         else { return }
         removeHeldUntil = clock.now + Self.removePause
-        update(entry) { $0.state = entry.prepared == nil ? .preparing : .uploading(percent: 0) }
-        start(entry)
+        startAgain(entry)
     }
 
     /// The channel was closed for a moment: a file picked before or meanwhile was refused with it, and the
     /// reader could not try it again. Once for each return.
     func noteChannelBack() {
+        returns += 1
         for item in items where item.state.failure?.reason == .forbidden {
-            guard let entry = entries[item.id] else { continue }
-            update(entry) { $0.state = entry.prepared == nil ? .preparing : .uploading(percent: 0) }
-            start(entry)
+            if let entry = entries[item.id] { startAgain(entry) }
         }
+    }
+
+    private func startAgain(_ entry: Entry) {
+        update(entry) { $0.state = entry.prepared == nil ? .preparing : .uploading(percent: 0) }
+        start(entry)
     }
 
     /// Takes a file out and ends its upload. A tap right after another removal or a Retry was meant for
@@ -274,6 +281,7 @@ public final class AttachmentUploads {
     // MARK: one file
 
     private func start(_ entry: Entry) {
+        entry.returnsAtStart = returns
         entry.task = Task { await run(entry) }
     }
 
@@ -286,6 +294,8 @@ public final class AttachmentUploads {
         }
         // Deleted already, but a copy that was being written then may have come after.
         guard isKnown(entry) else { return UploadFiles.remove(entry.folder) }
+        // Asked for before the channel came back, which could not know of it.
+        if state.failure?.reason == .forbidden, entry.returnsAtStart != returns { return startAgain(entry) }
         update(entry) { $0.state = state }
     }
 

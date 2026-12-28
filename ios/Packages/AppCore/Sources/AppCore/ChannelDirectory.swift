@@ -131,6 +131,9 @@ public final class ChannelDirectory {
     private var removed: Set<String> = []
     /// Those whose feed the server refused (`MessageFeed.accessRefused`), for whoever shows a channel's name.
     private var refused: Set<String> = []
+    /// Of those, the ones that no list asked for since has named, each with the order of its refusal. The row, the
+    /// title, the search and "Saved" follow this: the lists know who is in a channel.
+    private var unnamed: [String: Int] = [:]
     /// Removed while there was no outbox to take their messages and drafts from.
     @ObservationIgnored private var lostBeforeProfile: Set<String> = []
     /// The number of each channel's last removal, kept when the channel comes back and over a
@@ -208,10 +211,10 @@ public final class ChannelDirectory {
     }
 
     /// The name to show for a channel or conversation id, if it is listed. An archived channel is
-    /// named too (`isArchived` marks it). A closed channel (`MessageFeed.isClosed`) has no name, although
-    /// the last list still has it.
+    /// named too (`isArchived` marks it). A closed channel has no name until a list
+    /// asked for since names it (`hidesName`).
     public func title(for id: String) -> String? {
-        guard !isClosed(id) else { return nil }
+        guard !hidesName(id) else { return nil }
         let id = id.lowercased()
         for channels in filterChannels.values {
             if let channel = channels.first(where: { $0.id.lowercased() == id }) { return channel.name }
@@ -430,6 +433,10 @@ public final class ChannelDirectory {
             for id in unavailable.intersection(listedNow.map { $0.lowercased() }) {
                 makeAvailable(id)
             }
+            for id in refused.intersection(listedIDs) where unnamed[id].map({ $0 < askedAt }) ?? true {
+                unnamed[id] = nil
+                feeds[id]?.noteListed()
+            }
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
@@ -499,6 +506,7 @@ public final class ChannelDirectory {
         feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
         feed.onRefused = { [weak self] isRefused in
             if isRefused { self?.refused.insert(id) } else { self?.refused.remove(id) }
+            self?.unnamed[id] = isRefused ? SavedOrder.next() : nil
         }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
@@ -585,19 +593,38 @@ public final class ChannelDirectory {
     /// The same of the other person in a direct message. A group has no such mark, as on the web, and
     /// nothing is said of somebody who left the workspace.
     public func isPeerOnline(in channelID: String) -> Bool {
-        !isClosed(channelID) && directPeers[channelID.lowercased()].map(isOnline) == true
+        !hidesName(channelID) && directPeers[channelID.lowercased()].map(isOnline) == true
     }
 
-    /// The channel is closed to the reader (`MessageFeed.isClosed`): nothing of it is shown, although the last
-    /// list may still have it.
+    /// The channel is closed to the reader (`MessageFeed.isClosed`): nothing from inside it is shown.
     public func isClosed(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
         return removed.contains(id) || refused.contains(id)
     }
 
+    /// The channel is closed, and no list asked for since the refusal names it: its row, its name and what the
+    /// lists, the search and "Saved" have of it are hidden. They come back before the feed does, which waits for a
+    /// read of its own.
+    public func hidesName(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return removed.contains(id) || unnamed[id] != nil
+    }
+
+    /// `filterChannels` without the ones whose name is hidden.
+    public var searchableChannels: [String: [ChannelSummary]] {
+        filterChannels.mapValues { $0.filter { !hidesName($0.id) } }
+    }
+
     /// "Try again" of a screen about a closed channel: only a read of its feed opens it.
     func reopen(_ channelID: String) async {
         if isClosed(channelID) { await keptFeed(channelID)?.retryOpen() }
+    }
+
+    /// "Try again" on the closed screen of [feed], or of a thread in it. The lists come first: a channel that the
+    /// reader was removed from is open again once they name it.
+    public func retryClosed(_ feed: MessageFeed) async {
+        await reload()
+        if feed.isClosed { await feed.retryOpen() }
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -893,10 +920,10 @@ public final class ChannelDirectory {
     }
 
     /// Nothing says the channel was lost: not by the lists, not by a removal, and its feed, if there is
-    /// one, was not refused.
+    /// one, was not refused since.
     func reaches(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
-        return !unavailable.contains(id) && !isClosed(id)
+        return !unavailable.contains(id) && !hidesName(id)
     }
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go, with the draft and
@@ -918,6 +945,7 @@ public final class ChannelDirectory {
             unavailable.insert(id)
             let feed = feeds.removeValue(forKey: id)
             refused.remove(id)
+            unnamed[id] = nil
             // Suspended first: a channel the reader lost gets no last read mark.
             feed?.suspend()
             feed?.retire()
@@ -1319,6 +1347,7 @@ public final class ChannelDirectory {
         unavailable = []
         removed = []
         refused = []
+        unnamed = [:]
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

@@ -320,8 +320,10 @@ struct TaskPlaquesTests {
         let sheet = try world.sheet()
         #expect(!sheet.hidesTitle && !sheet.hidesDetails)
         let title = sheet.title
-        sheet.details = "mine"
+        let details = sheet.details
         world.feed.noteRefused()
+        #expect(sheet.hidesTitle && sheet.hidesDetails)
+        sheet.details = "mine"
         #expect(sheet.hidesTitle && !sheet.hidesDetails && sheet.block == .sourceGone)
         #expect(sheet.title == title)
         sheet.title = "mine too"
@@ -329,6 +331,8 @@ struct TaskPlaquesTests {
         sheet.title = title
         await world.feed.retryOpen()
         #expect(!sheet.hidesTitle && sheet.block == nil && sheet.title == title)
+        sheet.details = details
+        #expect(!sheet.hidesDetails)
         // Without a message there is nothing to hide.
         let plain = NewTask(store: world.store, projectKey: "WEB", currentUserID: { ada })
         world.feed.noteRefused()

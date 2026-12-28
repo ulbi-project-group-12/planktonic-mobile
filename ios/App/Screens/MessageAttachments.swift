@@ -322,17 +322,21 @@ struct AttachmentLightbox: View {
         Task {
             do {
                 let url = try await store.download(attachment, asAttachment: true)
+                guard isOpen(in: store) else { return }
                 guard FileManager.default.fileExists(atPath: url.path) else {
                     downloadFailed = true
                     return
                 }
-                // The viewer was closed meanwhile, or its channel.
-                guard store.viewer(in: selection.channelID) != nil else { return }
                 downloadPresentation = DownloadPresentation(url: url, title: attachment.displayName, kind: .share)
             } catch {
-                if !(error is CancellationError) { downloadFailed = true }
+                if isOpen(in: store), !(error is CancellationError) { downloadFailed = true }
             }
         }
+    }
+
+    /// Not once this viewer was closed, or its channel, whatever has been opened since.
+    private func isOpen(in store: AttachmentStore) -> Bool {
+        store.viewer(in: selection.channelID)?.id == selection.id
     }
 }
 

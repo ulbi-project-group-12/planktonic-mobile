@@ -382,7 +382,7 @@ private struct ChannelListColumn: View {
                                 title: channel.name,
                                 systemImage: channel.access == .private ? "lock" : "number",
                                 unreadCount: channel.unreadCount, mentionCount: channel.mentionCount, id: channel.id,
-                                pushes: showsWorkspaceSwitcher, closed: directory.isClosed(channel.id))
+                                pushes: showsWorkspaceSwitcher, closed: directory.hidesName(channel.id))
                         }
                         if project.channels.isEmpty {
                             Text("No channels yet.").foregroundStyle(.secondary)
@@ -399,7 +399,7 @@ private struct ChannelListColumn: View {
                                 unreadCount: conversation.unreadCount, mentionCount: conversation.mentionCount, id: conversation.id,
                                 pushes: showsWorkspaceSwitcher, dimmed: !conversation.active,
                                 online: directory.isPeerOnline(in: conversation.id),
-                                closed: directory.isClosed(conversation.id))
+                                closed: directory.hidesName(conversation.id))
                         }
                     }
                 }
@@ -516,7 +516,7 @@ private struct ChannelSwitcherSheet: View {
         let conversations = directory.conversations.map {
             Entry(id: $0.id, title: $0.title, systemImage: $0.isGroup ? "person.2" : "person")
         }
-        let all = (channels + conversations).filter { !directory.isClosed($0.id) }
+        let all = (channels + conversations).filter { !directory.hidesName($0.id) }
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return all }
         return all.filter { $0.title.localizedStandardContains(needle) }

@@ -202,7 +202,7 @@ private struct FeedContent: View {
                 ContentUnavailableView {
                     Label("This channel is not available to you.", systemImage: "lock")
                 } actions: {
-                    Button("Try again") { retryClosed(using: proxy) }
+                    Button("Try again") { retryClosed() }
                 }
             } else if !feed.loadedOnce {
                 if feed.loadFailure != nil {
@@ -514,11 +514,11 @@ private struct FeedContent: View {
         return true
     }
 
-    /// The lists come first: a channel that the reader was removed from is open again once they name it.
-    private func retryClosed(using proxy: ScrollViewProxy) {
+    /// Moves nothing: `showAgain` brings the reader back to their place.
+    private func retryClosed() {
         Task {
-            if let slug = directory.workspaceSlug { await directory.load(workspace: slug) }
-            if feed.isClosed { retryOpen(using: proxy) }
+            await directory.retryClosed(feed)
+            openFailed = feed.loadFailure != nil
         }
     }
 
@@ -529,14 +529,14 @@ private struct FeedContent: View {
     /// Downloads a file card through the sign-in's attachment store, then opens Quick Look when it
     /// can show the type and the share sheet otherwise.
     private func download(_ attachment: FeedAttachment) {
-        guard let attachments else { return }
+        guard let attachments, let opening = ChannelBound(attachment, over: feed) else { return }
         Task {
             do {
                 let file = try await attachments.downloaded(attachment)
                 // The reader went on: the file is there for the next tap.
-                if onScreen { filePresentation = ChannelBound(file, over: feed) }
+                if onScreen, let file = opening.with(file) { filePresentation = file }
             } catch {
-                if onScreen, !feed.isClosed, !(error is CancellationError) { downloadFailed = true }
+                if onScreen, opening.shown != nil, !(error is CancellationError) { downloadFailed = true }
             }
         }
     }

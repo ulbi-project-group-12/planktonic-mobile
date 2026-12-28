@@ -55,6 +55,8 @@ private actor Server: ClientTransport {
     }
     /// What the feed was told about the access, by the number of the request: true, it may read.
     private(set) var told: [Int: Bool] = [:]
+    /// The lists that named the channel, by the number of the request.
+    private(set) var named: [Int] = []
 
     @discardableResult func post(_ count: Int = 1, by author: String = grace) -> Int {
         for _ in 0..<count { rows.append(Row(seq: newest + 1, author: author, key: "key-\(newest + 1)")) }
@@ -66,7 +68,7 @@ private actor Server: ClientTransport {
         self.readable = readable
         self.listed = listed ?? self.listed
     }
-    /// The next [times] requests whose path contains [part] meet [fault].
+    /// The next [times] requests whose path contains [part], or ends with it before a "$", meet [fault].
     func fail(_ part: String, _ fault: Fault, times: Int = .max) { faults.append((part, times, fault)) }
     func heal() { faults = [] }
     /// Lets every answer go.
@@ -168,7 +170,10 @@ private actor Server: ClientTransport {
         let number = asked.count
         var (status, answer) = (0, "")
         var headers: [HTTPField.Name: String] = [:]
-        let index = faults.firstIndex(where: { "\(method) \(path)".contains($0.part) && $0.left > 0 })
+        let index = faults.firstIndex {
+            let line = "\(method) \(path)"
+            return $0.left > 0 && ($0.part.hasSuffix("$") ? line.hasSuffix($0.part.dropLast()) : line.contains($0.part))
+        }
         // What is refused is not done either; the answer of another failure is only lost.
         if index.map({ !(400..<500).contains(faults[$0].fault.status) }) ?? true { (status, answer) = self.answer(method, path, text) }
         if let index {
@@ -187,6 +192,7 @@ private actor Server: ClientTransport {
             if status == 200 { told[number] = true }
             if [403, 404].contains(status), answer.contains(#""channel."#) { told[number] = false }
         }
+        if status == 200, answer.contains(channel), path.hasSuffix(direct ? "/direct-messages" : "/channels") { named.append(number) }
         if status == 0 { throw URLError(.notConnectedToInternet) }
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
@@ -239,13 +245,17 @@ private final class RecoveryWorld {
 
     /// All that the reader can see of the channel.
     var shown: [String] {
+        inside + [directory.title(for: channel)].compactMap { $0 }
+            + (directory.isPeerOnline(in: channel) ? ["online"] : [])
+    }
+
+    /// Without what a list brings back before the feed: the name and the dot.
+    var inside: [String] {
         let feed = feed
         let rows = feed.timeline
         var all = rows.map { "\($0.seq ?? 0) \($0.body)" }
         all += rows.flatMap { feed.reactions(of: $0).map(\.emoji) + feed.tasks(of: $0).map(\.title) }
         all += feed.names.values.sorted() + feed.mentionCandidates.map(\.name)
-        all += [directory.title(for: channel)].compactMap { $0 }
-        if directory.isPeerOnline(in: channel) { all.append("online") }
         for thread in feed.threads.values where thread.root != nil { all.append("thread") }
         if feed.unreadBar != nil { all.append("bar") }
         return all
@@ -327,9 +337,13 @@ struct FeedRecoveryTests {
         await world.getStuck(fault)
         await world.server.fail("/messages", fault)
         // The socket's own repeats would come on top of the feed's.
-        #expect(await world.feed.catchUp())
+        #expect(await !world.feed.catchUp())
         let pages = await world.server.pages
         await world.pass(seconds: 600)
+        // The socket's repeats hear that the feed is not there yet, and ask nothing.
+        let now = await world.server.pages
+        #expect(await !world.feed.catchUp())
+        #expect(await world.server.pages == now)
         // Two questions, the rows from before the reconnect and what follows them.
         let asked = await world.server.pages - pages
         #expect(asked <= 32)
@@ -416,6 +430,58 @@ struct FeedRecoveryTests {
         await world.pass(seconds: 30)
         #expect(await asked() == 1)
         #expect(await world.pass(upTo: 15) { await asked() == 2 })
+    }
+
+    /// Another request met the limit while the feed waited for its own pause. A press goes out all the same.
+    @Test(arguments: [true, false]) func aLaterLimitHoldsWhatWaitsAlready(byEnd: Bool) async {
+        let world = await RecoveryWorld(byEnd ? 3 : 70)
+        let feed = await world.open()
+        if byEnd { await world.getStuck(.unavailable) } else {
+            await feed.loadOlder()
+            await world.server.fail("afterSeq=0", .unavailable, times: 2)
+            await world.store.connect()
+            #expect(await world.pass(upTo: 5) { await world.server.asked.contains { $0.hasSuffix("afterSeq=0") } })
+        }
+        await world.server.fail("/messages$", .limited, times: 1)
+        await feed.loadLatest()
+        await world.server.heal()
+        let pages = await world.server.pages
+        await world.pass(seconds: 38)
+        #expect(await world.server.pages == pages)
+        await feed.loadNewer()
+        if byEnd { #expect(await world.server.pages == pages + 1) }
+        #expect(await world.pass(upTo: 5) { await world.server.pages > pages })
+    }
+
+    /// A page that the reader asked for is on its way: the feed's own step waits for it.
+    @Test func theFeedDoesNotReplaceAPageUnderWay() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.getStuck(.unavailable)
+        let page = await world.server.hold("afterSeq=3")
+        let loading = Task { await feed.loadNewer() }
+        #expect(await eventually { await page.reached.raised == 1 })
+        let latest = await world.server.asked.count { $0.hasSuffix("/messages") }
+        await world.pass(seconds: 10)
+        #expect(await !feed.catchUp())
+        #expect(await world.server.asked.count { $0.hasSuffix("/messages") } == latest)
+        await page.release.raise()
+        await loading.value
+        #expect(await world.pass(upTo: 10) { world.seqs() == [1, 2, 3, 4] && !feed.hasNewer })
+    }
+
+    /// The store is not told that all is here while the feed is short of its end; it says so once it is.
+    @Test func aFeedShortOfItsEndIsNotComplete() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.getStuck(.unavailable)
+        await world.server.fail("/messages", .unavailable)
+        world.store.apply(.reconnecting)
+        await world.store.connect()
+        #expect(world.store.state != .connected)
+        await world.server.heal()
+        #expect(await world.pass(upTo: 130) { !feed.hasNewer })
+        #expect(await feed.catchUp())
     }
 
     /// Nonsense from the server does not stop the feed for ever.
@@ -642,6 +708,8 @@ struct FeedRecoveryTests {
         #expect(before.contains("0 not sent"))
 
         await world.server.set(readable: false)
+        // The lists that would give the name back do not come yet.
+        await world.server.fail(direct ? "/direct-messages" : "/BE/channels", .unavailable)
         await feed.loadLatest()
         #expect(world.shown == [])
         #expect(world.directory.composerBlock(for: feed) == .unavailable)
@@ -656,6 +724,7 @@ struct FeedRecoveryTests {
         #expect(feed.outbox.map(\.body) == ["not sent"])
         #expect(feed.draft == "half a thought")
 
+        await world.server.heal()
         await world.server.set(readable: true)
         // No event told of this one.
         await world.server.post()
@@ -860,7 +929,7 @@ struct FeedRecoveryTests {
         // The rows are gone from both.
         feed.noteHidden(seq: 10, on: world.screen)
         #expect(feed.followsEnd(on: world.screen))
-        for seq in 4...6 { feed.noteHidden(seq: Int64(seq), on: second) }
+        for seq in [4, 5, 6, 10] { feed.noteHidden(seq: Int64(seq), on: second) }
         await world.server.set(readable: true)
         #expect(await world.pass(upTo: 61) { !feed.isClosed })
         // The list comes up at its end on both.
@@ -893,6 +962,7 @@ struct FeedRecoveryTests {
         await world.server.fail("/channels/\(channel)", .missing)
         await feed.loadLatest()
         #expect(feed.isClosed)
+        for seq in [4, 5, 6, 10] { feed.noteHidden(seq: Int64(seq), on: second) }
         feed.noteRow(unsent, shown: false, on: world.screen)
         #expect(feed.followsEnd(on: world.screen))
         #expect(feed.takeHeldPlace(on: second) == nil)
@@ -997,7 +1067,7 @@ struct FeedRecoveryTests {
         #expect(await world.pass(upTo: 61) { feed.threads[messageID(1)]?.root != nil })
     }
 
-    /// The lists missed the channel for a moment; then a read decides, not the list.
+    /// The lists missed the channel for a moment. The next one brings its name, and only a read the feed.
     @Test func aListAloneDoesNotOpenARefusedChannel() async {
         let world = await RecoveryWorld()
         let feed = await world.open()
@@ -1006,11 +1076,12 @@ struct FeedRecoveryTests {
         await world.server.fail("?limit=1", .unavailable)
         await feed.loadLatest()
         await world.directory.load(workspace: "team")
+        #expect(world.shown == [])
         await world.server.set(readable: false, listed: true)
         await world.directory.load(workspace: "team")
-        #expect(feed.isClosed && world.shown == [])
+        #expect(feed.isClosed && world.inside == [])
         await world.pass(seconds: 5)
-        #expect(feed.isClosed && world.shown == [])
+        #expect(feed.isClosed && world.inside == [])
         await world.server.set(readable: true)
         #expect(await world.pass(upTo: 61) { world.seqs() == [1, 2, 3] })
     }
@@ -1063,6 +1134,7 @@ struct FeedRecoveryTests {
         /// Requests up to this number do not decide any more: the channel or the socket has come back.
         var decidesAfter = 0
         var (comebacks, inWindow, here) = (feed.accessMoment[1], false, true)
+        var openUntil = 0
         // What the reader opens over the rows, and what of it a refusal has ended.
         var (sheets, ended): ([ChannelBound<Int>], [ChannelBound<Int>]) = ([], [])
         for _ in 0..<40 {
@@ -1152,8 +1224,17 @@ struct FeedRecoveryTests {
             }
             let sheet = ChannelBound(step, over: feed)
             #expect((sheet == nil) == feed.isClosed && world.directory.isClosed(channel) == feed.isClosed)
-            if let sheet { sheets.append(sheet) } else {
-                #expect(world.shown == [], "seed \(seed): \(steps)")
+            if let sheet {
+                sheets.append(sheet)
+                openUntil = await world.server.asked.count
+            } else {
+                #expect(world.inside == [], "seed \(seed): \(steps)")
+                // The name comes back only with a list asked for since the channel was last seen open.
+                if world.directory.hidesName(channel) {
+                    #expect(world.shown == [], "seed \(seed): \(steps)")
+                } else {
+                    #expect(await world.server.named.contains { $0 > openUntil }, "seed \(seed): \(steps)")
+                }
                 (sheets, ended) = ([], ended + sheets)
             }
             #expect(ended.allSatisfy { $0.shown == nil }, "seed \(seed): \(steps)")
@@ -1205,6 +1286,7 @@ struct ClosedChannelScreensTests {
     }
 
     private func open(_ world: RecoveryWorld) async {
+        await world.server.heal()
         await world.server.set(readable: true)
         #expect(await world.pass(upTo: 61) { !world.feed.isClosed })
     }
@@ -1307,11 +1389,12 @@ struct ClosedChannelScreensTests {
             Task { await changed.raise() }
         }
         await world.open()
+        await world.server.fail("/BE/channels", .unavailable)
         await close(world)
         #expect(await eventually { await changed.raised == 1 })
-        #expect(world.directory.isClosed(channel.uppercased()))
+        #expect(world.directory.isClosed(channel.uppercased()) && world.directory.hidesName(channel.uppercased()))
         await world.directory.load(workspace: "other")
-        #expect(!world.directory.isClosed(channel))
+        #expect(!world.directory.isClosed(channel) && !world.directory.hidesName(channel))
     }
 
     /// A read of the feed before a workspace switch answers after it.
@@ -1325,7 +1408,7 @@ struct ClosedChannelScreensTests {
         old.noteRefused()
         #expect(!world.directory.isClosed(channel))
         world.feed.noteRefused()
-        old.noteGranted(askedAt: [.max])
+        old.noteGranted(askedAt: [.max, old.accessMoment[1]])
         #expect(world.directory.isClosed(channel) && world.feed.isClosed)
     }
 
@@ -1443,5 +1526,350 @@ struct ClosedChannelScreensTests {
         #expect(await !feed.returnToVisit(unread: nil, on: world.screen))
         #expect(await world.pass(upTo: 61) { !feed.isClosed })
         #expect(feed.takeHeldPlace(on: world.screen) == nil)
+    }
+
+    /// Closed and open again before the view took its rows away: nobody goes back to that place.
+    @Test func aPlaceThatWasNeverLeftIsNotHeld() async {
+        let world = await RecoveryWorld(30)
+        let feed = await world.open()
+        go(world, to: 10...15, from: 30...30)
+        feed.noteRefused()
+        feed.noteGranted(askedAt: feed.accessMoment)
+        go(world, to: 25...30, from: 10...15)
+        #expect(feed.followsEnd(on: world.screen))
+        await close(world)
+        await open(world)
+        #expect(feed.takeHeldPlace(on: world.screen) == nil && feed.followsEnd(on: world.screen))
+    }
+
+    /// "Try again" of the closed screen: the rows and the place in them stay.
+    @Test func tryingAgainKeepsThePlace() async {
+        let world = await RecoveryWorld(200)
+        let feed = await world.open()
+        #expect(await feed.jumpTo(seq: 75))
+        go(world, to: 70...75, from: 200...200)
+        let (rows, jumps) = (world.seqs(), feed.jumpToken)
+        await close(world)
+        for seq in 70...75 { feed.noteHidden(seq: Int64(seq), on: world.screen) }
+        await world.directory.retryClosed(feed)
+        #expect(feed.isClosed)
+        await world.server.set(readable: true)
+        await world.directory.retryClosed(feed)
+        #expect(!feed.isClosed && world.seqs() == rows && feed.jumpToken == jumps)
+        #expect(feed.takeHeldPlace(on: world.screen) == 70 && !feed.followsEnd(on: world.screen))
+    }
+
+    /// The iPad's columns fold while the channel is closed, and another screen of the window shows it.
+    @Test(arguments: [false, true]) func thePlaceMovesToTheScreenThatReplacesIt(newFirst: Bool) async {
+        let world = await RecoveryWorld(100)
+        let feed = await world.open()
+        go(world, to: 60...65, from: 100...100)
+        await close(world)
+        for seq in 60...65 { feed.noteHidden(seq: Int64(seq), on: world.screen) }
+        let new = MessageFeed.ReadingScreen(window: world.screen.window)
+        func leave() {
+            feed.readingEnded(on: world.screen)
+            feed.endVisit(leaving: false, on: world.screen)
+        }
+        if !newFirst { leave() }
+        feed.setReadingActive(true, on: new)
+        await feed.beginVisit(unread: nil, on: new)
+        if newFirst { leave() }
+        // Another window has a place of its own.
+        let other = MessageFeed.ReadingScreen(window: UUID())
+        feed.setReadingActive(true, on: other)
+        await feed.beginVisit(unread: nil, on: other)
+        await open(world)
+        #expect(feed.takeHeldPlace(on: other) == nil)
+        #expect(feed.takeHeldPlace(on: world.screen) == nil)
+        #expect(feed.takeHeldPlace(on: new) == 60 && !feed.followsEnd(on: new))
+    }
+
+    /// The channel is open again before the new screen comes, with more unread than a page: the reader is not
+    /// taken to the first of them.
+    @Test func theScreenThatReplacesItIsNoNewVisit() async {
+        let world = await RecoveryWorld(100)
+        let feed = await world.open()
+        go(world, to: 60...65, from: 100...100)
+        await close(world)
+        for seq in 60...65 { feed.noteHidden(seq: Int64(seq), on: world.screen) }
+        await world.server.post(100)
+        await world.server.set(readable: true)
+        let new = MessageFeed.ReadingScreen(window: world.screen.window)
+        feed.setReadingActive(true, on: new)
+        await feed.beginVisit(unread: ChannelUnread(lastReadSeq: 100, unreadCount: 100, mentionCount: 0), on: new)
+        #expect(!feed.isClosed && feed.jumpSeq == nil && world.seqs().contains(60))
+        #expect(feed.takeHeldPlace(on: new) == 60)
+    }
+
+    /// The new screen is to open at a message, or a jump is not over yet: that place counts.
+    @Test(arguments: [true, false]) func aPlaceTheReaderChoseReplacesTheOldOne(byLink: Bool) async {
+        let world = await RecoveryWorld(100)
+        let feed = await world.open()
+        go(world, to: 60...65, from: 100...100)
+        await close(world)
+        if !byLink { #expect(await feed.jump(to: 20) == .failed) }
+        await world.server.set(readable: true)
+        let new = MessageFeed.ReadingScreen(window: world.screen.window)
+        feed.setReadingActive(true, on: new)
+        await feed.beginVisit(unread: nil, target: byLink ? 20 : nil, on: new)
+        #expect(await world.pass(upTo: 61) { !feed.isClosed })
+        #expect(feed.takeHeldPlace(on: new) == nil)
+        if byLink { #expect(feed.jumpSeq == 20) }
+    }
+
+    /// The channel was left while it was closed, and opened again.
+    @Test func aNewScreenAfterALeaveHasNoOldPlace() async {
+        let world = await RecoveryWorld(100)
+        let feed = await world.open()
+        go(world, to: 60...65, from: 100...100)
+        await close(world)
+        leave(world)
+        let new = MessageFeed.ReadingScreen(window: world.screen.window)
+        feed.setReadingActive(true, on: new)
+        await feed.beginVisit(unread: nil, on: new)
+        await open(world)
+        #expect(feed.takeHeldPlace(on: new) == nil && feed.followsEnd(on: new))
+    }
+
+    private func go(_ world: RecoveryWorld, to rows: ClosedRange<Int>, from old: ClosedRange<Int>) {
+        for seq in rows { world.feed.noteVisible(seq: Int64(seq), on: world.screen) }
+        for seq in old where !rows.contains(seq) { world.feed.noteHidden(seq: Int64(seq), on: world.screen) }
+    }
+
+    // MARK: what brings each thing back
+
+    private func leave(_ world: RecoveryWorld) {
+        world.feed.readingEnded(on: world.screen)
+        world.feed.endVisit(on: world.screen)
+    }
+
+    /// The reader is elsewhere, and nothing of theirs reads the channel any more: a list asked for since names it.
+    @Test(arguments: [false, true]) func aListGivesTheNameBack(direct: Bool) async {
+        let world = await RecoveryWorld(direct: direct)
+        let feed = await world.open()
+        let lists = direct ? "/direct-messages" : "/BE/channels"
+        await world.server.fail(lists, .offline)
+        await close(world)
+        leave(world)
+        await world.pass(seconds: 60)
+        // Offline it stays as it is.
+        await world.directory.load(workspace: "team")
+        #expect(world.directory.hidesName(channel) && world.shown == [] && !world.directory.reaches(channel))
+        #expect(world.directory.searchableChannels.values.joined().isEmpty)
+        await world.server.heal()
+        await world.directory.load(workspace: "team")
+        // The server still refuses the feed.
+        #expect(await until { await world.server.asked.last?.hasSuffix("&limit=1") == true })
+        await quiet()
+        #expect(feed.isClosed && world.inside == [])
+        #expect(!world.directory.hidesName(channel) && world.directory.reaches(channel))
+        #expect(world.directory.title(for: channel) == (direct ? "Grace" : "general"))
+        #expect(world.directory.searchableChannels.values.joined().count == (direct ? 0 : 1))
+        // Let in again: the feed's own read, off the screen.
+        await world.server.set(readable: true)
+        await world.directory.load(workspace: "team")
+        #expect(await until { !feed.isClosed })
+        #expect(world.feed === feed && feed.loadedOnce)
+    }
+
+    /// One question for a list, however often lists and feed disagree, and none before the server's time.
+    @Test func listsAndARefusedFeedThatDisagreeAreNoLoop() async {
+        let world = await RecoveryWorld()
+        await world.open()
+        await close(world)
+        leave(world)
+        await world.pass(seconds: 120)
+        func reads() async -> Int { await world.server.asked.count { $0.hasSuffix("&limit=1") } }
+        let (before, all) = (await reads(), await world.server.asked.count)
+        for _ in 0..<5 {
+            await world.directory.load(workspace: "team")
+            await world.pass(seconds: 60)
+            #expect(world.feed.isClosed && !world.directory.hidesName(channel))
+        }
+        #expect(await reads() == before + 5)
+        // Four lists or so and one page each time.
+        #expect(await world.server.asked.count - all <= 5 * 8)
+        await world.server.fail("/messages", .limited)
+        for _ in 0..<5 { await world.directory.load(workspace: "team"); await quiet() }
+        #expect(await reads() == before + 6)
+    }
+
+    /// On screen the feed asks by itself. Off screen a second list does not ask beside the first.
+    @Test func aListAddsNoSecondQuestion() async {
+        let world = await RecoveryWorld()
+        await world.open()
+        await close(world)
+        func reads() async -> Int { await world.server.asked.count { $0.hasSuffix("&limit=1") } }
+        await world.directory.load(workspace: "team")
+        await quiet()
+        #expect(await reads() == 0)
+        leave(world)
+        await world.pass(seconds: 120)
+        let before = await reads()
+        let read = await world.server.hold("&limit=1")
+        await world.directory.load(workspace: "team")
+        #expect(await until { await read.reached.raised == 1 })
+        await world.directory.load(workspace: "team")
+        await quiet()
+        #expect(await reads() == before + 1)
+        await read.release.raise()
+    }
+
+    /// Refused to another screen, and never opened: the question does not load its page.
+    @Test func aFeedNobodyOpenedIsOnlyAskedAbout() async {
+        let world = await RecoveryWorld()
+        let feed = world.feed
+        await world.server.set(readable: false)
+        feed.noteRefused()
+        await world.directory.load(workspace: "team")
+        #expect(await until { await world.server.asked.contains { $0.hasSuffix("&limit=1") } })
+        await world.server.set(readable: true)
+        await world.directory.load(workspace: "team")
+        #expect(await until { !feed.isClosed })
+        let asked = await world.server.asked.filter { $0.contains("/messages") }
+        #expect(asked.allSatisfy { $0.hasSuffix("&limit=1") } && !feed.loadedOnce)
+    }
+
+    /// Asked for before the refusal it says nothing of it.
+    @Test func aListOfBeforeTheRefusalGivesNothingBack() async {
+        let world = await RecoveryWorld()
+        await world.open()
+        let list = await world.server.hold("/BE/channels")
+        let loading = Task { await world.directory.load(workspace: "team") }
+        #expect(await until { await list.reached.raised == 1 })
+        await world.server.fail("/BE/channels", .unavailable)
+        await close(world)
+        await list.release.raise()
+        await loading.value
+        #expect(world.directory.hidesName(channel) && world.shown == [])
+    }
+
+    /// Two windows: the one that stays asks by itself.
+    @Test func theOtherWindowBringsTheFeedBack() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        let second = MessageFeed.ReadingScreen(window: UUID())
+        await world.open(on: second)
+        await close(world)
+        leave(world)
+        await open(world)
+        #expect(!feed.isClosed && !world.directory.hidesName(channel))
+    }
+
+    /// The channel closed before its first page came, and the reader waits in front of it.
+    @Test func aFeedThatWasNeverReadIsReadOnceAListNamesIt() async {
+        let world = await RecoveryWorld()
+        await world.server.set(readable: false)
+        let feed = await world.open()
+        #expect(feed.isClosed && !feed.loadedOnce)
+        await world.pass(seconds: 60)
+        await world.server.set(readable: true)
+        await world.directory.load(workspace: "team")
+        #expect(await until { world.seqs() == [1, 2, 3] })
+    }
+
+    /// The draft of the search filters lets go of it too.
+    @Test func theSearchDraftLosesAChannelWhoseNameIsHidden() async throws {
+        let world = await RecoveryWorld()
+        await world.open()
+        let project = try #require(world.directory.projects.first)
+        var draft = SearchFilters(projectID: project.id, channelID: channel)
+        draft.keep(within: world.directory.searchableChannels)
+        #expect(draft.channelID == channel)
+        await world.server.fail("/BE/channels", .unavailable)
+        await close(world)
+        draft.keep(within: world.directory.searchableChannels)
+        #expect(draft.channelID == nil && draft.projectID == project.id)
+    }
+
+    // MARK: answers out of order
+
+    /// Refused again while it was closed: what was asked for between the two refusals does not open it.
+    @Test(arguments: ["page", "count"]) func aReadBetweenTwoRefusalsOpensNothing(read: String) async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await close(world)
+        leave(world)
+        await world.pass(seconds: 120)
+        await world.server.set(readable: true)
+        let old = await world.server.hold("/messages")
+        let loading = Task {
+            if read == "page" { _ = await feed.loadLatest() } else { _ = await feed.retryOpen() }
+        }
+        #expect(await until { await old.reached.raised == 1 })
+        await world.server.set(readable: false)
+        await feed.retryOpen()
+        #expect(feed.isClosed)
+        await old.release.raise()
+        await loading.value
+        #expect(feed.isClosed)
+        await world.server.set(readable: true)
+        #expect(await feed.retryOpen())
+        #expect(!feed.isClosed)
+    }
+
+    /// The answer of a check that a reconnect ended does not lengthen the pause of the next one.
+    @Test func aCheckThatWasEndedHasNoSay() async {
+        let world = await RecoveryWorld(70)
+        let feed = await world.open()
+        await feed.loadOlder()
+        await world.server.fail("afterSeq=0", .unavailable)
+        func reads() async -> Int { await world.server.asked.count { $0.hasSuffix("afterSeq=0") } }
+        let old = await world.server.hold("afterSeq=0")
+        world.store.apply(.reconnecting)
+        await world.store.connect()
+        #expect(await world.pass(upTo: 5) { await old.reached.raised == 1 })
+        // Only one thing ends the old check, or its answer could come between two.
+        let new = await world.server.hold("afterSeq=0")
+        await world.store.connect()
+        #expect(await world.pass(upTo: 5) { await new.reached.raised == 1 })
+        await old.release.raise()
+        // Nothing shows that the feed has the old answer, so it gets real time for it.
+        try? await Task.sleep(for: .milliseconds(300))
+        let before = await reads()
+        await new.release.raise()
+        await quiet()
+        // One second, then two.
+        await world.pass(seconds: 1)
+        #expect(await reads() == before + 1)
+        await world.pass(seconds: 2)
+        #expect(await reads() == before + 2)
+    }
+
+    // MARK: downloads and uploads
+
+    /// A download belongs to the opening that began it, also when the channel is open again by its end.
+    @Test func aFileOfAnEarlierOpeningIsNotShown() async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        let opening = try #require(ChannelBound("report", over: feed))
+        #expect(opening.with(1)?.shown == 1)
+        await close(world)
+        #expect(opening.with(1) == nil)
+        await open(world)
+        #expect(opening.with(1) == nil && opening.shown == nil)
+    }
+
+    /// Asked for while the channel was closed, refused after it came back: one more try, and only one. Another
+    /// failure waits for the reader, as always.
+    @Test(arguments: [Fault.missing, .unavailable])
+    fileprivate func anUploadRefusedAfterTheReturnGetsAnotherTry(fault: Fault) async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await close(world)
+        await world.server.fail("/upload-url", fault)
+        let asking = await world.server.hold("/upload-url")
+        #expect(feed.uploads.attach([.bytes("photo.txt")]))
+        #expect(await until { await asking.reached.raised == 1 })
+        await open(world)
+        @Sendable func asked() async -> Int { await world.server.asked.count { $0.contains("/upload-url") } }
+        #expect(await asked() == 1)
+        // `open` has healed it.
+        await world.server.fail("/upload-url", fault)
+        await asking.release.raise()
+        #expect(await until { feed.uploads.items.first?.state.failure?.reason == (fault == .missing ? .forbidden : .failed) })
+        await quiet()
+        #expect(await asked() == (fault == .missing ? 2 : 1))
     }
 }

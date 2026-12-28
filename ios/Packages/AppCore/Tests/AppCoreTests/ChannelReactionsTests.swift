@@ -615,9 +615,10 @@ struct ChannelReactionsTests {
         #expect(await world.reads() == reads)
     }
 
-    @Test func aRefusedTapWithAnEventMeanwhileIsReadAgain() async {
+    @Test(arguments: [(429, "x"), (403, "message.reaction_forbidden"), (403, "auth.email_not_verified")])
+    func aRefusedTapWithAnEventMeanwhileIsReadAgain(status: Int, code: String) async {
         let world = await ReactionWorld()
-        await world.server.fail(.answer(429, "x"))
+        await world.server.fail(.answer(status, code))
         await world.server.holdToggles()
         world.tap("👍", 3)
         await world.waits()

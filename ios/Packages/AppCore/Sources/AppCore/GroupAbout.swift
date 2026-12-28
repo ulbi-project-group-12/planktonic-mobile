@@ -44,7 +44,8 @@ public final class GroupAbout: Identifiable {
 
     public func load() async {
         loadFailed = false
-        let access = directory.keptFeed(channelID)?.accessMoment
+        let feed = directory.keptFeed(channelID)
+        let access = feed?.accessMoment
         do {
             let channel = try await ticket.client.channelGetById(
                 path: .init(slug: ticket.slug, channelId: channelID)
@@ -57,7 +58,8 @@ public final class GroupAbout: Identifiable {
             guard directory.isSameSignIn(ticket) else { return }
             guard MessageFeed.closesChannel(error) else { return loadFailed = true }
             isRefused = true
-            if directory.isCurrent(ticket), let access { directory.keptFeed(channelID)?.noteRefused(askedAt: access) }
+            // Only that feed: one made since has answers of its own.
+            if directory.isCurrent(ticket), let feed, let access { feed.noteRefused(askedAt: access) }
         }
     }
 

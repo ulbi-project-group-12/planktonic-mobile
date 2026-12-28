@@ -241,7 +241,11 @@ private struct ThreadContent: View {
         }
         .onChange(of: thread.failure) { _, failure in
             switch failure {
-            case .notAvailable?: announce(String(localized: "This message is not available."))
+            case .notAvailable?:
+                announce(
+                    feed.isClosed
+                        ? String(localized: "This channel is not available to you.")
+                        : String(localized: "This message is not available."))
             case .notLoaded?: announce(String(localized: "Couldn't load the thread."))
             case nil: break
             }
@@ -313,8 +317,15 @@ private struct ThreadContent: View {
         case nil:
             ProgressView().accessibilityLabel("Loading thread")
         case .notAvailable?:
-            Text(feed.isClosed ? "This channel is not available to you." : "This message is not available.")
-                .foregroundStyle(.secondary).padding()
+            VStack(spacing: 12) {
+                Text(feed.isClosed ? "This channel is not available to you." : "This message is not available.")
+                    .foregroundStyle(.secondary)
+                if feed.isClosed {
+                    // The feed's own button is under this screen on a phone.
+                    Button("Try again") { Task { await directory.retryClosed(feed) } }
+                }
+            }
+            .padding()
         case .notLoaded?:
             VStack(spacing: 12) {
                 Text("Couldn't load the thread.").foregroundStyle(.red)
@@ -407,13 +418,13 @@ private struct ThreadContent: View {
     }
 
     private func download(_ attachment: FeedAttachment) {
-        guard let attachments else { return }
+        guard let attachments, let opening = ChannelBound(attachment, over: feed) else { return }
         Task {
             do {
                 let downloaded = try await attachments.downloaded(attachment)
-                if onScreen, thread.root != nil { file = ChannelBound(downloaded, over: feed) }
+                if onScreen, thread.root != nil, let bound = opening.with(downloaded) { file = bound }
             } catch {
-                if onScreen, thread.root != nil, !(error is CancellationError) { downloadFailed = true }
+                if onScreen, thread.root != nil, opening.shown != nil, !(error is CancellationError) { downloadFailed = true }
             }
         }
     }

@@ -453,7 +453,7 @@ struct TaskCardView: View {
 
     private func sourceMessage(_ source: TaskSource) -> some View {
         Section("Source message") {
-            if !source.readable || directory.isClosed(source.channelID) {
+            if !source.readable || directory.hidesName(source.channelID) {
                 Text("You can\u{2019}t read the channel of this message.").foregroundStyle(.secondary)
             } else {
                 if source.deleted {

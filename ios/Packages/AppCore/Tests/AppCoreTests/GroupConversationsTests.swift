@@ -1137,6 +1137,26 @@ struct GroupAboutTests {
         #expect(GroupAbout(directory: world.directory, channelID: oldGroup) == nil)
     }
 
+    /// The answer is from before a change of the workspace and back: the channel has another feed by then.
+    @Test func aRefusalCountsOnlyForTheFeedItWasAskedFor() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let old = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        await world.server.update { $0.detail = notFound }
+        let gate = await world.server.hold(detailPath)
+        let load = Task { await about.load() }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        await world.load()
+        let new = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        #expect(new !== old)
+        await gate.release.raise()
+        await load.value
+        #expect(!new.isClosed && !world.directory.isClosed(oldGroup))
+        await about.load()
+        #expect(new.isClosed)
+    }
+
     @Test func participantsThatFailCanBeReadAgain() async throws {
         let world = GroupWorld()
         let about = try await world.about()
