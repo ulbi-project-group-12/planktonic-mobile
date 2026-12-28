@@ -1075,4 +1075,28 @@ class ChannelMembersTest {
 
         assertEquals(ChannelMembersState(), state)
     }
+
+    /** UL-619, from the gate of #109: a rate limit of the last account does not hold the next one's reads. */
+    @Test
+    fun aRateLimitEndsWithTheAccount() = runTest {
+        api.roster = { throw limited() }
+        start()
+        tokens.save(null)
+        tokens.save(Tokens("another", "refresh"))
+        runCurrent()
+        val hold = CompletableDeferred<Unit>()
+        api.roster = {
+            hold.await()
+            answer()
+        }
+        start()
+        val reads = api.membersRead.size
+
+        conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(reads + 1, api.membersRead.size)
+        hold.complete(Unit)
+        viewModel.stop()
+    }
 }

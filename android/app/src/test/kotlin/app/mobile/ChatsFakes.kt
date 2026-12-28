@@ -84,7 +84,10 @@ class FakeConversationDao : ConversationDao() {
     var joined: Set<String>? = null
 
     override fun observe(slug: String): Flow<List<ConversationEntity>> =
-        rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }
+        rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }.onStart { beforeObserve() }
+
+    /** Test hook before the first list of a workspace is observed: Room has not read it yet. */
+    var beforeObserve: suspend () -> Unit = {}
 
     /** Test hook before the first answer of an observed channel: Room has not read the row yet. */
     var beforeObserveChannel: suspend () -> Unit = {}
@@ -207,8 +210,13 @@ class FakeChannelsApi : ChannelsApi {
         return ChannelUpdate200Response(archivedAt = null, description = "", id = channelId, name = "secret", type = "PRIVATE")
     }
 
-    override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response =
-        unused()
+    var createChannel: suspend (ChannelCreateRequest) -> ChannelUpdate200Response = { unused() }
+    val createdChannels = mutableListOf<Pair<String, ChannelCreateRequest>>()
+
+    override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response {
+        createdChannels += "$slug/$key" to channelCreateRequest
+        return createChannel(channelCreateRequest)
+    }
 
     var create: suspend (List<UUID>) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("group:new")) }
     val created = mutableListOf<Pair<String, List<UUID>>>()

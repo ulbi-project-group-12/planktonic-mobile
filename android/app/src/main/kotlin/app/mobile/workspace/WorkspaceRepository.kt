@@ -158,6 +158,9 @@ class WorkspaceRepository @Inject constructor(
     /** Switches to a workspace from the stored list, without asking the server. */
     suspend fun switchTo(slug: String) = signIns.bound { write { currentStore.set(slug) } }
 
+    /** Takes back a [switchTo] that the screen never showed, unless another choice was made since. */
+    suspend fun undoSwitch(from: String, back: String) = signIns.bound { write { if (currentStore.slug.value == from) currentStore.set(back) } }
+
     /** Switches to [slug] after the server confirms the user may open it. */
     suspend fun select(slug: String): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
         call {

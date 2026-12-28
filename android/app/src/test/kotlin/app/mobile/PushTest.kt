@@ -247,6 +247,19 @@ class PushTest {
         assertEquals(listOf("fcm-1", "fcm-2"), api.registered.map { it.token })
     }
 
+    /** UL-619, from the gate of #109: whoever waits for a replaced opening is told at once. */
+    @Test
+    fun aReplacedOpeningIsToldThatItWillNotOpen() = runTest {
+        val pending = PendingPushOpen()
+        val older = pending.set(PushTarget("team", "a"))
+        val newer = pending.set(PushTarget("team", "b"))
+
+        assertTrue(older.isOpen.isCompleted)
+        assertFalse(older.isOpen.await())
+        assertFalse(newer.isOpen.isCompleted)
+        assertEquals(2, pending.count)
+    }
+
     @Test
     fun aMessagePushNamesItsConversation() {
         val data = mapOf("type" to "message", "workspaceId" to WORKSPACE.uppercase(), "channelId" to PUSH_CHANNEL, "messageId" to "m")

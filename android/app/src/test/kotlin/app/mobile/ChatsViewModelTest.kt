@@ -261,4 +261,40 @@ class ChatsViewModelTest {
         assertEquals("team", currentWorkspace.slug.value)
         assertNull(viewModel.opened.value)
     }
+
+    /** UL-619, from the gate of #109: the answer is about the conversation the screen opened. */
+    @Test
+    fun anOpeningThatGaveWayToAnotherConversationIsNotReportedAsOpen() = runTest {
+        signedInto("team")
+        workspaceApi.members = { listOf(member("Ada")) }
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+
+        val asked = pushOpen.set(PushTarget(idOf("team").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+        viewModel.togglePerson(idOf("user:Ada").toString())
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+        viewModel.consumeOpened()
+
+        assertFalse(asked.isOpen.await())
+    }
+
+    @Test
+    fun aSwitchThatTheScreenNeverShowedIsUndone() = runTest {
+        signedInto("team", "other")
+        val pushOpen = PendingPushOpen()
+        ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        advanceUntilIdle()
+        // Still known by its id, but not in the list that the screen shows.
+        workspaceDao.hidden = "other"
+        workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+
+        pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+
+        assertEquals("team", currentWorkspace.slug.value)
+    }
 }

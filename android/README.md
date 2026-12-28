@@ -228,6 +228,17 @@ Versions without a path in their filter leave its links to the browser.
   was waiting to be sent stays "not sent". An upload the api refused (403, 404) offers Retry, so that
   the file can go after a restore. A list read that shows the channel restored undoes all of it.
   `channel:removed` deletes the row, and the name with it.
+- **New channel** (UL-619): each project has a section in the chats, also without channels, from the in-memory
+  `ProjectRepository`; with its list known, a channel of a project that is not in it is not shown. A project with
+  `canCreateChannel` has "+" in its header. The sheet (`ui/chats/NewChannelViewModel.kt`) sends one POST per press
+  through the single-shot client, always with `type`. After a 201 the channel is listed from the answer and opened,
+  unless a tapped notification or a workspace switch came first. The route has no idempotency key: without a clear answer
+  the sheet says that the channel may exist, reads the list once and names a channel of that name that the project did not
+  have before, with "Open it"; nothing is opened by itself. A name is unique in the workspace, so another press cannot
+  make a second channel of it. A 403 or 404 takes the right or the project off until a list asked later says otherwise;
+  a 429 is waited out. The text is kept like that of a new task (`NewChannelDrafts.kt`): through rotation, a workspace
+  switch and the process's end, until it is sent, dismissed or signed out. No event announces a new channel: others see it
+  at their next list read.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
   make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed

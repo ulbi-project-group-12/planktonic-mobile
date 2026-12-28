@@ -568,17 +568,38 @@ class ConversationRepository @Inject constructor(
      * A conversation the server has just made or found (UL-625): it is listed by what is known of it
      * until a list answer brings its row. A row that is there already stays.
      */
-    suspend fun addCreated(slug: String, channelId: String, kind: ConversationKind, name: String) = signIns.bound {
+    suspend fun addCreated(
+        slug: String,
+        channelId: String,
+        kind: ConversationKind,
+        name: String,
+        projectKey: String? = null,
+        projectName: String? = null,
+        isPrivate: Boolean = false,
+        /** Run with the row in place and the sign-in still current. */
+        then: () -> Unit = {},
+    ) = signIns.bound {
         write {
             unreadLock.withLock {
                 val rows = dao.workspaceRows(slug)
                 if (rows.none { it.id == channelId }) {
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
-                    dao.insert(listOf(Conversation(channelId, kind, name).toEntity(slug, position)))
+                    val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)
+                    dao.insert(listOf(made.toEntity(slug, position)))
                     access.noteRead(channelId)
                 }
             }
+            then()
+        }
+    }
+
+    /** See [ProjectRepository.revoke]: the refusal is numbered among the lists, so one asked before it is dropped. */
+    suspend fun refusedCreate(slug: String, projectKey: String, gone: Boolean) = signIns.bound {
+        val request = unreadLock.withLock { ++listRequests }
+        write {
+            val left = projects?.revoke(signIn, slug, request, projectKey, gone)
+            if (gone && left != null) tasks?.keepProjects(slug, left.mapTo(mutableSetOf()) { it.key })
         }
     }
 

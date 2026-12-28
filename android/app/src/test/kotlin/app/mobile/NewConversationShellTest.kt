@@ -6,6 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.lifecycle.SavedStateHandle
+import org.junit.Assert.assertNull
+import app.mobile.ui.feed.SavedTexts
+import app.mobile.ui.chats.NewChannelViewModel
+import app.mobile.tasks.ProjectRepository
+import app.mobile.chats.NewChannels
+import app.mobile.api.models.ChannelUpdate200Response
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
@@ -86,6 +94,38 @@ class NewConversationShellTest {
         }
         compose.waitForIdle()
         return viewModel
+    }
+
+    /** UL-619: the shell opens a channel that was just created, over whatever tab it is on. */
+    @Test
+    fun aCreatedChannelIsOpenedOnce() {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.createChannel = { ChannelUpdate200Response(archivedAt = null, description = "", id = idOf("design"), name = "design", type = "PUBLIC") }
+        val projects = ProjectRepository()
+        val listed = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, projects = projects)
+        runBlocking { workspaces.refresh() }
+        val chats = ChatsViewModel(workspaces, listed, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), departed, projects)
+        val channels = NewChannelViewModel(
+            workspaces, listed, projects, NewChannels(SessionApi(channelsApi), tokens.signIns), PendingPushOpen(), tokens.signIns, SavedStateHandle(), SavedTexts(),
+        )
+        compose.setContent {
+            val host = rememberChatsHost(chats, channels)
+            MainScaffold(
+                chats = host.chats,
+                profile = { Text("the profile") },
+                openedChannel = host.opened,
+                onOpenedHandled = host.onOpenedHandled,
+                conversation = { id, _ -> Text("feed of $id") },
+            )
+        }
+        compose.onNodeWithContentDescription("New channel in Core").performClick()
+        compose.runOnIdle {
+            channels.updateName("design")
+            channels.submit()
+        }
+
+        compose.onNodeWithText("feed of ${idOf("design")}").assertExists()
+        assertNull(channels.opened.value)
     }
 
     private fun leavesTheUserWhereTheyWent(vararg picked: String) {

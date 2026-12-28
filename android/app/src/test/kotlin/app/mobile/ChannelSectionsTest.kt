@@ -1,0 +1,113 @@
+package app.mobile
+
+import android.app.Application
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
+import app.mobile.chats.Conversation
+import app.mobile.data.local.ConversationKind
+import app.mobile.tasks.Project
+import app.mobile.ui.chats.ChannelListPane
+import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.NewChannelActions
+import app.mobile.ui.chats.NewChannelForm
+import app.mobile.ui.chats.NewChannelState
+import app.mobile.ui.chats.ProjectAccess
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsEnabled
+import app.mobile.ui.chats.FoundChannel
+import app.mobile.ui.chats.NewChannelFailure
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The sections of projects, with "New channel" (UL-619). */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
+class ChannelSectionsTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun row(name: String, key: String?) = Conversation(name, ConversationKind.CHANNEL, name, projectKey = key, projectName = key)
+
+    private val known = listOf(Project("CORE", "Core", canCreateChannel = true), Project("WEB", "Web", canCreateChannel = false))
+
+    @Test
+    fun everyProjectHasASectionAndAChannelOfAnUnlistedOneIsNotShown() {
+        val sections = ChatsViewModel.sectionsOf(listOf(row("general", "WEB"), row("secret", "GONE")), known)
+
+        assertEquals(listOf("project:CORE", "project:WEB"), sections.map { it.key })
+        assertEquals(listOf("CORE", null), sections.map { it.newChannelIn })
+        assertEquals(listOf(emptyList(), listOf("general")), sections.map { section -> section.rows.map { it.name } })
+    }
+
+    @Test
+    fun beforeTheProjectsAreKnownTheStoredRowsShowWithoutTheButton() {
+        val sections = ChatsViewModel.sectionsOf(listOf(row("general", "WEB")))
+
+        assertEquals(listOf("project:WEB" to null), sections.map { it.key to it.newChannelIn })
+    }
+
+    @Test
+    fun onlyAProjectThatAllowsItHasTheButton() {
+        val pressed = mutableListOf<String>()
+        compose.setContent {
+            ChannelListPane(ChatsUi(ChatsViewModel.sectionsOf(emptyList(), known), onNewChannel = { pressed += it }), null, {})
+        }
+        compose.onNodeWithContentDescription("New channel in Core").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
+        compose.onNodeWithContentDescription("New channel in Web").assertDoesNotExist()
+
+        assertEquals(listOf("CORE"), pressed)
+    }
+
+    @Test
+    fun theFormSaysWhatItHoldsAndSendsNothingWithoutTheRight() {
+        var submitted = 0
+        compose.setContent {
+            NewChannelForm(
+                NewChannelState("CORE", access = ProjectAccess.FORBIDDEN, name = "x".repeat(70), mayExist = true),
+                NewChannelActions(onSubmit = { submitted++ }),
+            )
+        }
+        compose.onNodeWithText("You can’t create channels in this project.").assertIsDisplayed()
+        compose.onNodeWithText("The channel may have been created. Check the list before trying again.").assertExists()
+        compose.onNodeWithText("70 of 80 characters").assertExists()
+        compose.onNodeWithText("Create channel").assertIsNotEnabled().performSemanticsAction(SemanticsActions.OnClick)
+    }
+
+    @Test
+    fun aDisabledButtonSaysWhyAndAnEndedWaitSaysNothing() {
+        var state by mutableStateOf(NewChannelState("CORE"))
+        compose.setContent { NewChannelForm(state, NewChannelActions()) }
+        val wait = "Too many attempts. Wait a moment and try again."
+        compose.onNodeWithText("Waiting for the project list…").assertExists()
+
+        state = state.copy(access = ProjectAccess.OPEN, resting = true)
+        compose.onNodeWithText(wait).assertExists()
+        compose.onNodeWithText("Create channel").assertIsNotEnabled()
+
+        state = state.copy(resting = false, failure = NewChannelFailure.RATE_LIMITED)
+        compose.onNodeWithText(wait).assertDoesNotExist()
+        compose.onNodeWithText("Create channel").assertIsEnabled()
+
+        state = state.copy(failure = NewChannelFailure.NAME_TAKEN, found = FoundChannel("1", "design"))
+        compose.onNodeWithText("This name is already used in the workspace.", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Open it").assertIsEnabled()
+    }
+}

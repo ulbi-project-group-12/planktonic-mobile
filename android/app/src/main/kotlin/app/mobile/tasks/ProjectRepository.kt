@@ -49,6 +49,24 @@ class ProjectRepository @Inject constructor() : SignOutHook {
         true
     }
 
+    /**
+     * The server refused to create a channel in [projectKey] (UL-619): the right, or with [gone] the project, is not
+     * shown until a list asked later than [request] says otherwise. Returns the projects that are left.
+     */
+    fun revoke(signIn: Int, slug: String, request: Long, projectKey: String, gone: Boolean): List<Project>? = synchronized(lock) {
+        val place = Place(signIn, slug)
+        if (request < (answered[place] ?: 0)) return null
+        val rows = state(signIn, slug).value ?: return null
+        answered[place] = request
+        val left = if (gone) {
+            rows.filterNot { it.key == projectKey }
+        } else {
+            rows.map { if (it.key == projectKey) it.copy(canCreateChannel = false) else it }
+        }
+        state(signIn, slug).value = left
+        left
+    }
+
     /** The project list of [request] could not be read. */
     fun noteFailure(signIn: Int, slug: String, request: Long) = synchronized(lock) { settle(Place(signIn, slug), request, failed = true) }
 

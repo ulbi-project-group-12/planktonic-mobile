@@ -63,6 +63,8 @@ import app.mobile.auth.User
 import app.mobile.ui.chats.ChannelInfoRoute
 import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.NewChannelHost
+import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.chats.rememberOnlinePeople
@@ -98,7 +100,8 @@ fun SessionRoot(
         WorkspaceGate { workspaces, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
             val tasksViewModel: TasksViewModel = viewModel()
-            val host = rememberChatsHost(chatsViewModel)
+            val newChannelViewModel: NewChannelViewModel = viewModel()
+            val host = rememberChatsHost(chatsViewModel, newChannelViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
             val tasksNow by tasksViewModel.now.collectAsStateWithLifecycle()
             val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
@@ -142,6 +145,7 @@ fun SessionRoot(
                 onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
             )
             NewMessageHost(chatsViewModel)
+            NewChannelHost(newChannelViewModel)
             newTask?.let { state ->
                 NewTaskSheet(
                     state,

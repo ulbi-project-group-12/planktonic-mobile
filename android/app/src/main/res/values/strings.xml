@@ -142,6 +142,34 @@
     <string name="new_message_group_hint">Choose two to %1$d people from this workspace.</string>
     <string name="new_message_group_failed">Could not create the group conversation.</string>
     <string name="new_message_group_unknown">The conversation may have been created. Check the list before trying again.</string>
+
+    <!-- A new channel (UL-619). -->
+    <string name="chats_no_channels">No channels yet.</string>
+    <string name="new_channel_title">New channel</string>
+    <string name="new_channel_in">New channel in %1$s</string>
+    <string name="new_channel_in_project">In project %1$s</string>
+    <string name="new_channel_name">Name</string>
+    <string name="new_channel_description">Description</string>
+    <string name="new_channel_private">Private channel</string>
+    <string name="new_channel_private_hint">Only invited people see it.</string>
+    <string name="new_channel_submit">Create channel</string>
+    <string name="new_channel_name_required">Enter a channel name</string>
+    <string name="new_channel_name_too_long">Name must be %1$d characters or fewer</string>
+    <string name="new_channel_description_too_long">Description must be %1$d characters or fewer</string>
+    <string name="new_channel_null_character">This text contains a character that can’t be saved.</string>
+    <string name="new_channel_name_taken">This name is already used in the workspace.</string>
+    <string name="new_channel_name_refused">The server didn’t accept this name.</string>
+    <string name="new_channel_description_refused">The server didn’t accept this description.</string>
+    <string name="new_channel_forbidden">You can’t create channels in this project.</string>
+    <string name="new_channel_gone">This project isn’t available to you any more.</string>
+    <string name="new_channel_failed">Couldn’t create the channel.</string>
+    <string name="new_channel_rate_limited">Too many attempts. Wait a moment and try again.</string>
+    <string name="new_channel_loading">Waiting for the project list…</string>
+    <string name="new_channel_unknown">The channel may have been created. Check the list before trying again.</string>
+    <string name="new_channel_found">The channel “%1$s” is in this project’s list now. It may be the one you asked for.</string>
+    <string name="new_channel_open">Open it</string>
+    <string name="new_channel_text_cut">The end of the text was lost when the app was closed by the system.</string>
+    <string name="new_channel_text_not_kept">This text is too long to be kept in full if the system closes the app.</string>
     <string name="channel_info">About channel</string>
     <string name="group_participants">Participants</string>
     <string name="group_participants_failed">Could not load the participants.</string>
@@ -209,7 +237,7 @@
     <string name="channel_invite_accept">Accept invitation</string>
     <string name="channel_invite_accepting">Accepting the invitation…</string>
     <string name="channel_invite_open">Open channel</string>
-    <string name="channel_invite_joined">You are in the channel now, but it could not be opened. Check the connection and try again.</string>
+    <string name="channel_invite_joined">You are in the channel now, but it could not be opened. Try again.</string>
     <string name="channel_invite_expired">This invitation has expired. Ask for a new one.</string>
     <string name="channel_invite_unavailable">This invitation is unavailable. It may have been revoked, or it is for another account.</string>
     <string name="channel_invite_failed">Couldn’t accept the invitation. Try again.</string>

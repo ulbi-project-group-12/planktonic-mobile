@@ -13,11 +13,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * the sheet opens over it. The list refreshes each time the app comes back to the foreground.
  */
 @Composable
-fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
+fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? = null): ChatsHost {
     val list by viewModel.list.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
     val opened by viewModel.opened.collectAsStateWithLifecycle()
+    // A channel just created is opened the same way (UL-619).
+    val created = channels?.opened?.collectAsStateWithLifecycle()?.value
     val departed by viewModel.departed.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     // ON_START after the first one: the first load already runs with the workspace.
@@ -34,9 +36,10 @@ fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
             syncFailed = syncFailed,
             onRefresh = viewModel::refresh,
             connection = connection,
+            onNewChannel = { channels?.start(it) },
         ),
-        opened = opened,
-        onOpenedHandled = viewModel::consumeOpened,
+        opened = created ?: opened,
+        onOpenedHandled = { if (created != null) channels.consumeOpened() else viewModel.consumeOpened() },
         onNewMessage = viewModel::startNewMessage,
         departed = departed,
         onDepartedClosed = viewModel::consumeDeparted,

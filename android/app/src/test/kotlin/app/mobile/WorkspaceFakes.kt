@@ -34,7 +34,10 @@ import kotlinx.coroutines.flow.map
 class FakeWorkspaceDao : WorkspaceDao() {
     val rows = MutableStateFlow<List<WorkspaceEntity>>(emptyList())
 
-    override fun observeAll(): Flow<List<WorkspaceEntity>> = rows.map { list -> list.sortedBy { it.position } }
+    /** A workspace whose row the screens do not see, while its id is still known. */
+    var hidden: String? = null
+
+    override fun observeAll(): Flow<List<WorkspaceEntity>> = rows.map { list -> list.filter { it.slug != hidden }.sortedBy { it.position } }
 
     override suspend fun clear() {
         rows.value = emptyList()

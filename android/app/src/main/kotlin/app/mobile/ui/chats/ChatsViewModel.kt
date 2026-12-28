@@ -14,6 +14,8 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.push.PendingPushOpen
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
+import app.mobile.tasks.Project
+import app.mobile.tasks.ProjectRepository
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -87,6 +89,7 @@ class ChatsViewModel @Inject constructor(
     private val signIns: SignIns,
     private val groups: NewGroups,
     private val departedChats: DepartedChats,
+    private val projects: ProjectRepository = ProjectRepository(),
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -97,9 +100,16 @@ class ChatsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** The list and the archived channels beside it, of one read; null until Room answers for the first time. */
-    val list: StateFlow<ChatsList?> = slug
-        .flatMapLatest { current -> current?.let(conversations::observe) ?: flowOf(emptyList()) }
-        .map { ChatsList(sectionsOf(it), archivedOf(it)) }
+    val list: StateFlow<ChatsList?> = combine(slug, signIns.changes, ::Pair)
+        .flatMapLatest { (current, signIn) ->
+            if (current == null) {
+                flowOf(ChatsList(emptyList(), emptyList()))
+            } else {
+                // The projects too: one without channels has a section, with its "New channel" (UL-619).
+                val known = signIn?.let { projects.observe(it, current) } ?: flowOf(null)
+                combine(conversations.observe(current), known) { rows, listed -> ChatsList(sectionsOf(rows, listed), archivedOf(rows)) }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val refreshingState = MutableStateFlow(false)
@@ -181,11 +191,16 @@ class ChatsViewModel @Inject constructor(
             }
             workspaces.slugOf(target.workspaceId)
         } ?: return@boundOr
-        if (slug.value != slugOfTarget) {
+        val shown = slug.value
+        if (shown != slugOfTarget) {
             workspaces.switchTo(slugOfTarget)
             // Opened once the screen shows that workspace, so the switch does not drop it; a switch
             // that does not take (the workspace just went) opens nothing.
-            withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: return@boundOr
+            withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: run {
+                // Or it would switch later, when the workspace is listed again.
+                if (shown != null) workspaces.undoSwitch(slugOfTarget, shown)
+                return@boundOr
+            }
         } else {
             // A conversation that may be newer than the stored list.
             refresh()
@@ -342,14 +357,25 @@ class ChatsViewModel @Inject constructor(
     companion object {
         private const val SWITCH_TIMEOUT_MS = 5_000L
 
-        /** Channels under their project, in the server's order; then direct messages and groups. */
-        fun sectionsOf(list: List<Conversation>): List<ChannelSection> {
+        /**
+         * Channels under their project, in the server's order; then direct messages and groups. With the project list
+         * [known], it says which projects there are: each has a section, and a channel of any other is not shown.
+         */
+        fun sectionsOf(list: List<Conversation>, known: List<Project>? = null): List<ChannelSection> {
             val (channels, direct) = list.filterNot { it.archived }.partition { it.kind == ConversationKind.CHANNEL }
-            val projects = channels.groupBy { it.projectKey }.map { (key, rows) ->
+            val byProject = channels.groupBy { it.projectKey }
+            val sections = known?.map { project ->
+                ChannelSection(
+                    "project:${project.key}",
+                    SectionTitle.Project(project.name),
+                    byProject[project.key].orEmpty().map(::rowOf),
+                    newChannelIn = project.key.takeIf { project.canCreateChannel },
+                )
+            } ?: byProject.map { (key, rows) ->
                 ChannelSection("project:$key", SectionTitle.Project(rows.first().projectName ?: key.orEmpty()), rows.map(::rowOf))
             }
             val dms = if (direct.isEmpty()) emptyList() else listOf(ChannelSection(DIRECT_KEY, SectionTitle.Direct, direct.map(::rowOf)))
-            return projects + dms
+            return sections + dms
         }
 
         private const val DIRECT_KEY = "direct"

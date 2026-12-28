@@ -282,7 +282,15 @@ class PendingPushOpen @Inject constructor() : SignOutHook {
     private val state = MutableStateFlow<Opening?>(null)
     val opening: StateFlow<Opening?> = state.asStateFlow()
 
-    fun set(target: PushTarget): Opening = Opening(target).also { newer -> state.getAndUpdate { newer }?.isOpen?.complete(false) }
+    /** How often something was asked to be opened: what the user asked for before the last time gives way to it. */
+    @Volatile
+    var count = 0
+        private set
+
+    fun set(target: PushTarget): Opening = Opening(target).also { newer ->
+        count++
+        state.getAndUpdate { newer }?.isOpen?.complete(false)
+    }
 
     fun take(): Opening? = state.getAndUpdate { null }
 

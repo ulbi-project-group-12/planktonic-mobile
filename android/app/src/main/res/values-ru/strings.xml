@@ -144,6 +144,34 @@
     <string name="new_message_group_hint">Выберите от двух до %1$d участников пространства.</string>
     <string name="new_message_group_failed">Не удалось создать групповую переписку.</string>
     <string name="new_message_group_unknown">Возможно, переписка уже создана. Прежде чем пробовать снова, проверьте список.</string>
+
+    <!-- Новый канал (UL-619). -->
+    <string name="chats_no_channels">Каналов пока нет.</string>
+    <string name="new_channel_title">Новый канал</string>
+    <string name="new_channel_in">Новый канал в проекте %1$s</string>
+    <string name="new_channel_in_project">В проекте %1$s</string>
+    <string name="new_channel_name">Название</string>
+    <string name="new_channel_description">Описание</string>
+    <string name="new_channel_private">Приватный канал</string>
+    <string name="new_channel_private_hint">Его видят только приглашённые.</string>
+    <string name="new_channel_submit">Создать канал</string>
+    <string name="new_channel_name_required">Введите название канала</string>
+    <string name="new_channel_name_too_long">Название — не длиннее %1$d символов</string>
+    <string name="new_channel_description_too_long">Описание — не длиннее %1$d символов</string>
+    <string name="new_channel_null_character">В тексте есть символ, который нельзя сохранить.</string>
+    <string name="new_channel_name_taken">Это название уже занято в пространстве.</string>
+    <string name="new_channel_name_refused">Сервер не принял это название.</string>
+    <string name="new_channel_description_refused">Сервер не принял это описание.</string>
+    <string name="new_channel_forbidden">Нет права создавать каналы в этом проекте.</string>
+    <string name="new_channel_gone">Этот проект вам больше недоступен.</string>
+    <string name="new_channel_failed">Не удалось создать канал.</string>
+    <string name="new_channel_rate_limited">Слишком много попыток. Подождите немного и попробуйте снова.</string>
+    <string name="new_channel_loading">Ждём список проектов…</string>
+    <string name="new_channel_unknown">Возможно, канал уже создан. Прежде чем пробовать снова, проверьте список.</string>
+    <string name="new_channel_found">Канал «%1$s» сейчас есть в списке этого проекта. Возможно, это тот, что вы создавали.</string>
+    <string name="new_channel_open">Открыть его</string>
+    <string name="new_channel_text_cut">Конец текста потерян: система закрыла приложение.</string>
+    <string name="new_channel_text_not_kept">Текст слишком длинный: если система закроет приложение, он сохранится не целиком.</string>
     <string name="channel_info">О канале</string>
     <string name="group_participants">Участники</string>
     <string name="group_participants_failed">Не удалось загрузить участников.</string>
@@ -215,7 +243,7 @@
     <string name="channel_invite_accept">Принять приглашение</string>
     <string name="channel_invite_accepting">Принимаем приглашение…</string>
     <string name="channel_invite_open">Открыть канал</string>
-    <string name="channel_invite_joined">Вы уже в канале, но открыть его не удалось. Проверьте соединение и попробуйте ещё раз.</string>
+    <string name="channel_invite_joined">Вы уже в канале, но открыть его не удалось. Попробуйте ещё раз.</string>
     <string name="channel_invite_expired">Срок действия приглашения истёк. Попросите новое.</string>
     <string name="channel_invite_unavailable">Приглашение недоступно. Возможно, его отозвали или оно для другого аккаунта.</string>
     <string name="channel_invite_failed">Не удалось принять приглашение. Попробуйте ещё раз.</string>
