@@ -1,16 +1,22 @@
 package app.mobile
 
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ClosedChannels
+import app.mobile.chats.MessageRepository
 import app.mobile.chats.ReactionLedger
 import app.mobile.data.Clock
+import app.mobile.auth.SignOutNote
 import app.mobile.ui.feed.FeedViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -48,8 +54,8 @@ class ClosedChannelTest {
         suspend fun read(): Throwable? = runCatching { world.messages.refreshLatest(world.channel) }.exceptionOrNull().also { world.now() }
     }
 
-    private fun feedTest(count: Int = 4, at: Long? = null, test: suspend Feed.() -> Unit) {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+    private fun feedTest(count: Int = 4, at: Long? = null, main: TestDispatcher = UnconfinedTestDispatcher(), test: suspend Feed.() -> Unit) {
+        Dispatchers.setMain(main)
         try {
             runTest {
                 val world = SavedWorld(this, backgroundScope, count)
@@ -118,12 +124,15 @@ class ClosedChannelTest {
             return gate
         }
         val first = hold()
-        refuses()
+        // Without a code: that is no certain loss, which would close the channel by itself.
+        refuses { httpError(403) }
         read()
         api.listFailure = null
         val between = hold()
-        api.listFailure = ::noChannel
+        api.listFailure = { httpError(403) }
         read()
+        // A refusal of the feed's own next read would close it again at once.
+        api.listFailure = { IOException("offline") }
         for (gate in listOf(first, between)) {
             gate.complete(Unit)
             world.now()
@@ -147,6 +156,8 @@ class ClosedChannelTest {
         backgroundRead()
         api.beforeList = null
         read()
+        // A question would open it again at once.
+        api.accessAnswer = { httpError(403) }
         gate.complete(Unit)
         world.now()
         assertTrue(isOpen)
@@ -267,7 +278,102 @@ class ClosedChannelTest {
         assertEquals(emptySet<String>(), world.messages.closedChannels.ids.value)
     }
 
+    /** The end of the sign-in opens the channel to nobody: nothing of it is asked for in the next one. */
+    @Test
+    fun theNextAccountAsksNothingAboutTheChannelsOfTheLast() = feedTest(main = StandardTestDispatcher()) {
+        refuses { httpError(403) }
+        read()
+        world.now()
+        assertTrue(isClosed)
+        val behind = mutableListOf<Set<String>>()
+        world.scope.launch { world.messages.behind.collect { behind += it } }
+        world.now()
+        behind.clear()
+        val reads = api.listArgs.size
+        world.signOut()
+        world.signIn("next")
+        settle()
+        assertEquals(reads, api.listArgs.size)
+        assertTrue("$behind", behind.all { it.isEmpty() })
+    }
+
+    /** The feed hears of both at once. */
+    @Test
+    fun aQuickChangeOfTheAccountIsNoReopening() = feedTest(main = StandardTestDispatcher()) {
+        refuses { httpError(403) }
+        read()
+        world.now()
+        assertTrue(isClosed)
+        val reads = api.listArgs.size
+        world.tokens.signIns.change {
+            world.messages.onSignOut()
+            world.tokens.save(null)
+        }
+        world.tokens.signIns.change { world.tokens.save(Tokens("next", "next")) }
+        settle()
+        assertEquals(reads, api.listArgs.size)
+    }
+
+    /** Its rows are still in Room while the sign-out puts away what is unsent. */
+    @Test
+    fun aSignOutOpensTheChannelOnlyAfterItsRowsAreGone() = runTest {
+        val tokens = signedInStore()
+        val closed = ClosedChannels()
+        val seen = mutableListOf<Boolean>()
+        val watched = object : FakeMessageDao() {
+            override suspend fun keepUnsent(now: Long, notes: Set<SignOutNote>, signIn: String?) {
+                seen += "$CHANNEL" in closed
+                super.keepUnsent(now, notes, signIn)
+            }
+        }
+        val messages = MessageRepository(watched, SessionApi(FakeMessagesApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), FakeSendScheduler(), Clock { 0L }, tokens.signIns, closedChannels = closed)
+        messages.noteRefused("$CHANNEL", messages.reactions.nextMoment())
+        tokens.signIns.change {
+            messages.onSignOut()
+            tokens.save(null)
+        }
+        assertEquals(listOf(true), seen)
+        assertFalse("$CHANNEL" in closed)
+    }
+
+    /** The server is sure by now: the press does not wait for the end of a pause to have the channel removed. */
+    @Test
+    fun aPressThatHearsOfALossIsFollowedAtOnce() = feedTest {
+        refuses { httpError(403) }
+        read()
+        assertTrue(world.messageDao.messages.value.isNotEmpty())
+        refuses()
+        world.channelsApi.channels = { emptyList() }
+        world.messages.closedChannels.retry(world.channel)
+        world.now()
+        assertTrue(world.messageDao.messages.value.none { it.channelId == world.channel })
+    }
+
+    /** "No such channel" to a message that is sent closes it, and the text stays. */
+    @Test
+    fun aRefusedMessageClosesTheChannel() = feedTest {
+        api.accessAnswer = { httpError(403) }
+        api.listFailure = { IOException("offline") }
+        api.createFailure = { noChannel() }
+        world.messages.send(world.channel, "my text")
+        world.messages.drain(world.channel)
+        world.now()
+        assertTrue(isClosed)
+        assertTrue(world.messageDao.messages.value.any { it.body == "my text" })
+    }
+
     // What the next process knows.
+
+    /** Something was written there after the removal, so the next process has to know of it. */
+    @Test
+    fun aRemovedChannelWithANewMessageStaysClosed() {
+        val preferences = FakePreferences()
+        val ledger = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
+        ledger.forget(listOf("a"))
+        ledger.noteNew("a", "m")
+        preferences.restart()
+        assertTrue("a" in ClosedChannels(preferences.file("closed")))
+    }
 
     @Test
     fun aRefusedChannelIsClosedInTheNextProcess() {

@@ -234,7 +234,7 @@ class FakeSendScheduler : SendScheduler {
 
 /** The DAO in memory, with the same order as its query: by seq, then unsent ones by time. */
 /** [conversations] has the list rows of the same database. */
-class FakeMessageDao(private val conversations: FakeConversationDao? = null) : MessageDao() {
+open class FakeMessageDao(private val conversations: FakeConversationDao? = null) : MessageDao() {
     /** Test hook before a channel's seqs are read. */
     var beforeSeqs: suspend (String) -> Unit = {}
 

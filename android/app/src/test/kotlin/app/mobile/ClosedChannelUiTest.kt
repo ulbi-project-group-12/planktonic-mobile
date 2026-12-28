@@ -123,6 +123,20 @@ class ClosedChannelUiTest {
     }
 
     @Test
+    fun aQuestionDoesNotComeBackWithTheChannel() {
+        ui = ui.copy(items = rows.map { it.copy(canModerate = true) })
+        feed()
+        compose.onNodeWithText("msg 80").performTouchInput { longClick() }
+        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Delete member's message").assertIsDisplayed()
+        close()
+        compose.onNodeWithText("Delete member's message").assertDoesNotExist()
+        ui = ui.copy(closure = ChannelClosure.OPEN, items = rows.map { it.copy(canModerate = true) })
+        compose.waitForIdle()
+        compose.onNodeWithText("Delete member's message").assertDoesNotExist()
+    }
+
+    @Test
     fun aClosedThreadShowsNothingElse() {
         compose.setContent {
             AppTheme { ThreadPane(ThreadUi(closure = ChannelClosure.REFUSED, keepsText = true), beside = false, onClose = {}, actions = ThreadActions(onRetryAccess = { done += "access" }, onRetry = { done += "thread" })) }

@@ -124,9 +124,12 @@ class ChannelMembersTest {
         runCurrent()
         assertNull(state.roster)
         assertNull(state.invitations)
+        var asked = 0
+        api.roster = { asked++; answer() }
         viewModel.load()
         runCurrent()
         assertNull(state.roster)
+        assertEquals("it is read when it opens", 0, asked)
         ledger.take(channelId.toString(), emptyList(), ledger.asking())
         runCurrent()
         assertTrue("Ada" in names.orEmpty())
