@@ -314,10 +314,8 @@ public final class MessageFeed: ComposerDraft {
     private var unconfirmedReads = 0
     /// The server refused this channel (403, 404), and has not let the reader in since.
     private(set) var accessRefused = false
-    /// Counts the reads of the channel that succeeded.
-    @ObservationIgnored private(set) var grants = 0
-    /// When the newest of them was asked for (`SavedOrder`): a refusal asked for before it is an old answer.
-    @ObservationIgnored private var grantedAt = 0
+    /// When the newest read of the channel that succeeded was asked for (`SavedOrder`): a refusal asked for before it is an old answer.
+    @ObservationIgnored private(set) var grantedAt = 0
     /// Whether the reader was removed from the channel, or left it. The directory knows.
     @ObservationIgnored var isRemoved: @MainActor () -> Bool = { false }
     /// Where the reader was on each screen that did not follow the end when the channel closed.
@@ -1861,7 +1859,6 @@ public final class MessageFeed: ComposerDraft {
     }
 
     func noteGranted(askedAt moment: [Int]) {
-        grants += 1
         grantedAt = max(grantedAt, moment[0])
         guard accessRefused else { return }
         accessRefused = false
