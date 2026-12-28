@@ -163,9 +163,10 @@ class WorkspaceRepository @Inject constructor(
 
     /**
      * Takes back the [switchTo] that returned [choice] and that the screen never showed, unless another choice was made since,
-     * also of the same workspace.
+     * also of the same workspace, or it [isAdopted] when its turn comes.
      */
-    suspend fun undoSwitch(choice: Int, back: String) = signIns.bound { write { if (choices == choice) choose(back) } }
+    suspend fun undoSwitch(choice: Int, back: String, isAdopted: () -> Boolean) =
+        signIns.bound { write { if (choices == choice && !isAdopted()) choose(back) } }
 
     /** The number of the choice. One at a time: in a write of the sign-in, or at its end. */
     private fun choose(slug: String?): Int {

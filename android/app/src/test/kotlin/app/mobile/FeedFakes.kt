@@ -251,9 +251,13 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         .sortedWith(compareBy<MessageEntity> { it.seq == null }.thenBy { it.seq ?: 0 }.thenBy { it.createdAt })
 
     override fun observe(channelId: String): Flow<List<MessageEntity>> = messages.map {
+        onObserve()
         observeFailure?.let { failure -> throw failure }
         ordered(channelId)
     }
+
+    /** Test hook before the rows of a channel are handed over. */
+    var onObserve: () -> Unit = {}
 
     /** A query that fails for whoever starts to observe, or at the next change. */
     var observeFailure: Exception? = null
@@ -281,17 +285,19 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     /** Test hook after rows were written. */
     var afterUpsert: suspend () -> Unit = {}
 
-    /** A transaction commits as a whole even when its caller is cancelled meanwhile. */
     override suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) =
-        withContext(NonCancellable) { super.replaceSentUpTo(top, messages, history) }
+        asAWhole { super.replaceSentUpTo(top, messages, history) }
 
-    /** Nor does half of it stay when a write fails. */
-    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) = withContext(NonCancellable) {
-        val before = this@FakeMessageDao.messages.value
+    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) =
+        asAWhole { super.upsertWithHistory(messages, history) }
+
+    /** A transaction commits as a whole even when its caller is cancelled meanwhile, and nothing of it stays when a write fails. */
+    private suspend fun asAWhole(write: suspend () -> Unit) = withContext(NonCancellable) {
+        val before = messages.value
         try {
-            super.upsertWithHistory(messages, history)
+            write()
         } catch (error: Throwable) {
-            this@FakeMessageDao.messages.value = before
+            messages.value = before
             throw error
         }
     }
@@ -453,7 +459,13 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         this.history.value = this.history.value + (history.channelId to history)
     }
 
-    override fun observeMembers(slug: String): Flow<List<MemberEntity>> = members.map { list -> list.filter { it.workspaceSlug == slug } }
+    override fun observeMembers(slug: String): Flow<List<MemberEntity>> = members.map { list ->
+        membersFailure?.let { failure -> throw failure }
+        list.filter { it.workspaceSlug == slug }
+    }
+
+    /** As [observeFailure], for the members. */
+    var membersFailure: Exception? = null
 
     override suspend fun clearMembers(slug: String) {
         members.value = members.value.filterNot { it.workspaceSlug == slug }

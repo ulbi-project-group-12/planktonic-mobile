@@ -53,7 +53,10 @@ import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.removeChannel
 import app.mobile.ui.feed.LocalComposerDrafts
+import app.mobile.ui.feed.LocalOpenRequests
+import app.mobile.ui.feed.OpenRequest
 import app.mobile.ui.feed.rememberComposerDrafts
+import app.mobile.ui.feed.rememberOpenRequests
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TaskListKey
 import app.mobile.ui.tasks.openTask
@@ -81,13 +84,15 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed]. [onLeave] is told of every change of the
  * tab or of what is open in the chats, whoever made it, and [onPlace] of the conversation that is open from then on, the first
  * one too. Its isWish is true for a change that the user made: neither [openedChannel] nor [departed] is one, or an older
- * notification would count as newer than what the user asked for since (UL-619).
+ * notification would count as newer than what the user asked for since (UL-619). [profile] is given the way to open a
+ * conversation, also at one of its messages (UL-606), and so are the tasks: that is the user's wish, and [onOpen] is told first.
+ * [onPick] is told first of one that the user opens from the list.
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun MainScaffold(
     chats: ChatsUi,
-    profile: @Composable () -> Unit,
+    profile: @Composable (open: (OpenRequest) -> Unit) -> Unit,
     adaptiveInfo: WindowAdaptiveInfo = currentWindowAdaptiveInfo(),
     initialDestination: Destination = Destination.CHATS,
     workspaceSwitcher: (@Composable () -> Unit)? = null,
@@ -106,6 +111,8 @@ fun MainScaffold(
     onOpenedTaskHandled: () -> Unit = {},
     onLeave: () -> Unit = {},
     onPlace: (channelId: String?, isWish: Boolean) -> Unit = { _, _ -> },
+    onOpen: () -> Unit = {},
+    onPick: () -> Unit = {},
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
@@ -115,6 +122,17 @@ fun MainScaffold(
     val tasksBackStack = key(workspaceSlug) { rememberNavBackStack(TaskListKey) }
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
+    val requests = rememberOpenRequests()
+    val open = { request: OpenRequest ->
+        destination = Destination.CHATS
+        // First: the feed takes it when it opens.
+        requests.ask(request)
+        chatsBackStack.openChannel(request.channelId)
+    }
+    val openForUser = { request: OpenRequest ->
+        onOpen()
+        open(request)
+    }
     val leave by rememberUpdatedState(onLeave)
     val tellPlace by rememberUpdatedState(onPlace)
     val place = { destination to chatsBackStack.toList() }
@@ -134,8 +152,7 @@ fun MainScaffold(
     LaunchedEffect(openedChannel) {
         val opening = openedChannel ?: return@LaunchedEffect
         if (!takeOpened(opening)) return@LaunchedEffect
-        destination = Destination.CHATS
-        chatsBackStack.openChannel(opening.channelId)
+        open(OpenRequest(opening.channelId))
         ownPlace[0] = place()
     }
     LaunchedEffect(departed) {
@@ -193,23 +210,20 @@ fun MainScaffold(
             )
         },
     ) {
-        CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOnlinePeople provides online) {
+        CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOpenRequests provides requests, LocalOnlinePeople provides online) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
                 } else {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
                 }
                 Destination.TASKS -> if (tasks != null) {
-                    tasks(tasksBackStack, adaptiveInfo) { channelId ->
-                        destination = Destination.CHATS
-                        chatsBackStack.openChannel(channelId)
-                    }
+                    tasks(tasksBackStack, adaptiveInfo) { channelId -> openForUser(OpenRequest(channelId)) }
                 } else {
                     ComingSoon(Destination.TASKS)
                 }
                 Destination.SEARCH -> ComingSoon(Destination.SEARCH)
-                Destination.PROFILE -> profile()
+                Destination.PROFILE -> profile(openForUser)
             }
         }
     }

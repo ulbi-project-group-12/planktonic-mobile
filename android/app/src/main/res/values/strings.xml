@@ -342,6 +342,27 @@
     <string name="pins_forbidden">You cannot pin or unpin messages in this channel.</string>
     <string name="pins_unclear">No answer from the server. Open the pinned messages to check.</string>
 
+    <!-- Saved messages (UL-606) -->
+    <string name="feed_not_found">This conversation was not found, or you no longer have access to it.</string>
+    <string name="saved_title">Saved</string>
+    <string name="saved_add">Add to saved</string>
+    <string name="saved_remove">Remove from saved</string>
+    <string name="saved_remove_of">Remove from saved the message by %1$s: %2$s</string>
+    <string name="saved_mark">saved</string>
+    <string name="saved_change_failed">Couldn\'t update your saved messages. Try again.</string>
+    <string name="saved_remove_failed">Couldn\'t remove it from saved. Try again.</string>
+    <string name="saved_unclear">No answer from the server. Open “Saved” in your profile to check.</string>
+    <string name="saved_unclear_here">No answer from the server. The list may be out of date.</string>
+    <string name="saved_hint">Messages you saved for yourself. Only you see this list.</string>
+    <string name="saved_empty">Nothing saved yet. Use “Add to saved” in a message\'s menu to keep it here.</string>
+    <string name="saved_loading">Loading saved messages</string>
+    <string name="saved_load_failed">Couldn\'t load saved messages.</string>
+    <string name="saved_older">Show older</string>
+    <string name="saved_open">Open in channel</string>
+    <string name="saved_direct">Direct message</string>
+    <string name="saved_group">Group conversation</string>
+    <string name="saved_conversation">Conversation</string>
+
     <!-- Threads (UL-600) -->
     <string name="thread_title">Thread</string>
     <string name="thread_close">Close thread</string>

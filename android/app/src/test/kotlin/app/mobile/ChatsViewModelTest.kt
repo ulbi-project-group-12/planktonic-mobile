@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.Tokens
 import app.mobile.chats.DepartedChats
 import app.mobile.auth.SessionApi
 import app.mobile.chats.NewGroups
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -54,6 +56,25 @@ class ChatsViewModelTest {
     private suspend fun signedInto(vararg slugs: String) {
         workspaceApi.list = { slugs.map { workspace(it) } }
         workspaces.refresh()
+    }
+
+    /** The lists were off screen for longer than anybody collects them for: the next account does not get the last ones' for a moment. */
+    @Test
+    fun theListIsOfTheAccountThatLooks() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        val tokens = signedInStore()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, newGroups(), DepartedChats())
+        val screen = backgroundScope.launch { viewModel.list.collect {} }
+        advanceUntilIdle()
+        screen.cancel()
+        advanceTimeBy(60_000)
+        assertEquals("general", viewModel.list.value?.sections?.single()?.rows?.single()?.name)
+
+        tokens.save(null)
+        tokens.save(Tokens("next", "next"))
+        assertNull(viewModel.list.value)
     }
 
     @Test
@@ -292,6 +313,8 @@ class ChatsViewModelTest {
         // Still known by its id, but not in the list that the screen shows.
         workspaceDao.hidden = "other"
         workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+        // Something opened there long ago has no say.
+        pushOpen.openings.go("other")
 
         pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
         advanceUntilIdle()

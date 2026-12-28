@@ -5,6 +5,7 @@ import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.PinsApi
 import app.mobile.api.apis.ReactionsApi
 import app.mobile.api.apis.ReadStateApi
+import app.mobile.api.apis.SavedMessagesApi
 import app.mobile.api.apis.ThreadsApi
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
@@ -14,6 +15,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.PinRepository
 import app.mobile.chats.PresenceRepository
 import app.mobile.chats.ReactionRepository
+import app.mobile.chats.SavedRepository
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.SendScheduler
@@ -58,6 +60,9 @@ object ChatsProvidersModule {
     fun pinsApi(retrofit: SessionRetrofit): SessionApi<PinsApi> = retrofit.create(PinsApi::class.java)
 
     @Provides
+    fun savedMessagesApi(retrofit: SessionRetrofit): SessionApi<SavedMessagesApi> = retrofit.create(SavedMessagesApi::class.java)
+
+    @Provides
     fun threadsApi(retrofit: SessionRetrofit): SessionApi<ThreadsApi> = retrofit.create(ThreadsApi::class.java)
 
     @Provides
@@ -86,6 +91,10 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun pinSignOut(repository: PinRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun savedSignOut(repository: SavedRepository): SignOutHook
 
     @Binds
     @IntoSet

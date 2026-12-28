@@ -268,7 +268,9 @@ Versions without a path in their filter leave its links to the browser.
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
   newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
   Another tab, conversation or sheet is a wish too, but not where the shell goes by itself. `MainScaffold.onPlace` tells
-  which, and what is open now: a notice is left out only while its channel is on screen. The
+  which, and what is open now: a notice is left out only while its channel is on screen. A saved message (UL-606) or the
+  channel of a task opens at once, without the hand-over, and counts as a wish that was reached (`onOpen`): nothing asked
+  for before opens over it. The
   shell asks again when it takes one (sign-in, workspace, order, not lost since), and whoever asked is told once whether it opened.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
@@ -590,6 +592,31 @@ Versions without a path in their filter leave its links to the browser.
     404 nothing shows until a read asked for later succeeds. A removal or a leave empties the list.
   - After a lost answer to a write the next read decides whether it was done, not an event, which may be somebody else's;
     if that read fails too, the reader is told to check.
+- **Saved messages** (UL-606): "Add to saved" and "Remove from saved" in a message's menu (and as TalkBack actions) under the
+  conditions of a pin, a mark on saved rows, and "Saved" on the profile tab with the list of the workspace
+  (`ui/saved/SavedScreen.kt`). `chats/SavedRepository.kt` keeps both in memory only. The server sends no event for a save.
+  - Whether a message is saved is what the latest word says: the read of a channel's saves, the list, or an ended write. A
+    whole list also tells what was removed elsewhere; one with more pages says nothing of what it lacks. A
+    read counts from when it was asked for, a write from its answer, by the moments of `ReactionLedger`. Without a word it is
+    not known: no mark, and the menu offers both.
+  - A message has one request out at a time. The last wish shows at once in the feed and goes out after it; the list keeps a
+    row until the server has removed it. After a lost answer the channel's saves are read, on screen or not. A save that was
+    done, or may have been, asks an open list again, once its message has no request left.
+  - The saves of a channel are read when its feed comes on screen, after a write and once the catch-up of a connect is over;
+    the list when it is opened, and then all its pages again. After a 429 only what the reader presses goes out, for the
+    server's time or a pause that grows.
+  - After a 403 or 404 nothing of the channel shows, also in the list, until a read asked for later has it. A removal, a
+    leave and a sign-out drop everything, with the writes that wait. A request that is on its way already may still reach
+    the server; the next read shows that. A workspace switch drops no press, but a failure of one
+    is told only in the feed of its channel or in the list of its workspace; elsewhere the next read shows the truth.
+  - An answer lands in `SignedIn.write`, before the repository's own lock and never inside it, so nothing of one account
+    reaches the next, also when it comes while the sign-out runs.
+  - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
+    the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
+- **Opening a channel that cannot be read** (UL-606): Room may fail at any read on the way, and the server's page is shown
+  without it; what the feed observes in Room is asked for again after a pause, and the server's page or the last rows stay meanwhile, never over an account change. Room may know a message's number and still fail to hand over its row, so a jump goes by the row, and what is not on screen then comes from the server. A state that a screen collects only while it shows (`WhileSubscribed`) keeps its last value: what is of an account goes through `onlyFor` (`auth/OfSignIn.kt`), or the next account's first frame has it. When a message is to be opened and the server
+  answers `channel.not_found`, the error says so (`FeedViewModel.notFound`) until a read of the channel asked for later works.
+  Only the words differ: "Try again", the stored and unsent rows and the composer stay. Hiding a refused channel is UL-1055.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
   column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message

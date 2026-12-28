@@ -44,10 +44,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +59,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
@@ -378,6 +383,9 @@ class MessageRepository @Inject constructor(
     /** The `channel:removed` of a channel as they are counted, the count of now first. A removal is counted before it deletes. */
     fun observeRemovals(channelId: String): Flow<Int> = channelRemovals.map { it[channelId.lowercase()] ?: 0 }.distinctUntilChanged()
 
+    /** The same of all channels, by id in lower case: for what holds rows of many (UL-606). */
+    val removalCounts: StateFlow<Map<String, Int>> = channelRemovals.asStateFlow()
+
     /** The conversations the user has just left, until the shell has closed them. */
     val left: StateFlow<Set<String>> get() = departed.ids
 
@@ -533,7 +541,7 @@ class MessageRepository @Inject constructor(
      * person's whatever the clean-up did, see [MessageDao.putAsideOthers]. Asked as the rows are handed over, so what
      * was read for the last user does not reach the next one.
      */
-    private fun readable(rows: List<MessageEntity>): List<MessageEntity> {
+    fun readable(rows: List<MessageEntity>): List<MessageEntity> {
         val user = signIns.user.value
         return if (rows.all { it.isFor(user) }) rows else rows.filter { it.isFor(user) }
     }
@@ -1339,6 +1347,15 @@ class MessageRepository @Inject constructor(
     /** The signed-in user's id: their own messages are the ones they may edit and delete. */
     fun observeCurrentUserId(): Flow<String?> = currentUserDao.observe().map { it?.id }.distinctUntilChanged()
 
+    /** The same for a screen: while Room fails the last answer stays, but never over an account change, and Room is asked again. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeReader(): Flow<String?> = signIns.changes.flatMapLatest {
+        observeCurrentUserId().retryWhen { failure, _ ->
+            if (failure !is CancellationException) delay(READER_PAUSE_MS)
+            failure !is CancellationException
+        }.onStart { emit(null) }
+    }
+
     /**
      * Edits one of the user's sent messages, optimistically (UL-519): the new text shows at once and
      * goes if the server refuses. The server checks the author; the version guards against an edit
@@ -2046,6 +2063,7 @@ class MessageRepository @Inject constructor(
 
         /** Who answered last, as many as the server names. */
         private const val REPLIERS_KEPT = 3
+        private const val READER_PAUSE_MS = 5_000L
 
         /** SQLite takes no more than 999 values in one statement on older phones. */
         private const val CLEAR_CHUNK = 500

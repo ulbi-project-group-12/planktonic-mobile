@@ -2,8 +2,10 @@ package app.mobile.ui.workspace
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.OfSignIn
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
+import app.mobile.auth.onlyFor
 import app.mobile.workspace.InviteLink
 import app.mobile.workspace.InvitePreview
 import app.mobile.workspace.PendingInvite
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -56,14 +59,18 @@ class WorkspaceViewModel @Inject constructor(
     private val syncFailed = MutableStateFlow(false)
 
     val state: StateFlow<WorkspacesState?> =
-        combine(repository.workspaces, repository.current, synced, syncFailed) { list, current, ok, failed ->
-            WorkspacesState(list, current, ok, failed)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        signIns.changes.flatMapLatest { signIn ->
+            combine(repository.workspaces, repository.current, synced, syncFailed) { list, current, ok, failed ->
+                OfSignIn<WorkspacesState?>(signIn, WorkspacesState(list, current, ok, failed))
+            }
+        }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+            .onlyFor(signIns.changes) { signIns.current }
 
     /** The pending invitation's details, fetched whenever a new token arrives or another user signs in. */
     val invite: StateFlow<InviteState?> = combine(pendingInvite.token, signIns.changes) { token, signIn -> token.takeIf { signIn != null } to signIn }
-        .flatMapLatest { (token, _) ->
-            if (token == null) {
+        .flatMapLatest { (token, signIn) ->
+            val shown = if (token == null) {
                 flowOf<InviteState?>(null)
             } else {
                 flow<InviteState?> {
@@ -72,8 +79,10 @@ class WorkspaceViewModel @Inject constructor(
                     if (result != WorkspaceResult.SignInEnded) emit(preview?.let(InviteState::Ready) ?: InviteState.Failed(result))
                 }
             }
+            shown.map { OfSignIn(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor(signIns.changes) { signIns.current }
 
     private val creatingState = MutableStateFlow(false)
 

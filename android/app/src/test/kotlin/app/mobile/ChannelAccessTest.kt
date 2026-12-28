@@ -2,7 +2,11 @@ package app.mobile
 
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
+import app.mobile.api.apis.PinsApi
+import app.mobile.api.apis.ReactionsApi
 import app.mobile.api.apis.ReadStateApi
+import app.mobile.api.apis.SavedMessagesApi
+import app.mobile.api.apis.ThreadsApi
 import app.mobile.api.models.ChannelMarkReadRequest
 import app.mobile.api.models.ChannelUpdateRequest
 import app.mobile.api.models.MessagesCreateRequest
@@ -15,6 +19,7 @@ import app.mobile.chats.PendingRemovals
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.di.AppModule
+import kotlin.random.Random
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -31,6 +36,7 @@ import java.net.ServerSocket
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
+import retrofit2.HttpException
 
 /** Through the clients the app is built with: which answers show that the user is in a channel (UL-938). */
 class ChannelAccessTest {
@@ -38,6 +44,9 @@ class ChannelAccessTest {
 
     @Volatile
     private var status = "200 OK"
+
+    @Volatile
+    private var answer = "{}"
 
     /** Runs while a request is with the server. */
     @Volatile
@@ -62,8 +71,8 @@ class ChannelAccessTest {
                         }
                         repeat(length) { input.read() }
                         onRequest()
-                        val body = if (status.startsWith("204")) "" else "Content-Type: application/json\r\nContent-Length: 2\r\n"
-                        socket.getOutputStream().write("HTTP/1.1 $status\r\n${body}Connection: close\r\n\r\n${if (body.isEmpty()) "" else "{}"}".toByteArray())
+                        val body = if (status.startsWith("204")) "" else "Content-Type: application/json\r\nContent-Length: ${answer.length}\r\n"
+                        socket.getOutputStream().write("HTTP/1.1 $status\r\n${body}Connection: close\r\n\r\n${if (body.isEmpty()) "" else answer}".toByteArray())
                     }
                 } catch (_: IOException) {
                     // Closed, by the test or by the client.
@@ -141,6 +150,46 @@ class ChannelAccessTest {
             noted(channels(session), "GET /api/workspaces/team/channels/${UUID(0, 1)}") { channelGetById("team", UUID(0, 1)) }
             assertEquals(answer, isLoss * 4, losses() - before)
         }
+    }
+
+    /** A message that is gone says nothing against its channel, whatever is done with it; no other code and no body is taken for that. */
+    @Test
+    fun aMissingMessageIsNoLoss() {
+        val message = UUID.randomUUID()
+        val path = "/api/channels/$channel"
+        val messages = session.create(MessagesApi::class.java)
+        val losses = { runBlocking { access.observeLosses(channel.toString()).first() } }
+        val all = mapOf<String, () -> Unit>(
+            "save" to { noted(session.create(SavedMessagesApi::class.java), "PUT $path/messages/$message/saved") { savedMessageSave(channel, message) } },
+            "edit" to { noted(messages, "PATCH $path/messages/$message") { messagesUpdate(channel, message, MessagesUpdateRequest(body = "hi", version = 1)) } },
+            "delete" to { noted(messages, "DELETE $path/messages/$message") { messagesDelete(channel, message) } },
+            "pin" to { noted(session.create(PinsApi::class.java), "PUT $path/pins/$message") { pinsPin(channel, message) } },
+            "reaction" to { noted(session.create(ReactionsApi::class.java), "PUT $path/messages/$message/reactions/x") { reactionsAdd(channel, message, "x") } },
+            "thread" to { noted(session.create(ThreadsApi::class.java), "GET $path/messages/$message/replies") { threadsList(channel, message) } },
+        )
+        val answers = mapOf("message.not_found" to 0, "channel.not_found" to 1, "invite.not_found" to 1, null to 1)
+        val random = Random(1)
+        // In any order: each answer counts by itself.
+        repeat(200) {
+            val (what, request) = all.entries.random(random)
+            val (code, isLoss) = answers.entries.random(random)
+            val isForbidden = random.nextInt(4) == 0
+            status = if (isForbidden) "403 Forbidden" else "404 Not Found"
+            answer = code?.let { "{\"code\":\"$it\"}" } ?: listOf("", "<html>", "{}").random(random)
+            val before = losses()
+            request()
+            assertEquals("$what $status $answer", if (isForbidden) 1 else isLoss, losses() - before)
+        }
+    }
+
+    /** The code is read on the way, and whoever asked still gets all of it. */
+    @Test
+    fun theRefusalReachesTheCallerWhole() = runBlocking {
+        status = "404 Not Found"
+        answer = "{\"code\":\"message.not_found\",\"x\":\"${"y".repeat(20_000)}\"}"
+        val failure = runCatching { store.signIns.bound { session.create(MessagesApi::class.java).invoke { messagesDelete(channel, UUID.randomUUID()) } } }.exceptionOrNull()
+        assertEquals(answer, (failure as HttpException).response()?.errorBody()?.string())
+        assertEquals(0, access.observeLosses(channel.toString()).first())
     }
 
     /** The ids of a list are plain text, and each source may write them in its own case. */

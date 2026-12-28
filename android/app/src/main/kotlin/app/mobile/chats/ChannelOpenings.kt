@@ -52,6 +52,10 @@ class ChannelOpenings {
     /** The newest wish that got as far as the shell. */
     private var won = 0
 
+    /** The workspace in which a conversation was opened last, and the newest wish by then. */
+    private var usedIn: String? = null
+    private var usedAt = 0
+
     private val waitingState = MutableStateFlow<ChannelOpening?>(null)
     val waiting: StateFlow<ChannelOpening?> = waitingState.asStateFlow()
 
@@ -71,9 +75,33 @@ class ChannelOpenings {
     @Synchronized
     fun ask(): Int = ++asks
 
+    /**
+     * The user asks for a conversation that opens at once (a saved message, UL-606): nothing asked for before leads
+     * elsewhere. [slug] is the workspace on screen.
+     */
+    @Synchronized
+    fun go(slug: String?) {
+        won = ++asks
+        pick(slug)
+    }
+
+    /**
+     * The user opens a conversation from the list of [slug], the workspace on screen: what was asked for before may still lead
+     * elsewhere, but the workspace is the user's own.
+     */
+    @Synchronized
+    fun pick(slug: String?) {
+        usedIn = slug
+        usedAt = asks
+    }
+
     /** A newer wish was ready before: this one is not to lead the user anywhere. */
     @Synchronized
     fun isOvertaken(asked: Int): Boolean = asked < won
+
+    /** A conversation of [slug] was opened since the wish [asked]: that workspace is the user's own by now. */
+    @Synchronized
+    fun isAdopted(slug: String, asked: Int): Boolean = asked <= usedAt && usedIn == slug
 
     fun offer(opening: ChannelOpening) {
         val end = synchronized(this) {
@@ -81,6 +109,8 @@ class ChannelOpenings {
             when {
                 !givesWay(opening) -> {
                     won = opening.asked
+                    usedIn = opening.slug
+                    usedAt = opening.asked
                     if (former?.isOfSamePlace(opening) == true) opening.join(former)
                     waitingState.value = opening
                     former?.takeUnless { it.isOfSamePlace(opening) }?.let { it to false }

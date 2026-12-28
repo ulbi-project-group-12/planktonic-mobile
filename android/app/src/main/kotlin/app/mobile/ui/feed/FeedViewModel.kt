@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.OfSignIn
 import app.mobile.auth.TokenStore
+import app.mobile.auth.onlyFor
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ChannelReadTracker
 import app.mobile.chats.ChannelReadPosition
@@ -18,6 +20,9 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.PinNotice
 import app.mobile.chats.PinRepository
 import app.mobile.chats.PinsState
+import app.mobile.chats.SavedMarks
+import app.mobile.chats.SavedNotice
+import app.mobile.chats.SavedRepository
 import app.mobile.chats.ReactionNotice
 import app.mobile.chats.ReactionRepository
 import app.mobile.chats.SendResult
@@ -27,6 +32,7 @@ import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
 import app.mobile.chats.hasInvalidFiles
+import app.mobile.chats.isChannelNotFound
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
@@ -62,6 +68,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -76,6 +84,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
@@ -127,6 +137,8 @@ data class FeedItem(
     val thread: FeedThread? = null,
     /** In the channel's list of pinned messages (UL-604), as far as that is known. */
     val pinned: Boolean = false,
+    /** Among the reader's saved messages (UL-606); null while that is not known. */
+    val saved: Boolean? = null,
     /** The tasks made from it (UL-643). */
     val tasks: List<MessageTask> = emptyList(),
 ) {
@@ -145,6 +157,12 @@ data class FeedItem(
     /** The menu's "Pin" and "Unpin": whoever reads an active channel may do both, as on the web. */
     val canPin: Boolean get() = !archived && status == MessageStatus.SENT && !deleted && id != null && seq != null
 
+    /** The menu's "Add to saved" and "Remove from saved": under the same conditions, as on the web. */
+    val canSave: Boolean get() = canPin
+
+    /** What the menu offers: to save it (true) or to remove it. Both while it is not known. */
+    val saveChoices: List<Boolean> get() = if (!canSave) emptyList() else saved?.let { listOf(!it) } ?: listOf(true, false)
+
     /** The menu's "Create task" (UL-643). Which projects take one is for its sheet to say. */
     val canMakeTask: Boolean get() = canPin
 
@@ -162,8 +180,8 @@ data class FeedThread(val replyCount: Int, val lastReplyAt: Long, val repliers: 
 /** The read mark's sign-in is over, or its answer says no position. */
 private class MarkNotTaken : Exception()
 
-/** Why the last delete did not go through (UL-519) or a reaction or a pin was not saved, or an edit ended by itself; shown once, then cleared. */
-enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE, REACTION_FAILED, REACTION_FORBIDDEN, PIN_FAILED, UNPIN_FAILED, PIN_FORBIDDEN, PINS_UNCLEAR }
+/** Why the last delete did not go through (UL-519) or a reaction, a pin or a save did not, or an edit ended by itself; shown once, then cleared. */
+enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE, REACTION_FAILED, REACTION_FORBIDDEN, PIN_FAILED, UNPIN_FAILED, PIN_FORBIDDEN, PINS_UNCLEAR, SAVED_FAILED, SAVED_UNCLEAR }
 
 /** The floating unread-above bar; a failure keeps its actions available instead of dropping it. */
 data class UnreadAboveUi(
@@ -241,6 +259,14 @@ private fun covers(rows: List<MessageEntity>, window: HistoryWindow): Boolean {
     return seqs.last() - seqs.first() + 1 == seqs.size.toLong()
 }
 
+/** The rows of [channelId] that Room gave last, null before the first ones, and whether it fails since. */
+private class RoomRows(val channelId: String, val rows: List<MessageEntity>?, val isFailing: Boolean)
+
+/** The rows last shown, of the channel [channelId] to whoever was signed in. */
+private class LoadedItems(val channelId: String, val signIn: Int?, val items: List<FeedItem>) {
+    fun isOf(channelId: String, signIn: Int?) = this.channelId == channelId && this.signIn == signIn
+}
+
 /** What the feed shows while a window is detached or while its completed join reaches Room. */
 private fun shownRows(
     rows: List<MessageEntity>,
@@ -279,6 +305,7 @@ class FeedViewModel @Inject constructor(
     private val savedTexts: SavedTexts = SavedTexts(),
     private val reactions: ReactionRepository? = null,
     private val pinned: PinRepository? = null,
+    private val saved: SavedRepository? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -318,17 +345,20 @@ class FeedViewModel @Inject constructor(
     val skippedUploads: StateFlow<SkippedUploads?> = skippedUploadsState.asStateFlow()
     private var skippedToken = 0
 
+    private val signIn = tokens.session.map { it?.signIn }.distinctUntilChanged()
+
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
 
     /** The names of now by user id in lower case; the last ones when Room fails. */
-    val memberNames: StateFlow<Map<String, String>> = names
-        .map { all -> all.mapKeys { it.key.lowercase() } }
-        .retryWhen { failure, _ ->
-            if (failure !is CancellationException) delay(NAMES_PAUSE_MS)
-            failure !is CancellationException
-        }
+    val memberNames: StateFlow<Map<String, String>> = perSignIn(emptyMap()) {
+        names.map { all -> all.mapKeys { it.key.lowercase() } }
+            .retryWhen { failure, _ ->
+                if (failure !is CancellationException) delay(NAMES_PAUSE_MS)
+                failure !is CancellationException
+            }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     /** The pinned messages of this channel (UL-604); null before it is on screen. */
@@ -343,7 +373,7 @@ class FeedViewModel @Inject constructor(
     }
 
     /** Who reads; null until it is known. */
-    val readerId: StateFlow<String?> = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val readerId: StateFlow<String?> = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Whom an `@` offers here (UL-596), never the reader themself; null while it is not known. */
     val mentionable: StateFlow<MentionPeople?> = combine(roster.people, readerId) { found, me ->
@@ -377,26 +407,38 @@ class FeedViewModel @Inject constructor(
     private val unsentInWindow = mutableSetOf<Pair<String, String>>()
 
     /** Oldest first; null until the feed answers. A window covers Room until Room contains its join. */
-    val items: StateFlow<List<FeedItem>?> = channel
-        .flatMapLatest { id ->
-            if (id == null) {
+    val items: StateFlow<List<FeedItem>?> = combine(channel, signIn, ::Pair)
+        .flatMapLatest { (id, signIn) ->
+            val shown = if (id == null) {
                 flowOf(null)
             } else {
                 // The chips, the threads and the tasks are looked up below, for the rows as they are shown.
                 val extras = combine(messages.reactions.changes, messages.threads.changes, messages.plaques.changes) { reactions, threads, tasks -> Triple(reactions, threads, tasks) }
                 val pinnedIds = pins.map { state -> state?.takeIf { it.channelId.equals(id, ignoreCase = true) }?.pins.orEmpty().mapTo(mutableSetOf()) { it.messageId } }.distinctUntilChanged()
-                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, pinnedIds, extras) { rows, settlements, pinned, _ ->
-                    Triple(rows.map { messages.withFileSettlements(it, settlements) }, settlements, pinned)
+                val savedMarks = (saved?.marks ?: flowOf(emptyMap())).map { it[id.lowercase()] ?: SavedMarks() }.distinctUntilChanged()
+                val marks = combine(pinnedIds, savedMarks, ::Pair)
+                // Null while Room cannot be read and has given no rows yet; else its last ones stay.
+                val confirmedRows = messages.observeConfirmed(id).onEach { takeRoom(RoomRows(id, it, isFailing = false)) }.map<List<MessageEntity>, List<MessageEntity>?> { it }
+                    .observedAgain {
+                        val last = roomRows?.rows
+                        takeRoom(RoomRows(id, last, isFailing = true))
+                        if (last == null) emit(null)
+                    }.onStart { roomRows = RoomRows(id, null, isFailing = false) }
+                val storedRows = combine(confirmedRows, messages.fileSettlements, marks, extras) { rows, settlements, marked, _ ->
+                    Triple(rows?.let(messages::readable)?.map { messages.withFileSettlements(it, settlements) }, settlements, marked)
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
-                    val (rows, settlements, pinnedIds) = stored
-                    val window = if (takeRun(id, rows)) windowState.value else shownWindow
+                    val (known, settlements, marked) = stored
+                    // The window came from the server: it does not wait for Room.
+                    if (known == null && shownWindow == null) return@combine loadedItems?.takeIf { it.isOf(id, signIn) }?.items
+                    val rows = known.orEmpty()
+                    val window = if (known != null && takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
                     val presented = window?.run { copy(window = this.window.following(rows)) }
                     if (presented != window && windowState.value === window) windowState.value = presented
                     val covered = presented?.joined == true && covers(rows, presented.window)
                     if (covered && windowState.value == presented) windowState.value = null
-                    if (!covered && presented?.joined == true) dropOutrunJoin(id)
+                    if (known != null && !covered && presented?.joined == true) dropOutrunJoin(id)
                     val confirmed = if (covered || presented == null) {
                         unsentInWindow.clear()
                         rows
@@ -411,9 +453,9 @@ class FeedViewModel @Inject constructor(
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
                     val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
                     val feedItems = shown.map {
-                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in pinnedIds, tasks = messages.plaques.shown(it))
+                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in marked.first, isSaved = it.id?.let { id -> marked.second[id.lowercase()] }, tasks = messages.plaques.shown(it))
                     }
-                    loadedItems = id to feedItems
+                    loadedItems = LoadedItems(id, signIn, feedItems)
                     if (id == channel.value) {
                         noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
                         settleDivider()
@@ -421,13 +463,17 @@ class FeedViewModel @Inject constructor(
                     refreshUnreadAbove(feedItems)
                     readMissedEnd()
                     feedItems
-                }
+                }.observedAgain<List<FeedItem>?> { if (loadedItems?.isOf(id, signIn) != true) emit(null) }
+                    // What the last account saw goes at once, whatever Room does.
+                    .onStart { if (loadedItems?.signIn != signIn) emit(null) }
             }
+            shown.map { OfSignIn(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor(signIn) { tokens.session.value?.signIn }
 
     private val roomHasMoreBefore = channel
-        .flatMapLatest { id -> id?.let(messages::observeHasMoreBefore) ?: flowOf(false) }
+        .flatMapLatest { id -> id?.let(messages::observeHasMoreBefore)?.observedAgain() ?: flowOf(false) }
 
     val hasMoreBefore: StateFlow<Boolean> = combine(roomHasMoreBefore, windowState) { room, presented ->
         presented?.window?.hasMoreBefore ?: room
@@ -466,6 +512,16 @@ class FeedViewModel @Inject constructor(
     val syncFailed: StateFlow<Boolean> = combine(syncFailedState, messages.failing, channel, connection) { failed, failing, id, state ->
         failed || (state == ConnectionState.CONNECTED && id in failing)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** The open channel, when a message was to be opened in it and the server knows no such channel. */
+    private val refusedOpening = MutableStateFlow<String?>(null)
+
+    /**
+     * The message could not be opened because its channel is not found for the reader. Only the words of the error change,
+     * until a read of the channel asked for later succeeds, whoever asked: the rows, the composer and "Try again" stay.
+     */
+    val notFound: StateFlow<Boolean> = refusedOpening.map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
     private enum class SyncErrorOf { NEWER_PAGE, JUMP }
@@ -575,7 +631,15 @@ class FeedViewModel @Inject constructor(
     private var readTracker: ChannelReadTracker? = null
 
     /** The newest rows of [items] with their channel: right after a switch [items] is still the previous one's. */
-    private var loadedItems: Pair<String, List<FeedItem>>? = null
+    private var loadedItems: LoadedItems? = null
+
+    private var roomRows: RoomRows? = null
+
+    /** Where a jump went in Room's rows that were not on screen yet. */
+    private var awaitedSeq: Long? = null
+
+    /** Room failed and the server was asked instead: once, until an answer comes or the reader does something. */
+    private var triedWithoutRoom = false
 
     /** The "Mark all read" that is out, one at a time, whether or not its bar is on screen. */
     private var markAllPress: Any? = null
@@ -686,7 +750,9 @@ class FeedViewModel @Inject constructor(
         }
         viewModelScope.launch {
             visits.flatMapLatest { visit ->
-                visit?.let { (id) -> conversations.observeListed(id).map { id to it } } ?: flowOf(null)
+                visit?.let { (id) ->
+                    conversations.observeListed(id).observedAgain().map { id to it }
+                } ?: flowOf(null)
             }.collect { read ->
                 val listed = read?.second
                 takesReactionsState.value = listed?.takesReactions == true
@@ -709,7 +775,7 @@ class FeedViewModel @Inject constructor(
                 .collect { roster.forget() }
         }
         viewModelScope.launch {
-            messages.observeCurrentUserId().collect { userId ->
+            messages.observeReader().collect { userId ->
                 currentUserId = userId
                 refreshUnreadAbove()
                 if (userId != null) restoreEdit(userId)
@@ -788,6 +854,23 @@ class FeedViewModel @Inject constructor(
                     PinNotice.Kind.MESSAGE_GONE -> FeedNotice.GONE
                     PinNotice.Kind.UNCLEAR -> FeedNotice.PINS_UNCLEAR
                 }
+            }
+        }
+        viewModelScope.launch {
+            // What was pressed in the "Saved" list is told there.
+            saved?.notices?.filter { !it.fromList && it.channelId.equals(channel.value, ignoreCase = true) }?.collect {
+                noticeState.value = when (it.kind) {
+                    SavedNotice.Kind.SAVE_FAILED, SavedNotice.Kind.REMOVE_FAILED -> FeedNotice.SAVED_FAILED
+                    SavedNotice.Kind.MESSAGE_GONE -> FeedNotice.GONE
+                    SavedNotice.Kind.UNCLEAR -> FeedNotice.SAVED_UNCLEAR
+                }
+            }
+        }
+        viewModelScope.launch {
+            // Also one that a read asked for later had overtaken: the read of the newest page is such a change. The deletion of
+            // a lost channel forgets the refusal too, but that is no read.
+            messages.reactions.changes.collect {
+                if (refusedOpening.value?.let { messages.reactions.isRefused(it.lowercase()) || conversations.isRemoved(it) } == false) refusedOpening.value = null
             }
         }
         viewModelScope.launch {
@@ -932,9 +1015,15 @@ class FeedViewModel @Inject constructor(
         if (newBelowCountState.value != count) newBelowCountState.value = count
     }
 
-    /** A new visit id opens again; the id restored across rotation does not. */
-    fun open(channelId: String, visitId: String = UUID.randomUUID().toString()) {
-        if (activeVisitId == visitId && channel.value == channelId) return
+    /**
+     * A new visit id opens again; the id restored across rotation does not. With [messageSeq] the feed goes to that
+     * message instead of the first unread one (UL-606).
+     */
+    fun open(channelId: String, visitId: String = UUID.randomUUID().toString(), messageSeq: Long? = null) {
+        if (activeVisitId == visitId && channel.value == channelId) {
+            messageSeq?.let(::jumpTo)
+            return
+        }
         activeVisitId = visitId
         val switching = channel.value != channelId
         if (switching) {
@@ -977,6 +1066,7 @@ class FeedViewModel @Inject constructor(
             roster.forget()
         }
         visitSignIn = tokens.session.value?.signIn
+        refusedOpening.value = null
         channel.value = channelId
         visits.value = channelId to Any()
         doubtRun()
@@ -984,20 +1074,14 @@ class FeedViewModel @Inject constructor(
         // Beside the feed, which does not wait for it.
         moderation.ask()
         val generation = beginNavigation(suppressReads = true)
-        viewModelScope.launch { openChannel(channelId, generation) }
+        viewModelScope.launch { openChannel(channelId, generation, messageSeq) }
     }
 
-    private suspend fun openChannel(id: String, generation: Int) {
+    private suspend fun openChannel(id: String, generation: Int, messageSeq: Long?) {
         try {
-            val unread = conversations.observeUnread(id).first()
-            val me = messages.observeCurrentUserId().first()
-            val initialRows = try {
-                messages.observe(id).first()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                emptyList()
-            }
+            val unread = orNull { conversations.observeUnread(id).first() }
+            val me = orNull { messages.observeCurrentUserId().first() }
+            val initialRows = orNull { messages.observe(id).first() }.orEmpty()
             // The server's count is no distance, so it names no page: the window opens at the earliest
             // place the first unread message can be, never at a later loaded row.
             val target = firstUnreadPosition(readPosition(unread), authorship(initialRows), me)
@@ -1014,20 +1098,27 @@ class FeedViewModel @Inject constructor(
                     moveReaderTo(target ?: unread.lastReadSeq)
                 }
             }
+            if (messageSeq != null) {
+                val stored = storedRange(id)?.contains(messageSeq) == true
+                if (stored) loadLatestForNavigation(id, generation)
+                if (jumpToInternal(id, messageSeq, generation) && isCurrent(id, generation) && !stored && !runIsCurrent) learnEnd(id)
+                return
+            }
             if (target == null) {
                 if (loadLatestForNavigation(id, generation)) {
-                    messages.seqRange(id)?.last?.takeIf { isCurrent(id, generation) }?.let { end ->
+                    storedRange(id)?.last?.takeIf { isCurrent(id, generation) }?.let { end ->
                         countableAfterSeq = maxOf(countableAfterSeq, end)
                         noteKnownEnd(end)
                         moveReaderTo(end)
                     }
                 }
+                showEndWithoutRoom(id, generation)
                 return
             }
 
             // Room's run may end before the server does, and only a read of the newest page can tell:
             // it extends the run, replaces it, or fails with the usual error and the stored rows stay.
-            val stored = messages.seqRange(id)?.contains(target) == true
+            val stored = storedRange(id)?.contains(target) == true
             if (stored) loadLatestForNavigation(id, generation)
             // A row in Room's run is used directly. A window that itself reaches the end joins Room
             // and the feed becomes the live one.
@@ -1040,6 +1131,79 @@ class FeedViewModel @Inject constructor(
             finishNavigation(generation)
         }
     }
+
+    /**
+     * What [read] finds in Room, null when it fails: opening a channel goes on without it, since the server has the
+     * messages too, and an exception here would end the app.
+     */
+    private suspend fun <T> orNull(read: suspend () -> T): T? = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Room failed: what is shown stays, unless [meanwhile] says otherwise, and Room is asked again after a pause. */
+    private fun <T> Flow<T>.observedAgain(meanwhile: suspend FlowCollector<T>.() -> Unit = {}): Flow<T> = retryWhen { failure, _ ->
+        if (failure is CancellationException) return@retryWhen false
+        meanwhile()
+        delay(EDITED_COPY_PAUSE_MS)
+        true
+    }
+
+    /** The last value stays while Room fails, but never over an account change: then it begins with [ended]. */
+    private fun <T> perSignIn(ended: T, observe: () -> Flow<T>): Flow<T> = signIn.flatMapLatest { observe().onStart { emit(ended) } }
+
+    /** A new state of the open feed's rows in Room. */
+    private fun takeRoom(now: RoomRows) {
+        val wasFailing = roomRows?.isFailing == true
+        roomRows = now
+        if (now.channelId != channel.value) return
+        if (now.isFailing) {
+            showWithoutRoom(now.channelId)
+        } else if (wasFailing) {
+            // The window waited for it, see [join].
+            viewModelScope.launch { joinMutex.withLock { if (now.channelId == channel.value) orNull { joinShown(now.channelId) } } }
+        }
+    }
+
+    /** The numbers of what stays on screen of the stored rows while Room fails; null while it works. */
+    private fun keptSeqs(id: String): List<Long>? = roomRows?.takeIf { it.channelId == id && it.isFailing }?.let { room ->
+        room.rows?.mapNotNull { it.seq } ?: shownItems().mapNotNull { it.seq }
+    }
+
+    /** Room's numbers are not enough: it may fail to hand over the row [seq] itself, or the next one with [orLater]. */
+    private suspend fun canShow(id: String, seq: Long, orLater: Boolean): Boolean {
+        val seqs = keptSeqs(id) ?: orNull { messages.observe(id).first() }?.mapNotNull { it.seq }.orEmpty()
+        return if (orLater) seqs.any { it >= seq } else seq in seqs
+    }
+
+    /** Room fails: what the reader waits for, or anything at all, comes from the server. A failure of both waits for "Try again". */
+    private fun showWithoutRoom(id: String) {
+        if (activeVisitId == null || navigationLoadingState.value || windowState.value != null || triedWithoutRoom || failedJump != null) return
+        val kept = keptSeqs(id) ?: return
+        val seq = awaitedSeq
+        if (if (seq == null) kept.isNotEmpty() else kept.any { it >= seq }) return
+        val generation = beginNavigation(suppressReads = true)
+        triedWithoutRoom = true
+        viewModelScope.launch {
+            if (seq != null) jumpToInternal(id, seq, generation) else showEndWithoutRoom(id, generation)
+            finishNavigation(generation)
+        }
+    }
+
+    /** Shows the server's newest messages when Room fails and those on screen are not the newest. */
+    private suspend fun showEndWithoutRoom(id: String, generation: Int) {
+        if (!isCurrent(id, generation)) return
+        val kept = keptSeqs(id) ?: return
+        // Not Room's own end: it may not have taken the newest page.
+        val end = orNull { messages.readNewestSeq(id) ?: 0 }
+        if (!isCurrent(id, generation)) return
+        if (end == null) noteSync(failed = true) else if (end > 0 && end !in kept) jumpToInternal(id, end, generation, toEnd = true)
+    }
+
+    private suspend fun storedRange(id: String): SeqRange? = orNull { messages.seqRange(id) }
 
     /**
      * A window in the middle of the channel says nothing about its end, so the newest message is asked
@@ -1087,10 +1251,13 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return
         if (seq <= 0) return
         val generation = beginNavigation(suppressReads = true, retried = retried)
+        val wasRefused = refusedOpening.value == id
         viewModelScope.launch {
-            if (jumpToInternal(id, seq, generation, toFirstUnread) && announced && isCurrent(id, generation)) {
-                firstUnreadTokenState.value = jumpTokenState.value
-            }
+            val isThere = jumpToInternal(id, seq, generation, toFirstUnread)
+            if (!isThere || !isCurrent(id, generation)) return@launch
+            if (announced) firstUnreadTokenState.value = jumpTokenState.value
+            // The newest page was refused with the message, and its error would stay.
+            if (wasRefused) fetchLatest(id)
         }
     }
 
@@ -1103,12 +1270,13 @@ class FeedViewModel @Inject constructor(
 
     /**
      * True when the feed shows the message this navigation is about. With [toFirstUnread], [seq] is the
-     * earliest place it can be, and the pages read here may prove that own messages stand there.
+     * earliest place it can be, and the pages read here may prove that own messages stand there. With [toEnd] it is the newest
+     * message, which Room cannot hand over.
      */
-    private suspend fun jumpToInternal(id: String, seq: Long, generation: Int, toFirstUnread: Boolean = false): Boolean {
+    private suspend fun jumpToInternal(id: String, seq: Long, generation: Int, toFirstUnread: Boolean = false, toEnd: Boolean = false): Boolean {
         var reading = false
         try {
-            val me = if (toFirstUnread) currentUserId ?: messages.observeCurrentUserId().first() else null
+            val me = if (toFirstUnread) currentUserId ?: orNull { messages.observeCurrentUserId().first() } else null
 
             /**
              * Reading may have moved on while a page was out. The rows passed over on the way are not shown,
@@ -1120,9 +1288,9 @@ class FeedViewModel @Inject constructor(
                 return firstNotOwn(maxOf(from, (currentUnread?.lastReadSeq ?: 0) + 1), authorship(rows), me)
             }
 
-            var target = if (toFirstUnread) firstUnreadIn(messages.observe(id).first(), seq) else seq
-            val range = messages.seqRange(id)
-            if (range?.contains(target) == true) {
+            var target = if (toFirstUnread) firstUnreadIn(orNull { messages.observe(id).first() }.orEmpty(), seq) else seq
+            val range = storedRange(id)
+            if (range?.contains(target) == true && canShow(id, target, orLater = toFirstUnread)) {
                 if (isCurrent(id, generation)) {
                     commitLocalJump(id, generation, target)
                     clearJumpError()
@@ -1141,8 +1309,11 @@ class FeedViewModel @Inject constructor(
                     messages.readWindowAround(id, target, WINDOW_PAGE_LIMIT)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    if (isCurrent(id, generation)) {
+                } catch (failure: Exception) {
+                    if (toEnd && isCurrent(id, generation)) {
+                        noteSync(failed = true)
+                    } else if (isCurrent(id, generation)) {
+                        if (!toFirstUnread && (failure as? HttpException)?.isChannelNotFound() == true) refusedOpening.value = id
                         // The fallback is the end, with the ordinary sync error left visible.
                         failedJump = FailedJump(target, toFirstUnread)
                         endReadInstead = false
@@ -1179,7 +1350,7 @@ class FeedViewModel @Inject constructor(
                     }
                     conversations.doubtCount(id)
                 }
-                jumpToLatestInternal(id, generation)
+                if (toEnd) noteSync(failed = true) else jumpToLatestInternal(id, generation)
                 return false
             }
 
@@ -1187,9 +1358,9 @@ class FeedViewModel @Inject constructor(
                 // The window itself proves that it reaches the live end. If the newest page has the
                 // first unread too, the feed can stay live.
                 if (fetchLatest(id) && isCurrent(id, generation)) {
-                    val freshRange = messages.seqRange(id)
+                    val freshRange = storedRange(id)
                     freshRange?.last?.let(::noteKnownEnd)
-                    if (freshRange?.contains(target) == true && isCurrent(id, generation)) {
+                    if (freshRange?.contains(target) == true && canShow(id, target, orLater = true) && isCurrent(id, generation)) {
                         commitLocalJump(id, generation, target)
                         if (syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = false)
                         return true
@@ -1217,10 +1388,11 @@ class FeedViewModel @Inject constructor(
                 noteVisitSeq(adjusted.endSeq)
                 windowState.value = PresentedWindow(adjusted, removals, readAt)
                 noteSync(failed = false)
-                jumpSeqState.value = target
+                jumpSeqState.value = target.takeUnless { toEnd }
                 jumpTokenState.value += 1
                 moveReaderTo(target)
-                joinShown(id)
+                // Room failed: the window stays beside its run, as one that does not touch it.
+                orNull { joinShown(id) }
             }
             noteWindowPage(id, page, removals)
             rereadIfReadAcrossADrop(id, readAt, page.place())
@@ -1245,6 +1417,8 @@ class FeedViewModel @Inject constructor(
 
     /** Called under [joinMutex]. */
     private suspend fun join(id: String, presented: PresentedWindow): Boolean {
+        // Room cannot show it: beside Room the window still takes the next pages.
+        if (keptSeqs(id) != null) return false
         val window = presented.window
         if (!canJoin(window, messages.seqRange(id))) return false
         if (presented.doubtful.isNotEmpty()) {
@@ -1314,6 +1488,7 @@ class FeedViewModel @Inject constructor(
         windowState.value = null
         jumpSeqState.value = seq
         jumpTokenState.value += 1
+        awaitedSeq = seq.takeIf { shownItems().none { (it.seq ?: 0) >= seq } }
         moveReaderTo(seq)
     }
 
@@ -1331,10 +1506,11 @@ class FeedViewModel @Inject constructor(
                 windowState.value = null
                 jumpSeqState.value = null
                 jumpTokenState.value += 1
-                messages.seqRange(id)?.last?.takeIf { isCurrent(id, generation) }?.let { end ->
+                storedRange(id)?.last?.takeIf { isCurrent(id, generation) }?.let { end ->
                     noteKnownEnd(end)
                     moveReaderTo(end)
                 }
+                showEndWithoutRoom(id, generation)
             } else {
                 noteSync(failed = true)
                 // This jump also ended any page toward the end: the window offers it again.
@@ -1356,7 +1532,7 @@ class FeedViewModel @Inject constructor(
         if (isCurrent(id, generation)) {
             noteSync(failed = !ok)
             // The unread count leaves the reader's own messages out, so the end it gave may be short.
-            if (ok) messages.seqRange(id)?.last?.let { end -> if (isCurrent(id, generation)) noteKnownEnd(end) }
+            if (ok) storedRange(id)?.last?.let { end -> if (isCurrent(id, generation)) noteKnownEnd(end) }
         }
         return ok && isCurrent(id, generation)
     }
@@ -1392,6 +1568,7 @@ class FeedViewModel @Inject constructor(
     private fun noteSync(failed: Boolean, of: SyncErrorOf? = null) {
         syncErrorOf = of
         syncFailedState.value = failed
+        if (!failed) triedWithoutRoom = false
     }
 
     /** [rows] of a page with the live changes that came while it was out. */
@@ -1457,6 +1634,8 @@ class FeedViewModel @Inject constructor(
         if (retried) failedJump = null else endFailedJump()
         endOwed = false
         missedArrivalSeq = null
+        awaitedSeq = null
+        triedWithoutRoom = false
         if (suppressReads) {
             readersPlace = null
             navigationLoadingState.value = true
@@ -1658,7 +1837,7 @@ class FeedViewModel @Inject constructor(
 
     /** The rows of the open channel, never those of the one before it. */
     private fun shownItems(): List<FeedItem> =
-        loadedItems?.takeIf { it.first == channel.value }?.second.orEmpty()
+        loadedItems?.takeIf { it.channelId == channel.value }?.items.orEmpty()
 
     private fun readPosition(state: ChannelUnread?): ChannelReadPosition? =
         state?.let { ChannelReadPosition(it.lastReadSeq, it.unreadCount, it.mentionCount) }
@@ -1793,6 +1972,7 @@ class FeedViewModel @Inject constructor(
         screens += 1
         offScreen = false
         channel.value?.let { pinned?.open(it) }
+        channel.value?.let { saved?.open(it) }
         if (endOwed) jumpToLatest()
         if (rereadOwed && connection.value == ConnectionState.CONNECTED) channel.value?.let(::rereadChannelLater)
         checkVisibleLater()
@@ -1804,6 +1984,7 @@ class FeedViewModel @Inject constructor(
         if (screens > 0) return
         offScreen = true
         channel.value?.let { pinned?.close(it) }
+        channel.value?.let { saved?.close(it) }
         // The next screen says itself what it shows: a check of the rows on this one is not owed.
         if (rereadsLeft.value.isNotEmpty()) rereadOwed = true
         rereads.coroutineContext.cancelChildren()
@@ -2349,6 +2530,11 @@ class FeedViewModel @Inject constructor(
         if (!archivedState.value) pinned?.run { if (on) pin(id, messageId) else unpin(id, messageId) }
     }
 
+    /** Keeps the message among the reader's saved ones, or removes it from them (UL-606). */
+    fun setSaved(item: FeedItem, on: Boolean) {
+        if (item.canSave && !archivedState.value) saved?.set(channel.value ?: return, item.id ?: return, on)
+    }
+
     /** The reader opened the list of pinned messages, or asks for it again. */
     fun reloadPins() {
         channel.value?.let { pinned?.reload(it) }
@@ -2552,7 +2738,7 @@ class FeedViewModel @Inject constructor(
         /** Between two tries to read the names after Room failed. */
         internal const val NAMES_PAUSE_MS = 5_000L
 
-        /** Between two tries to observe the edited message after Room failed. */
+        /** Between two tries to observe something, such as the edited message, after Room failed. */
         internal const val EDITED_COPY_PAUSE_MS = 5_000L
 
         /** Unanswered saves an edit remembers; one forgotten is only worded as a text from elsewhere. */
@@ -2578,7 +2764,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, tasks: List<MessageTask>) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, isSaved: Boolean?, tasks: List<MessageTask>) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2601,6 +2787,7 @@ class FeedViewModel @Inject constructor(
             canReact = reacts && status == MessageStatus.SENT && !deleted && seq != null,
             thread = thread?.let { FeedThread(it.replyCount, it.lastReplyAt, it.repliers.take(REPLIERS_SHOWN).map(authors::get)) },
             pinned = isPinned && !deleted,
+            saved = isSaved,
             tasks = tasks,
         )
     }

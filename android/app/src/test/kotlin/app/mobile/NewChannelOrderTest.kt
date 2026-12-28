@@ -348,11 +348,90 @@ class NewChannelOrderTest {
         val offered = process.pushOpen.openings.waiting.value!!
         assertTrue(process.pushOpen.openings.take(offered, process.tokens.current.signIn, "team"))
 
+        val slugs = mutableListOf<String?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { process.currentWorkspace.slug.collect { slugs += it } }
         process.chats
         advanceUntilIdle()
         assertFalse(older.isOpen.await())
         assertNull(process.opened)
-        assertEquals("nor to its workspace", "team", process.currentWorkspace.slug.value)
+        assertEquals("nor to its workspace, not even for a moment", listOf<String?>("team"), slugs)
+    }
+
+    /** The switch waited for another write, and the user pressed something meanwhile: it is taken back. */
+    @Test
+    fun aNotificationOvertakenWhileItSwitchesTakesTheUserNowhere() = runTest {
+        for (chosen in listOf(null, "other")) {
+            val process = NewChannelProcess()
+            process.start()
+            process.chats
+            advanceUntilIdle()
+            val busy = CompletableDeferred<Unit>()
+            backgroundScope.launch { process.tokens.signIns.bound { write { busy.await() } } }
+            runCurrent()
+            val older = process.pushOpen.set(target("general", "other"))
+            runCurrent()
+            process.pushOpen.openings.go("team")
+            // Their own choice of the same workspace stands.
+            chosen?.let { backgroundScope.launch { process.workspaces.switchTo(it) } }
+            runCurrent()
+            assertEquals("team", process.currentWorkspace.slug.value)
+            busy.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(older.isOpen.await())
+            assertNull(process.opened)
+            assertEquals(chosen ?: "team", process.currentWorkspace.slug.value)
+        }
+    }
+
+    /** The switch is on screen, and the user opens a conversation there before the notification goes on: they stay. */
+    @Test
+    fun aWorkspaceInWhichTheUserOpenedSomethingIsNotTakenBack() = runTest {
+        val process = switching { chats.go() }
+        val older = process.pushOpen.set(target("general", "other"))
+        advanceUntilIdle()
+        assertFalse(older.isOpen.await())
+        assertNull(process.opened)
+        assertEquals("other", process.currentWorkspace.slug.value)
+    }
+
+    /**
+     * Taking it back waits for its turn too, and the user opens something in the workspace that is still shown. A change of the
+     * tab opens nothing, also when a conversation was open there.
+     */
+    @Test
+    fun aWorkspaceThatIsUsedWhileItWaitsToBeTakenBackStays() = runTest {
+        val uses = listOf<NewChannelProcess.() -> Unit>({ chats.go() }, { chats.pick("other") }, { chats.pick("team") }, { chats.show(null, isWish = true) }, { chats.show("$CHANNEL", isWish = true) })
+        for ((index, use) in uses.withIndex()) {
+            val busy = CompletableDeferred<Unit>()
+            val process = switching {
+                // Asked for before the switch showed.
+                pushOpen.openings.go("team")
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { tokens.signIns.bound { write { busy.await() } } }
+            }
+            val older = process.pushOpen.set(target("general", "other"))
+            runCurrent()
+            assertEquals("other", process.currentWorkspace.slug.value)
+            process.use()
+            busy.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(older.isOpen.await())
+            assertEquals(if (index < 2) "other" else "team", process.currentWorkspace.slug.value)
+        }
+    }
+
+    /** [then] runs in the moment in which another workspace shows (the open sheet closes), before a notification goes on. */
+    private suspend fun TestScope.switching(then: NewChannelProcess.() -> Unit): NewChannelProcess {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val process = NewChannelProcess()
+        process.start()
+        process.chats
+        advanceUntilIdle()
+        process.chats.startNewMessage()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            process.chats.newMessage.first { it == null }
+            process.then()
+        }
+        return process
     }
 
     /** The Tasks tab reads the same lists: it got the projects, and not the channels of the new one. */

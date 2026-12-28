@@ -358,6 +358,27 @@
     <string name="pins_forbidden">В этом канале нельзя закреплять и откреплять сообщения.</string>
     <string name="pins_unclear">Сервер не ответил. Проверьте список закреплённых сообщений.</string>
 
+    <!-- Saved messages (UL-606) -->
+    <string name="feed_not_found">Разговор не найден, или у вас больше нет к нему доступа.</string>
+    <string name="saved_title">Избранное</string>
+    <string name="saved_add">В избранное</string>
+    <string name="saved_remove">Убрать из избранного</string>
+    <string name="saved_remove_of">Убрать из избранного сообщение (%1$s): %2$s</string>
+    <string name="saved_mark">в избранном</string>
+    <string name="saved_change_failed">Не удалось обновить избранное. Попробуйте ещё раз.</string>
+    <string name="saved_remove_failed">Не удалось убрать из избранного. Попробуйте ещё раз.</string>
+    <string name="saved_unclear">Сервер не ответил. Проверьте «Избранное» в профиле.</string>
+    <string name="saved_unclear_here">Сервер не ответил. Список мог устареть.</string>
+    <string name="saved_hint">Сообщения, которые вы сохранили для себя. Этот список видите только вы.</string>
+    <string name="saved_empty">Пока ничего нет. Выберите «В избранное» в меню сообщения, чтобы оно появилось здесь.</string>
+    <string name="saved_loading">Загружаем избранное</string>
+    <string name="saved_load_failed">Не удалось загрузить избранное.</string>
+    <string name="saved_older">Показать раньше</string>
+    <string name="saved_open">Открыть в канале</string>
+    <string name="saved_direct">Личные сообщения</string>
+    <string name="saved_group">Групповой чат</string>
+    <string name="saved_conversation">Беседа</string>
+
     <!-- Threads (UL-600) -->
     <string name="thread_title">Ветка</string>
     <string name="thread_close">Закрыть ветку</string>

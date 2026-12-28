@@ -220,7 +220,7 @@ private fun PinRow(pin: ChannelPin, mentions: MentionNames, canUnpin: Boolean, i
 
 /** At most [LINES] lines of [content], with a sign that there is more. */
 @Composable
-private fun Collapsed(content: @Composable () -> Unit) {
+internal fun Collapsed(content: @Composable () -> Unit) {
     val highest = with(LocalDensity.current) { (MaterialTheme.typography.bodyMedium.lineHeight * LINES).roundToPx() }
     var isCut by remember { mutableStateOf(false) }
     Box(
@@ -237,4 +237,4 @@ private const val LINES = 6
 private const val MOST_COUNTED = 99
 
 /** Enough to tell two messages of one author apart. */
-private const val SPOKEN_TEXT = 100
+internal const val SPOKEN_TEXT = 100

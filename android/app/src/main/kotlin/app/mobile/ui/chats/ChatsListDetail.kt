@@ -171,6 +171,7 @@ fun ChatsListDetail(
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     /** The pinned messages of a conversation, in its title bar (UL-604). */
     pins: (@Composable (channelId: String) -> Unit)? = null,
+    onPick: () -> Unit = {},
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -183,7 +184,11 @@ fun ChatsListDetail(
         sceneStrategies = listOf(strategy),
         entryProvider = entryProvider {
             entry<ChannelListKey>(metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoChannelSelected() })) {
-                ChannelListPane(chats, selectedId, onOpen = backStack::openChannel, title = title, notice = notice)
+                val open = { id: String ->
+                    onPick()
+                    backStack.openChannel(id)
+                }
+                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice)
             }
             entry<ChannelKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                 ChannelPane(

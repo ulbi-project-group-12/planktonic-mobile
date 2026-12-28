@@ -57,6 +57,42 @@ class ChannelOpeningsTest {
         assertEquals(listOf("before" to false, "between" to false, "direct" to true), answers)
     }
 
+    /** A saved message (UL-606): it is on screen without an opening. */
+    @Test
+    fun whereTheUserWentByHandCountsAsReached() {
+        val slow = opening("slow")
+        val waiting = opening("waiting").also(openings::offer)
+        openings.go("other")
+        openings.show("there")
+        assertTrue(openings.isAdopted("other", slow.asked))
+
+        assertFalse(take(waiting))
+        assertTrue(openings.isOvertaken(slow.asked))
+        openings.offer(slow)
+        val next = opening("next").also(openings::offer)
+        assertTrue(take(next))
+        assertFalse(openings.isAdopted("other", slow.asked))
+        assertTrue(openings.isAdopted("team", slow.asked))
+        assertEquals(listOf("waiting" to false, "slow" to false, "next" to true), answers)
+    }
+
+    /** It takes nobody's turn: only the workspace is theirs. */
+    @Test
+    fun aConversationOfTheListMakesTheWorkspaceTheUsersOwn() {
+        val older = opening("older")
+        openings.go("other")
+        openings.pick("team")
+        val newer = opening("newer")
+        assertTrue(openings.isAdopted("team", older.asked))
+        assertFalse(openings.isAdopted("other", older.asked))
+        assertFalse(openings.isAdopted("team", newer.asked))
+        openings.pick("team")
+        assertFalse(openings.isOvertaken(newer.asked))
+        assertTrue(openings.isAdopted("team", newer.asked))
+        openings.offer(newer)
+        assertTrue(take(newer))
+    }
+
     @Test
     fun wishesForTheSameConversationShareItsAnswer() {
         opening("a", name = "first").also(openings::offer)

@@ -86,15 +86,15 @@ import java.time.ZoneId
 import java.util.TimeZone
 
 /** Which of the profile tab's screens is up; saved, so rotation keeps the open editor. */
-private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS, NOTIFICATIONS }
+private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS, NOTIFICATIONS, SAVED }
 
 /**
  * The profile tab (UL-713): the account with its edit action, the email confirmation and passkey
  * cards, the settings and sign-out. The editor and the settings replace the tab's content, as the
- * sheets of iOS's ProfileView do.
+ * sheets of iOS's ProfileView do. [saved] is the list of saved messages (UL-606); without it there is no way to one.
  */
 @Composable
-fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit) {
+fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit, saved: (@Composable (onBack: () -> Unit) -> Unit)? = null) {
     // One per account: a save still out for the last one must not show in the next one's editor.
     val profileViewModel: ProfileViewModel = viewModel(key = "profile-${user?.id}")
     var screen by rememberSaveable { mutableStateOf(ProfileScreen.MAIN) }
@@ -114,11 +114,13 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
             onSettings = { screen = ProfileScreen.SETTINGS },
             onLinkedAccounts = { screen = ProfileScreen.LINKED_ACCOUNTS },
             notifications = { NotificationsRow(quietTime, user?.timeZone, onClick = { screen = ProfileScreen.NOTIFICATIONS }) },
+            onSaved = saved?.let { { screen = ProfileScreen.SAVED } },
         )
         // `current` is only EDIT with a loaded profile, so the user is never null here.
         ProfileScreen.EDIT -> user?.let { key(it.id) { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) } }
         ProfileScreen.SETTINGS -> SettingsScreen(profileViewModel, onBack = { screen = ProfileScreen.MAIN })
         ProfileScreen.LINKED_ACCOUNTS -> LinkedAccountsScreen(viewModel<LinkedAccountsViewModel>().accounts, onBack = { screen = ProfileScreen.MAIN })
+        ProfileScreen.SAVED -> saved?.invoke { screen = ProfileScreen.MAIN }
         ProfileScreen.NOTIFICATIONS -> NotificationSettingsScreen(quietTime, user?.timeZone, onBack = { screen = ProfileScreen.MAIN })
     }
 }
@@ -135,6 +137,7 @@ internal fun ProfileMainScreen(
     onLinkedAccounts: () -> Unit,
     /** The row that opens the notification settings ([NotificationsRow]). */
     notifications: @Composable () -> Unit = {},
+    onSaved: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -158,6 +161,7 @@ internal fun ProfileMainScreen(
                         )
                     }
                 }
+                if (onSaved != null) OutlinedButton(onClick = onSaved, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.saved_title)) }
                 if (user != null) OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.profile_edit)) }
                 OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_title)) }
                 OutlinedButton(onClick = onLinkedAccounts, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.linked_accounts_title)) }
