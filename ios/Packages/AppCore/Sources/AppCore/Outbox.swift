@@ -527,7 +527,7 @@ public final class Outbox {
         guard marked || deleted else {
             // The user asked for it not to go: only a Retry sends it now.
             entries[index].retryAt = nil
-            if (try? save(entries[index])) == nil { oweSave(clientMsgId) }
+            oweSave(clientMsgId, (try? save(entries[index])) == nil)
             dropIdlePause(channelID)
             return false
         }
@@ -548,8 +548,10 @@ public final class Outbox {
         resetCount(channelID)
     }
 
-    /// Its record must say that it is not to be sent, and could not be written.
-    func oweSave(_ clientMsgId: String) { unsaved.insert(clientMsgId) }
+    /// Its record must say that it is not to be sent. [isOwed]: that could not be written now.
+    func oweSave(_ clientMsgId: String, _ isOwed: Bool) {
+        if isOwed { unsaved.insert(clientMsgId) } else { unsaved.remove(clientMsgId) }
+    }
 
     /// Not deleted, and the device could not even note that it is not to be sent: if the app ends before it can,
     /// the old record decides after the restart.
@@ -800,8 +802,11 @@ public final class Outbox {
                 // A retry may have been pressed, or the message confirmed or forgotten, meanwhile.
                 confirm([key], in: channelID)
                 resetCount(channelID)
-                // Its time is over.
-                if serverUntil.removeValue(forKey: channelID) != nil { saveLimit() }
+                // One that is not over came while this message was on its way: a reply met the limit.
+                if let until = serverUntil[channelID], until <= clock.now {
+                    serverUntil[channelID] = nil
+                    saveLimit()
+                }
                 if let message = MessageFeed.message(stored) {
                     feeds[channelID]?.feed?.showStored(message, restored: entry.restored)
                 }

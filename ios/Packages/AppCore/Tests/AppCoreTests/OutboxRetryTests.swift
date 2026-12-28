@@ -97,6 +97,20 @@ struct OutboxRetryTests {
         #expect(await until { device.files.isEmpty })
     }
 
+    /// The device takes the record at the second Delete.
+    @Test func theSecondDeleteOfAMessageTellsTheTruth() async throws {
+        let device = await Device.started()
+        await device.server.fail([.unavailable], in: World.general)
+        let id = try #require(device.app.feed().send("unwanted").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, true) }
+        #expect(!device.app.feed().discard(id))
+        #expect(device.app.feed().mayStillGo(id))
+        device.app.storage.faults.withLock { $0.save = false }
+        #expect(!device.app.feed().discard(id))
+        #expect(!device.app.feed().mayStillGo(id))
+    }
+
     /// Longer than a day: no timer, the user decides.
     @Test func aWaitLongerThanADayIsLeftToTheUser() async throws {
         let device = await Device.started()

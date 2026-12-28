@@ -591,6 +591,68 @@ struct StoredRepliesTests {
         #expect(await posts(device).count <= 4)
     }
 
+    /// One is on its way when the other meets the limit: its success is older news. Also after a restart.
+    @Test(arguments: [false, true], [false, true])
+    func aSuccessOnItsWayDoesNotEndANewerLimit(ofReply: Bool, restarts: Bool) async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: nil)
+        await device.server.hold()
+        if ofReply {
+            _ = device.app.feed().send("on its way")
+            #expect(await until { await device.server.isHolding })
+            await device.server.failReplies([.limited])
+            _ = device.app.reply("limited")
+            #expect(await until { self.shown(device) == ["limited failed"] })
+        } else {
+            _ = device.app.reply("on its way")
+            #expect(await until { await device.server.isHolding })
+            await device.server.fail(.limited)
+            _ = device.app.feed().send("limited")
+            #expect(await until { device.app.unsent().map(\.delivery) == [.failed] })
+        }
+        await device.server.release()
+        #expect(await until { device.app.everything(self.general).map(\.message.body) == ["limited"] })
+        // The time of everybody is over, the channel's is not.
+        device.clock.advance(by: .seconds(61))
+        if restarts {
+            await device.restart()
+            // Stored by the phone's clock, which this one does not move.
+            device.clock.advance(by: .seconds(61))
+        }
+        let before = await device.server.allPosts.count
+        _ = device.app.feed().send("later")
+        _ = device.app.reply("later too")
+        await quiet(rounds: 10)
+        #expect(await device.server.allPosts.count == before)
+        device.clock.advance(by: .seconds(restarts ? 601 : 540))
+        #expect(await until { await device.server.bodies().contains("later") })
+        // Over, it leaves the device.
+        #expect(await until { device.app.storage.files.loadLimit()?.channels?.isEmpty != false })
+    }
+
+    /// Two limits of one channel: the later end counts, whichever answer comes last.
+    @Test func aShorterLimitDoesNotEndALongerOne() async throws {
+        let device = await Device.started()
+        await device.server.holdLimit()
+        await device.server.fail(.limited)
+        _ = device.app.feed().send("on its way")
+        #expect(await until { await device.server.isHolding })
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: nil)
+        await device.server.failReplies([.limited])
+        _ = device.app.reply("limited")
+        #expect(await until { self.shown(device) == ["limited failed"] })
+        await device.server.limit(body: #","retryAfterMs":5000"#, header: nil)
+        await device.server.release()
+        await quiet(rounds: 10)
+        for seconds in [61, 400] {
+            device.clock.advance(by: .seconds(seconds))
+            await quiet(rounds: 10)
+            #expect(await device.server.allPosts.count == 2)
+        }
+        device.clock.advance(by: .seconds(140))
+        #expect(await until { await device.server.bodies() == ["on its way"] })
+    }
+
     @Test(arguments: [false, true]) func aLimitToTheChannelHoldsTheReplies(long: Bool) async throws {
         let device = await Device.started()
         if long { await device.server.limit(body: #","retryAfterMs":60000"#, header: nil) }
@@ -722,6 +784,19 @@ struct StoredRepliesTests {
         device.app.directory.retry(id, of: device.app.feed(), thread: device.app.thread())
         #expect(await until { await self.stored(device) == ["other", "unwanted"] })
         #expect(await until { device.files.isEmpty })
+    }
+
+    /// The device takes the record at the second Delete: nothing is owed any more, and the user is told so.
+    @Test func theSecondDeleteTellsTheTruth() async throws {
+        let device = await Device.started()
+        let id = try await failed("unwanted", on: device)
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, true) }
+        #expect(!device.app.thread().discard(id))
+        #expect(device.app.thread().mayStillGo(id))
+        device.app.storage.faults.withLock { $0.save = false }
+        #expect(!device.app.thread().discard(id))
+        #expect(device.files.map(\.refused) == [true])
+        #expect(!device.app.thread().mayStillGo(id))
     }
 
     /// The record said "sending" when the deletion failed, and nothing could be written: once the disk is well,

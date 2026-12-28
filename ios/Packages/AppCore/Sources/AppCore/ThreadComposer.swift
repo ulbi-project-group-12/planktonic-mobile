@@ -165,7 +165,7 @@ public final class ThreadComposer: ComposerDraft {
         if let outbox, !outbox.discardReply(id) {
             // The user asked for it not to go: only its own Retry sends it now.
             records[id]?.refused = true
-            if !save(id) { outbox.oweSave(id) }
+            outbox.oweSave(id, !save(id))
             return false
         }
         remove(id)
