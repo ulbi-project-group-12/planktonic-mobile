@@ -323,7 +323,7 @@ public final class Outbox {
         return api.status == 429
     }
 
-    /// A list of this sign-in was answered: it names [listed], of which [archived] take nothing, and no longer
+    /// A list was answered: it names [listed], of which [archived] take nothing, and no longer
     /// [lost]. Replies that an earlier run left "sending" go out only now. Those of another workspace wait for its
     /// lists.
     func noteLists(_ named: Set<String>, archived: Set<String>, lost: Set<String>) {

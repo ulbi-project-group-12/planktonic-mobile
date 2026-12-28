@@ -313,22 +313,6 @@ struct StoredRepliesTests {
         #expect(await until { await self.stored(device) == ["mine"] })
     }
 
-    /// Lists that were asked for in the sign-in before this one say nothing.
-    @Test func aListOfTheLastSignInSendsNothing() async throws {
-        let device = await Device.started()
-        _ = try await interrupted("mine", on: device)
-        await device.restart(online: false)
-        await device.app.directory.load(workspace: "team")
-        // The pair of another sign-in: the lists on the screen were not asked for in it.
-        device.app.tokens.save(SessionTokens(accessToken: "a2", refreshToken: "a-r2"))
-        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: "first", storage: device.app.storage)
-        #expect(outbox.clientMsgIds.count == 1)
-        let session = device.app.session
-        await session.refreshProfile()
-        await quiet(rounds: 10)
-        #expect(await posts(device).isEmpty)
-    }
-
     @Test func aRestoredReplyDoesNotGoIntoAnArchive() async throws {
         let device = await Device.started()
         let id = try await interrupted("mine", on: device)[0]
@@ -582,6 +566,9 @@ struct StoredRepliesTests {
     /// The write reports a failure though the record is there: the text is a draft, and no reply.
     @Test func aRecordLeftByAFailedWriteTakesNoLaterText() async {
         let device = await Device.started()
+        // On the device already, so the record names it.
+        device.app.thread().draft = "full"
+        device.app.session.outbox?.saveDrafts()
         device.app.storage.faults.withLock { ($0.saveLate, $0.delete, $0.revoke) = (true, true, true) }
         #expect(device.app.reply("full") == .notStored)
         #expect(device.app.thread().draft == "full")
@@ -698,6 +685,22 @@ struct StoredRepliesTests {
         await device.restart()
         #expect(device.app.replies().isEmpty)
         #expect(await device.server.replyPosts.count { $0.key == id } == 1)
+    }
+
+    /// Its record could not be read when the channel was removed, and can after the next sign-in, on the same
+    /// screens: the server is asked once more.
+    @Test func aReplyReadAfterTheRemovalIsAskedAbout() async throws {
+        let device = await Device.started()
+        _ = try await failed("mine", on: device)
+        device.startFaults.hide = true
+        await device.restart()
+        #expect(device.app.replies().isEmpty)
+        await device.server.close(general)
+        await device.app.realtime.handle(removal(general))
+        device.app.storage.faults.withLock { $0 = .init() }
+        await device.app.endSession(forced: true)
+        await device.app.signIn("ada")
+        #expect(await until { device.files.isEmpty && device.app.replies().isEmpty })
     }
 
     /// The device neither deletes nor marks: the notes hold them, and the next start erases them.

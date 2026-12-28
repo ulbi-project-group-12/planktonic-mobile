@@ -84,8 +84,6 @@ public final class ChannelDirectory {
     /// The workspace whose lists have loaded at least once: until then an empty list means
     /// "loading", not "no channels".
     public private(set) var loadedSlug: String?
-    /// The sign-in those lists were asked for in.
-    @ObservationIgnored private var listsSignIn: Int?
     public private(set) var loadFailure: WorkspaceFailure?
     /// The current workspace's message search (UL-678); made with the workspace and kept across
     /// reloads, so leaving the Search tab or switching the layout does not lose it.
@@ -268,7 +266,6 @@ public final class ChannelDirectory {
             loadFailure = nil
         }
         let startedScope = scope
-        let signIn = sessionClient.signIn
         do {
             let client = self.client
             let sightings = sessionClient.sightings
@@ -460,7 +457,7 @@ public final class ChannelDirectory {
             let gone = dms.filter { !$0.peer.active }.map(\.peer.userId)
                 + groupList.flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
             presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
-            (loadedSlug, listsSignIn) = (slug, signIn)
+            loadedSlug = slug
             loadFailure = nil
             tellLists(lost: Set(lost.map { $0.lowercased() }))
             return true
@@ -1017,10 +1014,10 @@ public final class ChannelDirectory {
         return ids.filter { !outbox.notes.isLeaving($0) }
     }
 
-    /// The outbox may send what waited for a list of this sign-in.
+    /// The outbox may send what waited for a list of this run. Only a start leaves such replies: after a sign-in all
+    /// of them wait for the reader.
     private func tellLists(lost: Set<String> = []) {
-        guard let outbox = outbox?(), loadedSlug != nil, loadedSlug == workspaceSlug, listsSignIn == sessionClient.signIn
-        else { return }
+        guard let outbox = outbox?(), loadedSlug != nil, loadedSlug == workspaceSlug else { return }
         outbox.noteLists(listedIDs.subtracting(removed), archived: archivedChannels, lost: lost)
     }
 
