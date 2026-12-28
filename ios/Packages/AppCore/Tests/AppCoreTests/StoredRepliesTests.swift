@@ -511,6 +511,11 @@ struct StoredRepliesTests {
         device.app.storage.faults.withLock { ($0.saveLate, $0.delete, $0.revoke) = (true, true, true) }
         #expect(device.app.reply("full") == .notStored)
         #expect(device.app.thread().draft == "full")
+        // Deleted at once where that works.
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (false, false) }
+        #expect(device.app.reply("fuller") == .notStored)
+        #expect(device.files.map(\.body) == ["full"])
+        device.app.thread().draft = "full"
         device.app.session.outbox?.saveDrafts()
         await device.restart()
         #expect(device.app.thread().draft == "full")
@@ -659,6 +664,26 @@ struct StoredRepliesTests {
         #expect(await posts(device).count == before)
     }
 
+    /// The leave did not happen, as a later list says. One other record cannot be read, so notes of messages
+    /// that this run does not know would stay.
+    @Test func aLeaveThatDidNotHappenHoldsNothing() async throws {
+        let device = await Device.started()
+        try Data(#"{"version":99}"#.utf8).write(to: device.directory.appending(path: "later.json"))
+        await device.restart()
+        await device.server.hold()
+        let id = try #require(device.app.reply("mine").id)
+        device.app.session.outbox?.leaveBegan(general)
+        #expect(try device.app.storage.files.loadLeaveNotes()?.channels == [general: [id]])
+        device.app.session.outbox?.leaveEnded(general, readableAt: nil)
+        await device.app.directory.load(workspace: "team")
+        #expect(try device.app.storage.files.loadLeaveNotes()?.channels.isEmpty != false)
+        device.app.life.end()
+        await device.server.release()
+        await device.restart()
+        #expect(await until { device.app.replies().isEmpty })
+        #expect(await stored(device) == ["mine"])
+    }
+
     /// Held for a note, and the device could not store that at the start: it is neither lost nor sent.
     @Test func aNotedReplyThatCouldNotBeStoredStays() async throws {
         let device = await Device.started()
@@ -763,6 +788,62 @@ struct StoredRepliesTests {
         await enter("ada", on: device)
         #expect(shown(device) == (days < 30 ? ["mine failed"] : []))
         #expect(files(device) == (days < 30 ? ["mine"] : []))
+    }
+
+    /// Another end of the session does not start its days over, and a clock set back does not make them longer.
+    @Test(arguments: [(-20, -20), (365, 0)]) func theDaysCountFromTheFirstEnd(first: Int, counted: Int) async throws {
+        let device = await Device.started()
+        _ = try await failed("mine", on: device)
+        var record = device.files[0]
+        record.keptSince = Date.now.addingTimeInterval(Double(first) * 24 * 60 * 60)
+        try device.app.storage.save(record)
+        if first < 0 {
+            await device.app.forceOut()
+            await enter("ada", on: device)
+        } else { await device.restart() }
+        let keptSince = try #require(device.files.first?.keptSince)
+        #expect(abs(keptSince.timeIntervalSinceNow - Double(counted) * 24 * 60 * 60) < 60)
+    }
+
+    /// Signed out of, then a start that cannot read who signed out: the record stays of
+    /// that sign-in, so the next start erases it, unless the reader has sent it again.
+    @Test(arguments: [false, true]) func aStartWithoutTheMarksKeepsWhoseItIs(retried: Bool) async throws {
+        let device = await Device.started()
+        let id = try await failed("mine", on: device)
+        await device.app.forceOut()
+        // Its file could not be read at the sign-out, so only the sign-in is named.
+        try device.app.storage.files.saveRevoked(
+            RevokedMessages(signIn: "first", clientMsgIds: [], signedOut: ["first"], signIns: ["first": World.ada]))
+        device.app.storage.faults.withLock { $0.hideMarks = true }
+        await enter("ada", on: device)
+        #expect(shown(device) == ["mine failed"])
+        #expect(device.files.map(\.signIn) == ["first"])
+        if retried {
+            await device.server.failReplies([.offline])
+            device.app.directory.retry(id, of: device.app.feed(), thread: device.app.thread())
+            #expect(await until { await self.posts(device).count == 2 && self.shown(device) == ["mine failed"] })
+        }
+        await device.restart()
+        #expect(shown(device) == (retried ? ["mine failed"] : []))
+    }
+
+    /// The clock was set back between the two.
+    @Test func theOrderDoesNotHangOnTheClock() async throws {
+        let device = await Device.started()
+        _ = try await failed("one", on: device)
+        let old = device.files[0]
+        var moved = StoredMessage(
+            clientMsgId: old.clientMsgId, channelId: old.channelId, authorId: old.authorId, signIn: old.signIn,
+            body: old.body, createdAt: Date.now.addingTimeInterval(3600), failed: true
+        ).asReply(to: root)
+        moved.drafts = old.drafts
+        try device.app.storage.save(moved)
+        await device.restart()
+        await device.server.failReplies([.offline])
+        _ = device.app.reply("two")
+        #expect(await until { self.shown(device) == ["one failed", "two failed"] })
+        await device.restart()
+        #expect(shown(device) == ["one failed", "two failed"])
     }
 
     /// Nobody can see it in a channel that is lost: the server is asked while no list can say so.
