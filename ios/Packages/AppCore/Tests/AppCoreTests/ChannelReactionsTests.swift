@@ -229,10 +229,12 @@ private final class ReactionWorld {
         #expect(await eventually { await feed.unverifiedSeqsForTests.isEmpty })
     }
 
-    func row(_ seq: Int) -> FeedMessage { feed.timeline.first { $0.seq == Int64(seq) }! }
+    /// Also those that a closed channel hides: nothing may show under them either.
+    var rows: [FeedMessage] { feed.isClosed ? feed.messages : feed.timeline }
+    func row(_ seq: Int) -> FeedMessage { rows.first { $0.seq == Int64(seq) }! }
     /// "👍2*": two people, the reader among them.
     func chips(_ seq: Int) -> String {
-        guard let row = feed.timeline.first(where: { $0.seq == Int64(seq) }) else { return "no row" }
+        guard let row = rows.first(where: { $0.seq == Int64(seq) }) else { return "no row" }
         return feed.reactions(of: row).map { "\($0.emoji)\($0.count)\($0.mine ? "*" : "")" }.joined(separator: " ")
     }
     func tap(_ emoji: String, _ seq: Int) { feed.toggleReaction(emoji, on: row(seq)) }

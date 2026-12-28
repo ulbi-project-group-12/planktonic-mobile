@@ -723,6 +723,9 @@ struct ThreadStoreTests {
             return await world.transport.count("/api/workspaces/team/projects") > lists
         })
         await quiet()
+        #expect(world.feed.timeline.isEmpty)
+        #expect(world.feed.outbox.last?.body == "mine")
+        await world.feed.loadLatest()
         #expect(world.feed.timeline.last?.body == "mine")
     }
 

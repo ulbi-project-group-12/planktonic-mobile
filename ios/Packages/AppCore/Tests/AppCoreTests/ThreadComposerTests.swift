@@ -635,6 +635,8 @@ struct ThreadComposerTests {
         await world.server.allowReads()
         await world.server.put(Row(3))
         world.directory.noteReconnected()
+        // As `RealtimeStore` after a reconnect: the channel is asked first, and tells the thread.
+        await world.feed.catchUp()
         #expect(await world.settles { world.shown == ["re", "re", "re", "mine failed"] })
     }
 

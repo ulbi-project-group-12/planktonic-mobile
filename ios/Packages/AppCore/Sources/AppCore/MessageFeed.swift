@@ -182,7 +182,8 @@ public final class MessageFeed: ComposerDraft {
     /// Confirmed rows on screen right now. The first one locates the reader for the unread bar.
     public private(set) var visibleSeqs: Set<Int64> = []
     /// Names by user id (the channel's members), for the author line.
-    public private(set) var names: [String: String] = [:]
+    public var names: [String: String] { isClosed ? [:] : knownNames }
+    private var knownNames: [String: String] = [:]
     /// What is typed in the composer, kept across a layout switch or a trip to another channel.
     public var draft: String {
         get { retired ? "" : unsent.drafts.text(at: place) }
@@ -313,8 +314,14 @@ public final class MessageFeed: ComposerDraft {
     private var unconfirmedReads = 0
     /// The server refused this channel (403, 404), and has not let the reader in since.
     private(set) var accessRefused = false
-    /// Counts the reads of the channel that succeeded: a refusal asked for before one is an old answer.
+    /// Counts the reads of the channel that succeeded.
     @ObservationIgnored private(set) var grants = 0
+    /// When the newest of them was asked for (`SavedOrder`): a refusal asked for before it is an old answer.
+    @ObservationIgnored private var grantedAt = 0
+    /// Whether the reader was removed from the channel, or left it. The directory knows.
+    @ObservationIgnored var isRemoved: @MainActor () -> Bool = { false }
+    /// Where the reader was on each screen that did not follow the end when the channel closed.
+    @ObservationIgnored private var heldPlaces: [ReadingScreen: Int64] = [:]
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     /// False while the lists do not name the channel: nothing is sent or marked, and the draft and
@@ -393,7 +400,7 @@ public final class MessageFeed: ComposerDraft {
             isConversation: conversationNames != nil)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
-        names = conversationNames ?? [:]
+        knownNames = conversationNames ?? [:]
         roster = conversationMembers ?? (conversationNames ?? [:])
             .map { MentionCandidate(userId: $0.key, name: $0.value) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -418,10 +425,15 @@ public final class MessageFeed: ComposerDraft {
         self.tasks.feed = self
     }
 
+    /// The channel is closed to the reader: the server refused it, or they were removed. Nothing of it is
+    /// shown, neither messages nor names, until a read asked for later succeeds. The rows, the unsent
+    /// messages and the draft stay here for that; only a removal ends them.
+    public var isClosed: Bool { accessRefused || isRemoved() }
+
     /// Everything to show, oldest first: the stored messages, with the user's own changes over them,
-    /// then the outbox.
+    /// then the outbox. Nothing of a closed channel.
     public var timeline: [FeedMessage] {
-        (changes.pending.isEmpty ? messages : messages.map(changes.shown)) + outbox
+        isClosed ? [] : (changes.pending.isEmpty ? messages : messages.map(changes.shown)) + outbox
     }
 
     /// False once the channel is gone, for now or for good.
@@ -490,14 +502,14 @@ public final class MessageFeed: ComposerDraft {
     public var mentionCandidates: [MentionCandidate] { mentionCandidates(keeping: composerPicks) }
 
     func mentionCandidates(keeping picks: [MentionPick]) -> [MentionCandidate] {
-        withMentionLabels(roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: picks)
+        withMentionLabels(isClosed ? [] : roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: picks)
     }
 
     /// Everybody whose name is known, the reader and people who left among them, each with a label
     /// of their own: whom a stored body may mention.
     var knownPeople: [MentionCandidate] {
         let listed = Set(roster.map { $0.userId.lowercased() })
-        let others = names.filter { !listed.contains($0.key.lowercased()) }.sorted { $0.key < $1.key }
+        let others = knownNames.filter { !listed.contains($0.key.lowercased()) }.sorted { $0.key < $1.key }
         return withMentionLabels(roster + others.map { MentionCandidate(userId: $0.key, name: $0.value) })
     }
 
@@ -512,7 +524,7 @@ public final class MessageFeed: ComposerDraft {
     public func updateConversationRoster(_ members: [MentionCandidate], names newNames: [String: String]) {
         guard isConversation else { return }
         roster = members
-        names.merge(newNames) { _, new in new }
+        knownNames.merge(newNames) { _, new in new }
     }
 
     /// What Send would take now. "Send anyway" holds only for what was asked about: another window on
@@ -565,6 +577,7 @@ public final class MessageFeed: ComposerDraft {
         if visitedBefore { grantAttachmentSettlingRound() }
         visitedBefore = true
         unseen = (false, false)
+        if let screen { heldPlaces[screen] = nil }
         // A channel opens at its newest row; a window says otherwise below. Another window on it stays
         // where its reader is.
         if let screen { followEnd(on: screen) } else { followsEnd = true }
@@ -752,6 +765,23 @@ public final class MessageFeed: ComposerDraft {
         await loadForward(toEnd: false)
     }
 
+    /// The rows are the newest page, and what followed it did not come. Not so in a window, a place in the
+    /// history that the reader went to: there `hasNewer` stays until they go on.
+    private var owesEnd = false
+
+    /// Cut off from the live end while the reader waits at it: the feed goes on by itself.
+    private var isStuck: Bool {
+        owesEnd && hasNewer && followsEnd && visits > 0 && canSend && loadedOnce && destination == nil
+    }
+
+    /// The rest of the way to the live end. False: not there yet.
+    private func reachEnd() async -> Bool {
+        let failure = await loadForward(toEnd: true)
+        // Too far behind, as in `catchUp`: the newest page takes over.
+        if failure == nil, isStuck, newerFailed { await loadLatest() }
+        return !hasNewer
+    }
+
     /// Requests one step toward the live end may take.
     private static let forwardPages = 5
 
@@ -796,6 +826,8 @@ public final class MessageFeed: ComposerDraft {
                 // a reader who has not scrolled down to them. The view clears or transfers the count.
                 hasNewer = page.hasMore || arrival > end || catchUpsAtRequest != catchUps
                 newerFailed = false
+                // More follows a page that the reader asked for: they are in the history now.
+                if !hasNewer || !toEnd { owesEnd = false }
                 // The reader goes on from here by themself.
                 if !windowLoadInProgress { destination?.incomplete = false }
                 highestArrivalSeq = max(arrival, end)
@@ -893,6 +925,7 @@ public final class MessageFeed: ComposerDraft {
             // Whatever this page misses lies past its end now, and the way there fetches it.
             behind = false
             endUnproven = hasNewer && page.hasMoreAfter == false
+            owesEnd = endUnproven
             followsEnd = newestRowIsVisible
             missedArrivalSeq = nil
             missedWhileLoading = false
@@ -975,13 +1008,15 @@ public final class MessageFeed: ComposerDraft {
         /// Where the rows have a hole.
         let brokenAt: Int64?
         let behind: Bool
+        /// The rows end below the live end, and the reader waits there.
+        let stuck: Bool
 
         /// Whether the answer to this question answers [other] too: it doubts nothing more. Fewer
         /// unexplained messages are no doubt: rows came, live or with an older page.
         func covers(_ other: EndQuestion) -> Bool {
             pointer == other.pointer && other.unexplained <= unexplained
                 && (other.missingEnd ?? 0) <= (missingEnd ?? 0)
-                && (other.brokenAt == nil || other.brokenAt == brokenAt) && !other.behind
+                && (other.brokenAt == nil || other.brokenAt == brokenAt) && !other.behind && !other.stuck
         }
     }
 
@@ -990,18 +1025,19 @@ public final class MessageFeed: ComposerDraft {
     private static let longestEndPause: Duration = .seconds(60)
 
     /// On screen and taken for live: the only state in which the end is watched.
-    private var watchesEnd: Bool { visits > 0 && canSend && loadedOnce && !hasNewer }
+    private var watchesEnd: Bool { visits > 0 && canSend && loadedOnce && (!hasNewer || isStuck) }
 
     /// Set when the rows do not account for everything that is known. A live message raises the
     /// count and adds a row, so it changes nothing here; a lost one only raises the count.
     private var endQuestion: EndQuestion? {
-        guard watchesEnd else { return nil }
+        // A closed channel is asked by `verifyRows` alone.
+        guard watchesEnd, !accessRefused else { return nil }
         let end = messages.last?.seq ?? 0
         let question = EndQuestion(
             pointer: lastReadSeq, unexplained: max(0, unreadCount - foreignRows(after: lastReadSeq ?? end)),
             missingEnd: provenEnd > end ? provenEnd : nil,
-            brokenAt: contiguousEnd.flatMap { $0 < end ? $0 : nil }, behind: behind)
-        guard question.unexplained > 0 || question.missingEnd != nil || question.brokenAt != nil || behind
+            brokenAt: contiguousEnd.flatMap { $0 < end ? $0 : nil }, behind: behind, stuck: hasNewer)
+        guard question.unexplained > 0 || question.missingEnd != nil || question.brokenAt != nil || behind || hasNewer
         else { return nil }
         return question
     }
@@ -1027,7 +1063,7 @@ public final class MessageFeed: ComposerDraft {
             return
         }
         guard answeredQuestion?.covers(question) != true, endCheck == nil else { return }
-        let due = clock.now + endPause
+        let due = max(clock.now + endPause, heldUntil ?? clock.now)
         endCheck = Task { [weak self, clock] in
             await clock.pause(until: due)
             guard !Task.isCancelled else { return }
@@ -1054,13 +1090,14 @@ public final class MessageFeed: ComposerDraft {
         // and a busy channel would be asked without a pause. Finding nothing doubles the pause.
         let filled = question.brokenAt != nil && (contiguousEnd ?? 0) > unbroken
         let reached = question.missingEnd.map { $0 <= messages.last?.seq ?? 0 } ?? false
-        let found = answered && (filled || reached)
+        let found = answered && (filled || reached || question.stuck)
         endPause = found ? Self.firstEndPause : min(endPause * 2, Self.longestEndPause)
         checkEnd()
     }
 
     /// False when the server did not answer, or the answer came too late for these rows.
     private func fetchPastEnd() async -> Bool {
+        if isStuck { return await reachEnd() }
         if behind { return await catchUp() && !behind }
         guard let end = catchUpEnd else { return await loadLatest() }
         endLoads += 1
@@ -1098,12 +1135,40 @@ public final class MessageFeed: ComposerDraft {
         Asked(returns: returns, access: accessMoment, reactions: reactions.moment, tasks: tasks.ledger.tick())
     }
 
+    /// The server said when it takes requests again: the feed's own loads wait for it. What the reader
+    /// presses goes out.
+    private var heldUntil: ContinuousClock.Instant?
+    private var isHeld: Bool { heldUntil.map { $0 > clock.now } ?? false }
+    private static let longestHold = 24.0 * 60 * 60
+
+    private func noteLimit(_ error: any Error) {
+        guard let api = error.apiError, api.status == 429, let wait = api.retryAfter else { return }
+        heldUntil = max(heldUntil ?? clock.now, clock.now + .seconds(min(wait, Self.longestHold)))
+    }
+
+    /// Whether [error] says that the channel is closed to the reader. The other refusals are about one
+    /// message or pin, the right to one action, or the account.
+    static func closesChannel(_ error: any Error) -> Bool {
+        guard let api = error.apiError else { return false }
+        let code = api.code ?? ""
+        if api.status == 404 { return code != "message.not_found" }
+        return api.status == 403
+            && !["message.", "pin.", "auth.", "impersonation.", "platform."].contains(where: code.hasPrefix)
+    }
+
     /// A page that the server refuses says the same as a refused mark. An answer older than another one
     /// about the access does not decide.
     private func noteRefusedPage(_ error: any Error, asked: Asked) {
-        guard let status = error.apiError?.status, status == 403 || status == 404, asked.access == accessMoment, !accessRefused
-        else { return }
-        noteRefused()
+        noteLimit(error)
+        guard Self.closesChannel(error) else { return }
+        if !noteRefused(askedAt: asked.access) { rereadAccess() }
+    }
+
+    /// An old refusal: the next read tells what holds now.
+    private func rereadAccess() {
+        guard !retired else { return }
+        unverified = Set(messages.compactMap(\.seq))
+        verifyRows()
     }
 
     /// A page of the history. Only such a read has the reactions and the tasks: other copies do not tell them.
@@ -1135,7 +1200,7 @@ public final class MessageFeed: ComposerDraft {
             reactions.take(page.reactions[row.id] ?? [], of: row.id, askedAt: asked.reactions)
             tasks.take(page.tasks[row.id] ?? [], of: row.id, asked: asked.tasks)
         }
-        merge(page.rows, askedAt: asked.returns)
+        merge(page.rows, asked: asked)
     }
 
     /// Reactions and tasks whose order the answers did not tell are read again, like rows that missed an event:
@@ -1185,28 +1250,49 @@ public final class MessageFeed: ComposerDraft {
     private func verifyRows() {
         guard verification == nil, needsVerification else { return }
         verification = Task { [weak self, clock] in
+            if let due = self?.accessPauseEnd, due > clock.now { await clock.pause(until: due) }
             var pause = Self.firstEndPause
             while !Task.isCancelled, let fetched = await self?.verifyPage() {
                 if fetched {
                     pause = Self.firstEndPause
                 } else {
-                    await clock.pause(until: clock.now + pause)
+                    await clock.pause(until: max(clock.now + pause, self?.heldUntil ?? clock.now))
                     pause = min(pause * 2, Self.longestEndPause)
                 }
             }
         }
     }
 
-    private var needsVerification: Bool { !unverified.isEmpty && !verificationPaused && visits > 0 && canSend }
+    private var needsVerification: Bool {
+        (!unverified.isEmpty || accessRefused && loadedOnce) && !verificationPaused && canSend
+            // A thread can cover the feed: it waits for the channel too.
+            && (visits > 0 || accessRefused && !threads.isEmpty)
+    }
+
+    /// The first refusal is checked at once: if the next read disproves it, the rows are back after one
+    /// request. When requests go on disagreeing about the access, each check waits longer.
+    private var accessPauseEnd: ContinuousClock.Instant?
+    private var accessPause: Duration = .zero
+
+    private func pauseBeforeCheck() {
+        let isRepeated = accessPauseEnd.map { clock.now - $0 < Self.longestEndPause } ?? false
+        accessPause = isRepeated ? min(max(accessPause * 2, Self.firstEndPause), Self.longestEndPause) : .zero
+        accessPauseEnd = clock.now + accessPause
+    }
 
     /// nil: nothing to do now. False: the server did not answer.
     private func verifyPage() async -> Bool? {
         // Its place may be taken by the next one already.
         guard !Task.isCancelled else { return nil }
         // A load under way can bring these rows itself, and checks again when it ends.
-        guard endLoads == 0, needsVerification, let first = unverified.min() else {
+        guard endLoads == 0, needsVerification else {
             verification = nil
             return nil
+        }
+        // A closed channel without a row to ask for.
+        guard let first = unverified.min() else {
+            await loadLatest()
+            return !accessRefused
         }
         let asked = askedNow
         do {
@@ -1243,8 +1329,8 @@ public final class MessageFeed: ComposerDraft {
             if shown { noteVisible(seq: seq, on: screen) } else { noteHidden(seq: seq, on: screen) }
         } else if shown {
             visibleOutbox[screen, default: []].insert(message.id)
-            if message.id == outbox.last?.id { followEnd(on: screen) }
-        } else if visibleOutbox[screen]?.remove(message.id) != nil, message.id == outbox.last?.id {
+            if message.id == outbox.last?.id, heldPlaces[screen] == nil { followEnd(on: screen) }
+        } else if visibleOutbox[screen]?.remove(message.id) != nil, message.id == outbox.last?.id, !isClosed {
             leaveEnd(on: screen)
         }
     }
@@ -1256,6 +1342,7 @@ public final class MessageFeed: ComposerDraft {
             scrolledUp = Set(screenRows.keys)
         }
         scrolledUp.remove(screen)
+        if owesEnd, hasNewer { checkEnd() }
     }
 
     /// The newest row left [screen]. Another one that still shows it goes on following.
@@ -1279,7 +1366,7 @@ public final class MessageFeed: ComposerDraft {
         screenRows[screen, default: []].insert(seq)
         if !visibleSeqs.contains(seq) { visibleSeqs.insert(seq) }
         endFailedJump(reaching: CollectionOfOne(seq))
-        if isNewestRow(seq) { followEnd(on: screen) }
+        if isNewestRow(seq), heldPlaces[screen] == nil { followEnd(on: screen) }
         updateReading()
     }
 
@@ -1292,8 +1379,13 @@ public final class MessageFeed: ComposerDraft {
         // A row also reports "not shown" before it was ever on screen: the reader went nowhere then.
         guard screenRows[screen]?.remove(seq) != nil else { return }
         if !screenRows.values.contains(where: { $0.contains(seq) }) { visibleSeqs.remove(seq) }
-        if isNewestRow(seq) { leaveEnd(on: screen) }
+        // The rows of a closed channel go by themselves: the reader went nowhere.
+        if isNewestRow(seq), !isClosed { leaveEnd(on: screen) }
     }
+
+    /// The channel is open again: the row that [screen] had on top when it closed. nil: it follows the end.
+    /// Asked once, right before the screen goes there.
+    public func takeHeldPlace(on screen: ReadingScreen) -> Int64? { heldPlaces.removeValue(forKey: screen) }
 
     /// One screen of a feed. A rotation shows two in one window for a moment, so the window is not enough.
     public struct ReadingScreen: Hashable, Sendable {
@@ -1322,6 +1414,7 @@ public final class MessageFeed: ComposerDraft {
         }
         visibleOutbox[screen] = nil
         scrolledUp.remove(screen)
+        heldPlaces[screen] = nil
         readingScreens[screen] = nil
         updateReading()
     }
@@ -1335,7 +1428,7 @@ public final class MessageFeed: ComposerDraft {
     /// Tells the tracker what the reader sees now. A row on two such screens stays until it has left
     /// both, so its second neither starts again nor counts twice.
     private func updateReading() {
-        let screens = readingScreens.filter(\.value).keys
+        let screens = accessRefused ? [] : readingScreens.filter(\.value).keys.map { $0 }
         let seen = screens.reduce(into: Set<Int64>()) { $0.formUnion(screenRows[$1] ?? []) }
         let (gone, new) = (seenRows.subtracting(seen), seen.subtracting(seenRows))
         seenRows = seen
@@ -1407,6 +1500,7 @@ public final class MessageFeed: ComposerDraft {
         unsent.openComposer(of: rootID, in: self)
         threads[rootID] = thread
         thread.open()
+        if accessRefused { thread.noteChannelRefused() }
     }
 
     /// `thread:reply:new`. A reply has no `seq`: it touches neither the rows nor what is unread.
@@ -1744,26 +1838,50 @@ public final class MessageFeed: ComposerDraft {
     private func reading<Answer: Sendable>(
         _ request: @Sendable () async throws -> Answer
     ) async throws -> Answer {
-        let returnsAtRequest = returns
+        let (returnsAtRequest, access) = (returns, accessMoment)
         do {
             let answer = try await request()
-            if returnsAtRequest == returns { noteGranted() }
+            if returnsAtRequest == returns { noteGranted(askedAt: access) }
             return answer
         } catch {
-            if let status = error.apiError?.status, status == 403 || status == 404 { noteRefused() }
+            if Self.closesChannel(error), !noteRefused(askedAt: access) {
+                noteOldRefusal()
+                rereadAccess()
+            }
             throw error
         }
     }
 
-    func noteGranted() {
-        accessRefused = false
+    func noteGranted(askedAt moment: [Int]) {
         grants += 1
+        grantedAt = max(grantedAt, moment[0])
+        guard accessRefused else { return }
+        accessRefused = false
+        reopen()
+    }
+
+    /// What the refusal hid is back. Nothing tells which events were missed meanwhile.
+    private func reopen() {
+        behind = true
+        if !readingScreens.isEmpty { updateReading() }
+        for thread in threads.values { thread.noteChannelBack() }
+        if !isConversation { Task { await loadNames() } }
+        checkEnd()
+    }
+
+    /// The rows go from the screen: the reader reads none of them, and their place is kept.
+    private func close() {
+        for (screen, rows) in screenRows where !followsEnd(on: screen) { heldPlaces[screen] = rows.min() }
+        accessRefused = true
+        pauseBeforeCheck()
+        if !readingScreens.isEmpty { updateReading() }
+        for thread in threads.values { thread.noteChannelRefused() }
     }
 
     /// The server refused the channel to a mark, a count or a thread.
     func noteRefused() {
         guard !retired else { return }
-        accessRefused = true
+        if !accessRefused { close() }
         // A press under way ends here: its answers bring no bar back.
         presses += 1
         markAllLeftSome = false
@@ -1781,14 +1899,18 @@ public final class MessageFeed: ComposerDraft {
     /// The same for a request that went out at [moment] of the access. False when the answer is an old one.
     @discardableResult
     func noteRefused(askedAt moment: [Int]) -> Bool {
-        guard moment == accessMoment else { return false }
+        guard decides(moment) else { return false }
         if !accessRefused { noteRefused() }
         return true
     }
 
-    /// Changes when the server lets the reader in, or the channel comes back: a refusal asked for before
-    /// that is an old answer.
-    var accessMoment: [Int] { [grants, accessChanges] }
+    /// For one request, right before it goes out: its place in the order of asking, and how often the socket
+    /// or the channel had come back by then.
+    var accessMoment: [Int] { [SavedOrder.next(), accessChanges] }
+
+    /// Whether a refusal of a request of that [moment] holds. Not when a later one was let in, or the channel
+    /// or the socket has come back since.
+    func decides(_ moment: [Int]) -> Bool { moment.count == 2 && moment[0] > grantedAt && moment[1] == accessChanges }
 
     /// A refusal that is too old to decide. The lists say what became of the channel.
     func noteOldRefusal() {
@@ -1925,6 +2047,7 @@ public final class MessageFeed: ComposerDraft {
             }
             loadedOnce = true
             hasNewer = false
+            owesEnd = false
             newerFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
@@ -1937,6 +2060,7 @@ public final class MessageFeed: ComposerDraft {
                 // A live event arrived while this page was in flight, or a reconnect found a window
                 // here and fetched nothing. Fetch it now instead of hiding it until another event.
                 hasNewer = true
+                owesEnd = true
                 if arrival > end { newBelowCount = Int(arrival - end) }
                 highestArrivalSeq = max(arrival, end)
                 await loadForward(toEnd: true)
@@ -2120,6 +2244,8 @@ public final class MessageFeed: ComposerDraft {
         // A history window does not follow the live end; leaving it fetches the newest page. Its own
         // rows are read again beside the catch-up (`noteReconnected`).
         if hasNewer {
+            // The pause that the server asked for is kept by `checkEnd`, which goes on after it.
+            if isStuck { return isHeld ? true : await reachEnd() }
             // The visit has not reached the place it was opened for: the caller keeps its retry. A
             // reader who has scrolled up from the newest row is reading, and is left there.
             // Between two screens nobody is there to be taken anywhere.
@@ -2293,6 +2419,7 @@ public final class MessageFeed: ComposerDraft {
             merge([message])
             // The window state is cleared only when this return to the live end still owns
             // the navigation: a jump that superseded it keeps its target and its controls.
+            owesEnd = true
             _ = followToEnd(settling: true)
             return nil
         }
@@ -2419,14 +2546,20 @@ public final class MessageFeed: ComposerDraft {
         }
     }
 
+    /// Once, and again when the channel opens after it was closed to this request.
     private func loadNames() async {
+        guard !namesRequested else { return }
         namesRequested = true
-        guard
-            let members = try? await client.channelListMembers(
+        let members: [Operations.ChannelListMembers.Output.Ok.Body.JsonPayload.MembersPayloadPayload]
+        do {
+            members = try await client.channelListMembers(
                 path: .init(slug: workspaceSlug, channelId: channelID)
             ).ok.body.json.members
-        else { return }
-        names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            if Self.closesChannel(error) { namesRequested = false }
+            return
+        }
+        knownNames = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         roster = members.map { MentionCandidate(userId: $0.userId, name: $0.name) }
     }
 
@@ -2441,9 +2574,9 @@ public final class MessageFeed: ComposerDraft {
         merge(page, asked: asked)
     }
 
-    /// Adds [incoming] by `seq`, a stored message replacing its older copy (same id). [askedAt]:
-    /// `returns` when the page was asked for.
-    private func merge(_ incoming: [FeedMessage], askedAt: Int? = nil) {
+    /// Adds [incoming] by `seq`, a stored message replacing its older copy (same id). [asked]:
+    /// when their page was.
+    private func merge(_ incoming: [FeedMessage], asked: Asked? = nil) {
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         /// Rows whose reactions and tasks only a read may tell.
         var unread: [FeedMessage] = []
@@ -2454,7 +2587,7 @@ public final class MessageFeed: ComposerDraft {
             message.thread = ThreadSummary.newer(
                 message.thread, than: pendingSummaries.removeValue(forKey: message.id))
             message = applyingKnownSettlements(to: message)
-            if askedAt == nil, byID[message.id] == nil {
+            if asked == nil, byID[message.id] == nil {
                 if accessRefused {
                     unread.append(message)
                 } else {
@@ -2476,11 +2609,11 @@ public final class MessageFeed: ComposerDraft {
         // A wholesale jump can replace rows without SwiftUI delivering every disappearance (for
         // example while the app is inactive). Only rows still loaded may keep a dwell timer.
         let loadedSeqs = Set(messages.compactMap(\.seq))
-        if let askedAt {
+        if let asked {
             let seqs = incoming.compactMap(\.seq)
-            if askedAt == returns {
+            if asked.returns == returns {
                 unverified.subtract(seqs)
-                noteGranted()
+                noteGranted(askedAt: asked.access)
             } else {
                 unverified.formUnion(seqs)
             }

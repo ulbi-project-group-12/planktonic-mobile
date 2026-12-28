@@ -290,7 +290,7 @@ private final class PlaqueWorld {
 
     /// "WEB-1 Fix it TODO"
     func plaques(_ seq: Int) -> [String] {
-        guard let row = feed.timeline.first(where: { $0.seq == Int64(seq) }) else { return ["no row"] }
+        guard let row = rows.first(where: { $0.seq == Int64(seq) }) else { return ["no row"] }
         return feed.tasks(of: row).map { "\($0.key) \($0.title) \($0.status)" }
     }
 
@@ -300,7 +300,9 @@ private final class PlaqueWorld {
     /// Lets everything under way end.
     func settle() async { await quiet(rounds: 15) }
 
-    func row(_ seq: Int) -> FeedMessage { feed.timeline.first { $0.seq == Int64(seq) }! }
+    /// Also those that a closed channel hides: nothing may show under them either.
+    var rows: [FeedMessage] { feed.isClosed ? feed.messages : feed.timeline }
+    func row(_ seq: Int) -> FeedMessage { rows.first { $0.seq == Int64(seq) }! }
     func sheet(_ seq: Int = 2) throws -> NewTask {
         try #require(
             NewTask(
@@ -726,7 +728,7 @@ struct TaskPlaquesTests {
         await world.server.hold(.page)
         world.feed.noteRefused()
         await world.waits(.page)
-        world.feed.noteGranted()
+        world.feed.noteGranted(askedAt: world.feed.accessMoment)
         let seq = await world.server.addMessage()
         await world.hear(event("message:new", #"{"message":\#(await world.server.wire(seq))}"#))
         await world.hear(await world.server.make(from: seq).created)

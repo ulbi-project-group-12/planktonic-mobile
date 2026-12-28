@@ -196,6 +196,20 @@ public final class ThreadStore {
         run()
     }
 
+    /// The channel is closed to the reader: nothing of the thread shows, and nothing is asked, until
+    /// `noteChannelBack`. An answer on its way is dropped.
+    func noteChannelRefused() {
+        guard !retired else { return }
+        clear()
+        failure = .notAvailable
+        refusals += 1
+        stopBackingOff()
+    }
+
+    func noteChannelBack() {
+        if !retired { reload() }
+    }
+
     /// An edit or the deletion of the root. Its thread outlives it.
     func applyRoot(_ message: FeedMessage) {
         guard !retired else { return }
@@ -305,8 +319,8 @@ public final class ThreadStore {
     }
 
     private var nextRead: Read? {
-        // While the lists miss the channel nothing is asked; the feed tells when it is back.
-        guard !retired, !backingOff, feed?.canSend == true else { return nil }
+        // While the lists miss the channel or it is closed nothing is asked; the feed tells when it is back.
+        guard !retired, !backingOff, let feed, feed.canSend, !feed.accessRefused else { return nil }
         guard root != nil else { return firstWanted ? Read(after: 0, limit: Self.pageSize) : nil }
         if hasMore, pagesWanted > 0 {
             return Read(after: loadedThrough, limit: pageLimit, paging: .reader)
@@ -337,7 +351,7 @@ public final class ThreadStore {
             reading = false
             heldChanges = [:]
         }
-        let (missesAtRequest, knownAtRequest, grantsAtRequest) = (misses, newestKnown, feed?.grants)
+        let (missesAtRequest, knownAtRequest, access) = (misses, newestKnown, feed?.accessMoment ?? [])
         let refusalsAtRequest = refusals
         do {
             let page = try await client.threadsList(
@@ -357,7 +371,7 @@ public final class ThreadStore {
                 nothingMissed: missesAtRequest == misses, knownAtRequest: knownAtRequest)
         } catch {
             guard !retired, refusalsAtRequest == refusals else { return }
-            fail(error, of: read, missed: missesAtRequest != misses, outdated: grantsAtRequest != feed?.grants)
+            fail(error, of: read, missed: missesAtRequest != misses, outdated: feed?.decides(access) == false)
         }
     }
 
@@ -416,7 +430,7 @@ public final class ThreadStore {
             // An old answer hides the thread, but does not decide: it is asked for again.
             if missed || outdated {
                 firstWanted = true
-            } else if api.code != "message.not_found" {
+            } else if MessageFeed.closesChannel(error) {
                 // Not only this message: the channel itself.
                 feed?.noteRefused()
             }

@@ -180,7 +180,7 @@ public final class ChannelReactions {
         queue.removeFirst()
         switch answer {
         case .success(let chips): land(chips, of: sent, sentAt: sentAt)
-        case .failure(let error): fail(error, of: sent, outdated: access != feed.accessMoment)
+        case .failure(let error): fail(error, of: sent, outdated: !feed.decides(access))
         }
     }
 

@@ -206,10 +206,11 @@ public final class ChannelDirectory {
     }
 
     /// The name to show for a channel or conversation id, if it is listed. An archived channel is
-    /// named too (`isArchived` marks it). After `channel:removed` a project channel has no name at
-    /// once; a conversation keeps its title until the next list without it.
+    /// named too (`isArchived` marks it). A closed channel (`MessageFeed.isClosed`) has no name, although
+    /// the last list still has it.
     public func title(for id: String) -> String? {
         let id = id.lowercased()
+        guard !isClosed(id) else { return nil }
         for channels in filterChannels.values {
             if let channel = channels.first(where: { $0.id.lowercased() == id }) { return channel.name }
         }
@@ -493,6 +494,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
@@ -578,8 +580,10 @@ public final class ChannelDirectory {
     /// The same of the other person in a direct message. A group has no such mark, as on the web, and
     /// nothing is said of somebody who left the workspace.
     public func isPeerOnline(in channelID: String) -> Bool {
-        directPeers[channelID.lowercased()].map(isOnline) == true
+        !isClosed(channelID.lowercased()) && directPeers[channelID.lowercased()].map(isOnline) == true
     }
+
+    private func isClosed(_ id: String) -> Bool { removed.contains(id) || feeds[id]?.accessRefused == true }
 
     /// The feed of [channelID] if it is open and its channel available.
     public func openFeed(_ channelID: String) -> MessageFeed? {
@@ -636,14 +640,14 @@ public final class ChannelDirectory {
 
     /// Why nothing can be written in a channel now.
     public enum ComposerBlock: Equatable, Sendable {
-        /// No list names the channel, or it was removed from the user.
+        /// No list names the channel, or it is closed to the user (`MessageFeed.isClosed`).
         case unavailable
         case archived
     }
 
     /// Why the composer of [feed] is closed; nil while it is open. It follows the lists.
     public func composerBlock(for feed: MessageFeed) -> ComposerBlock? {
-        if !feed.canSend { return .unavailable }
+        if !feed.canSend || feed.isClosed { return .unavailable }
         return isArchived(feed.channelID) ? .archived : nil
     }
 

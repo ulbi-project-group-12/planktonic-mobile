@@ -313,7 +313,8 @@ private struct ThreadContent: View {
         case nil:
             ProgressView().accessibilityLabel("Loading thread")
         case .notAvailable?:
-            Text("This message is not available.").foregroundStyle(.secondary).padding()
+            Text(feed.isClosed ? "This channel is not available to you." : "This message is not available.")
+                .foregroundStyle(.secondary).padding()
         case .notLoaded?:
             VStack(spacing: 12) {
                 Text("Couldn't load the thread.").foregroundStyle(.red)
