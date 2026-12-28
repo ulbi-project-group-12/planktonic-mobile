@@ -65,6 +65,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -356,7 +358,7 @@ class FeedViewModel @Inject constructor(
     }
 
     /** Who reads; null until it is known. */
-    val readerId: StateFlow<String?> = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val readerId: StateFlow<String?> = messages.observeCurrentUserId().observedAgain().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Whom an `@` offers here (UL-596), never the reader themself; null while it is not known. */
     val mentionable: StateFlow<MentionPeople?> = combine(roster.people, readerId) { found, me ->
@@ -436,13 +438,13 @@ class FeedViewModel @Inject constructor(
                     refreshUnreadAbove(feedItems)
                     readMissedEnd()
                     feedItems
-                }
+                }.observedAgain<List<FeedItem>?> { if (loadedItems?.first != id) emit(null) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val roomHasMoreBefore = channel
-        .flatMapLatest { id -> id?.let(messages::observeHasMoreBefore) ?: flowOf(false) }
+        .flatMapLatest { id -> id?.let(messages::observeHasMoreBefore)?.observedAgain() ?: flowOf(false) }
 
     val hasMoreBefore: StateFlow<Boolean> = combine(roomHasMoreBefore, windowState) { room, presented ->
         presented?.window?.hasMoreBefore ?: room
@@ -500,7 +502,7 @@ class FeedViewModel @Inject constructor(
      * The server refused to read the open channel: nothing of it shows until a read asked for later succeeds. Nothing is
      * deleted for it, neither rows nor unsent text; that takes the question of `LostChannels`.
      */
-    val isLost: StateFlow<Boolean> = combine(channel, lostChannel) { id, lost -> lost != null && lost == id }
+    val isLost: StateFlow<Boolean> = lostChannel.map { it != null }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
@@ -723,11 +725,7 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             visits.flatMapLatest { visit ->
                 visit?.let { (id) ->
-                    conversations.observeListed(id).retryWhen { failure, _ ->
-                        // Room failed: what is shown stays meanwhile.
-                        if (failure !is CancellationException) delay(EDITED_COPY_PAUSE_MS)
-                        failure !is CancellationException
-                    }.map { id to it }
+                    conversations.observeListed(id).observedAgain().map { id to it }
                 } ?: flowOf(null)
             }.collect { read ->
                 val listed = read?.second
@@ -751,7 +749,7 @@ class FeedViewModel @Inject constructor(
                 .collect { roster.forget() }
         }
         viewModelScope.launch {
-            messages.observeCurrentUserId().collect { userId ->
+            messages.observeCurrentUserId().observedAgain().collect { userId ->
                 currentUserId = userId
                 refreshUnreadAbove()
                 if (userId != null) restoreEdit(userId)
@@ -845,9 +843,10 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             var before: String? = null
             lostChannel.collectLatest { lost ->
-                val ended = before.takeIf { lost == null }
+                // Leaving a lost channel does not end its loss.
+                val isOver = lost == null && before != null && before == channel.value
                 before = lost
-                if (ended != null && ended == channel.value) {
+                if (isOver) {
                     // A read has worked: the errors of those before it go with the loss.
                     refusedPage.value = null
                     failedJump = null
@@ -855,7 +854,7 @@ class FeedViewModel @Inject constructor(
                 }
                 // The stored list may still have a lost channel, with nothing else of it here to ask about, or lack one
                 // that is back.
-                if (lost != null || ended != null) orNull { slug.first()?.let { conversations.refresh(it) } }
+                if (lost != null || isOver) orNull { slug.first()?.let { conversations.refresh(it) } }
             }
         }
         viewModelScope.launch {
@@ -1125,6 +1124,14 @@ class FeedViewModel @Inject constructor(
         throw cancelled
     } catch (_: Exception) {
         null
+    }
+
+    /** Room failed: what is shown stays, unless [meanwhile] says otherwise, and Room is asked again after a pause. */
+    private fun <T> Flow<T>.observedAgain(meanwhile: suspend FlowCollector<T>.() -> Unit = {}): Flow<T> = retryWhen { failure, _ ->
+        if (failure is CancellationException) return@retryWhen false
+        meanwhile()
+        delay(EDITED_COPY_PAUSE_MS)
+        true
     }
 
     private suspend fun storedRange(id: String): SeqRange? = orNull { messages.seqRange(id) }
@@ -1472,8 +1479,7 @@ class FeedViewModel @Inject constructor(
     /** The newest page replaced the run a window had joined: that window can never be covered again. */
     private suspend fun dropOutrunJoin(id: String) {
         val presented = windowState.value?.takeIf { it.joined } ?: return
-        // Room failed: that says nothing of the run.
-        val (run) = orNull { listOf(messages.seqRange(id)) } ?: return
+        val run = messages.seqRange(id)
         if (windowState.value !== presented) return
         val first = presented.window.firstSeq ?: return
         val end = presented.window.endSeq ?: return
@@ -2651,7 +2657,7 @@ class FeedViewModel @Inject constructor(
         /** Between two tries to read the names after Room failed. */
         internal const val NAMES_PAUSE_MS = 5_000L
 
-        /** Between two tries to observe the edited message after Room failed. */
+        /** Between two tries to observe something, such as the edited message, after Room failed. */
         internal const val EDITED_COPY_PAUSE_MS = 5_000L
 
         /** Unanswered saves an edit remembers; one forgotten is only worded as a text from elsewhere. */

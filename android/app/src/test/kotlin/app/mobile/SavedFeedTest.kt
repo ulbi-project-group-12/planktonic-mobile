@@ -259,6 +259,43 @@ class SavedFeedTest {
         }
     }
 
+    /** The rows cannot be read all the while the feed looks for the first unread message. */
+    @Test
+    fun theFirstUnreadMessageIsFoundWithoutTheStoredRows() = feedTest(count = 99, before = { readUpTo(90) }) {
+        world.messageDao.observeFailure = IOException("Room")
+        openAgain(null)
+        assertEquals(91L, model.jumpSeq.value)
+        world.messageDao.observeFailure = null
+        settle()
+        assertTrue(items().any { it.seq == 91L })
+    }
+
+    /** Never the rows of the channel before under the name of the next one. */
+    @Test
+    fun aChannelWhoseRowsCannotBeReadShowsNoOthers() = feedTest(count = 99) {
+        assertTrue(items().isNotEmpty())
+        world.users.onRead = { throw IOException("Room") }
+        world.users.user.value = world.users.user.value?.copy(name = "Me too")
+        settle()
+        // The channel on screen keeps its rows.
+        assertTrue(items().isNotEmpty())
+        model.open("${UUID(7, 7)}", "next")
+        settle()
+        assertNull(model.items.value)
+    }
+
+    /** Room does not say at first who the reader is, so whose the messages are: they wait, and come by themselves. */
+    @Test
+    fun aFeedOpensBeforeItsReaderIsKnown() {
+        for (at in listOf(5L, null)) feedTest(count = 99, at = at, before = { readUpTo(90); users.onRead = { throw IOException("Room") } }) {
+            assertNull(model.items.value)
+            world.users.onRead = {}
+            settle()
+            assertTrue(items().any { it.seq == (at ?: 91L) })
+            assertEquals("$ME", model.readerId.value)
+        }
+    }
+
     @Test
     fun aRefusedOpeningIsALostChannelUntilItIsReadAgain() {
         val refusals = listOf(noChannel(), httpError(403, """{"code":"channel.forbidden"}"""))
@@ -402,8 +439,11 @@ class SavedFeedTest {
     fun aLossEndsNoErrorOfTheNextChannel() = feedTest(count = 99, at = 5, before = { api.listFailure = { noChannel() } }) {
         assertTrue(model.isLost.value)
         world.api.listFailure = { IOException() }
+        var lists = 0
+        world.channelsApi.directMessages = { lists += 1; emptyList() }
         model.open("${UUID(7, 7)}", "next", 5)
         settle()
+        assertEquals(0, lists)
         assertFalse(model.isLost.value)
         assertTrue(model.syncFailed.value)
     }
