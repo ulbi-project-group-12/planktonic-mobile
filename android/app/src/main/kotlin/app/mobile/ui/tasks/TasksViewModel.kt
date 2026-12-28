@@ -31,6 +31,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
@@ -46,12 +47,14 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the Tasks tab shows. `projects` is null until the first project-list answer. */
 data class TasksUiState(
@@ -192,7 +195,7 @@ class TasksViewModel @Inject constructor(
     private var sheet: Sheet? = null
 
     /** A sheet on its way. */
-    private class Opening(val key: NewTaskKey, var job: Job? = null)
+    private class Opening(val key: NewTaskKey, val jobs: MutableList<Job> = mutableListOf())
 
     private var opening: Opening? = null
     private val textRoom = TaskTextRoom(savedTexts)
@@ -333,8 +336,9 @@ class TasksViewModel @Inject constructor(
         val owner = signIns.currentId ?: return
         val source = MessageRef(channelId.lowercase(), messageId.lowercase())
         if (sheet != null) return
-        open(current, NewTaskKey(owner, current.slug, projectKey = "", source)) {
-            val project = try {
+        val (title, details) = taskDraftFromMessage(body)
+        open(current, NewTaskKey(owner, current.slug, projectKey = "", source), source, NewTaskState(title, details)) {
+            try {
                 conversations.projectOf(source.channelId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -342,24 +346,35 @@ class TasksViewModel @Inject constructor(
                 // Room failed: the reader picks one.
                 null
             }
-            val (title, details) = taskDraftFromMessage(body)
-            NewTaskState(title, details, projectKey = project)
         }
     }
 
     /**
      * The one way to a sheet of a message, by a press or after the process ended. Its text quotes the message, so it opens
-     * once Room said whether the reader is in the channel. [giveUpOpening] ends that. When Room fails it opens without the text, and asks on.
+     * once Room said whether the reader is in the channel, and is told of that by the same read from then on. A sheet that
+     * Room keeps waiting opens without the text. [giveUpOpening] ends that.
      */
-    private fun open(current: Stay, key: NewTaskKey, fresh: suspend () -> NewTaskState = { NewTaskState() }) {
+    private fun open(current: Stay, key: NewTaskKey, source: MessageRef, fresh: NewTaskState = NewTaskState(), projectOf: suspend () -> String? = { null }) {
         giveUpOpening()
         val waiting = Opening(key)
         opening = waiting
-        waiting.job = viewModelScope.launch {
-            val start = fresh()
-            val known = key.source?.let { sourceState(it).catch { /* As above. */ }.firstOrNull() }
+        val state = MutableStateFlow(TaskSourceState.UNKNOWN)
+        waiting.jobs += viewModelScope.launch { sourceState(source).retryWhen { _, _ -> delay(ROOM_PAUSE_MS); true }.collect { state.value = it } }
+        val project = viewModelScope.async { projectOf() }
+        waiting.jobs += project
+        waiting.jobs += viewModelScope.launch {
+            withTimeoutOrNull(OPENING_MS) {
+                project.await()
+                state.first { it != TaskSourceState.UNKNOWN }
+            }
+            // The sign-in may have ended a moment ago: nobody would erase what is kept from now on.
+            if (signIns.currentId != key.owner) return@launch
             opening = null
-            openSheet(current, key, start, known)
+            val isFresh = drafts.find(key) == null
+            val opened = openSheet(current, key, fresh, state)
+            opened.following += waiting.jobs
+            val late = project.await()
+            if (isFresh && opened.controller.state.value.projectKey == null) opened.controller.pick(late)
         }
     }
 
@@ -367,7 +382,7 @@ class TasksViewModel @Inject constructor(
     private fun giveUpOpening() {
         val given = opening ?: return
         opening = null
-        given.job?.cancel()
+        given.jobs.forEach(Job::cancel)
         drafts.find(given.key)?.let { drafts.put(given.key, it, open = false) }
     }
 
@@ -447,18 +462,18 @@ class TasksViewModel @Inject constructor(
         if (state.submitting || state.isHidden) parkNewTask() else discardNewTask(open)
     }
 
-    /** [fresh] is what a sheet without a draft starts with. */
-    private fun openSheet(current: Stay, key: NewTaskKey, fresh: NewTaskState = NewTaskState(), known: TaskSourceState? = null) {
+    /** [fresh] is what a sheet without a draft starts with, [sourceState] what is known of its message. */
+    private fun openSheet(current: Stay, key: NewTaskKey, fresh: NewTaskState = NewTaskState(), sourceState: StateFlow<TaskSourceState>? = null): Sheet {
         unanswered.remove(key)
         val controller = NewTaskController(
             tasks,
             current.signIn,
             current.slug,
             key.projectKey.takeIf { key.source == null },
-            initialState = (drafts.find(key) ?: fresh).copy(source = known),
+            initialState = (drafts.find(key) ?: fresh).copy(source = sourceState?.value),
             source = key.source,
             // When Room fails the press goes by what is known without it, and the server says the rest.
-            sourceNow = { key.source?.let { sourceState(it).catch { }.firstOrNull() } },
+            sourceNow = { key.source?.let { this.sourceState(it).catch { }.firstOrNull() } },
             currentUserId = { signIns.user.value },
         )
         val opened = Sheet(key, current, controller)
@@ -466,9 +481,10 @@ class TasksViewModel @Inject constructor(
         follow(opened, controller.state.value)
         opened.following = listOfNotNull(
             viewModelScope.launch { controller.state.collect { follow(opened, it) } },
-            key.source?.let { source -> viewModelScope.launch { sourceState(source).retryWhen { _, _ -> delay(ROOM_PAUSE_MS); true }.collect(controller::noteSource) } },
+            sourceState?.let { viewModelScope.launch { it.collect(controller::noteSource) } },
             key.source?.let { source -> viewModelScope.launch { askForChannel(source.channelId) } },
         )
+        return opened
     }
 
     /**
@@ -525,12 +541,15 @@ class TasksViewModel @Inject constructor(
             pick(current, key.projectKey)
             openSheet(current, key)
         } else {
-            open(current, key)
+            open(current, key, key.source)
         }
     }
 
     private companion object {
         const val MINUTE_MS = 60_000L
         const val ROOM_PAUSE_MS = 1_000L
+
+        /** A press that shows nothing for longer seems to be lost. */
+        const val OPENING_MS = 500L
     }
 }

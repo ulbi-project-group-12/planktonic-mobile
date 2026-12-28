@@ -615,10 +615,13 @@ class TaskFromMessageTest {
         }
     }
 
-    /** However the answer of Room falls between the steps of a sign-out or a switch: no sheet, and no text of the last account. */
+    /**
+     * However the answer of Room falls between the steps of a sign-out or a switch, before or after it: no sheet, and no
+     * text of the last account.
+     */
     @Test
     fun aSheetOnItsWayEndsWithItsPlace() {
-        for (way in listOf("account", "workspace")) for (steps in 0..12) {
+        for (way in listOf("account", "workspace")) for (steps in -12..12) {
             Dispatchers.resetMain()
             val scheduler = kotlinx.coroutines.test.TestCoroutineScheduler()
             Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(scheduler))
@@ -627,16 +630,98 @@ class TaskFromMessageTest {
                 val room = CompletableDeferred<Unit>()
                 process.conversationDao.beforeObserveChannel = { room.await() }
                 process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "private")
-                advanceUntilIdle()
+                runCurrent()
+                if (steps < 0) {
+                    room.complete(Unit)
+                    repeat(-steps) { kotlinx.coroutines.yield() }
+                }
                 if (way == "account") process.tokens.save(Tokens("another", "account")) else process.currentWorkspace.set("other")
-                repeat(steps) { kotlinx.coroutines.yield() }
-                room.complete(Unit)
+                if (steps >= 0) {
+                    repeat(steps) { kotlinx.coroutines.yield() }
+                    room.complete(Unit)
+                }
                 advanceUntilIdle()
                 assertNull("$way $steps", process.sheet)
                 if (way == "account") assertEquals("$steps", "", process.savedText())
                 process.end()
             }
         }
+    }
+
+    /** Room answers once with the channel, and has nothing more to say for a while: a second read would show the text of a lost one. */
+    @Test
+    fun theSheetGoesOnWithTheReadThatOpenedIt() = runTest {
+        val process = process()
+        var reads = 0
+        process.conversationDao.beforeObserveChannel = { reads++ }
+        val before = process.conversationDao.rows.subscriptionCount.value
+        opened(process)
+        assertEquals(1, reads)
+        process.channelIsGone()
+        runCurrent()
+        assertEquals(TaskSourceState.LOST, process.sheet?.source)
+        process.viewModel.dismissNewTask()
+        runCurrent()
+        assertEquals(before, process.conversationDao.rows.subscriptionCount.value)
+    }
+
+    /** A press is seen to be taken, and nothing of the text is there. */
+    @Test
+    fun aSheetThatRoomKeepsWaitingOpensWithoutItsText() = runTest {
+        for (way in listOf("source", "project")) {
+            val process = process()
+            val room = CompletableDeferred<Unit>()
+            if (way == "source") process.conversationDao.beforeObserveChannel = { room.await() } else process.conversationDao.beforeChannelRows = { room.await() }
+            process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            advanceTimeBy(499)
+            runCurrent()
+            assertNull(way, process.sheet)
+            advanceTimeBy(2)
+            runCurrent()
+            assertEquals(way, if (way == "source") TaskSourceState.UNKNOWN to "WEB" else TaskSourceState.HERE to null, process.sheet?.let { it.source to it.projectKey })
+            room.complete(Unit)
+            runCurrent()
+            assertEquals(way, listOf("words", "WEB", TaskSourceState.HERE), process.sheet?.run { listOf(title, projectKey, source) })
+            process.end()
+        }
+    }
+
+    /** What the reader picked while the channel's project was looked up stays, and so does the choice in a kept text. */
+    @Test
+    fun aProjectThatComesLateTakesNoChoiceAway() = runTest {
+        for (way in listOf("picked", "kept")) {
+            val process = process()
+            if (way == "kept") {
+                process.conversationDao.rows.value = process.conversationDao.rows.value.map { it.copy(projectKey = null) }
+                opened(process)
+                process.currentWorkspace.set("other")
+                runCurrent()
+                process.currentWorkspace.set("team")
+                runCurrent()
+                process.conversationDao.rows.value = process.conversationDao.rows.value.map { it.copy(projectKey = "WEB") }
+            }
+            val room = CompletableDeferred<Unit>()
+            process.conversationDao.beforeChannelRows = { room.await() }
+            process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            advanceTimeBy(501)
+            runCurrent()
+            if (way == "picked") process.viewModel.pickNewTaskProject("CORE")
+            room.complete(Unit)
+            runCurrent()
+            assertEquals(way, if (way == "picked") "CORE" else null, process.sheet?.projectKey)
+            process.end()
+        }
+    }
+
+    /** The sheet knows the message from before: a press is not lost because Room fails now, and the server says the rest. */
+    @Test
+    fun aPressWhileRoomFailsGoesByWhatIsKnown() = runTest {
+        val process = opened(process())
+        process.conversationDao.beforeObserveChannel = { throw IOException("disk") }
+        press(process)
+        advanceUntilIdle()
+        assertEquals(1, process.taskApi.createCalls.size)
+        assertNull(process.sheet)
     }
 
     /** The one that the restore was about: opened by hand and closed, it stays closed. */
@@ -677,13 +762,17 @@ class TaskFromMessageTest {
         runCurrent()
         try {
             process.conversationDao.beforeObserveChannel = { throw IOException("disk") }
-            opened(process)
+            process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            advanceTimeBy(501)
+            runCurrent()
             assertEquals(listOf(TaskSourceState.UNKNOWN, true, false), process.sheet?.run { listOf(source, isHidden, isSourceGone) })
             press(process)
             assertEquals(0, process.taskApi.createCalls.size)
             process.viewModel.dismissNewTask()
             assertTrue("what is not seen is not thrown away", process.savedText().contains("mine"))
-            opened(process)
+            process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            advanceTimeBy(501)
+            runCurrent()
             process.conversationDao.beforeObserveChannel = {}
             advanceTimeBy(1_001)
             runCurrent()
