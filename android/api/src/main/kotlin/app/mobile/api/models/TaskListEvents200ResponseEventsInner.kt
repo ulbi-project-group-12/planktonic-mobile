@@ -24,6 +24,7 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
+import app.mobile.api.models.TaskListEvents200ResponseEventsInnerPullRequest
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -38,6 +39,7 @@ import kotlinx.serialization.Contextual
  * @param deliveryId
  * @param id
  * @param kind
+ * @param pullRequest
  */
 @Serializable
 
@@ -65,7 +67,10 @@ data class TaskListEvents200ResponseEventsInner (
     val id: kotlin.String,
 
     @SerialName(value = "kind")
-    val kind: kotlin.String
+    val kind: kotlin.String,
+
+    @SerialName(value = "pullRequest")
+    val pullRequest: TaskListEvents200ResponseEventsInnerPullRequest? = null
 
 ) {
 
