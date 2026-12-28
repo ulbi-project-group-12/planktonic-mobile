@@ -114,7 +114,7 @@ class ThreadViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    private val readerId = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val readerId = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val archived = MutableStateFlow(false)
     private val moderation = ModerationRight(viewModelScope, ::readModeration)

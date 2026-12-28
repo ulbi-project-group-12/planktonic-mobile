@@ -8,12 +8,14 @@ import app.mobile.auth.Tokens
 import app.mobile.chats.NewGroups
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.SavedRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.push.PendingPushOpen
 import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.NewMessageState
 import app.mobile.ui.feed.FeedViewModel
+import app.mobile.ui.saved.SavedViewModel
 import app.mobile.ui.workspace.WorkspaceFormState
 import app.mobile.ui.workspace.WorkspaceViewModel
 import app.mobile.workspace.PendingInvite
@@ -24,8 +26,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -88,6 +92,54 @@ class SignInScreensTest {
         assertEquals(WorkspaceFormState(), viewModel.form.value)
         assertFalse(viewModel.creating.value)
         viewModel.viewModelScope.cancel()
+    }
+
+    /** The workspaces and the invitation were off screen when the account changed: their first value is not the last one's. */
+    @Test
+    fun theNextUserNeverSeesTheWorkspacesOrTheInvitationOfTheLastOne() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = WorkspaceViewModel(workspaces, pendingInvite, tokens.signIns)
+        pendingInvite.set("token")
+        val screen = backgroundScope.launch { viewModel.state.collect {} }
+        val sheet = backgroundScope.launch { viewModel.invite.collect {} }
+        advanceUntilIdle()
+        screen.cancel()
+        sheet.cancel()
+        advanceTimeBy(60_000)
+        assertEquals("the same person has them at once", listOf("team"), viewModel.state.value?.workspaces?.map { it.slug })
+        assertNotNull(viewModel.invite.value)
+
+        signInAsAnother()
+        assertNull(viewModel.state.value)
+        assertNull(viewModel.invite.value)
+        viewModel.viewModelScope.cancel()
+    }
+
+    /** Room fails to say who reads: no crash, the last answer stays for the same person, and Room is asked again. */
+    @Test
+    fun whoReadsTheSavedListIsAskedAgainWhenRoomFails() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val saved = SavedRepository(messages, conversations, SessionApi(FakeSavedApi(api.server)), tokens.signIns, backgroundScope)
+        users.onRead = { throw IOException("Room") }
+        val viewModel = SavedViewModel(saved, messages, workspaces, tokens.signIns)
+        // Or the retries would go on for ever at the end of a test that fails.
+        try {
+            advanceTimeBy(1_000)
+            assertNull(viewModel.readerId.value)
+            users.onRead = {}
+            advanceTimeBy(6_000)
+            assertEquals("$ME", viewModel.readerId.value)
+
+            users.onRead = { throw IOException("Room") }
+            users.user.value = users.user.value?.copy(name = "Me too")
+            advanceTimeBy(6_000)
+            assertEquals("$ME", viewModel.readerId.value)
+            tokens.save(Tokens("next", "next"))
+            runCurrent()
+            assertNull(viewModel.readerId.value)
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
     }
 
     @Test

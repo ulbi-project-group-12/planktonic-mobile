@@ -313,6 +313,8 @@ class ChatsViewModelTest {
         // Still known by its id, but not in the list that the screen shows.
         workspaceDao.hidden = "other"
         workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+        // Something opened there long ago has no say.
+        pushOpen.openings.go("other")
 
         pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
         advanceUntilIdle()

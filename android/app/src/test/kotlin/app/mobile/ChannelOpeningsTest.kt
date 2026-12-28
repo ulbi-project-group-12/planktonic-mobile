@@ -62,14 +62,17 @@ class ChannelOpeningsTest {
     fun whereTheUserWentByHandCountsAsReached() {
         val slow = opening("slow")
         val waiting = opening("waiting").also(openings::offer)
-        openings.go()
+        openings.go("other")
         openings.show("there")
+        assertTrue(openings.isAdopted("other", slow.asked))
 
         assertFalse(take(waiting))
         assertTrue(openings.isOvertaken(slow.asked))
         openings.offer(slow)
         val next = opening("next").also(openings::offer)
         assertTrue(take(next))
+        assertFalse(openings.isAdopted("other", slow.asked))
+        assertTrue(openings.isAdopted("team", slow.asked))
         assertEquals(listOf("waiting" to false, "slow" to false, "next" to true), answers)
     }
 

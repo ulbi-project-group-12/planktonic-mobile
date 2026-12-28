@@ -52,6 +52,9 @@ class ChannelOpenings {
     /** The newest wish that got as far as the shell. */
     private var won = 0
 
+    /** Its workspace. */
+    private var wonIn: String? = null
+
     private val waitingState = MutableStateFlow<ChannelOpening?>(null)
     val waiting: StateFlow<ChannelOpening?> = waitingState.asStateFlow()
 
@@ -71,15 +74,23 @@ class ChannelOpenings {
     @Synchronized
     fun ask(): Int = ++asks
 
-    /** The user asks for a conversation that opens at once (a saved message, UL-606): nothing asked for before leads elsewhere. */
+    /**
+     * The user asks for a conversation that opens at once (a saved message, UL-606): nothing asked for before leads
+     * elsewhere. [slug] is the workspace on screen.
+     */
     @Synchronized
-    fun go() {
+    fun go(slug: String?) {
         won = ++asks
+        wonIn = slug
     }
 
     /** A newer wish was ready before: this one is not to lead the user anywhere. */
     @Synchronized
     fun isOvertaken(asked: Int): Boolean = asked < won
+
+    /** The newer wish led to a conversation of [slug]: that workspace is the user's own by now. */
+    @Synchronized
+    fun isAdopted(slug: String, asked: Int): Boolean = asked < won && wonIn == slug
 
     fun offer(opening: ChannelOpening) {
         val end = synchronized(this) {
@@ -87,6 +98,7 @@ class ChannelOpenings {
             when {
                 !givesWay(opening) -> {
                     won = opening.asked
+                    wonIn = opening.slug
                     if (former?.isOfSamePlace(opening) == true) opening.join(former)
                     waitingState.value = opening
                     former?.takeUnless { it.isOfSamePlace(opening) }?.let { it to false }

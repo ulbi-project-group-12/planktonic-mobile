@@ -44,10 +44,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +59,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
@@ -1342,6 +1347,15 @@ class MessageRepository @Inject constructor(
     /** The signed-in user's id: their own messages are the ones they may edit and delete. */
     fun observeCurrentUserId(): Flow<String?> = currentUserDao.observe().map { it?.id }.distinctUntilChanged()
 
+    /** The same for a screen: while Room fails the last answer stays, but never over an account change, and Room is asked again. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeReader(): Flow<String?> = signIns.changes.flatMapLatest {
+        observeCurrentUserId().retryWhen { failure, _ ->
+            if (failure !is CancellationException) delay(READER_PAUSE_MS)
+            failure !is CancellationException
+        }.onStart { emit(null) }
+    }
+
     /**
      * Edits one of the user's sent messages, optimistically (UL-519): the new text shows at once and
      * goes if the server refuses. The server checks the author; the version guards against an edit
@@ -2049,6 +2063,7 @@ class MessageRepository @Inject constructor(
 
         /** Who answered last, as many as the server names. */
         private const val REPLIERS_KEPT = 3
+        private const val READER_PAUSE_MS = 5_000L
 
         /** SQLite takes no more than 999 values in one statement on older phones. */
         private const val CLEAR_CHUNK = 500

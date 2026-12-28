@@ -262,7 +262,7 @@ class NewChannelRandomTest {
                     } }
                     25 -> { what = "people"; chats.startNewMessage(); lastWish = step }
                     26 -> { what = "elsewhere in the shell"; shellShows(null, true); lastWish = step }
-                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { shellShows(it, true); lastWish = step } }
+                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { if (rnd.nextBoolean()) chats.go(); shellShows(it, true); lastWish = step } }
                     34, 36, 37 -> {
                         // A list without it, read to its end; rather of the one that waits for the shell.
                         what = "dropped"

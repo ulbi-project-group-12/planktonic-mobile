@@ -239,7 +239,9 @@ class SavedFeedTest {
             settle()
             assertEquals(5L, model.jumpSeq.value)
         }
-        feedTest(count = 99, before = { messageDao.beforeSeqs = { throw IOException("Room") } }) { assertTrue(items().isEmpty() || model.syncFailed.value || items().any { it.seq == 99L }) }
+        feedTest(count = 99, before = { messageDao.beforeSeqs = { throw IOException("Room") } }) {
+            assertTrue(model.syncFailed.value || items().any { it.seq == 99L })
+        }
     }
 
     /** Who is it, and what is unread: those reads of Room may fail as well. */

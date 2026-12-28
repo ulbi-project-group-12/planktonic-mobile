@@ -117,7 +117,7 @@ class ChatsViewModel @Inject constructor(
             shown.map { OfSignIn<ChatsList?>(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-        .onlyFor { signIns.current }
+        .onlyFor(signIns.changes) { signIns.current }
 
     private val refreshingState = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = refreshingState.asStateFlow()
@@ -200,12 +200,12 @@ class ChatsViewModel @Inject constructor(
             // that does not take (the workspace just went) opens nothing.
             withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: run {
                 // Or it would switch later, when the workspace is listed again.
-                if (shown != null) workspaces.undoSwitch(choice, shown)
+                if (shown != null) workspaces.undoSwitch(choice, shown) { openings.isAdopted(slugOfTarget, opening.asked) }
                 return@boundOr
             }
             // The user asked for something else while the switch waited its turn.
             if (openings.isOvertaken(opening.asked)) {
-                if (shown != null) workspaces.undoSwitch(choice, shown)
+                if (shown != null) workspaces.undoSwitch(choice, shown) { openings.isAdopted(slugOfTarget, opening.asked) }
                 return@boundOr
             }
         } else {
@@ -358,7 +358,7 @@ class ChatsViewModel @Inject constructor(
     }
 
     /** The user opens a conversation or a message in it from another tab: that is where the last wish leads. */
-    fun go() = openings.go()
+    fun go() = openings.go(slug.value)
 
     /** The shell shows the conversation [channelId] now, or none; with [isWish] it was the user who went there. */
     fun show(channelId: String?, isWish: Boolean) {

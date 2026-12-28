@@ -49,7 +49,7 @@ class SavedViewModel @Inject constructor(
         .map { all -> all.mapKeys { it.key.lowercase() } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    val readerId: StateFlow<String?> = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val readerId: StateFlow<String?> = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val noticeState = MutableStateFlow<SavedNotice?>(null)
     val notice: StateFlow<SavedNotice.Kind?> = noticeState.map { it?.kind }.stateIn(viewModelScope, SharingStarted.Eagerly, null)

@@ -370,7 +370,7 @@ class FeedViewModel @Inject constructor(
     }
 
     /** Who reads; null until it is known. */
-    val readerId: StateFlow<String?> = observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val readerId: StateFlow<String?> = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Whom an `@` offers here (UL-596), never the reader themself; null while it is not known. */
     val mentionable: StateFlow<MentionPeople?> = combine(roster.people, readerId) { found, me ->
@@ -464,7 +464,7 @@ class FeedViewModel @Inject constructor(
             shown.map { OfSignIn(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-        .onlyFor { tokens.session.value?.signIn }
+        .onlyFor(signIn) { tokens.session.value?.signIn }
 
     private val roomHasMoreBefore = channel
         .flatMapLatest { id -> id?.let(messages::observeHasMoreBefore)?.observedAgain() ?: flowOf(false) }
@@ -761,7 +761,7 @@ class FeedViewModel @Inject constructor(
                 .collect { roster.forget() }
         }
         viewModelScope.launch {
-            observeReader().collect { userId ->
+            messages.observeReader().collect { userId ->
                 currentUserId = userId
                 refreshUnreadAbove()
                 if (userId != null) restoreEdit(userId)
@@ -1139,8 +1139,6 @@ class FeedViewModel @Inject constructor(
 
     /** The last value stays while Room fails, but never over an account change: then it begins with [ended]. */
     private fun <T> perSignIn(ended: T, observe: () -> Flow<T>): Flow<T> = signIn.flatMapLatest { observe().onStart { emit(ended) } }
-
-    private fun observeReader(): Flow<String?> = perSignIn(null) { messages.observeCurrentUserId().observedAgain() }
 
     private suspend fun storedRange(id: String): SeqRange? = orNull { messages.seqRange(id) }
 
