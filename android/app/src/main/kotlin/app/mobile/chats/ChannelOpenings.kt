@@ -55,10 +55,17 @@ class ChannelOpenings {
     private val waitingState = MutableStateFlow<ChannelOpening?>(null)
     val waiting: StateFlow<ChannelOpening?> = waitingState.asStateFlow()
 
-    private val takenState = MutableStateFlow<ChannelOpening?>(null)
+    private val shownState = MutableStateFlow<String?>(null)
 
-    /** The last one that the shell opened. */
-    val taken: StateFlow<ChannelOpening?> = takenState.asStateFlow()
+    /** The conversation that the shell shows now, whoever opened it. */
+    val shown: StateFlow<String?> = shownState.asStateFlow()
+
+    /** The shell tells what it shows, after each change; null for another tab or the bare list. */
+    fun show(channelId: String?) {
+        shownState.value = channelId
+    }
+
+    fun isShown(channelId: String): Boolean = shownState.value.equals(channelId, ignoreCase = true)
 
     /** The user asks for something now: a conversation, another sheet, another place. */
     @Synchronized
@@ -71,7 +78,6 @@ class ChannelOpenings {
     fun offer(opening: ChannelOpening) {
         val end = synchronized(this) {
             val former = waitingState.value
-            val last = takenState.value
             when {
                 !givesWay(opening) -> {
                     won = opening.asked
@@ -83,8 +89,8 @@ class ChannelOpenings {
                     former.join(opening)
                     null
                 }
-                // The newer wish was for the same conversation, and the user is there.
-                former == null && last != null && last.asked > opening.asked && last.isOfSamePlace(opening) -> opening to true
+                // The newer wish led to the same conversation, and the user is still there.
+                former == null && isShown(opening.channelId) -> opening to true
                 else -> opening to false
             }
         }
@@ -99,7 +105,7 @@ class ChannelOpenings {
             !givesWay(opening)
         }
         val opens = isNewest && opening.signIn == signIn && opening.slug == slug && opening.isWanted()
-        if (opens) takenState.value = opening
+        if (opens) show(opening.channelId)
         opening.end(opens)
         return opens
     }
@@ -113,7 +119,7 @@ class ChannelOpenings {
     /** The sign-in is over. */
     fun clear() {
         val former = synchronized(this) {
-            takenState.value = null
+            shownState.value = null
             waitingState.value.also { waitingState.value = null }
         }
         former?.end(false)

@@ -98,32 +98,40 @@ class AdaptiveNavigationTest {
         compose.onNodeWithText("general").assertIsDisplayed()
     }
 
-    /** Where the shell goes by itself is no wish of the user; that they come back to the same place later is one. */
+    /**
+     * Where the shell goes by itself is no wish of the user; that they come back to the same place later is one. And each time
+     * it is said which conversation is there.
+     */
     @Test
     fun onlyTheUsersOwnChangesAreWishes() {
         var opened by mutableStateOf<ChannelOpening?>(null)
         var departed by mutableStateOf(emptySet<String>())
         var left = 0
-        var wishes = 0
+        val places = mutableListOf<Pair<String?, Boolean>>()
+        var isThere by mutableStateOf(true)
         compose.setContent {
             AppTheme {
-                MainScaffold(
-                    chats = chats, profile = { Text("me") }, openedChannel = opened, onLeave = { left += 1 }, onWish = { wishes += 1 },
+                if (isThere) MainScaffold(
+                    chats = chats, profile = { Text("me") }, openedChannel = opened, onLeave = { left += 1 }, onPlace = { id, isWish -> places += id to isWish },
                     departed = departed, conversation = { id, _ -> Text("feed of $id") },
                 )
             }
         }
-        fun after(what: String, isWish: Boolean, act: () -> Unit) {
+        compose.waitForIdle()
+        assertEquals(listOf<Any?>(null to false), places.toList())
+        fun after(what: String, shown: String?, isWish: Boolean, leaves: Int = 1, act: () -> Unit) {
             left = 0
-            wishes = 0
+            places.clear()
             act()
             compose.waitForIdle()
-            assertEquals(what, 1 to (if (isWish) 1 else 0), left to wishes)
+            assertEquals(what, leaves to listOf(shown to isWish), left to places.toList())
         }
-        after("an opening", false) { opened = openingOf("a") }
-        after("another tab", true) { compose.onNodeWithText("Profile").performClick() }
-        after("back to the same place", true) { compose.onNodeWithText("Chats").performClick() }
-        after("a leave", false) { departed = setOf("a") }
+        after("an opening", "a", false) { opened = openingOf("a") }
+        after("another tab", null, true) { compose.onNodeWithText("Profile").performClick() }
+        after("back to the same place", "a", true) { compose.onNodeWithText("Chats").performClick() }
+        after("a leave", null, false) { departed = setOf("a") }
+        after("another opening", "b", false) { opened = openingOf("b") }
+        after("no shell", null, false, leaves = 0) { isThere = false }
     }
 
     /** Each way out of a conversation is told of, once, and nothing else: not the first screen, and not the same one after a rotation. */

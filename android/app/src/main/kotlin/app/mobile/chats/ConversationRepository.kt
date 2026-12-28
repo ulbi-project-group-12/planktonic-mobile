@@ -134,8 +134,8 @@ class ConversationRepository @Inject constructor(
     private val removedAt = mutableMapOf<String, Long>()
     private val createdAt = mutableMapOf<String, Long>()
 
-    /** When a list first lacked a channel that was listed here. */
-    private val droppedAt = mutableMapOf<String, Long>()
+    /** When a list lacked a channel that was listed here, until it is listed again. */
+    private val droppedAt = ConcurrentHashMap<String, Long>()
 
     private val readProjectsState = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
 
@@ -206,6 +206,9 @@ class ConversationRepository @Inject constructor(
 
     /** See [ChannelAccess.isRemoved]. */
     fun isRemoved(channelId: String): Boolean = access.isRemoved(channelId)
+
+    /** Removed, or dropped by a list, and not listed again since. One that Room could not store was never listed, and is not lost. */
+    fun isLost(channelId: String): Boolean = isRemoved(channelId) || droppedAt.containsKey(channelId)
 
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
@@ -390,7 +393,10 @@ class ConversationRepository @Inject constructor(
             gone.forEach { droppedAt[it] = at }
         }
         // Without those removed since the list was asked for, see above.
-        ids.forEach { access.noteRead(it) }
+        ids.forEach {
+            access.noteRead(it)
+            droppedAt -= it
+        }
         tasks?.channelsListed(slug, ids)
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
@@ -622,8 +628,8 @@ class ConversationRepository @Inject constructor(
     }
 
     /**
-     * See [ProjectRepository.revoke]: the refusal is numbered among the lists, so one asked before it is dropped. The tasks
-     * are not told: what is left is no list from the server, and they would throw away for good what a later one brings back.
+     * See [ProjectRepository.revoke]: the refusal is numbered among the lists, so one asked before it does not take it back. The
+     * tasks are not told: it is no list from the server.
      */
     suspend fun refusedCreate(slug: String, projectKey: String, gone: Boolean) = signIns.bound {
         val request = unreadLock.withLock { ++listRequests }

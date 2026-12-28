@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -296,5 +297,26 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertEquals("team", currentWorkspace.slug.value)
+    }
+
+    /** The user chose while the notification still waited for its workspace: also the same one is their own choice. */
+    @Test
+    fun onlyItsOwnSwitchIsUndone() = runTest {
+        signedInto("team", "other", "third")
+        val pushOpen = PendingPushOpen()
+        ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        advanceUntilIdle()
+        workspaceDao.hidden = "other"
+        workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+        for (choice in listOf("other", "third")) {
+            workspaces.select("team")
+            runCurrent()
+            pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
+            runCurrent()
+            assertEquals("other", currentWorkspace.slug.value)
+            workspaces.select(choice)
+            advanceUntilIdle()
+            assertEquals(choice, currentWorkspace.slug.value)
+        }
     }
 }

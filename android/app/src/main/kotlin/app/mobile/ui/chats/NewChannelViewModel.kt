@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /** `CHANNEL_NAME_MAX_LENGTH` and `CHANNEL_DESCRIPTION_MAX_LENGTH` in packages/contracts; both count UTF-16 units. */
@@ -175,8 +176,8 @@ class NewChannelViewModel @Inject constructor(
                 if (account != null && workspace != null) restore(account, workspace)
             }
         }
-        // Opened by another way: nothing is left to tell.
-        viewModelScope.launch { openings.taken.collect { if (it != null && it.channelId == told?.id) forgetMade() } }
+        // The user is there, by whatever way: nothing is left to tell.
+        viewModelScope.launch { openings.shown.collect { told?.let { if (openings.isShown(it.id)) forgetMade() } } }
         // The activity keeps this model across accounts.
         viewModelScope.launch {
             signIns.changes.drop(1).collect {
@@ -195,7 +196,7 @@ class NewChannelViewModel @Inject constructor(
         val account = signIns.current ?: return
         val workspace = slug.value ?: return
         val owner = signIns.currentId ?: return
-        if (projects.current(account, workspace)?.any { it.key == projectKey && it.canCreateChannel } != true) return
+        if (projects.currentForChannels(account, workspace)?.any { it.key == projectKey && it.canCreateChannel } != true) return
         val key = NewChannelKey(owner, workspace, projectKey)
         // Another sheet is a newer wish than a channel that is still being created; the same one is not.
         if (key !in unanswered) openings.ask()
@@ -253,7 +254,7 @@ class NewChannelViewModel @Inject constructor(
                 conversations.refusedCreate(key.slug, key.projectKey, gone = result == CreateChannelResult.Gone)
             }
             // At once: what the sheet follows reaches it a moment later.
-            pressed.projects = projects.current(pressed.signIn, key.slug)
+            pressed.projects = projects.currentForChannels(pressed.signIn, key.slug)
         }
         unanswered.remove(key, pressed)
         pressed.submitting = false
@@ -275,9 +276,12 @@ class NewChannelViewModel @Inject constructor(
         }
         if (result == CreateChannelResult.Unknown) pressed.form = pressed.form.copy(doubt = attempt)
         if (result is CreateChannelResult.RateLimited) {
+            val former = rest
             rest = viewModelScope.launch {
                 delay(result.waitMs)
-                rest = null
+                // The wait of another workspace may be the longer one: it ends with the later of them.
+                former?.join()
+                if (rest === coroutineContext.job) rest = null
                 sheet?.let(::show)
             }
         }
@@ -326,16 +330,16 @@ class NewChannelViewModel @Inject constructor(
 
     /** Neither the channel nor its project was lost since. */
     private fun Made.mayShow(): Boolean =
-        !conversations.isRemoved(id) && projects.current(signIn, key.slug)?.none { it.key == key.projectKey } != true
+        !conversations.isLost(id) && projects.currentForChannels(signIn, key.slug)?.none { it.key == key.projectKey } != true
 
     private fun tell(made: Made) {
         if (made.signIn != signIns.current || made.key.slug != slug.value || !made.mayShow()) return
-        // A notification led there already.
-        if (openings.taken.value?.channelId == made.id) return
+        // The user is there already.
+        if (openings.isShown(made.id)) return
         forgetMade()
         told = made
         telling = viewModelScope.launch {
-            combine(conversations.observe(made.key.slug), projects.observe(made.signIn, made.key.slug)) { rows, _ ->
+            combine(conversations.observe(made.key.slug), projects.observeForChannels(made.signIn, made.key.slug)) { rows, _ ->
                 rows.firstOrNull { it.id == made.id && !it.archived && made.mayShow() }
             }.collect { row ->
                 // Shown before and lost now: it does not come back later.
@@ -392,11 +396,11 @@ class NewChannelViewModel @Inject constructor(
         // One whose request is still out comes back as it is, or a second one could be sent beside it.
         val opened = unanswered.remove(key)?.takeIf { it.signIn == account }
             ?: Sheet(key, account, drafts.find(key) ?: ChannelForm())
-        opened.projects = projects.current(account, key.slug)
+        opened.projects = projects.currentForChannels(account, key.slug)
         sheet = opened
         show(opened)
         opened.following = viewModelScope.launch {
-            combine(projects.observe(account, key.slug), conversations.observe(key.slug), ::Pair).collect { (list, rows) ->
+            combine(projects.observeForChannels(account, key.slug), conversations.observe(key.slug), ::Pair).collect { (list, rows) ->
                 opened.projects = list
                 opened.rows = rows
                 show(opened)

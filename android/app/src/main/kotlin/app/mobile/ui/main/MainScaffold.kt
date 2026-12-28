@@ -22,6 +22,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.mobile.R
 import app.mobile.chats.ChannelOpening
+import app.mobile.ui.chats.ChannelKey
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
@@ -55,7 +57,7 @@ import app.mobile.ui.feed.rememberComposerDrafts
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TaskListKey
 import app.mobile.ui.tasks.openTask
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.withIndex
 
 /** The four top-level destinations (UL-536). */
 enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
@@ -77,8 +79,9 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
  * shell opens it if [takeOpened] says that it is still to be opened. [departed] names the conversations the user left
  * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed]. [onLeave] is told of every change of the
- * tab or of what is open in the chats, whoever made it, and [onWish] of those that the user made: neither [openedChannel] nor
- * [departed] is one, or an older notification would count as newer than what the user asked for since (UL-619).
+ * tab or of what is open in the chats, whoever made it, and [onPlace] of the conversation that is open from then on, the first
+ * one too. Its isWish is true for a change that the user made: neither [openedChannel] nor [departed] is one, or an older
+ * notification would count as newer than what the user asked for since (UL-619).
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -102,7 +105,7 @@ fun MainScaffold(
     openedTask: TaskRoute? = null,
     onOpenedTaskHandled: () -> Unit = {},
     onLeave: () -> Unit = {},
-    onWish: () -> Unit = {},
+    onPlace: (channelId: String?, isWish: Boolean) -> Unit = { _, _ -> },
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
@@ -113,18 +116,21 @@ fun MainScaffold(
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
     val leave by rememberUpdatedState(onLeave)
-    val wish by rememberUpdatedState(onWish)
+    val tellPlace by rememberUpdatedState(onPlace)
     val place = { destination to chatsBackStack.toList() }
     // Where the shell went by itself, until the next change.
     val ownPlace = remember { arrayOfNulls<Any>(1) }
-    // Not the first of them, which a rotation or a new process restores.
     LaunchedEffect(chatsBackStack) {
-        snapshotFlow(place).drop(1).collect {
-            leave()
-            if (it != ownPlace[0]) wish()
+        snapshotFlow(place).withIndex().collect { (index, now) ->
+            // Not the first of them, which a rotation or a new process restores.
+            if (index > 0) leave()
+            val (tab, stack) = now
+            val open = stack.filterIsInstance<ChannelKey>().lastOrNull()?.id
+            tellPlace(open.takeIf { tab == Destination.CHATS }, index > 0 && now != ownPlace[0])
             ownPlace[0] = null
         }
     }
+    DisposableEffect(Unit) { onDispose { tellPlace(null, false) } }
     LaunchedEffect(openedChannel) {
         val opening = openedChannel ?: return@LaunchedEffect
         if (!takeOpened(opening)) return@LaunchedEffect

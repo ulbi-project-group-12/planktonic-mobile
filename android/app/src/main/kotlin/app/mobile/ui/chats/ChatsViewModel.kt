@@ -107,7 +107,7 @@ class ChatsViewModel @Inject constructor(
                 flowOf(ChatsList(emptyList(), emptyList()))
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
-                val known = signIn?.let { projects.observe(it, current) } ?: flowOf(null)
+                val known = signIn?.let { projects.observeForChannels(it, current) } ?: flowOf(null)
                 combine(conversations.observe(current), known, conversations.observeReadProjects(current)) { rows, listed, read ->
                     ChatsList(sectionsOf(rows, listed, read), archivedOf(rows))
                 }
@@ -191,12 +191,12 @@ class ChatsViewModel @Inject constructor(
         if (openings.isOvertaken(opening.asked)) return@boundOr
         val shown = slug.value
         if (shown != slugOfTarget) {
-            workspaces.switchTo(slugOfTarget)
+            val choice = workspaces.switchTo(slugOfTarget)
             // Opened once the screen shows that workspace, so the switch does not drop it; a switch
             // that does not take (the workspace just went) opens nothing.
             withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: run {
                 // Or it would switch later, when the workspace is listed again.
-                if (shown != null) workspaces.undoSwitch(slugOfTarget, shown)
+                if (shown != null) workspaces.undoSwitch(choice, shown)
                 return@boundOr
             }
         } else {
@@ -343,9 +343,15 @@ class ChatsViewModel @Inject constructor(
     /** Whether the shell is to show [opening] now: only in its own workspace and sign-in, and if nothing newer was asked for. */
     fun take(opening: ChannelOpening): Boolean = openings.take(opening, signIns.current, slug.value)
 
-    /** The user went somewhere else in the shell: what was asked for before does not take them away from there. */
+    /** The user went on to something else: what was asked for before does not take them away from there. */
     fun leave() {
         openings.ask()
+    }
+
+    /** The shell shows the conversation [channelId] now, or none; with [isWish] it was the user who went there. */
+    fun show(channelId: String?, isWish: Boolean) {
+        if (isWish) leave()
+        openings.show(channelId)
     }
 
     private suspend fun load(current: String) {

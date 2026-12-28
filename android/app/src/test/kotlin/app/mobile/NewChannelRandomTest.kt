@@ -27,13 +27,19 @@ import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.ui.chats.ProjectAccess
 import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.feed.SavedTexts
+import app.mobile.workspace.CurrentWorkspaceStore
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -62,7 +68,7 @@ import kotlin.random.Random
  * "New channel" (UL-619) with everything that can come between, in random order: creation with lost and late answers, removals,
  * refusals, tapped notifications, workspace switches, other sheets, another account, and a shell that takes its time.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalForInheritanceCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class NewChannelRandomTest {
@@ -73,6 +79,19 @@ class NewChannelRandomTest {
     class Srv(val who: String) {
         val ws = listOf("team", "other").associateWith { s -> listOf("CORE", "WEB", "OPS").map { Proj(it, "$who/$s/$it") } }
         fun all(slug: String) = ws.getValue(slug)
+    }
+
+    /** What is chosen is known at once, and shown when [isHeld] ends. */
+    private class SlowWorkspaceStore(private val stored: MemoryCurrentWorkspaceStore = MemoryCurrentWorkspaceStore()) : CurrentWorkspaceStore by stored {
+        val isHeld = MutableStateFlow(false)
+        override val slug: StateFlow<String?> = object : StateFlow<String?> by stored.slug {
+            override suspend fun collect(collector: FlowCollector<String?>): Nothing {
+                stored.slug.collect {
+                    isHeld.first { !it }
+                    collector.emit(stored.slug.value)
+                }
+            }
+        }
     }
 
     private fun run(seed: Int) = runTest(StandardTestDispatcher()) {
@@ -134,7 +153,7 @@ class NewChannelRandomTest {
                 } finally { out-- }
             }
         }
-        val current = MemoryCurrentWorkspaceStore()
+        val current = SlowWorkspaceStore()
         val workspaces = WorkspaceRepository(db.workspaceDao(), current, PendingInvite(), SessionApi(wApi), SessionApi(FakeInviteApi()), tokens.signIns)
         val projects = ProjectRepository()
         val conv = ConversationRepository(db.conversationDao(), SessionApi(cApi), SessionApi(wApi), db.currentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns, projects = projects)
@@ -147,6 +166,19 @@ class NewChannelRandomTest {
         val typed = mutableMapOf<String, String>()
         var presses = 0
         fun place() = "${tokens.signIns.current}/${current.slug.value}/${vm.state.value?.projectKey}"
+        // What the shell shows, and what a list had and a later one lacked.
+        var shows: String? = null
+        val listed = mutableSetOf<String>()
+        var dropped = setOf<String>()
+        suspend fun noteListed() {
+            val rows = db.conversationDao().listedChannels()
+            listed += rows
+            dropped = listed - rows.toSet()
+        }
+        fun shellShows(id: String?, isWish: Boolean) {
+            shows = id
+            chats.show(id, isWish)
+        }
         fun shellTakes(where: String) {
             val opening = chats.opened.value ?: return
             if (!chats.take(opening)) return
@@ -154,13 +186,14 @@ class NewChannelRandomTest {
             assertEquals("$where opened", "u${tokens.signIns.current}" to current.slug.value, made[id])
             if (opening.yields) {
                 assertFalse("$where opened a removed one", id in removed)
+                assertFalse("$where opened a dropped one", id in dropped)
                 assertEquals("$where opened against a newer wish", lastWish, wishOf[id])
                 log += "opened"
             } else {
                 log += "notified"
             }
             // As the shell tells of its own change.
-            chats.leave()
+            shellShows(id, false)
         }
         suspend fun checkNow(what: String) {
             val who = "u${tokens.signIns.current}"; val slug = current.slug.value
@@ -174,8 +207,10 @@ class NewChannelRandomTest {
             vm.made.value?.let {
                 assertEquals("$where told", who to slug, made[it.id])
                 assertFalse("$where told of a removed one", it.id in removed)
+                assertFalse("$where told of the one that is open", it.id == shows)
             }
             val rows = db.conversationDao().listedChannels()
+            noteListed()
             assertEquals("$where removed, and listed", emptySet<String>(), rows.toSet() intersect removed)
             chats.list.value?.let { l -> l.sections.forEach { sec -> (sec.title as? SectionTitle.Project)?.let { assertTrue("$where section ${it.name}", it.name.startsWith(who)) } } }
             val ids = chats.list.value?.sections.orEmpty().flatMap { it.rows }.map { it.id }
@@ -188,7 +223,7 @@ class NewChannelRandomTest {
                 val p = s.all(slug).random(rnd)
                 val what: String
                 val before = vm.state.value; val at = place()
-                when (rnd.nextInt(54)) {
+                when (rnd.nextInt(63)) {
                     0, 1 -> { what = "start ${p.key}"; vm.start(p.key); if (vm.state.value != null && before == null && vm.state.value?.submitting == false) lastWish = step }
                     2, 3 -> { what = "type"; val t = "n${rnd.nextInt(6)}"; val st = vm.state.value; if (st != null && !st.submitting) typed[place()] = t; vm.updateName(t) }
                     4, 5, 6 -> { what = "press"; val b = vm.state.value; vm.submit(); val a = vm.state.value
@@ -206,6 +241,7 @@ class NewChannelRandomTest {
                         what = "account"
                         tokens.save(null); runCurrent()
                         assertNull(vm.state.value); assertNull(saved.get<String>(NewChannelDrafts.SAVED))
+                        listed.clear(); dropped = emptySet(); shellShows(null, false)
                         projects.onSignOut(); conv.onSignOut(); workspaces.onSignOut()
                         tokens.save(Tokens("a$n", "r${n++}")); launch { runCatching { workspaces.refresh() } }; current.set("team")
                     } else what = "-"
@@ -225,7 +261,55 @@ class NewChannelRandomTest {
                         launch { conv.removeChannels(listOf(c.id.toString())); removed += c.id.toString() }
                     } }
                     25 -> { what = "people"; chats.startNewMessage(); lastWish = step }
-                    26 -> { what = "elsewhere in the shell"; chats.leave(); lastWish = step }
+                    26 -> { what = "elsewhere in the shell"; shellShows(null, true); lastWish = step }
+                    33 -> { what = "to a conversation"; db.conversationDao().listedChannels().filter { made[it]?.second == slug }.randomOrNull(rnd)?.let { shellShows(it, true); lastWish = step } }
+                    34, 36, 37 -> {
+                        // A list without it, read to its end; rather of the one that waits for the shell.
+                        what = "dropped"
+                        val waiting = s.all(slug).flatMap { it.chans }.firstOrNull { it.id.toString() == chats.opened.value?.channelId }
+                        (waiting ?: p.chans.filter { it.readable }.randomOrNull(rnd))?.readable = false
+                        calm = true
+                        chats.refresh()
+                        runCurrent()
+                        calm = false
+                    }
+                    38, 39, 40 -> {
+                        // A notification leads to the channel whose 201 is still out, and mostly the user leaves it again.
+                        what = "there before its answer"
+                        val c = before?.takeIf { it.submitting }?.let { b -> s.all(slug).single { it.key == b.projectKey }.chans.firstOrNull { it.name == b.name && it.id.toString() in made } }
+                        if (c != null) {
+                            lastWish = step
+                            tapped += push.set(PushTarget(workspace(slug).id.toString(), c.id.toString()))
+                            runCurrent()
+                            shellTakes("seed $seed there")
+                            // Not if the 201 came just now: then they have seen it.
+                            if (rnd.nextInt(3) > 0 && vm.state.value?.submitting == true) shellShows(null, true)
+                        }
+                    }
+                    35 -> {
+                        // The screen is slow: the notification's switch runs out of time, and the user may have chosen meanwhile.
+                        what = "workspace"
+                        // An earlier tap may switch first.
+                        runCurrent()
+                        val here = current.slug.value
+                        val other = if (here == "team") "other" else "team"
+                        val choice = listOf(null, here, other).random(rnd)
+                        current.isHeld.value = true
+                        lastWish = step
+                        val tap = push.set(PushTarget(workspace(other).id.toString(), UUID(rnd.nextLong(), rnd.nextLong()).toString()))
+                        tapped += tap
+                        runCurrent()
+                        assertEquals("seed $seed the switch", other, current.slug.value)
+                        advanceTimeBy(rnd.nextLong(1, 4_900))
+                        choice?.let { workspaces.switchTo(it) }
+                        advanceTimeBy(5_100)
+                        runCurrent()
+                        assertEquals("seed $seed chose $choice\n${log.takeLast(25)}", choice ?: here, current.slug.value)
+                        assertTrue("seed $seed: the tap was answered", tap.isOpen.isCompleted)
+                        assertFalse("seed $seed", tap.isOpen.await())
+                        current.isHeld.value = false
+                        stats[4]++
+                    }
                     27 -> { what = "open the told one"; vm.made.value?.let { lastWish = step; wishOf[it.id] = step }; vm.openMade() }
                     22, 28, 29, 30, 31, 32 -> { what = "shell"; shellTakes("seed $seed\n${log.takeLast(25).joinToString("\n")}") }
                     else -> { what = "answer"; if (gates.isNotEmpty()) repeat(1 + rnd.nextInt(3)) { if (gates.isNotEmpty()) gates.removeAt(rnd.nextInt(gates.size)).complete(Unit) } }
@@ -239,6 +323,16 @@ class NewChannelRandomTest {
                 val savedNow = saved.get<String>(NewChannelDrafts.SAVED).orEmpty()
                 typed.keys.toList().forEach { k -> val (a, b, c) = k.split("/"); if (a != "${tokens.signIns.current}" || (c != vm.state.value?.projectKey || b != current.slug.value) && !savedNow.contains("\"slug\":\"$b\",\"projectKey\":\"$c\"")) typed.remove(k) }
                 log += "   -> ${current.slug.value} ran=$ran sheet=${vm.state.value?.run { "$projectKey '$name' sub=$submitting may=$mayExist f=$failure $access" }} typed=$typed saved=${savedNow.length}"
+                // A creation that ended on screen is never passed over in silence.
+                if (ran && before?.submitting == true && vm.state.value == null && current.slug.value == slug && what != "workspace" && what != "account") {
+                    val c = s.all(slug).single { it.key == before.projectKey }.chans.lastOrNull { it.name == before.name && it.id.toString() in made }
+                    val id = c?.id?.toString()
+                    val isKnown = projects.currentForChannels(tokens.signIns.current!!, slug)?.any { it.key == before.projectKey } == true
+                    if (id != null && isKnown && id in db.conversationDao().listedChannels() && !c.archived) {
+                        assertTrue("seed $seed nobody is told of ${c.name}\n${log.takeLast(25).joinToString("\n")}", id == chats.opened.value?.channelId || id == vm.made.value?.id || id == shows)
+                        stats[5]++
+                    }
+                }
                 if (ran && (place() == at || vm.state.value == null)) checkNow(what)
             }
             calm = true
@@ -260,11 +354,11 @@ class NewChannelRandomTest {
             vm.viewModelScope.cancel(); chats.viewModelScope.cancel(); job.cancel(); runCurrent(); db.close()
         }
     }
-    private val stats = IntArray(4)
+    private val stats = IntArray(6)
 
     @Test fun random() {
         val from = System.getenv("RANDOM_SEED")?.toInt() ?: 0
         for (seed in from until from + (System.getenv("RANDOM_RUNS")?.toInt() ?: 100)) run(seed)
-        assertTrue("posts, opened, found, notified: ${stats.toList()}", stats[0] > 100 && stats[1] > 15 && stats[3] > 15)
+        assertTrue("posts, opened, found, notified: ${stats.toList()}", stats[0] > 100 && stats[1] > 15 && stats[3] > 15 && stats[4] > 15 && stats[5] > 15)
     }
 }

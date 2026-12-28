@@ -130,7 +130,7 @@ class NewConversationShellTest {
                 takeOpened = host.takeOpened,
                 departed = host.departed,
                 onDepartedClosed = host.onDepartedClosed,
-                onWish = host.onWish,
+                onPlace = host.onPlace,
                 conversation = { id, _ -> Text("feed of $id") },
             )
             MadeChannelHost(channels, chats, hasOtherSheet = hasTaskSheet)
@@ -198,6 +198,36 @@ class NewConversationShellTest {
         compose.onNodeWithText("Channel “design” created").assertDoesNotExist()
     }
 
+    /** A notification led to the channel while its creation was out: told only if the user is somewhere else by then. */
+    @Test
+    fun aChannelThatWasOpenedAndLeftBeforeItsAnswerIsTold() {
+        val shell = channelShell()
+        for (isLeft in listOf(false, true)) {
+            val name = "left $isLeft"
+            val held = CompletableDeferred<Unit>()
+            channelsApi.createChannel = {
+                made += channel(it.name)
+                held.await()
+                ChannelUpdate200Response(archivedAt = null, description = "", id = idOf(it.name), name = it.name, type = "PUBLIC")
+            }
+            compose.runOnIdle {
+                shell.channels.start("CORE")
+                shell.channels.updateName(name)
+                shell.channels.submit()
+                shell.pushOpen.set(PushTarget(workspace("team").id.toString(), idOf(name).toString()))
+            }
+            showsFeedOf(name)
+            if (isLeft) compose.onNodeWithText("Profile").performClick()
+            compose.waitForIdle()
+            compose.runOnIdle { held.complete(Unit) }
+            compose.waitForIdle()
+            val notice = compose.onNodeWithText("Channel “$name” created")
+            if (isLeft) notice.assertExists() else notice.assertDoesNotExist()
+        }
+        compose.onNodeWithText("Open").performClick()
+        showsFeedOf("left true")
+    }
+
     @Test
     fun anOpeningThatIsOutOfDateWhenTheShellGetsToItOpensNothing() {
         val shell = channelShell()
@@ -257,7 +287,7 @@ class NewConversationShellTest {
             val held = CompletableDeferred<Unit>()
             channelsApi.open = { held.await(); ChannelOpenDirectMessage200Response(idOf("new $kind")) }
             channelsApi.create = { held.await(); ChannelOpenDirectMessage200Response(idOf("new $kind")) }
-            channelsApi.createChannel = { held.await(); ChannelUpdate200Response(archivedAt = null, description = "", id = idOf("new $kind"), name = it.name, type = "PUBLIC") }
+            channelsApi.createChannel = { held.await(); made += channel(it.name).copy(id = idOf("new $kind")); ChannelUpdate200Response(archivedAt = null, description = "", id = idOf("new $kind"), name = it.name, type = "PUBLIC") }
             val older = compose.runOnIdle { openings.ask() }
             compose.runOnIdle {
                 if (kind == "channel") {

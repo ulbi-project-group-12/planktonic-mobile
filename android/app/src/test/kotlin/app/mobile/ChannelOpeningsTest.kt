@@ -77,6 +77,13 @@ class ChannelOpeningsTest {
         take(opening("c").also(openings::offer))
         openings.offer(opening("c", behind, name = "behind"))
         assertEquals("the user is there", listOf("c" to true, "behind" to true), answers)
+
+        answers.clear()
+        openings.show(null)
+        openings.offer(opening("c", behind, name = "after they left"))
+        openings.show("C")
+        openings.offer(opening("c", behind, name = "back by hand"))
+        assertEquals(listOf("after they left" to false, "back by hand" to true), answers)
     }
 
     @Test
@@ -89,7 +96,7 @@ class ChannelOpeningsTest {
         assertFalse(take(lost))
         assertEquals(listOf("a" to false, "b" to false, "c" to false), answers)
         assertNull(openings.waiting.value)
-        assertNull(openings.taken.value)
+        assertNull(openings.shown.value)
     }
 
     @Test

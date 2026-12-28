@@ -396,7 +396,7 @@ class NewChannelTest {
         assertNull(process.sheet?.projectName)
         assertNull(process.sheet?.found)
         assertEquals("design", process.sheet?.name)
-        assertEquals(emptyList<Any>(), process.projects.current(process.tokens.current.signIn, "team"))
+        assertEquals(emptyList<Any>(), process.projects.currentForChannels(process.tokens.current.signIn, "team"))
     }
 
     @Test

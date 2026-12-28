@@ -16,10 +16,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -185,7 +187,7 @@ class NewChannelOrderTest {
 
     @Test
     fun aChannelLostBeforeTheShellTookItIsNeitherOpenedNorTold() = runTest {
-        for (way in listOf("channel", "project")) {
+        for (way in listOf("channel", "list", "project")) {
             val process = sent()
             held.complete(Unit)
             runCurrent()
@@ -193,13 +195,86 @@ class NewChannelOrderTest {
             if (way == "channel") {
                 process.conversations.removeChannels(listOf(design))
             } else {
-                process.projectList = listOf(project("WEB"))
+                if (way == "list") process.server.clear() else process.projectList = listOf(project("WEB"))
                 process.conversations.refresh("team")
             }
 
             assertFalse(way, process.chats.showOpened())
             advanceUntilIdle()
             assertNull(way, process.viewModel.made.value)
+        }
+    }
+
+    /** Dropped, and listed again before the shell took it. */
+    @Test
+    fun aChannelThatIsListedAgainIsOpened() = runTest {
+        val process = sent()
+        held.complete(Unit)
+        runCurrent()
+        for (rows in listOf(emptyList(), listOf(channel("design")))) {
+            process.server.clear()
+            process.server += rows
+            process.conversations.refresh("team")
+        }
+        assertTrue(process.chats.showOpened())
+    }
+
+    /** Two requests of two workspaces are out: whichever wait ends first, the longer one counts. */
+    @Test
+    fun theLongestWaitCounts() = runTest {
+        for ((first, second) in listOf(10 to 30, 30 to 10)) {
+            val process = NewChannelProcess()
+            process.start()
+            process.conversations.refresh("other")
+            val answers = listOf(CompletableDeferred<Unit>(), CompletableDeferred())
+            process.channelsApi.createChannel = {
+                val n = process.posts.size - 1
+                answers[n].await()
+                throw httpError(429, """{"retryAfterSeconds":${listOf(first, second)[n]}}""")
+            }
+            for (slug in listOf("team", "other")) {
+                process.currentWorkspace.set(slug)
+                runCurrent()
+                process.viewModel.start("CORE")
+                process.viewModel.updateName("design")
+                process.viewModel.submit()
+                runCurrent()
+            }
+            assertEquals(2, process.posts.size)
+            answers.forEach { it.complete(Unit) }
+            runCurrent()
+            for ((after, resting) in listOf(11_000L to true, 18_000L to true, 2_000L to false)) {
+                advanceTimeBy(after)
+                runCurrent()
+                assertEquals("$first $second", resting, process.sheet?.resting)
+                assertEquals("$first $second", !resting, process.sheet?.canSubmit)
+            }
+        }
+    }
+
+    /** The answer of one route: which projects take a task is said by the list alone. */
+    @Test
+    fun aRefusedCreationLeavesTheProjectsOfTheTasks() = runTest {
+        for ((code, access) in listOf(403 to ProjectAccess.FORBIDDEN, 404 to ProjectAccess.GONE)) {
+            val process = NewChannelProcess()
+            process.start()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { process.chats.list.collect {} }
+            process.viewModel.start("CORE")
+            process.viewModel.updateName("design")
+            process.fails(httpError(code))
+            process.workspaceApi.projects = { throw IOException("down") }
+            process.viewModel.submit()
+            advanceUntilIdle()
+            val signIn = process.tokens.current.signIn
+            assertEquals(access, process.sheet?.access)
+            assertEquals("$code", listOf("CORE" to true), process.projects.current(signIn, "team")?.map { it.key to it.canCreateChannel })
+            assertEquals("$code", true, process.projects.observe(signIn, "team").first()?.single()?.canCreateChannel)
+            val shown = process.chats.list.value!!.sections.map { it.key to it.newChannelIn }
+            assertEquals(if (code == 403) listOf("project:CORE" to null) else emptyList(), shown)
+
+            process.workspaceApi.projects = { emptyList() }
+            process.conversations.refresh("team")
+            assertEquals(emptyList<Any>(), process.projects.current(signIn, "team"))
         }
     }
 
