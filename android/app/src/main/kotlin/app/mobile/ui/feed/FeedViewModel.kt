@@ -30,6 +30,7 @@ import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
 import app.mobile.chats.hasInvalidFiles
+import app.mobile.chats.isChannelNotFound
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
@@ -82,7 +83,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.retryWhen
-import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.update
@@ -484,25 +484,14 @@ class FeedViewModel @Inject constructor(
         failed || (state == ConnectionState.CONNECTED && id in failing)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The channel whose page around a message the server refused (403, 404). */
-    private val refusedPage = MutableStateFlow<String?>(null)
-
-    /** The open channel while [isLost], else null. */
-    private val lostChannel: StateFlow<String?> = channel.flatMapLatest { id ->
-        if (id == null) return@flatMapLatest flowOf(null)
-        combine(messages.refused, refusedPage, messages.reactions.changes) { refused, page, _ ->
-            (id in refused || id == page) to messages.reactions.isRefused(id.lowercase())
-        }
-            // It leaves [MessageRepository.refused] already when it is about to be read again.
-            .scan(false) { wasLost, (isRefusedRead, isRefused) -> isRefused && (wasLost || isRefusedRead) }
-            .map { lost -> id.takeIf { lost } }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    /** The channel in which a message was to be opened, and the server knows no such channel. */
+    private val refusedOpening = MutableStateFlow<String?>(null)
 
     /**
-     * The server refused to read the open channel: nothing of it shows until a read asked for later succeeds. Nothing is
-     * deleted for it, neither rows nor unsent text; that takes the question of `LostChannels`.
+     * The message could not be opened because its channel is not found for the reader. Only the words of the error change,
+     * until a read of the channel asked for later succeeds, whoever asked: the rows, the composer and "Try again" stay.
      */
-    val isLost: StateFlow<Boolean> = lostChannel.map { it != null }
+    val notFound: StateFlow<Boolean> = combine(channel, refusedOpening) { id, refused -> id != null && id == refused }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
@@ -841,20 +830,8 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            var before: String? = null
-            lostChannel.collectLatest { lost ->
-                // Leaving a lost channel does not end its loss.
-                val isOver = lost == null && before != null && before == channel.value
-                before = lost
-                if (isOver) {
-                    // A read has worked: the errors of those before it go with the loss.
-                    refusedPage.value = null
-                    failedJump = null
-                    noteSync(failed = false)
-                }
-                // The stored list may still have a lost channel, with nothing else of it here to ask about, or lack one
-                // that is back.
-                if (lost != null || isOver) orNull { slug.first()?.let { conversations.refresh(it) } }
+            messages.reactions.changes.collect {
+                if (refusedOpening.value?.let { messages.reactions.isRefused(it.lowercase()) } == false) refusedOpening.value = null
             }
         }
         viewModelScope.launch {
@@ -889,6 +866,7 @@ class FeedViewModel @Inject constructor(
                     changes.coroutineContext.cancelChildren()
                     noticeState.value = null
                     noteSync(failed = false)
+                    refusedOpening.value = null
                     // Typed by the user who left: not for the next one.
                     composers.values.forEach { it.set(ComposerText()) }
                     roster.forget()
@@ -1050,6 +1028,7 @@ class FeedViewModel @Inject constructor(
             roster.forget()
         }
         visitSignIn = tokens.session.value?.signIn
+        refusedOpening.value = null
         channel.value = channelId
         visits.value = channelId to Any()
         doubtRun()
@@ -1182,10 +1161,13 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return
         if (seq <= 0) return
         val generation = beginNavigation(suppressReads = true, retried = retried)
+        val wasRefused = refusedOpening.value == id
         viewModelScope.launch {
-            if (jumpToInternal(id, seq, generation, toFirstUnread) && announced && isCurrent(id, generation)) {
-                firstUnreadTokenState.value = jumpTokenState.value
-            }
+            val isThere = jumpToInternal(id, seq, generation, toFirstUnread)
+            if (!isThere || !isCurrent(id, generation)) return@launch
+            if (announced) firstUnreadTokenState.value = jumpTokenState.value
+            // The newest page was refused with the message, and its error would stay.
+            if (wasRefused) fetchLatest(id)
         }
     }
 
@@ -1238,7 +1220,9 @@ class FeedViewModel @Inject constructor(
                     throw cancelled
                 } catch (failure: Exception) {
                     if (isCurrent(id, generation)) {
-                        if ((failure as? HttpException)?.code() in REFUSALS && messages.reactions.isRefused(id.lowercase())) refusedPage.value = id
+                        if (!toFirstUnread && (failure as? HttpException)?.isChannelNotFound() == true && messages.reactions.isRefused(id.lowercase())) {
+                            refusedOpening.value = id
+                        }
                         // The fallback is the end, with the ordinary sync error left visible.
                         failedJump = FailedJump(target, toFirstUnread)
                         endReadInstead = false
@@ -2647,7 +2631,6 @@ class FeedViewModel @Inject constructor(
         internal const val READ_PAUSE_MS = 1_000L
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
-        private val REFUSALS = setOf(403, 404)
         internal const val SAVED_EDIT = "edit"
         internal const val SAVED_DRAFTS = "drafts"
 

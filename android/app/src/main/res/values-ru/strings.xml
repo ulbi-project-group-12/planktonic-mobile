@@ -329,7 +329,7 @@
     <string name="pins_unclear">Сервер не ответил. Проверьте список закреплённых сообщений.</string>
 
     <!-- Saved messages (UL-606) -->
-    <string name="feed_lost">Разговор не найден, или у вас больше нет к нему доступа.</string>
+    <string name="feed_not_found">Разговор не найден, или у вас больше нет к нему доступа.</string>
     <string name="saved_title">Избранное</string>
     <string name="saved_add">В избранное</string>
     <string name="saved_remove">Убрать из избранного</string>

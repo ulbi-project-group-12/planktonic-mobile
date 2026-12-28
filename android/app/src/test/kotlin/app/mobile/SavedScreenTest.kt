@@ -51,6 +51,7 @@ import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.ChannelFeedRoute
+import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.FeedViewModel
@@ -76,6 +77,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.IOException
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -451,25 +453,45 @@ class SavedScreenTest {
         compose.onNodeWithText(text).assertDoesNotExist()
     }
 
-    /** The list of chats still has the channel, and nothing of it was read here. */
+    /** No hidden sent text: the composer takes it, so the feed must show what became of it. */
     @Test
-    fun aChannelThatTheServerRefusesIsNotFoundAndKeepsTheDraft() {
+    fun aTextSentAfterARefusedOpeningShows() {
         val world = shell(5)
         compose.setContent(content)
         world.api.listFailure = { noChannel() }
+        world.api.accessAnswer = { IOException() }
+        world.api.createFailure = { noChannel() }
         tap("Profile")
         described("general. ").performClick()
         compose.waitForIdle()
-        val lost = "This conversation was not found, or you no longer have access to it."
-        compose.onNodeWithText(lost).assertIsDisplayed()
-        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.runOnUiThread { model().send(ComposerText("my long text")) }
+        compose.waitForIdle()
+        runBlocking { world.messages.drain(world.channel) }
+        compose.onNodeWithText("my long text").assertIsDisplayed()
+        compose.onNodeWithText("Not sent", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+    }
+
+    /** "Try again" stays: nothing of the channel is stored, and no list says what became of it. */
+    @Test
+    fun aSavedMessageOfARefusedChannelCanBeTriedAgain() {
+        val world = shell(5)
+        compose.setContent(content)
+        world.api.listFailure = { noChannel() }
+        world.channelsApi.directMessages = { throw httpError(404) }
+        tap("Profile")
+        described("general. ").performClick()
+        compose.waitForIdle()
+        val text = "This conversation was not found, or you no longer have access to it."
+        compose.onNodeWithText(text).assertIsDisplayed()
         compose.onNodeWithText("No messages yet", substring = true).assertDoesNotExist()
-        compose.runOnUiThread { model().composer("$CHANNEL").set(app.mobile.ui.feed.ComposerText("draft")) }
+        tap("Try again")
+        compose.onNodeWithText(text).assertIsDisplayed()
         world.api.listFailure = null
-        compose.runOnUiThread { model().refresh() }
-        compose.onNodeWithText(lost).assertDoesNotExist()
-        compose.onNodeWithText("m99").assertIsDisplayed()
-        compose.onNodeWithText("draft").assertExists()
+        tap("Try again")
+        compose.onNodeWithText(text).assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("m5").assertIsDisplayed()
     }
 
     @Test

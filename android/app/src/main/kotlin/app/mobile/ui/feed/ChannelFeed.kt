@@ -153,8 +153,8 @@ data class FeedUi(
     val mentionable: MentionPeople? = null,
     val memberNames: Map<String, String> = emptyMap(),
     val readerId: String? = null,
-    /** The server refuses to read the channel (UL-606): none of [items] shows. */
-    val isLost: Boolean = false,
+    /** The channel of the message that was to be opened is not found (UL-606); the rest of the feed works as ever. */
+    val notFound: Boolean = false,
 )
 
 /** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
@@ -219,7 +219,7 @@ fun ChannelFeedRoute(
     // Asked for while the channel is open.
     LaunchedEffect(requests?.waiting) { requests?.take(channelId)?.let(viewModel::jumpTo) }
     val items by viewModel.items.collectAsStateWithLifecycle()
-    val isLost by viewModel.isLost.collectAsStateWithLifecycle()
+    val notFound by viewModel.notFound.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
     val loadingOlder by viewModel.loadingOlder.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
@@ -263,7 +263,7 @@ fun ChannelFeedRoute(
             mentionable = mentionable,
             memberNames = memberNames,
             readerId = readerId,
-            isLost = isLost,
+            notFound = notFound,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -378,13 +378,13 @@ fun ChannelFeed(
     }
     Column(modifier.fillMaxSize()) {
         ConnectionBanner(state.connection)
-        if (state.syncFailed && !state.isLost) {
+        if (state.syncFailed || state.notFound) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    stringResource(R.string.feed_sync_failed),
+                    stringResource(if (state.notFound) R.string.feed_not_found else R.string.feed_sync_failed),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),
@@ -397,8 +397,8 @@ fun ChannelFeed(
                 val items = state.items
                 when {
                     items == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    state.isLost || items.isEmpty() && !state.hasMoreBefore -> Text(
-                        stringResource(if (state.isLost) R.string.feed_lost else R.string.feed_empty),
+                    items.isEmpty() && !state.hasMoreBefore -> if (!state.notFound) Text(
+                        stringResource(R.string.feed_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -442,7 +442,7 @@ fun ChannelFeed(
         Composer(field, composer, onSend, state, actions, uploadActions, mentions, fieldFocus)
     }
 
-    val openedMessage = openedImageMessageKey?.takeUnless { state.isLost }?.let { key -> state.items?.firstOrNull { it.key == key } }
+    val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
     val openedImages = openedMessage
         ?.takeIf { !it.deleted && it.status == MessageStatus.SENT }
         ?.attachments
