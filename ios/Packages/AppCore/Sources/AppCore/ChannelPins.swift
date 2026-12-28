@@ -74,9 +74,11 @@ public final class ChannelPins {
         let messageID: String
         let on: Bool
         let at = SavedOrder.next()
-        /// An event says what was asked for, so the reader may press again. It can be somebody else's: a lost
-        /// answer is still told.
+        /// News of the message came since, an event or a list: the server may have done it already, so it cannot
+        /// answer for another press. The news can be of somebody else's change: a lost answer is still told.
         var isDone = false
+        /// A later press on the message has succeeded: what became of this one is no news.
+        var isMoot = false
         /// When its answer was lost: a list asked for later tells what became of it.
         var lostAt: Int?
         /// When the message was pressed again: a list asked for after that does not tell which press it shows.
@@ -107,7 +109,7 @@ public final class ChannelPins {
     /// One more read once `reading` has ended or the pause is over.
     @ObservationIgnored private var isWanted = false
     @ObservationIgnored private var timer: Task<Void, Never>?
-    /// The newest request that the server answered in full.
+    /// The newest list that came. A press that succeeded does not count: access can be lost after it.
     @ObservationIgnored private var answeredAt = 0
     @ObservationIgnored private var isRefused = false
     /// Reads made because the rest of the channel can be read after a refusal.
@@ -235,6 +237,7 @@ public final class ChannelPins {
             traffic.outdated += 1
             return want()
         }
+        for press in presses where press.at < askedAt { press.isDone = true }
         // What is shown may be newer than the answer.
         for pin in (pins ?? []) + list { keep(pin.message) }
         var shown = list.compactMap(withNewestCopy)
@@ -260,9 +263,17 @@ public final class ChannelPins {
     private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
         // Also of a read that another one has replaced.
         hold(after: error)
-        guard reading?.askedAt == askedAt else { return }
+        let isRefusal = ChannelDirectory.isRefusal(error)
+        guard reading?.askedAt == askedAt else {
+            // The later one may fail, so the list goes now. It goes on, and brings the list back if it can.
+            if isRefusal, answeredAt < askedAt, pins != nil {
+                hide(WorkspaceFailure(error))
+                _ = feed?.noteRefused(askedAt: access ?? [])
+            }
+            return
+        }
         drop()
-        if ChannelDirectory.isRefusal(error), answeredAt < askedAt {
+        if isRefusal {
             refuse(WorkspaceFailure(error), access: access)
         } else {
             loadFailure = WorkspaceFailure(error)
@@ -300,7 +311,6 @@ public final class ChannelPins {
         isRefused = true
         pins = nil
         loadFailure = failure
-        tellLost()
     }
 
     /// The pins, or a press on them, were refused: the rest of the channel hears it once, and its own read decides.
@@ -308,6 +318,7 @@ public final class ChannelPins {
         let wasReading = reading != nil
         drop()
         hide(failure)
+        tellLost()
         let isOld = triesAfterRefusal == 0 && feed?.noteRefused(askedAt: access ?? []) == false
         if wasReading || isOld { readAfterRefusal() }
     }
@@ -318,6 +329,7 @@ public final class ChannelPins {
         let mayBeNewer = reading != nil || pins != nil
         drop()
         hide(.workspaceNotFound)
+        tellLost()
         if mayBeNewer { want() }
     }
 
@@ -358,16 +370,25 @@ public final class ChannelPins {
     public func unpin(messageID: String, in window: UUID) async { await press(Press(messageID, on: false, in: window)) }
 
     /// What the window has to tell now; it is not told again.
-    public func takeNotices(in window: UUID) -> [Notice] { notices.removeValue(forKey: window) ?? [] }
+    @discardableResult
+    public func takeNotices(in window: UUID, first count: Int = .max) -> [Notice] {
+        let all = notices.removeValue(forKey: window) ?? []
+        if all.count > count { notices[window] = Array(all.dropFirst(count)) }
+        return Array(all.prefix(count))
+    }
 
     private func tell(_ press: Press, _ notice: Notice) {
+        guard !press.isMoot else { return }
         for window in press.windows { notices[window, default: []].append(notice) }
     }
 
     private func press(_ press: Press) async {
         guard !retired else { return }
         let earlier = presses.filter { $0.messageID == press.messageID }
-        if let out = earlier.last, out.on == press.on, !out.isDone { return out.windows.formUnion(press.windows) }
+        // Only the newest press, still out and with no news since, can answer for this one too.
+        if let out = earlier.last, out.on == press.on, out.overtakenAt == nil, out.lostAt == nil, !out.isDone {
+            return out.windows.formUnion(press.windows)
+        }
         for out in earlier where out.overtakenAt == nil { out.overtakenAt = press.at }
         presses.append(press)
         let access = feed?.accessMoment
@@ -399,7 +420,7 @@ public final class ChannelPins {
 
     private func done(_ press: Press, _ pin: ChannelPin?) {
         end(press)
-        answeredAt = max(answeredAt, press.at)
+        for older in presses where older.messageID == press.messageID && older.at < press.at { older.isMoot = true }
         // Of an event heard since the press nobody knows whether it came before; the read tells.
         let isOvertaken = max(heard[press.messageID]?.askedAt ?? 0, forgotAt) > press.at
         // News of now: a list asked for since the press may have been read before the change.
@@ -465,7 +486,7 @@ public final class ChannelPins {
     }
 
     private func applyEvent(_ messageID: String, _ pin: ChannelPin?) {
-        if let press = presses.last(where: { $0.messageID == messageID }), press.on == (pin != nil) { press.isDone = true }
+        for press in presses where press.messageID == messageID { press.isDone = true }
         hear(messageID, pin)
         want()
     }

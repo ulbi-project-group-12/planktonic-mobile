@@ -471,21 +471,82 @@ struct ChannelPinsOrderTests {
         #expect(world.shown == [3])
     }
 
-    @Test func anOlderRefusalDoesNotHide() async {
+    /// A press that was made later and succeeded does not tell whether the access was lost after it.
+    @Test func aRefusedListHidesAlsoAfterALaterPressSucceeded() async {
         let world = await PinWorld()
+        world.pins.attach(to: nil, pause: PinsPause())
         await world.server.fail(.answer(404, "channel.not_found"))
         world.pins.refetch()
         await world.expectOut("list")
         world.press(4)
         await world.expectOut("list", "pin 4")
         await world.answer(1)
-        await world.answer(0)
         #expect(world.shown == [4, 3])
-        #expect(!world.feed.accessRefused)
+        await world.server.fail(.unreachable)
+        await world.answer(0)
+        #expect(world.pins.pins == nil)
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.pins.pins == nil)
+        world.pins.refetch()
         await world.expectOut("list")
         await world.answer()
         #expect(world.shown == [4, 3])
-        #expect(world.pins.loadFailure == nil)
+    }
+
+    @Test func aRefusedPressHidesAlsoAfterALaterPressSucceeded() async {
+        let world = await PinWorld()
+        world.pins.attach(to: nil, pause: PinsPause())
+        await world.server.fail(.answer(404, "channel.not_found"))
+        world.press(4)
+        await world.expectOut("pin 4")
+        world.press(5)
+        await world.expectOut("pin 4", "pin 5")
+        await world.answer(1)
+        #expect(world.shown == [5, 3])
+        await world.answer(0)
+        #expect(world.pins.pins == nil)
+    }
+
+    @Test func theFeedHearsOfTheRefusalOfAReplacedRead() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(500, "internal"), .answer(403, "channel.forbidden"))
+        for _ in 0..<3 { world.pins.refetch() }
+        await world.expectOut("list", "list", "list")
+        // The feed's own reads are over.
+        await quiet(rounds: 30)
+        let pages = await world.server.pages
+        // Any other failure of a replaced read says nothing.
+        await world.answer(0)
+        await quiet(rounds: 30)
+        #expect(world.shown == [3])
+        #expect(await world.server.pages == pages)
+        await world.answer(0)
+        #expect(world.pins.pins == nil)
+        #expect(await eventually { await world.server.pages > pages })
+    }
+
+    /// Replaced by a later read, which may fail: the refusal counts all the same.
+    @Test func theRefusalOfAReplacedReadHides() async {
+        for laterAnswers in [false, true] {
+            let world = await PinWorld()
+            world.pins.attach(to: nil, pause: PinsPause())
+            await world.server.fail(.answer(403, "channel.forbidden"))
+            world.pins.refetch()
+            await world.expectOut("list")
+            world.pins.refetch()
+            await world.expectOut("list", "list")
+            if laterAnswers {
+                await world.answer(1)
+                await world.answer(0)
+            } else {
+                await world.answer(0)
+                #expect(world.pins.pins == nil)
+                await world.answer(0)
+            }
+            #expect(world.shown == [3])
+            await world.expectQuiet()
+        }
     }
 
     @Test func aRemovalTakesThePinsAtOnce() async {
@@ -1255,23 +1316,84 @@ struct ChannelPinsOrderTests {
 
     @Test func aNewerPressDoesNotHideALostOne() async {
         let world = await PinWorld()
+        await world.server.fail(.lost(stored: true), .lost(stored: true))
         world.press(4)
         await world.expectOut("pin 4")
-        await world.server.lose(0)
-        await world.store.handle(await world.server.pin(4))
-        await world.expectOut("pin 4", "list")
         world.press(4, on: false)
-        await world.expectOut("pin 4", "list", "unpin 4")
+        await world.expectOut("pin 4", "unpin 4")
         await world.answer(0)
-        await world.answer(0)
-        #expect(world.pins.notice == nil)
         await world.expectOut("unpin 4", "list")
         await world.answer(0)
-        #expect(world.pins.notice == nil)
-        // The pin may have been made and taken away, or never made.
         await world.answer()
+        await world.expectOut("list")
+        await world.answer()
+        // The unpin is as wished. The pin may have been made and taken away, or never made.
         #expect(world.pins.notices[window] == [.unclear])
         #expect(world.shown == [3])
+    }
+
+    /// Between two presses for the same thing: what makes the first one unfit to answer for the second.
+    enum Between: CaseIterable, Sendable { case nothing, opposite, pressRefused, wishedEvent, otherEvent, list, lost }
+
+    @Test(arguments: Between.allCases, [true, false])
+    func aPressJoinsOnlyOneThatCanStillAnswerForIt(between: Between, on: Bool) async {
+        let world = await PinWorld()
+        let seq = on ? 4 : 3
+        let name = on ? "pin 4" : "unpin 3"
+        if between == .lost { await world.server.fail(.lost(stored: true)) }
+        world.press(seq, on: on)
+        await world.expectOut(name)
+        switch between {
+        case .nothing: break
+        case .opposite, .pressRefused:
+            if between == .pressRefused { await world.server.fail(.answer(403, "pin.forbidden")) }
+            world.press(seq, on: !on)
+            await world.expectOut(name, on ? "unpin 4" : "pin 3")
+            await world.answer(1)
+            await world.expectOut(name, "list")
+        case .wishedEvent, .otherEvent:
+            let pinned = await world.server.pin(seq)
+            let unpinned = await world.server.unpin(seq)
+            await world.store.handle((between == .wishedEvent) == on ? pinned : unpinned)
+            await world.expectOut(name, "list")
+        case .list:
+            world.pins.refetch()
+            await world.expectOut(name, "list")
+            await world.answer(1)
+        case .lost:
+            await world.answer()
+            await world.expectOut("list")
+        }
+        let before = await world.server.asked.count
+        world.press(seq, on: on)
+        if between == .nothing {
+            await world.expectQuiet()
+        } else {
+            #expect(await eventually { await world.server.asked.count == before + 1 })
+            #expect(await world.server.asked.last?.name == name)
+        }
+    }
+
+    /// What became of the older press is no news once a newer one is known to have succeeded, in whatever order.
+    @Test(arguments: [true, false], [true, false])
+    func aLaterSuccessEndsTheDoubtAboutAnOlderPress(lostFirst: Bool, same: Bool) async {
+        let world = await PinWorld()
+        await world.server.fail(.lost(stored: false))
+        world.press(4)
+        await world.expectOut("pin 4")
+        await world.store.handle(await world.server.pin(5))
+        await world.expectOut("pin 4", "list")
+        if lostFirst { await world.answer(0) } else { world.pins.applyPinRemoved(messageID: messageID(4)) }
+        world.press(4, on: same)
+        let second = same ? "pin 4" : "unpin 4"
+        if lostFirst { await world.expectOut("list", second) } else { await world.expectOut("pin 4", "list", second) }
+        await world.answer(lostFirst ? 1 : 2)
+        await world.answer(0)
+        await world.server.answerAll()
+        await world.pins.idle()
+        await world.expectQuiet()
+        #expect(world.pins.notices[window] == nil)
+        #expect(world.shown == (same ? [4, 5, 3] : [5, 3]))
     }
 
     @Test func theLastPressOnAMessageIsTheOneThatIsOut() async {
@@ -1337,7 +1459,9 @@ struct ChannelPinsOrderTests {
         await world.expectOut("list")
         await world.answer()
         #expect(world.pins.notices[window] == [.pinFailed, .pinFailed, .unpinFailed])
-        #expect(world.pins.takeNotices(in: window).count == 3)
+        // What came while an alert was up is not taken with it.
+        #expect(world.pins.takeNotices(in: window, first: 2) == [.pinFailed, .pinFailed])
+        #expect(world.pins.takeNotices(in: window) == [.unpinFailed])
         #expect(world.pins.takeNotices(in: window).isEmpty)
     }
 
@@ -1409,10 +1533,14 @@ private final class PinChaos {
     private struct Lost {
         let seq: Int
         let on: Bool
+        let index: Int
         let from: Int
         var next: Int?
     }
     private var lost: [Lost] = []
+    /// The last press on each message that is known to have succeeded, and the last event about it.
+    private var (succeeded, told): ([Int: Int], [Int: Int]) = ([:], [:])
+    private var isHidden = false
     /// A limit of this feed: a list has to follow the pause.
     private var owesRead = false
     /// Forgets at once: only what a list brings is right then.
@@ -1480,10 +1608,16 @@ private final class PinChaos {
 
     private func check() {
         let shown = pins.pins
-        if refused > landed { #expect(shown == nil, text) }
+        if isHidden { #expect(shown == nil, text) }
         for pin in shown ?? [] {
             let seq = Int(pin.message.seq ?? 0)
-            guard !isForgetful else { continue }
+            if isForgetful {
+                // Whatever is still remembered holds. For the rest an event that is late can bring back an old text or a
+                // deleted message, until the list that every event asks for; `run` checks that one.
+                #expect(pins.deleted[pin.messageID] == nil, text)
+                #expect(pin.message.version >= pins.copies[pin.messageID]?.message.version ?? 0, "an older text: \(text)")
+                continue
+            }
             #expect(!gone.contains(seq), text)
             #expect(pin.message.version >= versions[seq] ?? 0, "an older text: \(text)")
             versions[seq] = pin.message.version
@@ -1494,6 +1628,7 @@ private final class PinChaos {
     private func enter() async {
         (begin, refused, landed, proved) = (await server.asked.count, -1, -1, -1)
         (lost, versions, gone, owesRead) = ([], [:], [], false)
+        (succeeded, told, isHidden) = ([:], [:], false)
     }
 
     private func pass(_ time: Duration) async {
@@ -1507,14 +1642,19 @@ private final class PinChaos {
     }
 
     private func hear(_ event: SocketEvent) {
+        let now = owners.count
         struct Copy: Decodable { let message: RealtimeMessage }
         struct Added: Decodable { let pin: RealtimePin }
         struct Removed: Decodable { let messageId: String }
         switch event.name {
         case "pin:added":
-            pins.applyPinAdded(try! event.argument(Added.self).pin.channelPin!)
+            let pin = try! event.argument(Added.self).pin.channelPin!
+            told[Int(pin.message.seq!)] = now
+            pins.applyPinAdded(pin)
         case "pin:removed":
-            pins.applyPinRemoved(messageID: try! event.argument(Removed.self).messageId)
+            let id = try! event.argument(Removed.self).messageId
+            told[Int(id.suffix(12))!] = now
+            pins.applyPinRemoved(messageID: id)
         default:
             let message = try! event.argument(Copy.self).message.feedMessage!
             let seq = Int(message.seq!)
@@ -1537,10 +1677,16 @@ private final class PinChaos {
         case 4: await server.fail(.unreachable)
         default: break
         }
+        // Only a request that is out, asks for the same and had no news since can answer for this press too.
+        let requests = await server.asked
+        let last = requests.indices.last { $0 >= begin && requests[$0].name.hasSuffix("pin \(seq)") } ?? -1
+        let joins = last >= 0 && requests[last].isOut && requests[last].name == (on ? "pin \(seq)" : "unpin \(seq)")
+            && told[seq] ?? -1 <= last && landed < last
         let asked = pins.traffic.asked
         Task { if on { await pins.pin(messageID: messageID(seq)) } else { await pins.unpin(messageID: messageID(seq)) } }
         await quiet(rounds: 1)
         let isSent = pins.traffic.asked > asked
+        #expect(isSent != joins, "a press was \(isSent ? "repeated" : "swallowed"): \(text)")
         await sync()
         if isSent {
             for index in lost.indices where lost[index].seq == seq && lost[index].next == nil {
@@ -1568,7 +1714,9 @@ private final class PinChaos {
             lost.removeAll { which($0.from) }
             return found
         }
-        func unclear(_ which: (Int) -> Bool) { expected += due(which).map { _ in .unclear } }
+        func unclear(_ which: (Int) -> Bool) {
+            expected += due(which).filter { $0.index > succeeded[$0.seq] ?? -1 }.map { _ in .unclear }
+        }
 
         // What it means, by what is known before it.
         let parts = request.name.split(separator: " ")
@@ -1581,33 +1729,36 @@ private final class PinChaos {
             if isCurrent { owesRead = true }
         }
         var refuses = false
-        if case .answer(let status, _)? = request.failure, status == 404 { refuses = isCurrent && index > proved }
+        if case .answer(let status, _)? = request.failure, status == 404, isMine, index > proved {
+            isHidden = true
+            refuses = isCurrent
+        }
         if refuses {
             refused = asked.count
             unclear { _ in true }
         } else if isCurrent, isList {
             for press in due({ $0 <= index }) {
                 if let rows = request.rows {
-                    if rows.contains(press.seq) != press.on {
+                    if rows.contains(press.seq) != press.on, press.index > succeeded[press.seq] ?? -1 {
                         expected.append(press.next.map { $0 < index } ?? false ? .unclear : press.on ? .pinFailed : .unpinFailed)
                     }
-                } else {
+                } else if press.index > succeeded[press.seq] ?? -1 {
                     expected.append(.unclear)
                 }
             }
         }
-        let landedBefore = landed
-        if isCurrent, request.failure == nil, !request.isMissing {
-            proved = max(proved, index)
-            if isList { landed = index }
-        }
+        let (landedBefore, wasHidden) = (landed, isHidden)
+        if isCurrent, isList, request.failure == nil { (proved, landed, isHidden) = (index, index, false) }
         if isMine, !isList {
+            let seq = Int(parts[1])!
+            let isMoot = index < succeeded[seq] ?? -1
             switch request.failure {
             case .lost?:
                 let next = asked.indices.first { $0 > index && asked[$0].name.hasSuffix(" \(parts[1])") }
-                lost.append(Lost(seq: Int(parts[1])!, on: parts[0] == "pin", from: asked.count, next: next))
-            case nil: if request.isMissing { expected.append(.messageNotFound) }
-            default: expected.append(failed)
+                lost.append(Lost(seq: seq, on: parts[0] == "pin", index: index, from: asked.count, next: next))
+            case nil where request.isMissing: if !isMoot { expected.append(.messageNotFound) }
+            case nil: succeeded[seq] = max(succeeded[seq] ?? -1, index)
+            default: if !isMoot { expected.append(failed) }
             }
         }
 
@@ -1616,7 +1767,7 @@ private final class PinChaos {
         await server.answer(index)
         #expect(await eventually { await owner.traffic.answered > answered }, text)
         // The app has forgotten something since that list was asked for.
-        if isMine, owner.traffic.outdated > outdated { (lost, expected, landed) = (before, [], landedBefore) }
+        if isMine, owner.traffic.outdated > outdated { (lost, expected, landed, isHidden) = (before, [], landedBefore, wasHidden) }
         // With no list out, what is lost waits for the one just asked for; in a pause there is none.
         if clock.now < quietUntil, await !listIsOut() { unclear { _ in true } }
         let told = pins.notices[window] ?? []
@@ -1688,6 +1839,7 @@ private final class PinChaos {
             log.append("the channel is refused")
             refused = await server.asked.count
             lost = []
+            isHidden = true
             pins.noteChannelRefused()
             if pick(2) == 0 { pins.noteChannelGranted() }
         case 18:
