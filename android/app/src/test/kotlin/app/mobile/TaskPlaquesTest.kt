@@ -218,6 +218,7 @@ class TaskPlaquesTest {
         assertEquals("", shown())
         assertEquals("", shown(row("old", plaque("WEB-1"))))
         assertTrue(plaques.isWithheld(row("old", plaque("WEB-1"))))
+        assertEquals("its page is read again already", false, plaques.isWithheld(row("m", plaque("WEB-1"))))
         assertEquals("WEB-2:v1", shown(row("n")))
         assertEquals(listOf("general"), doubts)
         // It is back: only what is asked for from now on shows.
@@ -313,6 +314,23 @@ class TaskPlaquesTest {
         // A page of the row says all.
         fresh.takePage("general", listOf(stored), fresh.asking())
         assertEquals("CORE-1 WEB-1", text())
+    }
+
+    /** Keys are of one workspace only: the loss may be of another. */
+    @Test
+    fun aLossErasesNothingOfAChannelWhoseWorkspaceIsNotKnown() {
+        val stored = row("x", plaque("WEB-1"), channel = "far")
+        plaques.lose("team", "WEB")
+        assertEquals("", shown(stored))
+        assertEquals(stored, plaques.over(stored))
+        plaques.listed("other", setOf("WEB"), plaques.asking())
+        plaques.place("other", listOf("far"))
+        assertEquals("WEB-1:v1", shown(stored))
+        assertEquals(stored, plaques.over(stored))
+        // It was of its own after all.
+        val mine = row("y", plaque("WEB-1"), channel = "near")
+        plaques.place("team", listOf("near"))
+        assertEquals(null, plaques.over(mine).tasksJson)
     }
 
     /** Nothing said whose channel it is when the page came in, so the loss it was asked for before hides its task. */
@@ -593,7 +611,7 @@ class TaskPlaquesRandomTest {
         }
 
         fun step() {
-            val what = random.nextInt(17)
+            val what = random.nextInt(18)
             log += "$what access=$access channel=$inChannel events=${events.size} calls=${calls.size}"
             when (what) {
                 0, 1 -> create(projects.random(random), byMe = random.nextBoolean())
@@ -605,6 +623,7 @@ class TaskPlaquesRandomTest {
                 8 -> if (random.nextInt(8) == 0) start()
                 9, 10 -> events.removeFirstOrNull()?.invoke()
                 11 -> store()
+                13 -> if (random.nextInt(4) == 0) plaques.lose("elsewhere", projects.random(random))
                 12 -> askWindow(isSingle = random.nextBoolean())
                 else -> advance(calls.randomOrNull(random) ?: return)
             }

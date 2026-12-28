@@ -154,6 +154,19 @@ class TaskPlaquesFeedTest {
         assertBoth(3, "WEB-1:v2")
     }
 
+    @Test
+    fun aLossInAnotherWorkspaceLeavesTheRowsOfAnUnknownOne() = reactionWorld {
+        dao.setTasks(channel, ref(1).messageId, encodeTasks(listOf(plaque("WEB-1"))))
+        messages.plaques.clear()
+        messages.plaques.lose("other", "WEB")
+        now()
+        assertEquals("" to "WEB-1:v1", shown(1) to inRoom(1))
+        messages.plaques.place("team", listOf(channel))
+        messages.plaques.listed("team", setOf("WEB"), messages.plaques.asking())
+        now()
+        assertBoth(1, "WEB-1:v1")
+    }
+
     /** The page is of a window, and has nothing of the row that shows more because of it. */
     @Test
     fun aPageThatEndsTheLossOfAProjectStoresTheOthersToo() = reactionWorld(count = 200) {
@@ -188,6 +201,9 @@ class TaskPlaquesFeedTest {
         messages.plaques.learn("team", (1..500).map { app.mobile.tasks.TaskItem(task(number = it)) }, messages.plaques.asking())
         now()
         assertTrue("${dao.taskScans - before}", dao.taskScans - before in 1..2)
+        val after = dao.taskScans
+        repeat(3) { messages.saveReactions() }
+        assertEquals("nothing new was told", after, dao.taskScans)
     }
 
     /** Room has none of it any more, and neither has a window that is still open. */

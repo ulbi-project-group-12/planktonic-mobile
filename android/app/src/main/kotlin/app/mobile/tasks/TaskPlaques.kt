@@ -138,19 +138,20 @@ class TaskPlaques @Inject constructor() {
         val id = row.id?.lowercase()
         if (id == null || row.deleted || row.status != MessageStatus.SENT || id in deleted) return emptyList()
         val channel = row.channelId.lowercase()
-        shownLocked(id, channel) { row.tasks().filter { isForRoom || isListed(channel, it) } }
+        shownLocked(id, channel, isForRoom) { row.tasks().filter { isForRoom || isListed(channel, it) } }
     }
 
     private fun isListed(channelId: String, task: MessageTask) = slugs[channelId]?.let { listings[it] }?.projects?.contains(task.projectKey) == true
 
-    private fun shownLocked(id: String, channelId: String, stored: () -> List<MessageTask>): List<MessageTask> {
+    private fun shownLocked(id: String, channelId: String, isForRoom: Boolean = false, stored: () -> List<MessageTask>): List<MessageTask> {
         val slug = slugs[channelId]
         val refusedAt = refusals[channelId]
         val page = pages[id]
         val asked = page?.asked ?: 0
         val base = page?.tasks ?: if (refusedAt == null) stored() else emptyList()
         val tasks = LinkedHashMap<String, MessageTask>()
-        for (task in base) if (mayShow(slug, task, asked)) tasks[task.key] = newest(slug, task, asked)
+        // Whose loss it was is not known without the workspace: Room keeps what does not show until then.
+        for (task in base) if (mayShow(slug, task, asked) || (isForRoom && slug == null)) tasks[task.key] = newest(slug, task, asked)
         if (slug != null && (refusedAt == null || (readAt[channelId] ?: 0) > refusedAt)) {
             for ((key, one) in added[id]?.tasks.orEmpty()) {
                 val task = known[Scope(slug, key)]?.task ?: continue
