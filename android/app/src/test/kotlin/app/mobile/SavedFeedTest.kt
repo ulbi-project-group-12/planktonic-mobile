@@ -391,6 +391,34 @@ class SavedFeedTest {
         assertFalse(model.notFound.value)
     }
 
+    /** The loss is confirmed and the stored rows go, with all that is known of the channel: that is no read of it. */
+    @Test
+    fun notFoundOutlivesTheDeletionOfTheLostChannel() = feedTest(
+        count = 99, at = 5,
+        before = {
+            listChannel()
+            test.backgroundScope.launch { messages.refreshLatest(channel) }
+            now()
+            api.listFailure = { noChannel() }
+            api.accessAnswer = { noChannel() }
+        },
+    ) {
+        assertTrue(world.conversations.isRemoved(world.channel))
+        assertTrue(world.messageDao.messages.value.none { it.channelId == world.channel })
+        assertTrue(model.notFound.value)
+        model.refresh()
+        settle()
+        assertTrue(model.notFound.value)
+        // Back in the channel. The answer passes `NoteChannelAccess` first.
+        world.api.listFailure = null
+        world.api.beforeList = { _, _, _ -> world.access.noteRead(world.channel) }
+        model.refresh()
+        settle()
+        assertFalse(model.notFound.value)
+        assertFalse(model.syncFailed.value)
+        assertTrue(items().any { it.seq == 99L })
+    }
+
     /** The refusal is older than a read that worked. */
     @Test
     fun anOlderRefusalSaysNothing() = feedTest(count = 99) {

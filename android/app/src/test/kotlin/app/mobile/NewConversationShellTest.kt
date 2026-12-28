@@ -139,10 +139,12 @@ class NewConversationShellTest {
                 onDepartedClosed = host.onDepartedClosed,
                 onPlace = host.onPlace,
                 onOpen = host.onOpen,
+                tasks = { _, _, openChannel -> Button({ openChannel(idOf("general").toString()) }) { Text("channel of a task") } },
                 conversation = { id, _ ->
                     // As the feed does, once.
                     val requests = LocalOpenRequests.current
-                    val at = remember(id) { requests?.take(id) }
+                    waiting = { requests?.waiting }
+                    val at = remember(id) { if (takesRequests) requests?.take(id) else null }
                     Text("feed of $id")
                     Text("at $at")
                 },
@@ -323,6 +325,34 @@ class NewConversationShellTest {
             compose.runOnIdle { held.complete(Unit) }
             showsFeedOf("new $kind")
         }
+    }
+
+    private var waiting: () -> OpenRequest? = { null }
+    private var takesRequests = true
+
+    /** The channel of a task is asked for last in the same way. */
+    @Test
+    fun theChannelOfATaskIsNewerThanAnOlderNotification() {
+        val openings = channelShell().pushOpen.openings
+        val older = compose.runOnIdle { openings.ask() }
+        compose.onNodeWithText("Tasks").performClick()
+        compose.onNodeWithText("channel of a task").performClick()
+        showsFeedOf("general")
+        compose.runOnIdle { openings.offer(ChannelOpening(idOf("tapped").toString(), tokens.signIns.current!!, "team", older)) }
+        showsFeedOf("general")
+    }
+
+    /** The feed has not come to it, and the user asked for something else: the message is not to wait for a later visit. */
+    @Test
+    fun anOpeningDropsTheSavedMessageThatWasNotTakenYet() {
+        val shell = channelShell()
+        takesRequests = false
+        compose.onNodeWithText("Profile").performClick()
+        openSaved("general")
+        compose.runOnIdle { assertEquals(savedMessages[0], waiting()) }
+        compose.runOnIdle { shell.pushOpen.set(PushTarget(workspace("team").id.toString(), idOf("design").toString())) }
+        showsFeedOf("design")
+        compose.runOnIdle { assertNull(waiting()) }
     }
 
     private fun openSaved(name: String) = compose.onNodeWithText("saved in ${idOf(name)}").performClick()

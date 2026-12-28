@@ -830,9 +830,10 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // Also one that a read asked for later had overtaken: the read of the newest page is such a change.
+            // Also one that a read asked for later had overtaken: the read of the newest page is such a change. The deletion of
+            // a lost channel forgets the refusal too, but that is no read.
             messages.reactions.changes.collect {
-                if (refusedOpening.value?.let { messages.reactions.isRefused(it.lowercase()) } == false) refusedOpening.value = null
+                if (refusedOpening.value?.let { messages.reactions.isRefused(it.lowercase()) || conversations.isRemoved(it) } == false) refusedOpening.value = null
             }
         }
         viewModelScope.launch {

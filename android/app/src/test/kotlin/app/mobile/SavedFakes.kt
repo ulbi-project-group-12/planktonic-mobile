@@ -9,6 +9,7 @@ import app.mobile.api.models.SavedMessageList200ResponseItemsInnerChannel
 import app.mobile.api.models.SavedMessageListInChannel200Response
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SavedListState
@@ -154,7 +155,8 @@ class SavedWorld(val test: TestScope, val scope: CoroutineScope, count: Int = 4)
     val messages = MessageRepository(messageDao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns)
     val conversationDao = FakeConversationDao()
     val channelsApi = FakeChannelsApi()
-    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    val access = ChannelAccess()
+    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access)
     val saved = SavedRepository(messages, conversations, SessionApi(server), tokens.signIns, scope)
     val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, saved = saved)
     val notices = mutableListOf<SavedNotice.Kind>()
