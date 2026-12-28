@@ -28,6 +28,7 @@ private data class SavedNewTask(
     val channelId: String? = null,
     val messageId: String? = null,
     val picked: String? = null,
+    val seeksProject: Boolean = false,
 ) {
     fun source(): MessageRef? = if (channelId != null && messageId != null) MessageRef(channelId, messageId) else null
 }
@@ -70,7 +71,7 @@ class NewTaskDrafts(
     /** What a sheet opened again starts with. Whether an unanswered request made a task is not known. */
     fun find(key: NewTaskKey): NewTaskState? = drafts[key]?.state?.let {
         val mayExist = it.mayExist || it.submitting
-        NewTaskState(it.title, it.details, failure = if (mayExist) NewTaskFailure.MAY_HAVE_BEEN_CREATED else null, mayExist = mayExist, cut = it.cut, projectKey = it.projectKey)
+        NewTaskState(it.title, it.details, failure = if (mayExist) NewTaskFailure.MAY_HAVE_BEEN_CREATED else null, mayExist = mayExist, cut = it.cut, projectKey = it.projectKey, seeksProject = it.seeksProject)
     }
 
     /** The sheet that was on screen in this workspace when the process ended. */
@@ -134,6 +135,7 @@ class NewTaskDrafts(
                 channelId = key.source?.channelId,
                 messageId = key.source?.messageId,
                 picked = state.projectKey.takeIf { key.source != null },
+                seeksProject = state.seeksProject,
             )
         }
         savedState[SAVED] = Json.encodeToString(ListSerializer(SavedNewTask.serializer()), rows)
@@ -147,7 +149,7 @@ class NewTaskDrafts(
         }
     }.orEmpty()
 
-    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist, cut = saved.cut, projectKey = saved.picked)
+    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist, cut = saved.cut, projectKey = saved.picked, seeksProject = saved.seeksProject)
 
     companion object {
         const val SAVED = "tasks.newTask"

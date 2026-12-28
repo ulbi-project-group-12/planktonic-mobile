@@ -703,6 +703,8 @@ class TaskFromMessageTest {
             val room = CompletableDeferred<Unit>()
             process.conversationDao.beforeChannelRows = { room.await() }
             process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            runCurrent()
+            assertEquals("a kept text waits for no project", way == "kept", process.sheet != null)
             advanceTimeBy(501)
             runCurrent()
             if (way == "picked") process.viewModel.pickNewTaskProject("CORE")
@@ -710,6 +712,94 @@ class TaskFromMessageTest {
             runCurrent()
             assertEquals(way, if (way == "picked") "CORE" else null, process.sheet?.projectKey)
             process.end()
+        }
+    }
+
+    /** The lookup had not ended when the text was put away: nobody chose "no project". The next sheet looks again, also in the next process. */
+    @Test
+    fun aProjectThatWasNeverLookedUpIsLookedUpByTheNextSheet() = runTest {
+        for (way in listOf("workspace", "process", "opened again", "closed unseen")) {
+            var process = process()
+            val room = CompletableDeferred<Unit>()
+            process.conversationDao.beforeChannelRows = { room.await() }
+            if (way == "closed unseen") process.conversationDao.beforeObserveChannel = { room.await() }
+            process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            advanceTimeBy(501)
+            runCurrent()
+            assertEquals(way, null, process.sheet!!.projectKey)
+            process.viewModel.updateNewTaskTitle("mine")
+            when (way) {
+                "workspace" -> process.currentWorkspace.set("other")
+                "closed unseen" -> process.viewModel.dismissNewTask()
+                else -> {
+                    val listed = process.channelsApi.channels
+                    process.end()
+                    process = process.reborn()
+                    process.channelsApi.channels = listed
+                    process.conversationDao.beforeChannelRows = {}
+                    process.arrive()
+                }
+            }
+            runCurrent()
+            process.conversationDao.beforeChannelRows = {}
+            process.conversationDao.beforeObserveChannel = {}
+            if (way == "workspace") process.currentWorkspace.set("team")
+            advanceTimeBy(501)
+            runCurrent()
+            if (way == "opened again") {
+                process.currentWorkspace.set("other")
+                runCurrent()
+                process.currentWorkspace.set("team")
+                runCurrent()
+            }
+            if (process.sheet == null) process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+            runCurrent()
+            assertEquals(way, listOf("mine", "WEB"), process.sheet?.run { listOf(title, projectKey) })
+            process.end()
+        }
+    }
+
+    /** The picked project was taken away while the lookup was still out: neither that answer nor the next lookup picks another. */
+    @Test
+    fun aPickThatWasTakenAwayIsNotMadeUpByTheLookup() = runTest {
+        val process = process()
+        val room = CompletableDeferred<Unit>()
+        process.conversationDao.beforeChannelRows = { room.await() }
+        process.viewModel.startTaskFromMessage(source.channelId, source.messageId, "words")
+        advanceTimeBy(501)
+        runCurrent()
+        process.viewModel.pickNewTaskProject("CORE")
+        process.workspaceApi.projects = { listOf(project("WEB")) }
+        process.conversations.refresh("team")
+        runCurrent()
+        assertEquals(null, process.sheet!!.projectKey)
+        room.complete(Unit)
+        runCurrent()
+        assertEquals(null, process.sheet!!.projectKey)
+        process.currentWorkspace.set("other")
+        runCurrent()
+        process.currentWorkspace.set("team")
+        runCurrent()
+        assertEquals(null, opened(process).sheet!!.projectKey)
+    }
+
+    /** Another tab or screen: the sheet does not come over it, neither by a press nor by the restore. One that is there stays. */
+    @Test
+    fun leavingTheMessagesEndsASheetOnItsWay() = runTest {
+        for (isOpen in listOf(true, false)) {
+            val watched = waiting(isOpen)
+            if (!isOpen) watched.press()
+            watched.process.viewModel.leaveMessages()
+            watched.room.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("$isOpen", emptyList<Any>(), watched.seen.filterNotNull())
+            watched.press()
+            runCurrent()
+            assertEquals("the text waits for its message", "mine", watched.process.sheet?.title)
+            watched.process.viewModel.leaveMessages()
+            runCurrent()
+            assertEquals("$isOpen", "mine", watched.process.sheet?.title)
+            watched.process.end()
         }
     }
 

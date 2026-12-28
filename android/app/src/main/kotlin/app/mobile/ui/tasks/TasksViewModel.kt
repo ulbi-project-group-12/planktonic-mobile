@@ -337,16 +337,16 @@ class TasksViewModel @Inject constructor(
         val source = MessageRef(channelId.lowercase(), messageId.lowercase())
         if (sheet != null) return
         val (title, details) = taskDraftFromMessage(body)
-        open(current, NewTaskKey(owner, current.slug, projectKey = "", source), source, NewTaskState(title, details)) {
-            try {
-                conversations.projectOf(source.channelId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Room failed: the reader picks one.
-                null
-            }
-        }
+        open(current, NewTaskKey(owner, current.slug, projectKey = "", source), source, NewTaskState(title, details, seeksProject = true))
+    }
+
+    private suspend fun projectOf(channelId: String): String? = try {
+        conversations.projectOf(channelId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Room failed: the reader picks one.
+        null
     }
 
     /**
@@ -354,13 +354,14 @@ class TasksViewModel @Inject constructor(
      * once Room said whether the reader is in the channel, and is told of that by the same read from then on. A sheet that
      * Room keeps waiting opens without the text. [giveUpOpening] ends that.
      */
-    private fun open(current: Stay, key: NewTaskKey, source: MessageRef, fresh: NewTaskState = NewTaskState(), projectOf: suspend () -> String? = { null }) {
+    private fun open(current: Stay, key: NewTaskKey, source: MessageRef, fresh: NewTaskState = NewTaskState()) {
         giveUpOpening()
         val waiting = Opening(key)
         opening = waiting
         val state = MutableStateFlow(TaskSourceState.UNKNOWN)
         waiting.jobs += viewModelScope.launch { sourceState(source).retryWhen { _, _ -> delay(ROOM_PAUSE_MS); true }.collect { state.value = it } }
-        val project = viewModelScope.async { projectOf() }
+        val seeksProject = (drafts.find(key) ?: fresh).seeksProject
+        val project = viewModelScope.async { if (seeksProject) projectOf(source.channelId) else null }
         waiting.jobs += project
         waiting.jobs += viewModelScope.launch {
             withTimeoutOrNull(OPENING_MS) {
@@ -370,11 +371,10 @@ class TasksViewModel @Inject constructor(
             // The sign-in may have ended a moment ago: nobody would erase what is kept from now on.
             if (signIns.currentId != key.owner) return@launch
             opening = null
-            val isFresh = drafts.find(key) == null
             val opened = openSheet(current, key, fresh, state)
             opened.following += waiting.jobs
-            val late = project.await()
-            if (isFresh && opened.controller.state.value.projectKey == null) opened.controller.pick(late)
+            val found = project.await()
+            if (opened.controller.state.value.seeksProject) opened.controller.pick(found)
         }
     }
 
@@ -385,6 +385,9 @@ class TasksViewModel @Inject constructor(
         given.jobs.forEach(Job::cancel)
         drafts.find(given.key)?.let { drafts.put(given.key, it, open = false) }
     }
+
+    /** The reader goes to another tab or screen: a sheet on its way does not come over it. One that is there stays. */
+    fun leaveMessages() = giveUpOpening()
 
     /** The project of a task from a message. */
     fun pickNewTaskProject(projectKey: String) = sheet?.controller?.pick(projectKey)

@@ -153,6 +153,7 @@ fun SessionRoot(
                     },
                     openedTask = openedTask,
                     onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
+                    onLeave = tasksViewModel::leaveMessages,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
             }

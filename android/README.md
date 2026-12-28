@@ -219,7 +219,8 @@ Versions without a path in their filter leave its links to the browser.
   not leave when the message was deleted, its channel archived or lost, or the project lost; that is asked again after a wait
   for a new token. The texts quote the message, so they are hidden while the reader is out of the channel or
   that is not known yet (a sheet closed then keeps them). From the menu or restored, it opens once Room has said, or
-  after half a second with a progress mark instead of the texts; any other press of the reader before that ends it. The reader stays
+  after half a second with a progress mark instead of the texts; any other press of the reader before that, or another tab or screen,
+  ends it. A text put away before the channel's project was looked up has it looked up by the next sheet. The reader stays
   in the feed: "Task WEB-12 created" offers "Open" in that workspace only.
   Under the message are the tasks made from it. `tasks/TaskPlaques.kt` lies over every row as `ReactionLedger` does,
   wherever the row is: in Room, in a window or on screen. A history page has all tasks of its messages; `task:created`,

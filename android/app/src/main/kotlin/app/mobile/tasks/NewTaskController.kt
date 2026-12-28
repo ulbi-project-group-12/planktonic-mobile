@@ -51,7 +51,8 @@ enum class TaskSourceState {
  * sent yet. [mayExist]: an earlier press may have made this task; a later refusal or an edit does not take that
  * back. [cut]: the end of the text was lost with the last process. [keptInFull]: false while the text is too long
  * to survive the next one. [lookalike]: the key of the one new task of the reader with the sent text, which may be the
- * task of an unclear press. [projectKey]: null while none is picked for a task from a message. [source] is null for a
+ * task of an unclear press. [projectKey]: null while none is picked for a task from a message. [seeksProject]: neither
+ * the reader nor the lookup of the channel's project has said which. [source] is null for a
  * task from no message.
  */
 data class NewTaskState(
@@ -65,6 +66,7 @@ data class NewTaskState(
     val keptInFull: Boolean = true,
     val lookalike: String? = null,
     val projectKey: String? = null,
+    val seeksProject: Boolean = false,
     val source: TaskSourceState? = null,
 ) {
     /** Of a task from a message: it is made from what the reader has seen, so nothing changes while it is made. */
@@ -132,8 +134,8 @@ class NewTaskController(
 
     /** Another project for a task from a message; null when the one picked is not there any more. */
     fun pick(projectKey: String?) = mutableState.update {
-        if (source == null || it.isLocked || it.projectKey == projectKey) it
-        else it.copy(projectKey = projectKey, failure = if (it.failure?.isOfProject == true) it.standingDoubt() else it.failure, lookalike = null)
+        if (source == null || it.isLocked || (it.projectKey == projectKey && !it.seeksProject)) it
+        else it.copy(projectKey = projectKey, seeksProject = false, failure = if (it.failure?.isOfProject == true) it.standingDoubt() else it.failure, lookalike = null)
     }
 
     /** What became of the message. */

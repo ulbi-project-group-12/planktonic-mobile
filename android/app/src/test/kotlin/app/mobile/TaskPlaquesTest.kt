@@ -392,6 +392,24 @@ class TaskPlaquesTest {
         assertTrue("told while Room was written", plaques.unsaved() != null)
     }
 
+    /** Room failed: the row there still has the task. "No tasks" is remembered until Room took it, and not for ever after. */
+    @Test
+    fun thatAMessageHasNoTasksIsKnownUntilRoomHasIt() {
+        val stored = row("m", plaque("WEB-1"))
+        page(row("m"))
+        repeat(3) { turn -> page(*Array(2_000) { row("$turn-$it") }) }
+        assertEquals(emptyList<MessageTask>(), plaques.over(stored).tasks())
+        plaques.saved(checkNotNull(plaques.unsaved()))
+        page(row("last"))
+        assertEquals("forgotten", stored, plaques.over(stored))
+        // Told after the look at the rows began.
+        val began = checkNotNull(plaques.unsaved())
+        page(row("m"))
+        plaques.saved(began)
+        page(*Array(2_000) { row("later-$it") })
+        assertEquals(emptyList<MessageTask>(), plaques.over(stored).tasks())
+    }
+
     @Test
     fun whatRoomHasIsReadWhateverItIs() {
         assertEquals(emptyList<MessageTask>(), row("m").copy(tasksJson = "[1]").tasks())
@@ -553,7 +571,6 @@ class TaskPlaquesRandomTest {
                             lose(project)
                         } else {
                             of.learn("team", there, asked)
-                            if (there.isNotEmpty()) saw(listOf(project), asked)
                         }
                     }
                 }
@@ -574,7 +591,7 @@ class TaskPlaquesRandomTest {
                     if (lostAt[project] == 0L) lostAt -= project
                     plaques.hearCreated("team", MessageRef(channel, id), plaque(key), 1)
                 }
-                fun() { if (byMe && of === plaques) of.made("team", MessageRef(channel, id), item(key, 1), asked).also { saw(listOf(project), asked) } }
+                fun() { if (byMe && of === plaques) of.made("team", MessageRef(channel, id), item(key, 1), asked) }
             }
             if (byMe) calls += call else call.read()
         }

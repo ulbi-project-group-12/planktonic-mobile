@@ -41,7 +41,8 @@ private fun TaskItem.asPlaque() = MessageTask(key.uppercase(), key.substringBefo
 class TaskPlaques @Inject constructor() {
     private class Known(val version: Int, val task: MessageTask, val asked: Long, val told: Long)
 
-    private class Page(val channelId: String, val asked: Long, val tasks: List<MessageTask>)
+    /** [change] is the one of [changes] that it came with. */
+    private class Page(val channelId: String, val asked: Long, val tasks: List<MessageTask>, val change: Long)
 
     /** A task that an event or the answer to its creation told of. */
     private class Added(val asked: Long, val told: Long)
@@ -236,7 +237,7 @@ class TaskPlaques @Inject constructor() {
             val tasks = row.tasks()
             if (slug != null && !isSingle) tasks.forEach { prove(slug, it, askedAt) }
             pages -= id
-            pages[id] = Page(channel, askedAt, tasks)
+            pages[id] = Page(channel, askedAt, tasks, changesState.value + 1)
             added[id]?.let { to ->
                 to.tasks.values.removeAll { it.told < askedAt }
                 if (to.tasks.isEmpty()) added -= id
@@ -393,11 +394,14 @@ class TaskPlaques @Inject constructor() {
         emptySet()
     }
 
-    /** Pages without tasks are there for others that overlap: the answer that comes last may be the older one. */
+    /**
+     * Pages without tasks are there for others that overlap, where the answer that comes last may be the older one, and for
+     * Room, whose row may have a task until it is written.
+     */
     private fun forgetSurplus() {
         if (pages.size <= LIMIT) return
         val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
-        val surplus = pages.entries.filter { (id, page) -> page.tasks.isEmpty() && page.asked < oldestRead && id !in added }
+        val surplus = pages.entries.filter { (id, page) -> page.tasks.isEmpty() && page.asked < oldestRead && page.change <= savedChange && id !in added }
         surplus.take(pages.size - LIMIT * 9 / 10).map { it.key }.forEach { pages -= it }
     }
 
