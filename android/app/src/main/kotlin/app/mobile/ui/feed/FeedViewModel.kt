@@ -484,14 +484,14 @@ class FeedViewModel @Inject constructor(
         failed || (state == ConnectionState.CONNECTED && id in failing)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The channel in which a message was to be opened, and the server knows no such channel. */
+    /** The open channel, when a message was to be opened in it and the server knows no such channel. */
     private val refusedOpening = MutableStateFlow<String?>(null)
 
     /**
      * The message could not be opened because its channel is not found for the reader. Only the words of the error change,
      * until a read of the channel asked for later succeeds, whoever asked: the rows, the composer and "Try again" stay.
      */
-    val notFound: StateFlow<Boolean> = combine(channel, refusedOpening) { id, refused -> id != null && id == refused }
+    val notFound: StateFlow<Boolean> = refusedOpening.map { it != null }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
@@ -830,6 +830,7 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // Also one that a read asked for later had overtaken: the read of the newest page is such a change.
             messages.reactions.changes.collect {
                 if (refusedOpening.value?.let { messages.reactions.isRefused(it.lowercase()) } == false) refusedOpening.value = null
             }
@@ -866,7 +867,6 @@ class FeedViewModel @Inject constructor(
                     changes.coroutineContext.cancelChildren()
                     noticeState.value = null
                     noteSync(failed = false)
-                    refusedOpening.value = null
                     // Typed by the user who left: not for the next one.
                     composers.values.forEach { it.set(ComposerText()) }
                     roster.forget()
@@ -1220,9 +1220,7 @@ class FeedViewModel @Inject constructor(
                     throw cancelled
                 } catch (failure: Exception) {
                     if (isCurrent(id, generation)) {
-                        if (!toFirstUnread && (failure as? HttpException)?.isChannelNotFound() == true && messages.reactions.isRefused(id.lowercase())) {
-                            refusedOpening.value = id
-                        }
+                        if (!toFirstUnread && (failure as? HttpException)?.isChannelNotFound() == true) refusedOpening.value = id
                         // The fallback is the end, with the ordinary sync error left visible.
                         failedJump = FailedJump(target, toFirstUnread)
                         endReadInstead = false

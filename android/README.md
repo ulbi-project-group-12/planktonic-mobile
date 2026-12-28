@@ -587,10 +587,9 @@ Versions without a path in their filter leave its links to the browser.
   - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
     the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
 - **Opening a channel that cannot be read** (UL-606): Room may fail at any read on the way, and the server's page is shown
-  without it. When the server refuses the messages (403, 404), whoever asked, the feed shows only that the conversation
-  was not found (`FeedViewModel.isLost`), without "Try again", until a read asked for later works: the return to the
-  screen, the repair of `RealtimeSync` or a new visit. Rows, unsent messages and the draft stay on the device; the list of
-  chats is read at the loss and at its end, and deleting is up to `LostChannels` (UL-889). Any other failure keeps "Try again".
+  without it; what the feed observes in Room is asked for again after a pause. When a message is to be opened and the server
+  answers `channel.not_found`, the error says so (`FeedViewModel.notFound`) until a read of the channel asked for later works.
+  Only the words differ: "Try again", the stored and unsent rows and the composer stay. Hiding a refused channel is UL-1055.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
   column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message

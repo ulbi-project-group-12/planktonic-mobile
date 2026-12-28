@@ -401,7 +401,13 @@ class SavedFeedTest {
         settle()
         world.messages.refreshLatest(world.channel)
         world.api.listFailureFor = { _, _, around -> if (around != null) noChannel() else IOException() }
+        // Also while the newest page is still out.
+        val newest = CompletableDeferred<Unit>()
+        world.api.beforeList = { _, _, around -> if (around != null) gate.await() else newest.await() }
         gate.complete(Unit)
+        settle()
+        assertFalse(model.notFound.value)
+        newest.complete(Unit)
         settle()
         assertFalse(model.notFound.value)
         assertTrue(model.syncFailed.value)

@@ -453,6 +453,16 @@ class SavedScreenTest {
         compose.onNodeWithText(text).assertDoesNotExist()
     }
 
+    /** A written message ends the error of the jump, not the words. */
+    @Test
+    fun notFoundAlwaysHasTryAgain() {
+        show { ChannelFeed(FeedUi(items = listOf(item(1, saved = false)), notFound = true), onLoadOlder = {}, onRefresh = { done += "again" }, onSend = { true }, onRetry = {}) }
+        compose.onNodeWithText("This conversation was not found, or you no longer have access to it.").assertIsDisplayed()
+        compose.onNodeWithText("msg 1").assertIsDisplayed()
+        tap("Try again")
+        assertEquals(listOf("again"), done)
+    }
+
     /** No hidden sent text: the composer takes it, so the feed must show what became of it. */
     @Test
     fun aTextSentAfterARefusedOpeningShows() {
