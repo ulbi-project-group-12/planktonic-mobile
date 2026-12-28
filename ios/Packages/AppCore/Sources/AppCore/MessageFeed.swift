@@ -774,7 +774,7 @@ public final class MessageFeed: ComposerDraft {
     /// failed left them there; one under way is about to take them elsewhere, and a visit that has not
     /// reached its place still wants to (`catchUp`).
     private var isStuck: Bool {
-        guard owesEnd, hasNewer, followsEnd, visits > 0, canSend, loadedOnce else { return false }
+        guard owesEnd, hasNewer, followsEnd, visits > 0 else { return false }
         return destination.map { $0.failed && !$0.incomplete } ?? true
     }
 
@@ -1096,7 +1096,7 @@ public final class MessageFeed: ComposerDraft {
         // and a busy channel would be asked without a pause. Finding nothing doubles the pause.
         let filled = question.brokenAt != nil && (contiguousEnd ?? 0) > unbroken
         let reached = question.missingEnd.map { $0 <= messages.last?.seq ?? 0 } ?? false
-        let found = answered && (filled || reached || question.stuck)
+        let found = answered && (filled || reached)
         endPause = found ? Self.firstEndPause : min(endPause * 2, Self.longestEndPause)
         checkEnd()
     }

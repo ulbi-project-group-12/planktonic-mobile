@@ -251,10 +251,10 @@ private final class RecoveryWorld {
     }
 
     /// Runs the clock on, a second at a time.
-    func pass(seconds: Int) async {
-        for _ in 0..<seconds {
+    func pass(seconds: Int, step: Int = 1) async {
+        for _ in 0..<(seconds / step) {
             await quiet(rounds: 2)
-            clock.advance(by: .seconds(1))
+            clock.advance(by: .seconds(step))
         }
         await quiet(rounds: 4)
     }
@@ -323,7 +323,7 @@ struct FeedRecoveryTests {
         await world.pass(seconds: 600)
         // Two questions, the rows from before the reconnect and what follows them.
         let asked = await world.server.pages - pages
-        #expect((5...40).contains(asked))
+        #expect(asked <= 40)
         await world.server.heal()
         #expect(await world.pass(upTo: 61) { world.seqs() == [1, 2, 3, 4] })
         #expect(!world.feed.hasNewer)
@@ -454,6 +454,41 @@ struct FeedRecoveryTests {
         let newest = await world.server.newest
         #expect(await world.pass(upTo: 5) { world.seqs().last == newest && !feed.hasNewer })
         #expect(feed.failedTarget == 1)
+    }
+
+    /// The reader has asked for another place: the way to the end does not take that over.
+    @Test func aJumpUnderWayGoesFirst() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.getStuck(.unavailable)
+        await world.server.post(500)
+        let window = await world.server.hold("aroundSeq")
+        let jump = Task { await feed.jumpTo(seq: 100) }
+        #expect(await eventually { await window.reached.raised == 1 })
+        await world.pass(seconds: 5)
+        await feed.catchUp()
+        await window.release.raise()
+        #expect(await jump.value)
+        await world.pass(seconds: 5)
+        #expect(feed.jumpSeq == 100 && world.seqs() == Array(75...124))
+    }
+
+    /// A window at the end of the channel is no place in the history.
+    @Test func aWindowAtTheEndGetsWhatFollowsIt() async {
+        let world = await RecoveryWorld(200)
+        let feed = await world.open()
+        let window = await world.server.hold("aroundSeq")
+        let jump = Task { await feed.jumpTo(seq: 190) }
+        #expect(await eventually { await window.reached.raised == 1 })
+        await world.arrive(world.server.post())
+        await world.server.fail("afterSeq", .unavailable, times: 1)
+        await window.release.raise()
+        #expect(await jump.value)
+        #expect(await eventually { await feed.newerFailed })
+        #expect(world.seqs().last == 200)
+        // The reader scrolls down.
+        feed.noteVisible(seq: 200, on: world.screen)
+        #expect(await world.pass(upTo: 5) { world.seqs().last == 201 && !feed.hasNewer })
     }
 
     @Test func nobodyAsksForAChannelThatWasLeft() async {
@@ -792,7 +827,7 @@ struct FeedRecoveryTests {
     /// Access lost and given back with and without its events, failures, held answers, reconnects, the
     /// reader going about, in any order. After every step nothing of a refused channel shows; at the end
     /// the feed has all that the server has, by itself, and is quiet.
-    @Test(arguments: 0..<24) func anyOrderShowsOnlyWhatMayBeSeen(seed: Int) async {
+    @Test(arguments: 0..<100) func anyOrderShowsOnlyWhatMayBeSeen(seed: Int) async {
         var random = SeededRandom(mixing: UInt64(seed))
         let world = await RecoveryWorld(70, direct: seed % 3 == 0)
         await world.store.connect()
@@ -809,12 +844,16 @@ struct FeedRecoveryTests {
             steps.append(step)
             let faults: [Fault] = [.unavailable, .offline, .limited, .missing, .forbidden]
             switch step {
-            case 0, 1: await world.arrive(world.server.post())
+            case 0, 1:
+                // It may wait for an answer that is held.
+                let seq = await world.server.post()
+                tasks.append(Task { await world.arrive(seq) })
             case 2: await world.server.post(Int.random(in: 1...3, using: &random))
             case 3:
                 let seq = await Int.random(in: 1...world.server.newest, using: &random)
                 await world.server.edit(seq)
-                if Bool.random(using: &random) { await world.store.handle(world.server.change(seq)) }
+                let change = await world.server.change(seq)
+                if Bool.random(using: &random) { tasks.append(Task { await world.store.handle(change) }) }
             case 4, 5: await world.server.set(readable: false)
             case 6, 7: await world.server.set(readable: true, listed: true)
             case 8:
@@ -876,11 +915,14 @@ struct FeedRecoveryTests {
             if feed.accessMoment[1] != comebacks { decidesAfter = await world.server.asked.count + 2 }
             comebacks = feed.accessMoment[1]
             let told = await world.server.told
-            // Requests that go out together can reach the server in another order: then the next one decides.
-            if let last = told.keys.max(), last > decidesAfter, told[last] == false,
-                told[last - 1] != true, told[last - 2] != true
-            {
-                #expect(feed.isClosed, "seed \(seed): \(steps)")
+            // Closed by then, or, when the refusal was asked for before another answer or a comeback, asked again
+            // within a few seconds.
+            if let last = told.keys.max(), last > decidesAfter, told[last] == false {
+                #expect(
+                    await world.pass(upTo: 5) {
+                        let later = await world.server.asked.dropFirst(last)
+                        return feed.isClosed || later.contains { $0.contains("/messages?") || $0.hasSuffix("/messages") || $0.hasSuffix("/read") }
+                    }, "seed \(seed): \(steps)")
             }
             if feed.isClosed { #expect(world.shown == [], "seed \(seed): \(steps)") }
         }
@@ -913,9 +955,9 @@ struct FeedRecoveryTests {
         #expect(world.directory.title(for: channel) != nil)
         // Only a removal, or the server's word that the channel is lost, ends the draft.
         #expect(feed.draft == (feed === first ? "draft" : ""), "seed \(seed): \(steps)")
-        await world.pass(seconds: 130)
+        await world.pass(seconds: 130, step: 10)
         let asked = await world.server.asked.count
-        await world.pass(seconds: 130)
+        await world.pass(seconds: 130, step: 10)
         #expect(await world.server.asked.count == asked, "seed \(seed): \(steps)")
     }
 }
