@@ -173,6 +173,8 @@ private struct ThreadContent: View {
     @State private var file: ChannelBound<DownloadPresentation>?
     @State private var downloadFailed = false
     @State private var discardFailed = false
+    /// Nor could the device note that it is not to be sent.
+    @State private var deletedMayGo = false
     /// The stored reply whose deletion waits for the confirmation.
     @State private var deleting: ChannelBound<FeedMessage>?
     @FocusState private var composing: Bool
@@ -261,7 +263,11 @@ private struct ThreadContent: View {
         .alert("Couldn't delete the message from this device.", isPresented: $discardFailed) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
+            if deletedMayGo {
+                Text("It stays here, but may be sent after the app restarts. Free up some storage and delete it again.")
+            } else {
+                Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
+            }
         }
         .sheet(item: $file.over(feed)) { $0.view.coversFeed(navigation) }
         .fullScreenCover(item: lightbox) { selection in
@@ -381,7 +387,10 @@ private struct ThreadContent: View {
             menuContent: menu, canRetry: directory.composerBlock(for: feed) == nil,
             offersRetry: composer.canRetry(message.id),
             onRetry: { directory.retry(message.id, of: feed, thread: composer) },
-            onDiscard: { if !composer.discard(message.id) { discardFailed = true } },
+            onDiscard: {
+                guard !composer.discard(message.id) else { return }
+                (discardFailed, deletedMayGo) = (true, composer.mayStillGo(message.id))
+            },
             onOpenOriginal: { original in Task { await directory.openOriginal(original, navigation: navigation) } })
     }
 

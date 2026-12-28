@@ -706,6 +706,7 @@ struct StoredRepliesTests {
         let before = await device.server.replyPosts.count { $0.key == id }
         device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, how.recordFails) }
         #expect(!device.app.thread().discard(id))
+        #expect(device.app.thread().mayStillGo(id) == how.recordFails)
         device.app.storage.faults.withLock { $0 = .init() }
         // Every read of the lists writes what is owed.
         if how.recordFails { await device.app.directory.load(workspace: "team") }
@@ -736,6 +737,7 @@ struct StoredRepliesTests {
         #expect(device.files.map(\.failed) == [false])
         device.app.storage.faults.withLock { $0 = .init() }
         await device.app.directory.load(workspace: "team")
+        #expect(!device.app.thread().mayStillGo(id))
         await device.restart()
         await quiet(rounds: 10)
         #expect(shown(device) == ["unwanted failed"])

@@ -2625,6 +2625,9 @@ public final class MessageFeed: ComposerDraft {
         unsent.discard(clientMsgId, in: channelID)
     }
 
+    /// After a failed `discard`: a restart may send it all the same, which the user is told.
+    public func mayStillGo(_ clientMsgId: String) -> Bool { unsent.mayStillGo(clientMsgId) }
+
     /// Longest body (MESSAGE_BODY_MAX_LENGTH), counted as the server counts: UTF-16 units.
     public static let maxLength = 4000
 

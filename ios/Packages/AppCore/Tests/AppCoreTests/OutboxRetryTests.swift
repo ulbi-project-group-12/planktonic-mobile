@@ -81,6 +81,7 @@ struct OutboxRetryTests {
         #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
         device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, recordFails) }
         #expect(!device.app.feed().discard(id))
+        #expect(device.app.feed().mayStillGo(id) == recordFails)
         device.app.storage.faults.withLock { $0 = .init() }
         await device.app.directory.load(workspace: "team")
         for text in ["now", "after a restart"] {

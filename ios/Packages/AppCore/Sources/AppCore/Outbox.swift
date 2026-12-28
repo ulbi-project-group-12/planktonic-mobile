@@ -551,6 +551,10 @@ public final class Outbox {
     /// Its record must say that it is not to be sent, and could not be written.
     func oweSave(_ clientMsgId: String) { unsaved.insert(clientMsgId) }
 
+    /// Not deleted, and the device could not even note that it is not to be sent: if the app ends before it can,
+    /// the old record decides after the restart.
+    func mayStillGo(_ clientMsgId: String) -> Bool { unsaved.contains(clientMsgId) }
+
     private func revoke(_ clientMsgIds: Set<String>) throws {
         guard let storage else { return }
         struct Unreadable: Error {}

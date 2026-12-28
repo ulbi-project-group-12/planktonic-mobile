@@ -173,6 +173,9 @@ public final class ThreadComposer: ComposerDraft {
         return true
     }
 
+    /// After a failed `discard`: a restart may send it all the same, which the user is told.
+    public func mayStillGo(_ id: String) -> Bool { outbox?.mayStillGo(id) == true }
+
     func remove(_ id: String) {
         unsent.removeAll { $0.id == id }
         records[id] = nil
