@@ -674,7 +674,12 @@ class SavedRepository @Inject constructor(
         // Nothing is kept of a channel that the reader has lost since.
         val rows = answer.filterValues { it.at > channel(it.entry.message.channelId).goneAt }
             .mapValues { (id, row) -> Row(row.at, row.entry.withNewest(list.copies[id]).withNewest(list.rows?.get(id)?.entry?.message)) }
-        rows.values.forEach { row -> channel(row.entry.message.channelId).run { provenAt = maxOf(provenAt, row.at) } }
+        for ((id, row) in rows) {
+            val channel = channel(row.entry.message.channelId)
+            channel.provenAt = maxOf(channel.provenAt, row.at)
+            // Of its own: the next list may have it on a page that is not read.
+            if ((channel.words[id]?.at ?: 0) < row.at) channel.words[id] = Evidence(row.at, true)
+        }
         list.copies.clear()
         list.rows = if (reading.isOlder) list.rows.orEmpty() + rows else rows
         list.cursor = cursor

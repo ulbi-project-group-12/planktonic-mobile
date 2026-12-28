@@ -257,6 +257,11 @@ private fun covers(rows: List<MessageEntity>, window: HistoryWindow): Boolean {
     return seqs.last() - seqs.first() + 1 == seqs.size.toLong()
 }
 
+/** The rows last shown, of the channel [channelId] to whoever was signed in. */
+private class LoadedItems(val channelId: String, val signIn: Int?, val items: List<FeedItem>) {
+    fun isOf(channelId: String, signIn: Int?) = this.channelId == channelId && this.signIn == signIn
+}
+
 /** What the feed shows while a window is detached or while its completed join reaches Room. */
 private fun shownRows(
     rows: List<MessageEntity>,
@@ -335,17 +340,20 @@ class FeedViewModel @Inject constructor(
     val skippedUploads: StateFlow<SkippedUploads?> = skippedUploadsState.asStateFlow()
     private var skippedToken = 0
 
+    private val signIn = tokens.session.map { it?.signIn }.distinctUntilChanged()
+
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
 
     /** The names of now by user id in lower case; the last ones when Room fails. */
-    val memberNames: StateFlow<Map<String, String>> = names
-        .map { all -> all.mapKeys { it.key.lowercase() } }
-        .retryWhen { failure, _ ->
-            if (failure !is CancellationException) delay(NAMES_PAUSE_MS)
-            failure !is CancellationException
-        }
+    val memberNames: StateFlow<Map<String, String>> = perSignIn(emptyMap()) {
+        names.map { all -> all.mapKeys { it.key.lowercase() } }
+            .retryWhen { failure, _ ->
+                if (failure !is CancellationException) delay(NAMES_PAUSE_MS)
+                failure !is CancellationException
+            }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     /** The pinned messages of this channel (UL-604); null before it is on screen. */
@@ -360,7 +368,7 @@ class FeedViewModel @Inject constructor(
     }
 
     /** Who reads; null until it is known. */
-    val readerId: StateFlow<String?> = messages.observeCurrentUserId().observedAgain().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val readerId: StateFlow<String?> = observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Whom an `@` offers here (UL-596), never the reader themself; null while it is not known. */
     val mentionable: StateFlow<MentionPeople?> = combine(roster.people, readerId) { found, me ->
@@ -394,8 +402,8 @@ class FeedViewModel @Inject constructor(
     private val unsentInWindow = mutableSetOf<Pair<String, String>>()
 
     /** Oldest first; null until the feed answers. A window covers Room until Room contains its join. */
-    val items: StateFlow<List<FeedItem>?> = channel
-        .flatMapLatest { id ->
+    val items: StateFlow<List<FeedItem>?> = combine(channel, signIn, ::Pair)
+        .flatMapLatest { (id, signIn) ->
             if (id == null) {
                 flowOf(null)
             } else {
@@ -409,12 +417,12 @@ class FeedViewModel @Inject constructor(
                 val confirmedRows = messages.observeConfirmed(id).onEach { hasRows = true }.map<List<MessageEntity>, List<MessageEntity>?> { it }
                     .observedAgain { if (!hasRows) emit(null) }.onStart { hasRows = false }
                 val storedRows = combine(confirmedRows, messages.fileSettlements, marks, extras) { rows, settlements, marked, _ ->
-                    Triple(rows?.map { messages.withFileSettlements(it, settlements) }, settlements, marked)
+                    Triple(rows?.let(messages::readable)?.map { messages.withFileSettlements(it, settlements) }, settlements, marked)
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
                     val (known, settlements, marked) = stored
                     // The window came from the server: it does not wait for Room.
-                    if (known == null && shownWindow == null) return@combine loadedItems?.takeIf { it.first == id }?.second
+                    if (known == null && shownWindow == null) return@combine loadedItems?.takeIf { it.isOf(id, signIn) }?.items
                     val rows = known.orEmpty()
                     val window = if (known != null && takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
@@ -439,7 +447,7 @@ class FeedViewModel @Inject constructor(
                     val feedItems = shown.map {
                         it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in marked.first, isSaved = it.id?.let { id -> marked.second[id.lowercase()] }, tasks = messages.plaques.shown(it))
                     }
-                    loadedItems = id to feedItems
+                    loadedItems = LoadedItems(id, signIn, feedItems)
                     if (id == channel.value) {
                         noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
                         settleDivider()
@@ -447,7 +455,9 @@ class FeedViewModel @Inject constructor(
                     refreshUnreadAbove(feedItems)
                     readMissedEnd()
                     feedItems
-                }.observedAgain<List<FeedItem>?> { if (loadedItems?.first != id) emit(null) }
+                }.observedAgain<List<FeedItem>?> { if (loadedItems?.isOf(id, signIn) != true) emit(null) }
+                    // What the last account saw goes at once, whatever Room does.
+                    .onStart { if (loadedItems?.signIn != signIn) emit(null) }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -611,7 +621,7 @@ class FeedViewModel @Inject constructor(
     private var readTracker: ChannelReadTracker? = null
 
     /** The newest rows of [items] with their channel: right after a switch [items] is still the previous one's. */
-    private var loadedItems: Pair<String, List<FeedItem>>? = null
+    private var loadedItems: LoadedItems? = null
 
     /** The "Mark all read" that is out, one at a time, whether or not its bar is on screen. */
     private var markAllPress: Any? = null
@@ -747,7 +757,7 @@ class FeedViewModel @Inject constructor(
                 .collect { roster.forget() }
         }
         viewModelScope.launch {
-            messages.observeCurrentUserId().observedAgain().collect { userId ->
+            observeReader().collect { userId ->
                 currentUserId = userId
                 refreshUnreadAbove()
                 if (userId != null) restoreEdit(userId)
@@ -1122,6 +1132,11 @@ class FeedViewModel @Inject constructor(
         delay(EDITED_COPY_PAUSE_MS)
         true
     }
+
+    /** The last value stays while Room fails, but never over an account change: then it begins with [ended]. */
+    private fun <T> perSignIn(ended: T, observe: () -> Flow<T>): Flow<T> = signIn.flatMapLatest { observe().onStart { emit(ended) } }
+
+    private fun observeReader(): Flow<String?> = perSignIn(null) { messages.observeCurrentUserId().observedAgain() }
 
     private suspend fun storedRange(id: String): SeqRange? = orNull { messages.seqRange(id) }
 
@@ -1747,7 +1762,7 @@ class FeedViewModel @Inject constructor(
 
     /** The rows of the open channel, never those of the one before it. */
     private fun shownItems(): List<FeedItem> =
-        loadedItems?.takeIf { it.first == channel.value }?.second.orEmpty()
+        loadedItems?.takeIf { it.channelId == channel.value }?.items.orEmpty()
 
     private fun readPosition(state: ChannelUnread?): ChannelReadPosition? =
         state?.let { ChannelReadPosition(it.lastReadSeq, it.unreadCount, it.mentionCount) }

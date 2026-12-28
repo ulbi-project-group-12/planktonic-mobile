@@ -536,7 +536,7 @@ class MessageRepository @Inject constructor(
      * person's whatever the clean-up did, see [MessageDao.putAsideOthers]. Asked as the rows are handed over, so what
      * was read for the last user does not reach the next one.
      */
-    private fun readable(rows: List<MessageEntity>): List<MessageEntity> {
+    fun readable(rows: List<MessageEntity>): List<MessageEntity> {
         val user = signIns.user.value
         return if (rows.all { it.isFor(user) }) rows else rows.filter { it.isFor(user) }
     }

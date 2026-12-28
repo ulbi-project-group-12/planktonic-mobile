@@ -1,7 +1,10 @@
 package app.mobile
 
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.Tokens
 import app.mobile.data.Clock
+import app.mobile.data.local.MemberEntity
+import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedNotice
@@ -252,7 +255,7 @@ class SavedFeedTest {
             settle()
             assertTrue("conversations $failing", items().isNotEmpty())
             reads = 0
-            world.users.onRead = read
+            world.users.onRead = { read() }
             openAgain(at)
             assertTrue("users $failing", reads > 0 && items().isNotEmpty())
             if (at != null) assertEquals("users $failing", at, model.jumpSeq.value)
@@ -310,6 +313,71 @@ class SavedFeedTest {
         model.setSaved(item(6), on = true)
         settle()
         assertEquals(listOf(6L), marked())
+    }
+
+    private fun unsent(body: String) = MessageEntity("$ME", body, "$CHANNEL", null, null, body, 1, null, false, false, 0, MessageStatus.PENDING)
+
+    /** Rows that stay while Room fails, or the server's window, are of whoever saw them: the next account has the same channel. */
+    @Test
+    fun nothingOfOneAccountIsShownToTheNextWhileRoomFails() {
+        for (at in listOf(null, 5L)) for (isSwitch in listOf(true, false)) feedTest(count = 99, at = at) {
+            val text = "at $at switch $isSwitch"
+            world.messageDao.members.value = listOf(MemberEntity("team", "$BOB", "Bob"))
+            world.messageDao.messages.value += unsent("mine")
+            settle()
+            assertTrue(text, items().isNotEmpty())
+            assertEquals(text, "$ME", model.readerId.value)
+            if (at == null) assertTrue(text, items().any { it.body == "mine" })
+            world.messageDao.observeFailure = IOException("Room")
+            world.users.onRead = { throw IOException("Room") }
+            world.messageDao.messages.value += unsent("later")
+            world.messageDao.membersFailure = IOException("Room")
+            world.messageDao.members.value += MemberEntity("team", "$ME", "Me")
+            world.users.user.value = world.users.user.value?.copy(name = "Me too")
+            settle()
+            assertTrue(text, items().isNotEmpty())
+            assertEquals(text, setOf("$BOB"), model.memberNames.value.keys)
+            val next = Tokens("next", "next")
+            world.tokens.signIns.change {
+                if (!isSwitch) world.tokens.save(null)
+                world.tokens.save(next)
+                world.tokens.noteUser("$BOB")
+            }
+            // At once, not after the pause of a retry.
+            world.now()
+            assertNull(text, model.items.value)
+            assertNull(text, model.readerId.value)
+            assertTrue(text, model.memberNames.value.isEmpty())
+            settle()
+            assertNull(text, model.items.value)
+            // Their profile comes back before the rows do.
+            world.messageDao.membersFailure = null
+            world.users.onRead = {}
+            world.users.user.value = world.users.user.value?.copy(id = "$BOB")
+            settle()
+            assertTrue(text, items().isEmpty())
+            assertEquals(text, "$BOB", model.readerId.value)
+            world.messageDao.observeFailure = null
+            settle()
+            assertTrue(text, items().none { it.body == "mine" || it.body == "later" })
+        }
+    }
+
+    /** Room does not fail, it only takes its time. */
+    @Test
+    fun nothingOfOneAccountIsShownToTheNextWhileRoomIsSlow() = feedTest(count = 99) {
+        assertTrue(items().isNotEmpty())
+        val profile = CompletableDeferred<Unit>()
+        world.users.onRead = { profile.await() }
+        world.tokens.signIns.change {
+            world.tokens.save(Tokens("next", "next"))
+            world.tokens.noteUser("$BOB")
+        }
+        world.now()
+        assertNull(model.items.value)
+        profile.complete(Unit)
+        settle()
+        assertTrue(items().isNotEmpty())
     }
 
     /** The rows that were read before the failure stay, and change with everything else that a row shows. */

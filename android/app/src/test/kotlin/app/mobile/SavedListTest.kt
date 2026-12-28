@@ -627,6 +627,33 @@ class SavedListTest {
         assertEquals(listOf(true, true, true, true), marks())
     }
 
+    /** Removed and saved again elsewhere: the row said so, also when newer saves push it off the page that is read. */
+    @Test
+    fun aRowOfANewerListOutlivesItsPage() {
+        // Whether an older list, or the feed, had said that it is not saved.
+        for (isListed in listOf(true, false)) savedWorld {
+            server.pageSize = 2
+            if (isListed) saves(1)
+            open()
+            openList()
+            server.set(1, on = false)
+            openList()
+            assertEquals("listed $isListed", false, mark(1))
+            server.set(1, on = true)
+            openList()
+            assertEquals(listOf(1L), rows())
+            assertEquals(true, mark(1))
+            server.set(2, on = true)
+            server.set(3, on = true)
+            openList()
+            assertEquals(listOf(3L, 2L), rows())
+            assertEquals("listed $isListed", listOf(true, true, true, false), marks())
+            // A later word still counts.
+            set(1, on = false)
+            assertEquals(false, mark(1))
+        }
+    }
+
     /** The list was asked for before the save: it does not have it, and says nothing against it. */
     @Test
     fun aSaveOutOrDoneSinceTheListWasAskedForStays() {

@@ -453,7 +453,13 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         this.history.value = this.history.value + (history.channelId to history)
     }
 
-    override fun observeMembers(slug: String): Flow<List<MemberEntity>> = members.map { list -> list.filter { it.workspaceSlug == slug } }
+    override fun observeMembers(slug: String): Flow<List<MemberEntity>> = members.map { list ->
+        membersFailure?.let { failure -> throw failure }
+        list.filter { it.workspaceSlug == slug }
+    }
+
+    /** As [observeFailure], for the members. */
+    var membersFailure: Exception? = null
 
     override suspend fun clearMembers(slug: String) {
         members.value = members.value.filterNot { it.workspaceSlug == slug }

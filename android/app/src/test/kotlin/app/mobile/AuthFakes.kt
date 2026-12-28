@@ -136,7 +136,7 @@ class FakeCurrentUserDao : CurrentUserDao {
     val user = MutableStateFlow<CurrentUserEntity?>(null)
 
     /** Test hook for each value read; it may throw as Room does. */
-    var onRead: () -> Unit = {}
+    var onRead: suspend () -> Unit = {}
 
     override fun observe(): Flow<CurrentUserEntity?> = user.onEach { onRead() }
 
