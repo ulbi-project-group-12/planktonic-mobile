@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
@@ -28,9 +29,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -85,7 +88,12 @@ fun NewTaskSheet(
             state.lookalike?.let { Message(stringResource(R.string.task_create_lookalike, it)) }
             if (state.cut) Message(stringResource(R.string.task_create_text_cut))
             if (!state.keptInFull) Message(stringResource(R.string.task_create_text_not_kept))
-            if (state.source == TaskSourceState.LOST) {
+            if (state.source == TaskSourceState.UNKNOWN) {
+                val loading = stringResource(R.string.task_view_loading)
+                CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).semantics { contentDescription = loading })
+                return@Column
+            }
+            if (state.isHidden) {
                 Text(stringResource(R.string.task_from_message_hidden), style = MaterialTheme.typography.bodyMedium)
                 return@Column
             }

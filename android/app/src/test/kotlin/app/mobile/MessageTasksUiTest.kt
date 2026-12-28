@@ -214,6 +214,11 @@ class MessageTasksUiTest {
         sheet = sheet.copy(source = TaskSourceState.LOST)
         compose.waitForIdle()
         for (text in listOf("typed", "words", "Create task")) compose.onNodeWithText(text).assertDoesNotExist()
+        // Nobody has said yet: neither the text, nor that it is lost.
+        sheet = sheet.copy(source = TaskSourceState.UNKNOWN, failure = null)
+        compose.waitForIdle()
+        for (text in listOf("typed", "words", "Create task", "This message is not available.")) compose.onNodeWithText(text).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Loading the task").assertExists()
     }
 
     @Test

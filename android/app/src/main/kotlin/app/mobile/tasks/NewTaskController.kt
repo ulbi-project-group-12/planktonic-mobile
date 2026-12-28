@@ -32,6 +32,8 @@ enum class NewTaskFailure {
 
 /** What is known of the message a task is to be made from (UL-643). */
 enum class TaskSourceState {
+    /** Nobody has said yet. */
+    UNKNOWN,
     HERE,
 
     /** Deleted. */
@@ -67,7 +69,10 @@ data class NewTaskState(
 ) {
     /** Of a task from a message: it is made from what the reader has seen, so nothing changes while it is made. */
     val isLocked: Boolean get() = source != null && (submitting || waiting)
-    val isSourceGone: Boolean get() = source != null && source != TaskSourceState.HERE
+    val isSourceGone: Boolean get() = source != null && source != TaskSourceState.HERE && source != TaskSourceState.UNKNOWN
+
+    /** The texts quote the message: they show only while the reader is known to be in its channel. */
+    val isHidden: Boolean get() = source == TaskSourceState.UNKNOWN || source == TaskSourceState.LOST
 
     internal fun edited() = copy(failure = standingDoubt(), cut = false, lookalike = null)
 
@@ -110,7 +115,7 @@ class NewTaskController(
     private val mutableState = MutableStateFlow(
         initialState.copy(
             projectKey = if (source == null) projectKey else initialState.projectKey ?: projectKey,
-            source = source?.let { initialState.source ?: TaskSourceState.HERE },
+            source = source?.let { initialState.source ?: TaskSourceState.UNKNOWN },
         ),
     )
     val state: StateFlow<NewTaskState> = mutableState.asStateFlow()
@@ -161,7 +166,7 @@ class NewTaskController(
      * nothing else. Suspends through the one POST and, only after an unclear outcome, the one read of the list.
      */
     suspend fun submit(open: (TaskRoute) -> Unit): Boolean {
-        if (!store.isLive || mutableState.value.submitting || mutableState.value.waiting) return false
+        if (!store.isLive || mutableState.value.submitting || mutableState.value.waiting || mutableState.value.source == TaskSourceState.UNKNOWN) return false
         if (!isValid()) return false
         mutableState.update { it.copy(failure = it.standingDoubt(), lookalike = null) }
         // Without the list a task made by this press cannot be told from an older one.
