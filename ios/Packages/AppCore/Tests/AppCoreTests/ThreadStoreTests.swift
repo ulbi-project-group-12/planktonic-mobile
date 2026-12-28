@@ -713,11 +713,11 @@ struct ThreadStoreTests {
         #expect(await eventually { await world.server.isHolding })
         await world.server.allow()
         // Connected again, and no read of the channel has come back yet.
-        let grants = world.feed.grants
+        let grantedAt = world.feed.grantedAt
         world.feed.noteReconnected()
         await world.server.release()
         #expect(await eventually { await thread.root != nil })
-        #expect(world.feed.grants == grants)
+        #expect(world.feed.grantedAt == grantedAt)
         #expect(!world.feed.accessRefused)
     }
 
@@ -735,6 +735,9 @@ struct ThreadStoreTests {
             return await world.transport.count("/api/workspaces/team/projects") > lists
         })
         await quiet()
+        #expect(world.feed.timeline.isEmpty)
+        #expect(world.feed.outbox.last?.body == "mine")
+        await world.feed.loadLatest()
         #expect(world.feed.timeline.last?.body == "mine")
     }
 

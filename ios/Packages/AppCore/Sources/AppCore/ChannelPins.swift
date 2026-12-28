@@ -208,6 +208,8 @@ public final class ChannelPins {
         // Its own task: the panel that asked may close.
         traffic.asked += 1
         let task = Task {
+            // Replaced before it left: the later one tells more, and is not this one's to end.
+            guard reading?.askedAt == askedAt else { return traffic.asked -= 1 }
             // Another channel or a press may have met the limit since this was queued.
             guard pauseEnd == nil else {
                 traffic.asked -= 1
@@ -263,13 +265,17 @@ public final class ChannelPins {
     private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
         // Also of a read that another one has replaced.
         hold(after: error)
+        feed?.noteStillRefused(error, askedAt: access ?? [])
         let isRefusal = ChannelDirectory.isRefusal(error)
         guard reading?.askedAt == askedAt else {
             // The later one may fail, so the list goes now. It goes on, and brings the list back if it can.
             if isRefusal, answeredAt < askedAt, pins != nil {
                 hide(WorkspaceFailure(error))
-                _ = feed?.noteRefused(askedAt: access ?? [])
+                // An old answer changes nothing in the feed, so no page of its brings the list back.
+                if feed?.noteRefusedPins(askedAt: access ?? []) == false { readAfterRefusal() }
             }
+            // The pause is this channel's news too, also when the later one has ended already.
+            if error.apiError?.status == 429 { want() }
             return
         }
         drop()
@@ -319,7 +325,7 @@ public final class ChannelPins {
         drop()
         hide(failure)
         tellLost()
-        let isOld = triesAfterRefusal == 0 && feed?.noteRefused(askedAt: access ?? []) == false
+        let isOld = triesAfterRefusal == 0 && feed?.noteRefusedPins(askedAt: access ?? []) == false
         if wasReading || isOld { readAfterRefusal() }
     }
 
@@ -431,6 +437,7 @@ public final class ChannelPins {
     private func fail(_ press: Press, _ error: any Error, access: [Int]?) {
         hold(after: error)
         guard !retired else { return }
+        feed?.noteStillRefused(error, askedAt: access ?? [])
         let (status, code) = (error.apiError?.status, error.apiError?.code ?? "")
         if !error.neverLeft, status.map({ $0 >= 500 || $0 == 408 }) ?? true {
             // The server may have done it all the same.
@@ -443,7 +450,10 @@ public final class ChannelPins {
         case 404? where code == "message.not_found": tell(press, .messageNotFound)
         case 403?, 404?:
             tell(press, press.failure)
-            if answeredAt < press.at { return refuse(WorkspaceFailure(error), access: access) }
+            // Not a refusal of the account: that says nothing of the channel.
+            if answeredAt < press.at, MessageFeed.closesChannel(error) {
+                return refuse(WorkspaceFailure(error), access: access)
+            }
         default:
             tell(press, press.failure)
             // Without a connection nothing would come.

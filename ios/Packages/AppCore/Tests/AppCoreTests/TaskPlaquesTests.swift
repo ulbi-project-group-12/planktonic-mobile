@@ -290,7 +290,7 @@ private final class PlaqueWorld {
 
     /// "WEB-1 Fix it TODO"
     func plaques(_ seq: Int) -> [String] {
-        guard let row = feed.timeline.first(where: { $0.seq == Int64(seq) }) else { return ["no row"] }
+        guard let row = rows.first(where: { $0.seq == Int64(seq) }) else { return ["no row"] }
         return feed.tasks(of: row).map { "\($0.key) \($0.title) \($0.status)" }
     }
 
@@ -300,7 +300,9 @@ private final class PlaqueWorld {
     /// Lets everything under way end.
     func settle() async { await quiet(rounds: 15) }
 
-    func row(_ seq: Int) -> FeedMessage { feed.timeline.first { $0.seq == Int64(seq) }! }
+    /// Also those that a closed channel hides: nothing may show under them either.
+    var rows: [FeedMessage] { feed.isClosed ? feed.messages : feed.timeline }
+    func row(_ seq: Int) -> FeedMessage { rows.first { $0.seq == Int64(seq) }! }
     func sheet(_ seq: Int = 2) throws -> NewTask {
         try #require(
             NewTask(
@@ -311,6 +313,31 @@ private final class PlaqueWorld {
 @MainActor
 struct TaskPlaquesTests {
     // MARK: a page and events
+
+    /// UL-1053: the sheet starts with the words of the message. Those go with the channel, the reader's stay.
+    @Test func theSheetOfAClosedChannelHidesTheMessagesWords() async throws {
+        let world = await PlaqueWorld()
+        let sheet = try world.sheet()
+        #expect(!sheet.hidesTitle && !sheet.hidesDetails)
+        let title = sheet.title
+        let details = sheet.details
+        world.feed.noteRefused()
+        #expect(sheet.hidesTitle && sheet.hidesDetails)
+        sheet.details = "mine"
+        #expect(sheet.hidesTitle && !sheet.hidesDetails && sheet.block == .sourceGone)
+        #expect(sheet.title == title)
+        sheet.title = "mine too"
+        #expect(!sheet.hidesTitle)
+        sheet.title = title
+        await world.feed.retryOpen()
+        #expect(!sheet.hidesTitle && sheet.block == nil && sheet.title == title)
+        sheet.details = details
+        #expect(!sheet.hidesDetails)
+        // Without a message there is nothing to hide.
+        let plain = NewTask(store: world.store, projectKey: "WEB", currentUserID: { ada })
+        world.feed.noteRefused()
+        #expect(!plain.hidesTitle && !plain.hidesDetails)
+    }
 
     @Test func aPageBringsThePlaquesInTheOrderOfTheirNumbers() async {
         let world = await PlaqueWorld { server in
@@ -726,7 +753,7 @@ struct TaskPlaquesTests {
         await world.server.hold(.page)
         world.feed.noteRefused()
         await world.waits(.page)
-        world.feed.noteGranted()
+        world.feed.noteGranted(askedAt: world.feed.accessMoment)
         let seq = await world.server.addMessage()
         await world.hear(event("message:new", #"{"message":\#(await world.server.wire(seq))}"#))
         await world.hear(await world.server.make(from: seq).created)

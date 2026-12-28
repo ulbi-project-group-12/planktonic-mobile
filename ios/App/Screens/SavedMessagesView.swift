@@ -41,9 +41,9 @@ struct SavedMessagesSheet: View {
     }
 
     @ViewBuilder private func content(_ list: SavedMessagesList) -> some View {
-        if let items = list.items {
+        if let items = directory.shown(list) {
             // Removing every loaded entry still leaves "Show older" while older pages exist.
-            if items.isEmpty, !list.hasMore, list.loadFailure == nil {
+            if directory.savedNote(list) == .nothingSaved {
                 Text("Nothing saved yet. Use \u{201C}Add to saved\u{201D} in a message\u{2019}s menu to keep it here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -61,6 +61,15 @@ struct SavedMessagesSheet: View {
                                 Button("Try again") { Task { await list.catchUp() } }
                             }
                             .frame(maxWidth: .infinity)
+                        }
+                    }
+                    if directory.savedNote(list) == .allHidden {
+                        Section {
+                            Text("The messages saved here are in channels that are not available to you.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity)
                         }
                     }
                     if !items.isEmpty {

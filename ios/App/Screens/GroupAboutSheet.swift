@@ -11,8 +11,15 @@ struct GroupAboutSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Participants") {
-                    participants
+                if model.isUnavailable {
+                    Section {
+                        Text("This channel is not available to you.").foregroundStyle(.secondary)
+                        Button("Try again") { Task { await model.retry() } }
+                    }
+                } else {
+                    Section("Participants") {
+                        participants
+                    }
                 }
                 LeaveSection(place: .group, model: model.exit, navigation: navigation)
             }
@@ -65,7 +72,9 @@ struct AboutChannelButton: ViewModifier {
 
     func body(content: Content) -> some View {
         content.toolbar {
-            if directory.conversation(for: channelID)?.isGroup == true || directory.projectChannel(channelID) != nil {
+            if !directory.isClosed(channelID),
+                directory.conversation(for: channelID)?.isGroup == true || directory.projectChannel(channelID) != nil
+            {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         onAbout(channelID)

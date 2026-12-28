@@ -176,11 +176,15 @@ public final class ChannelReactions {
         let answer: Result<[Reaction], any Error>
         do { answer = .success(try await send(toggle)) } catch { answer = .failure(error) }
         // Retired or refused meanwhile: the queue was dropped.
-        guard let sent = queue.first, sent.number == toggle.number else { return }
+        guard let sent = queue.first, sent.number == toggle.number else {
+            // The chips are gone, but the channel may be closed for longer than was known.
+            if case .failure(let error) = answer, MessageFeed.closesChannel(error) { feed.noteRefused(askedAt: access) }
+            return
+        }
         queue.removeFirst()
         switch answer {
         case .success(let chips): land(chips, of: sent, sentAt: sentAt)
-        case .failure(let error): fail(error, of: sent, outdated: access != feed.accessMoment)
+        case .failure(let error): fail(error, of: sent, access: access)
         }
     }
 
@@ -223,8 +227,8 @@ public final class ChannelReactions {
         if inOrder { settleDoubt(id, askedAt: sentAt) } else { doubt(id) }
     }
 
-    /// [outdated]: the channel let the reader in, or came back, since the request went out.
-    private func fail(_ error: any Error, of toggle: Toggle, outdated: Bool) {
+    /// [access]: when the request went out.
+    private func fail(_ error: any Error, of toggle: Toggle, access: [Int]) {
         let api = error.apiError
         switch (api?.status, api?.code) {
         case (404?, "message.not_found"?):
@@ -237,10 +241,8 @@ public final class ChannelReactions {
             notice = .forbidden
         case (403?, _), (404?, _):
             notice = .failed
-            guard outdated else {
-                feed?.noteRefused()
-                return
-            }
+            guard MessageFeed.closesChannel(error) else { break }
+            if feed?.noteRefused(askedAt: access) == true { return }
             doubt(toggle.messageID)
             feed?.noteOldRefusal()
         default:

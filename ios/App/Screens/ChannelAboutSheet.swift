@@ -16,10 +16,10 @@ struct ChannelAboutSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if model.isRefused {
+                if model.isUnavailable {
                     Section {
                         Text("This channel is not available to you.").foregroundStyle(.secondary)
-                        Button("Try again") { Task { await model.load() } }
+                        Button("Try again") { Task { await model.retry() } }
                     }
                 } else {
                     kind
@@ -27,9 +27,10 @@ struct ChannelAboutSheet: View {
                     invite
                     invitations
                     Section("Members") { members }
-                    if let exit = model.exit {
-                        LeaveSection(place: .channel, model: exit, navigation: navigation) { await model.load() }
-                    }
+                }
+                // Not gone with the feed alone: a leave that is out says here how it ended.
+                if !model.isRefused, let exit = model.exit {
+                    LeaveSection(place: .channel, model: exit, navigation: navigation) { await model.load() }
                 }
             }
             .navigationTitle("About channel")
@@ -54,6 +55,10 @@ struct ChannelAboutSheet: View {
         // Nobody can be chosen any more: the right went, or the channel.
         .onChange(of: model.candidates == nil) { _, none in
             if none { choosing = false }
+        }
+        // These name people.
+        .onChange(of: model.isUnavailable) { _, unavailable in
+            if unavailable { (choosing, removing, revoking) = (false, nil, nil) }
         }
         // Only what is new: when one line goes, the others are not read again.
         .onChange(of: said) { old, new in

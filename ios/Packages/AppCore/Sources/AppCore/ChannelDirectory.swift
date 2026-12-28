@@ -129,6 +129,13 @@ public final class ChannelDirectory {
     /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
     /// again.
     private var removed: Set<String> = []
+    /// Those whose feed the server refused (`MessageFeed.accessRefused`), for whoever shows a channel's name.
+    private var refused: Set<String> = []
+    /// Of those, the ones that no list asked for since has named, each with the order of its refusal. The row, the
+    /// title, the search and "Saved" follow this: the lists know who is in a channel.
+    private var unnamed: [String: Int] = [:]
+    /// When the newest lists were asked for, by each channel that they name.
+    @ObservationIgnored private var namedAt: [String: Int] = [:]
     /// Removed while there was no outbox to take their messages and drafts from.
     @ObservationIgnored private var lostBeforeProfile: Set<String> = []
     /// The number of each channel's last removal, kept when the channel comes back and over a
@@ -206,9 +213,10 @@ public final class ChannelDirectory {
     }
 
     /// The name to show for a channel or conversation id, if it is listed. An archived channel is
-    /// named too (`isArchived` marks it). After `channel:removed` a project channel has no name at
-    /// once; a conversation keeps its title until the next list without it.
+    /// named too (`isArchived` marks it). A closed channel has no name until a list
+    /// asked for since names it (`hidesName`).
     public func title(for id: String) -> String? {
+        guard !hidesName(id) else { return nil }
         let id = id.lowercased()
         for channels in filterChannels.values {
             if let channel = channels.first(where: { $0.id.lowercased() == id }) { return channel.name }
@@ -263,7 +271,8 @@ public final class ChannelDirectory {
             let sightings = sessionClient.sightings
             // Each keeps its failure until all have answered: a refusal is of the whole workspace, and the
             // first failure would cancel the list that brings it.
-            // With the moment each came: what it says was read before that.
+            // With the moment each came: what it says was read before that. The channels of a project are asked for
+            // after the projects, so they also bring the moment of asking.
             async let projectList = outcome(of: started, askedAt) {
                 let list = try await client.projectList(path: .init(slug: slug)).ok.body.json
                 return (list, await self.noteAnswer())
@@ -281,10 +290,11 @@ public final class ChannelDirectory {
 
             let projectsOutcome = await projectList
             let channelsOutcome = await outcome(of: started, askedAt) { try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int).self
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int).self
             ) { group in
                 for (index, project) in try projectsOutcome.get().0.enumerated() {
                     group.addTask {
+                        let askedAt = await SavedOrder.next()
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
@@ -294,16 +304,16 @@ public final class ChannelDirectory {
                             return (
                                 index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
                                 filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState),
-                                answeredAt: answeredAt)
+                                askedAt: askedAt, answeredAt: answeredAt)
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [], filter: [], states: [], answeredAt: await self.noteAnswer())
+                            return (index: index, summaries: [], archived: [], filter: [], states: [], askedAt: askedAt, answeredAt: await self.noteAnswer())
                         }
                     }
                 }
-                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int)] = [:]
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int)] = [:]
                 for try await result in group {
-                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.answeredAt)
+                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.askedAt, result.answeredAt)
                 }
                 return byIndex
             } }
@@ -427,6 +437,15 @@ public final class ChannelDirectory {
             for id in unavailable.intersection(listedNow.map { $0.lowercased() }) {
                 makeAvailable(id)
             }
+            // Kept for a refusal still on its way: one asked for before these lists hides no name.
+            namedAt = Dictionary(uniqueKeysWithValues: listedIDs.map { ($0, askedAt) })
+            for list in channels.values {
+                for channel in list.filter { namedAt[channel.id.lowercased()] = list.askedAt }
+            }
+            for id in refused.intersection(listedIDs) where unnamed[id] ?? 0 < namedAt[id] ?? 0 {
+                unnamed[id] = nil
+                feeds[id]?.noteListed()
+            }
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
@@ -493,6 +512,18 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
+        feed.onRefused = { [weak self] refusedAt in
+            guard let self else { return }
+            guard let refusedAt else {
+                refused.remove(id)
+                unnamed[id] = nil
+                return
+            }
+            refused.insert(id)
+            // A list asked for after it is the newer news.
+            if namedAt[id] ?? 0 < refusedAt { unnamed[id] = max(unnamed[id] ?? 0, refusedAt) }
+        }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
@@ -578,7 +609,57 @@ public final class ChannelDirectory {
     /// The same of the other person in a direct message. A group has no such mark, as on the web, and
     /// nothing is said of somebody who left the workspace.
     public func isPeerOnline(in channelID: String) -> Bool {
-        directPeers[channelID.lowercased()].map(isOnline) == true
+        !hidesName(channelID) && directPeers[channelID.lowercased()].map(isOnline) == true
+    }
+
+    /// The channel is closed to the reader (`MessageFeed.isClosed`): nothing from inside it is shown.
+    public func isClosed(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return removed.contains(id) || refused.contains(id)
+    }
+
+    /// The channel is closed, and no list asked for since the refusal names it: its row, its name and what the
+    /// lists, the search and "Saved" have of it are hidden. They come back before the feed does, which waits for a
+    /// read of its own.
+    public func hidesName(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return removed.contains(id) || unnamed[id] != nil
+    }
+
+    /// The entries of "Saved" that may show. nil: nothing is loaded.
+    public func shown(_ list: SavedMessagesList) -> [SavedMessage]? {
+        list.items?.filter { !hidesName($0.channelID) }
+    }
+
+    public enum SavedNote: Equatable, Sendable {
+        case nothingSaved
+        /// What is loaded is all in channels whose name is hidden.
+        case allHidden
+    }
+
+    /// What "Saved" says in place of entries. nil: there are some, nothing is loaded yet, or a page or a retry that
+    /// can bring some is offered (with hidden ones the reader is told all the same).
+    public func savedNote(_ list: SavedMessagesList) -> SavedNote? {
+        guard let items = list.items, shown(list)?.isEmpty == true else { return nil }
+        if !items.isEmpty { return .allHidden }
+        return list.hasMore || list.loadFailure != nil ? nil : .nothingSaved
+    }
+
+    /// `filterChannels` without the ones whose name is hidden.
+    public var searchableChannels: [String: [ChannelSummary]] {
+        filterChannels.mapValues { $0.filter { !hidesName($0.id) } }
+    }
+
+    /// "Try again" of a screen about a closed channel: only a read of its feed opens it.
+    func reopen(_ channelID: String) async {
+        if isClosed(channelID) { await keptFeed(channelID)?.retryOpen() }
+    }
+
+    /// "Try again" on the closed screen of [feed], or of a thread in it. The lists come first: a channel that the
+    /// reader was removed from is open again once they name it.
+    public func retryClosed(_ feed: MessageFeed) async {
+        await reload()
+        if feed.isClosed { await feed.retryOpen() }
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -636,14 +717,14 @@ public final class ChannelDirectory {
 
     /// Why nothing can be written in a channel now.
     public enum ComposerBlock: Equatable, Sendable {
-        /// No list names the channel, or it was removed from the user.
+        /// No list names the channel, or it is closed to the user (`MessageFeed.isClosed`).
         case unavailable
         case archived
     }
 
     /// Why the composer of [feed] is closed; nil while it is open. It follows the lists.
     public func composerBlock(for feed: MessageFeed) -> ComposerBlock? {
-        if !feed.canSend { return .unavailable }
+        if !feed.canSend || feed.isClosed { return .unavailable }
         return isArchived(feed.channelID) ? .archived : nil
     }
 
@@ -874,10 +955,10 @@ public final class ChannelDirectory {
     }
 
     /// Nothing says the channel was lost: not by the lists, not by a removal, and its feed, if there is
-    /// one, was not refused.
+    /// one, was not refused since.
     func reaches(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
-        return !unavailable.contains(id) && !removed.contains(id) && feeds[id]?.accessRefused != true
+        return !unavailable.contains(id) && !hidesName(id)
     }
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go, with the draft and
@@ -898,6 +979,8 @@ public final class ChannelDirectory {
             let id = channelID.lowercased()
             unavailable.insert(id)
             let feed = feeds.removeValue(forKey: id)
+            refused.remove(id)
+            (unnamed[id], namedAt[id]) = (nil, nil)
             // Suspended first: a channel the reader lost gets no last read mark.
             feed?.suspend()
             feed?.retire()
@@ -1298,6 +1381,8 @@ public final class ChannelDirectory {
         shownThreads = [:]
         unavailable = []
         removed = []
+        refused = []
+        (unnamed, namedAt) = ([:], [:])
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

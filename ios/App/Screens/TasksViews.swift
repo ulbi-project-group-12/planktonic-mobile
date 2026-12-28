@@ -453,7 +453,7 @@ struct TaskCardView: View {
 
     private func sourceMessage(_ source: TaskSource) -> some View {
         Section("Source message") {
-            if !source.readable {
+            if !source.readable || directory.hidesName(source.channelID) {
                 Text("You can\u{2019}t read the channel of this message.").foregroundStyle(.secondary)
             } else {
                 if source.deleted {
@@ -501,25 +501,30 @@ struct NewTaskSheet: View {
                     }
                 }
                 if model.isFromMessage { projectSection }
-                Section {
-                    TextField("What needs to be done", text: $model.title)
-                        .disabled(model.isLocked)
-                        .focused($titleFocused)
-                        .accessibilityLabel("Title")
-                } header: {
-                    Text("Title")
-                } footer: {
-                    TaskTextCounter(value: model.title, max: NewTask.titleMax)
+                // The words of a message that may not be shown; `model.block` says why.
+                if !model.hidesTitle {
+                    Section {
+                        TextField("What needs to be done", text: $model.title)
+                            .disabled(model.isLocked)
+                            .focused($titleFocused)
+                            .accessibilityLabel("Title")
+                    } header: {
+                        Text("Title")
+                    } footer: {
+                        TaskTextCounter(value: model.title, max: NewTask.titleMax)
+                    }
                 }
-                Section {
-                    TextField("Details, links or acceptance criteria", text: $model.details, axis: .vertical)
-                        .lineLimit(4...12)
-                        .disabled(model.isLocked)
-                        .accessibilityLabel("Description")
-                } header: {
-                    Text("Description")
-                } footer: {
-                    TaskTextCounter(value: model.details, max: NewTask.descriptionMax)
+                if !model.hidesDetails {
+                    Section {
+                        TextField("Details, links or acceptance criteria", text: $model.details, axis: .vertical)
+                            .lineLimit(4...12)
+                            .disabled(model.isLocked)
+                            .accessibilityLabel("Description")
+                    } header: {
+                        Text("Description")
+                    } footer: {
+                        TaskTextCounter(value: model.details, max: NewTask.descriptionMax)
+                    }
                 }
                 Section {
                     Button {

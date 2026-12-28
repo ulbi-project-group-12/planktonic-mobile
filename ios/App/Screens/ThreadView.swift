@@ -170,10 +170,10 @@ private struct ThreadContent: View {
     @State private var onScreen = false
     /// The last reply before a page the reader asked for: VoiceOver goes on after it.
     @State private var continuesAfter: Int?
-    @State private var file: DownloadPresentation?
+    @State private var file: ChannelBound<DownloadPresentation>?
     @State private var downloadFailed = false
     /// The stored reply whose deletion waits for the confirmation.
-    @State private var deleting: FeedMessage?
+    @State private var deleting: ChannelBound<FeedMessage>?
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: String?
 
@@ -229,18 +229,21 @@ private struct ThreadContent: View {
             }
         }
         .modifier(MessageChangeDialogs(
-            changes: composer.changes, deleting: $deleting,
+            changes: composer.changes, closed: feed.isClosed, deleting: $deleting.over(feed),
             authorName: { feed.authorName(for: $0, readerID: user.id) }, onDelete: delete))
         .onChange(of: thread.root == nil, initial: true) { _, hidden in
-            if hidden { deleting = nil }
+            if hidden { (deleting, file, downloadFailed) = (nil, nil, false) }
             noteShown()
         }
         .onChange(of: newCount) { old, new in
             // Once, not for every reply that follows.
             if old == 0, new > 0 { announce(String(localized: "\(new) new replies")) }
         }
-        .onChange(of: thread.failure) { _, failure in
-            switch failure {
+        .onChange(of: thread.notice) { _, notice in
+            switch notice {
+            // The feed beside the thread says it itself.
+            case .channelClosed?:
+                if covers || !feed.loadedOnce { announce(String(localized: "This channel is not available to you.")) }
             case .notAvailable?: announce(String(localized: "This message is not available."))
             case .notLoaded?: announce(String(localized: "Couldn't load the thread."))
             case nil: break
@@ -254,7 +257,7 @@ private struct ThreadContent: View {
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
         }
-        .sheet(item: $file) { $0.view.coversFeed(navigation) }
+        .sheet(item: $file.over(feed)) { $0.view.coversFeed(navigation) }
         .fullScreenCover(item: lightbox) { selection in
             AttachmentLightbox(selection: selection, store: attachments, window: navigation.windowID)
                 .coversFeed(navigation)
@@ -313,7 +316,15 @@ private struct ThreadContent: View {
         case nil:
             ProgressView().accessibilityLabel("Loading thread")
         case .notAvailable?:
-            Text("This message is not available.").foregroundStyle(.secondary).padding()
+            VStack(spacing: 12) {
+                Text(feed.isClosed ? "This channel is not available to you." : "This message is not available.")
+                    .foregroundStyle(.secondary)
+                if feed.isClosed {
+                    // The feed's own button is under this screen on a phone.
+                    Button("Try again") { Task { await directory.retryClosed(feed) } }
+                }
+            }
+            .padding()
         case .notLoaded?:
             VStack(spacing: 12) {
                 Text("Couldn't load the thread.").foregroundStyle(.red)
@@ -376,7 +387,7 @@ private struct ThreadContent: View {
             }
         }
         if actions.delete {
-            Button(role: .destructive) { deleting = message } label: {
+            Button(role: .destructive) { deleting = ChannelBound(message, over: feed) } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
@@ -385,7 +396,9 @@ private struct ThreadContent: View {
     /// The composer owns the request, so it goes on when the thread closes.
     private func delete(_ message: FeedMessage) {
         Task {
-            if await directory.delete(message, of: feed, thread: composer) { announce(String(localized: "Message deleted")) }
+            if await directory.delete(message, of: feed, thread: composer), !feed.isClosed {
+                announce(String(localized: "Message deleted"))
+            }
         }
     }
 
@@ -406,13 +419,13 @@ private struct ThreadContent: View {
     }
 
     private func download(_ attachment: FeedAttachment) {
-        guard let attachments else { return }
+        guard let attachments, let opening = ChannelBound(attachment, over: feed) else { return }
         Task {
             do {
                 let downloaded = try await attachments.downloaded(attachment)
-                if onScreen { file = downloaded }
+                if onScreen, thread.root != nil, let bound = opening.with(downloaded) { file = bound }
             } catch {
-                if onScreen, !(error is CancellationError) { downloadFailed = true }
+                if onScreen, thread.root != nil, opening.shown != nil, !(error is CancellationError) { downloadFailed = true }
             }
         }
     }

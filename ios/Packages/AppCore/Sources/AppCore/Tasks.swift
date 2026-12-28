@@ -687,6 +687,7 @@ public final class NewTask: Identifiable {
         let directory: ChannelDirectory
         let feed: MessageFeed
         let message: FeedMessage
+        let draft: (title: String, details: String)
 
         /// Why nothing may be made from it now, by the newest copy the feed has had, also when it shows another
         /// part of the history.
@@ -736,10 +737,11 @@ public final class NewTask: Identifiable {
         self.clock = clock
         self.store = store
         self.currentUserID = currentUserID
-        source = Source(directory: directory, feed: feed, message: message)
+        let draft = taskDraft(fromMessage: message.body)
+        source = Source(directory: directory, feed: feed, message: message, draft: draft)
         feed.hold(message)
         picked = directory.forwardPlace(of: feed.channelID)?.projectKey
-        (title, details) = taskDraft(fromMessage: message.body)
+        (title, details) = draft
     }
 
     /// Where the task goes. Nil: the person has to pick one, or the picked one is not offered any more.
@@ -766,6 +768,10 @@ public final class NewTask: Identifiable {
     /// The message cannot be read any more, or its channel was archived: nothing is sent, and what is typed
     /// stays. It ends with its reason.
     public var block: Failure? { source?.block }
+
+    /// The channel is closed, and the text is still the message's. What the reader has written stays.
+    public var hidesTitle: Bool { source.map { $0.feed.isClosed && title == $0.draft.title } ?? false }
+    public var hidesDetails: Bool { source.map { $0.feed.isClosed && details == $0.draft.details } ?? false }
 
     /// A press is under way: the project and the texts of a message's task stay as they are.
     public var isLocked: Bool { source != nil && (submitting || waiting) }

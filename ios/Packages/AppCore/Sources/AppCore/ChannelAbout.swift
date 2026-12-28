@@ -89,6 +89,8 @@ public final class ChannelAbout: Identifiable {
     public private(set) var invitationsFailed = false
     /// The server refused the channel: nothing of it shows until a later read succeeds.
     public private(set) var isRefused = false
+    /// The same, or its feed was refused.
+    public var isUnavailable: Bool { isRefused || directory.isClosed(channelID) }
     /// One change at a time.
     public private(set) var working: Work?
     public private(set) var failure: Failure?
@@ -161,6 +163,12 @@ public final class ChannelAbout: Identifiable {
         let task = Task { await readAll() }
         reading = task
         await task.value
+    }
+
+    /// "Try again" while the channel is closed.
+    public func retry() async {
+        if directory.isCurrent(ticket) { await directory.reopen(channelID) }
+        await load()
     }
 
     private func readAll() async {

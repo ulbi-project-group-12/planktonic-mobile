@@ -511,8 +511,10 @@ struct ChannelPinsOrderTests {
     @Test func theFeedHearsOfTheRefusalOfAReplacedRead() async {
         let world = await PinWorld()
         await world.server.fail(.answer(500, "internal"), .answer(403, "channel.forbidden"))
-        for _ in 0..<3 { world.pins.refetch() }
-        await world.expectOut("list", "list", "list")
+        for count in 1...3 {
+            world.pins.refetch()
+            #expect(await eventually { await world.server.out().count == count })
+        }
         // The feed's own reads are over.
         await quiet(rounds: 30)
         let pages = await world.server.pages
@@ -812,6 +814,98 @@ struct ChannelPinsOrderTests {
         await world.expectQuiet()
         world.clock.advance(by: .seconds(60))
         await world.expectOut("list")
+    }
+
+    /// The read that took its place has ended already: one more follows the pause, by itself.
+    @Test func theLimitOfAReplacedReadIsFollowedByARead() async {
+        let world = await PinWorld()
+        await world.server.fail(.limited(60_000))
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.pins.refetch()
+        await world.expectOut("list", "list")
+        await world.answer(1)
+        #expect(world.shown == [3])
+        await world.answer(0)
+        await world.expectNoneOut()
+        #expect(world.shown == [3] && world.pins.loadFailure == nil)
+        world.clock.advance(by: .seconds(60))
+        await world.expectOut("list")
+        await world.answer()
+        world.clock.advance(by: .seconds(600))
+        await world.expectNoneOut()
+    }
+
+    /// Replaced before it left: only the one in its place goes out, and no pause that begins between them can
+    /// make the older one end it.
+    @Test func aReplacedReadThatNeverLeftIsNotSent() async {
+        let world = await PinWorld()
+        let before = await world.server.lists()
+        world.pins.refetch()
+        world.pins.refetch()
+        await world.expectOut("list")
+        await quiet()
+        #expect(await world.server.lists() == before + 1)
+        await world.answer()
+        #expect(world.shown == [3] && !world.pins.loading)
+        await world.expectQuiet()
+    }
+
+    /// The socket came back, the read of then failed, and the one from before says "no": that is old news, but the
+    /// list is gone, so it is asked for once more.
+    @Test func anOldRefusalOfAReplacedReadIsFollowedByARead() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(403, "channel.forbidden"), .answer(500, "internal"))
+        world.pins.refetch()
+        await world.expectOut("list")
+        await world.store.connect()
+        await world.expectOut("list", "list")
+        await world.answer(1)
+        #expect(world.shown == [3])
+        await quiet(rounds: 30)
+        let pages = await world.server.pages
+        await world.answer(0)
+        #expect(world.pins.pins == nil)
+        await world.expectOut("list")
+        // The feed is not asked: the connection has told it about the access already.
+        #expect(await world.server.pages == pages)
+        await world.answer()
+        #expect(world.shown == [3])
+        await world.expectQuiet()
+    }
+
+    /// The feed heard of the refusal and asks for itself: until it is let in, the pins ask for nothing.
+    @Test func aRefusalTheFeedTookWaitsForItsAnswer() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(403, "channel.forbidden"), .answer(500, "internal"))
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.pins.refetch()
+        await world.expectOut("list", "list")
+        await world.answer(1)
+        await world.server.refusePages(503)
+        await world.answer(0)
+        #expect(world.pins.pins == nil)
+        await world.expectNoneOut()
+        await world.server.refusePages(nil)
+        world.clock.advance(by: .seconds(60))
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.shown == [3])
+    }
+
+    /// Only a limit is news of a replaced read.
+    @Test func anotherFailureOfAReplacedReadAsksForNothing() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(500, "internal"))
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.pins.refetch()
+        await world.expectOut("list", "list")
+        await world.answer(1)
+        await world.answer(0)
+        await world.expectNoneOut()
+        #expect(world.shown == [3] && world.pins.loadFailure == nil)
     }
 
     @Test func aShorterLimitDoesNotCutALongerOne() async {
@@ -1726,7 +1820,7 @@ private final class PinChaos {
             if !isOver(owner) { quietUntil = max(quietUntil, clock.now + .seconds(90)) }
             // Of another feed's limit this one hears when it wants a list.
             if isMine { unclear { $0 > listOut } }
-            if isCurrent { owesRead = true }
+            if isMine { owesRead = true }
         }
         var refuses = false
         if case .answer(let status, _)? = request.failure, status == 404, isMine, index > proved {

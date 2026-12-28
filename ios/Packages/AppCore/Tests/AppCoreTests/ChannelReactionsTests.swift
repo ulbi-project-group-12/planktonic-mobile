@@ -229,10 +229,12 @@ private final class ReactionWorld {
         #expect(await eventually { await feed.unverifiedSeqsForTests.isEmpty })
     }
 
-    func row(_ seq: Int) -> FeedMessage { feed.timeline.first { $0.seq == Int64(seq) }! }
+    /// Also those that a closed channel hides: nothing may show under them either.
+    var rows: [FeedMessage] { feed.isClosed ? feed.messages : feed.timeline }
+    func row(_ seq: Int) -> FeedMessage { rows.first { $0.seq == Int64(seq) }! }
     /// "👍2*": two people, the reader among them.
     func chips(_ seq: Int) -> String {
-        guard let row = feed.timeline.first(where: { $0.seq == Int64(seq) }) else { return "no row" }
+        guard let row = rows.first(where: { $0.seq == Int64(seq) }) else { return "no row" }
         return feed.reactions(of: row).map { "\($0.emoji)\($0.count)\($0.mine ? "*" : "")" }.joined(separator: " ")
     }
     func tap(_ emoji: String, _ seq: Int) { feed.toggleReaction(emoji, on: row(seq)) }
@@ -613,9 +615,10 @@ struct ChannelReactionsTests {
         #expect(await world.reads() == reads)
     }
 
-    @Test func aRefusedTapWithAnEventMeanwhileIsReadAgain() async {
+    @Test(arguments: [(429, "x"), (403, "message.reaction_forbidden"), (403, "auth.email_not_verified")])
+    func aRefusedTapWithAnEventMeanwhileIsReadAgain(status: Int, code: String) async {
         let world = await ReactionWorld()
-        await world.server.fail(.answer(429, "x"))
+        await world.server.fail(.answer(status, code))
         await world.server.holdToggles()
         world.tap("👍", 3)
         await world.waits()
@@ -1002,6 +1005,19 @@ struct ChannelReactionsTests {
         if !gone { await world.settle() }
         #expect(await eventually { await world.feed.takesReactions == !gone })
         #expect(world.feed.reactions.notice == .failed)
+    }
+
+    /// A refusal of the account is not one of the channel.
+    @Test func aRefusalOfTheAccountHidesNothing() async {
+        let world = await ReactionWorld { await $0.react(grace, "👍", on: 3) }
+        await world.server.fail(.answer(403, "auth.email_not_verified"))
+        let reads = await world.reads()
+        world.tap("🎉", 3)
+        #expect(await eventually { await world.feed.reactions.notice == .failed })
+        await world.shows(3, "👍1")
+        #expect(world.feed.takesReactions)
+        await quiet()
+        #expect(await world.reads() == reads)
     }
 
     /// Every further refusal says nothing new.
