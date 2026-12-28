@@ -368,6 +368,11 @@ class SavedFeedTest {
     fun nothingOfOneAccountIsShownToTheNextWhileRoomIsSlow() = feedTest(count = 99) {
         assertTrue(items().isNotEmpty())
         val profile = CompletableDeferred<Unit>()
+        // As a screen that is still there has it.
+        var onScreen: List<FeedItem>? = null
+        world.test.backgroundScope.launch { model.items.collect { onScreen = it } }
+        world.now()
+        assertTrue(onScreen.orEmpty().isNotEmpty())
         world.users.onRead = { profile.await() }
         world.tokens.signIns.change {
             world.tokens.save(Tokens("next", "next"))
@@ -375,6 +380,7 @@ class SavedFeedTest {
         }
         world.now()
         assertNull(model.items.value)
+        assertNull(onScreen)
         profile.complete(Unit)
         settle()
         assertTrue(items().isNotEmpty())

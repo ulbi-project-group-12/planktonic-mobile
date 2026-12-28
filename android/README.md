@@ -614,7 +614,7 @@ Versions without a path in their filter leave its links to the browser.
   - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
     the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
 - **Opening a channel that cannot be read** (UL-606): Room may fail at any read on the way, and the server's page is shown
-  without it; what the feed observes in Room is asked for again after a pause, and the server's page or the last rows stay meanwhile, never over an account change. When a message is to be opened and the server
+  without it; what the feed observes in Room is asked for again after a pause, and the server's page or the last rows stay meanwhile, never over an account change. A state that a screen collects only while it shows (`WhileSubscribed`) keeps its last value: what is of an account goes through `onlyFor` (`auth/OfSignIn.kt`), or the next account's first frame has it. When a message is to be opened and the server
   answers `channel.not_found`, the error says so (`FeedViewModel.notFound`) until a read of the channel asked for later works.
   Only the words differ: "Try again", the stored and unsent rows and the composer stay. Hiding a refused channel is UL-1055.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,

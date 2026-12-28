@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.OfSignIn
 import app.mobile.auth.TokenStore
+import app.mobile.auth.onlyFor
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ChannelReadTracker
 import app.mobile.chats.ChannelReadPosition
@@ -404,7 +406,7 @@ class FeedViewModel @Inject constructor(
     /** Oldest first; null until the feed answers. A window covers Room until Room contains its join. */
     val items: StateFlow<List<FeedItem>?> = combine(channel, signIn, ::Pair)
         .flatMapLatest { (id, signIn) ->
-            if (id == null) {
+            val shown = if (id == null) {
                 flowOf(null)
             } else {
                 // The chips, the threads and the tasks are looked up below, for the rows as they are shown.
@@ -459,8 +461,10 @@ class FeedViewModel @Inject constructor(
                     // What the last account saw goes at once, whatever Room does.
                     .onStart { if (loadedItems?.signIn != signIn) emit(null) }
             }
+            shown.map { OfSignIn(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor { tokens.session.value?.signIn }
 
     private val roomHasMoreBefore = channel
         .flatMapLatest { id -> id?.let(messages::observeHasMoreBefore)?.observedAgain() ?: flowOf(false) }

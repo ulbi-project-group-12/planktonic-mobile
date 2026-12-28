@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import android.app.Application
@@ -28,12 +29,15 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.mobile.auth.Tokens
 import app.mobile.chats.ChannelOpening
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.ChannelFeedRoute
 import org.junit.Assert.assertNotNull
@@ -66,6 +70,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 /** The view model of a channel outlives its screen: a reconnect must not read a channel that was left (UL-831). */
 @RunWith(RobolectricTestRunner::class)
@@ -135,6 +141,38 @@ class FeedRouteTest {
             SemanticsMatcher("starts a thread") { node -> node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().any { it.label == "Reply in thread" } },
         ).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
     }
+
+    /** The feed is left with an unsent message, [between] happens after [seconds], and it is shown again: the texts of its very first frame. */
+    private fun firstFrameAfter(seconds: Long, between: () -> Unit): List<String> {
+        dao.messages.value += MessageEntity("$ME", "mine", channel, null, null, "not sent yet", 1, null, false, false, 0, MessageStatus.PENDING)
+        show()
+        compose.onNodeWithText("not sent yet").assertExists()
+        compose.runOnUiThread { shown = false }
+        compose.waitForIdle()
+        ShadowLooper.idleMainLooper(seconds, TimeUnit.SECONDS)
+        compose.runOnUiThread(between)
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { shown = true }
+        // The first frame that has the feed, whatever is in it.
+        while (compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty()) compose.mainClock.advanceTimeByFrame()
+        return listOf("m5", "not sent yet").filter { compose.onAllNodes(hasText(it)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun theNextAccountNeverSeesAFrameOfTheLastOnes() {
+        assertEquals(
+            emptyList<String>(),
+            firstFrameAfter(6) {
+                tokens.save(null)
+                tokens.save(Tokens("next", "next"))
+                tokens.noteUser("$BOB")
+            },
+        )
+    }
+
+    /** Nobody collects any more, and nothing is lost by that. */
+    @Test
+    fun theSamePersonIsBackAfterAMinuteWithoutABlankFrame() = assertEquals(listOf("m5", "not sent yet"), firstFrameAfter(60) {})
 
     @After
     fun clear() = compose.runOnUiThread { owner.viewModelStore.clear() }

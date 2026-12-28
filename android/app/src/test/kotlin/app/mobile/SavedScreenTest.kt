@@ -22,9 +22,11 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -83,6 +85,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 /** The "Saved" screen, the mark and the menu of a message, and the way from the list to the message (UL-606). */
 @RunWith(RobolectricTestRunner::class)
@@ -353,6 +357,23 @@ class SavedScreenTest {
         opened = openingOf("$CHANNEL")
         compose.waitForIdle()
         compose.runOnIdle { assertEquals(4L, model().jumpSeq.value) }
+    }
+
+    /** Nobody collects the rows any more: they and the place are there at once all the same. */
+    @Test
+    fun theSamePersonIsBackAtTheirPlaceAfterAMinute() {
+        shell(5)
+        compose.setContent(content)
+        tap("Profile")
+        described(". m5").performClick()
+        compose.onNodeWithText("m5").assertIsDisplayed()
+        tap("Profile")
+        compose.onNodeWithText("m5").assertDoesNotExist()
+        ShadowLooper.idleMainLooper(60, TimeUnit.SECONDS)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Chats").performClick()
+        while (compose.onAllNodesWithText("m6").fetchSemanticsNodes().isEmpty() && compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty()) compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText("m5").assertIsDisplayed()
     }
 
     /** Asked for by something beside the feed. */

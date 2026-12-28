@@ -2,8 +2,10 @@ package app.mobile.ui.chats
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.OfSignIn
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
+import app.mobile.auth.onlyFor
 import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
@@ -103,7 +105,7 @@ class ChatsViewModel @Inject constructor(
     /** The list and the archived channels beside it, of one read; null until Room answers for the first time. */
     val list: StateFlow<ChatsList?> = combine(slug, signIns.changes, ::Pair)
         .flatMapLatest { (current, signIn) ->
-            if (current == null) {
+            val shown = if (current == null) {
                 flowOf(ChatsList(emptyList(), emptyList()))
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
@@ -112,8 +114,10 @@ class ChatsViewModel @Inject constructor(
                     ChatsList(sectionsOf(rows, listed, read), archivedOf(rows))
                 }
             }
+            shown.map { OfSignIn<ChatsList?>(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor { signIns.current }
 
     private val refreshingState = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = refreshingState.asStateFlow()
