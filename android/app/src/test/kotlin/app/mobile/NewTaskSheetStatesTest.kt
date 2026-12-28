@@ -74,7 +74,8 @@ class TasksProcess(
     )
     val messagesApi = FakeMessagesApi()
     val messages = MessageRepository(messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), clock, tokens.signIns, plaques = tasks.plaques)
-    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime(), saved, savedTexts, clock, messages)
+    val realtime = FakeRealtime()
+    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, savedTexts, clock, messages)
 
     val sheet get() = viewModel.newTask.value
     val signIn get() = tokens.current.signIn
@@ -1136,5 +1137,15 @@ class NewTaskSheetStatesTest {
         assertEquals(0, process.taskApi.createCalls.size)
         assertEquals(reads, process.taskApi.listCalls.size)
         assertNotNull(process.sheet)
+    }
+
+    /** A field of a later version, UL-993 for one, takes no text away. */
+    @Test
+    fun aDraftOfALaterVersionIsRead() {
+        val key = NewTaskKey("account-1", "team", "WEB")
+        val saved = SavedStateHandle()
+        NewTaskDrafts(saved, SavedTexts()).put(key, NewTaskState("typed"), open = true)
+        saved[NewTaskDrafts.SAVED] = checkNotNull(saved.get<String>(NewTaskDrafts.SAVED)).replace("{", """{"later":["x"],""")
+        assertEquals("typed", NewTaskDrafts(saved, SavedTexts()).find(key)?.title)
     }
 }

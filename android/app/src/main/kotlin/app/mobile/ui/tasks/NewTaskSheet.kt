@@ -21,6 +21,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,8 @@ fun NewTaskSheet(
     onDismiss: () -> Unit,
     projects: List<Project>? = null,
     onProject: (String) -> Unit = {},
+    projectsFailed: Boolean = false,
+    onReadProjects: () -> Unit = {},
 ) {
     val locked by rememberUpdatedState(state.submitting)
     val sheet = rememberBottomSheetState(SheetValue.Hidden, confirmValueChange = { !(locked && it == SheetValue.Hidden) })
@@ -85,6 +88,10 @@ fun NewTaskSheet(
             if (state.source == TaskSourceState.LOST) {
                 Text(stringResource(R.string.task_from_message_hidden), style = MaterialTheme.typography.bodyMedium)
                 return@Column
+            }
+            if (state.source != null && projectsFailed) {
+                Message(stringResource(R.string.task_projects_load_failed))
+                TextButton(onClick = onReadProjects) { Text(stringResource(R.string.action_retry)) }
             }
             if (state.source != null) ProjectField(state.projectKey, projects, enabled = !state.isLocked, onProject)
             OutlinedTextField(

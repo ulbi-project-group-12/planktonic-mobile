@@ -664,7 +664,7 @@
     <string name="task_from_message_no_projects">В этом пространстве нет проекта, где вы можете создавать задачи.</string>
     <string name="task_from_message_gone">Это сообщение недоступно.</string>
     <string name="task_from_message_archived">Канал в архиве: из его сообщений задачи не создаются.</string>
-    <string name="task_from_message_hidden">Сейчас вы не можете читать его канал. Ваш текст вернётся вместе с доступом, если не закрывать это окно.</string>
+    <string name="task_from_message_hidden">Сейчас вы не можете читать его канал. Ваш текст сохранён и вернётся вместе с доступом.</string>
     <string name="task_project_option">%1$s — %2$s</string>
     <string name="task_made">Задача %1$s создана</string>
     <string name="task_made_open">Открыть</string>

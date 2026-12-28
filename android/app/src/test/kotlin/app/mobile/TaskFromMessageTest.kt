@@ -2,6 +2,8 @@ package app.mobile
 
 import app.mobile.auth.Tokens
 import app.mobile.chats.LiveMessageKind
+import app.mobile.data.local.ConversationEntity
+import app.mobile.data.local.ConversationKind
 import app.mobile.tasks.MessageRef
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
@@ -13,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -196,6 +199,94 @@ class TaskFromMessageTest {
         process.messages.refreshLatest("$CHANNEL")
         advanceUntilIdle()
         assertEquals(listOf("Fix it", TaskSourceState.HERE, null), process.sheet?.run { listOf(title, source, failure) })
+    }
+
+    /** Nobody has the channel open: the sheet asks for it, once each time, and on a new connection when that failed. */
+    @Test
+    fun aChannelThatIsListedAgainIsAskedForByTheSheet() = runTest {
+        val process = opened(process())
+        val listed = process.channelsApi.channels
+        process.viewModel.updateNewTaskTitle("mine")
+        process.channelIsGone()
+        runCurrent()
+        assertEquals(TaskSourceState.LOST, process.sheet?.source)
+        val before = process.messagesApi.listArgs.size
+        process.messagesApi.listFailure = { httpError(503) }
+        process.channelsApi.channels = listed
+        repeat(3) { process.conversations.refresh("team") }
+        advanceUntilIdle()
+        assertEquals("one read", 1, process.messagesApi.listArgs.size - before)
+        assertEquals(TaskSourceState.LOST, process.sheet?.source)
+        process.messagesApi.listFailure = null
+        process.realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        runCurrent()
+        process.realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+        assertEquals(listOf("mine", TaskSourceState.HERE), process.sheet?.run { listOf(title, source) })
+    }
+
+    /** Nobody throws away a text that they do not see. */
+    @Test
+    fun aSheetClosedWhileItsTextIsHiddenKeepsIt() = runTest {
+        val process = opened(process())
+        val listed = process.channelsApi.channels
+        process.viewModel.updateNewTaskTitle("mine")
+        process.channelIsGone()
+        runCurrent()
+        process.viewModel.dismissNewTask()
+        assertNull(process.sheet)
+        process.channelsApi.channels = listed
+        process.conversations.refresh("team")
+        process.messages.refreshLatest("$CHANNEL")
+        advanceUntilIdle()
+        assertNull(process.sheet)
+        assertEquals("mine", opened(process).sheet?.title)
+        process.viewModel.dismissNewTask()
+        assertEquals("one that is seen is thrown away", "", process.savedText())
+    }
+
+    @Test
+    fun projectsThatCouldNotBeReadAreNoLackOfProjects() = runTest {
+        val process = TasksProcess(testScheduler)
+        process.currentWorkspace.set("team")
+        process.channelsApi.channels = { key -> if (key == "WEB") listOf(channel("general").copy(id = CHANNEL)) else emptyList() }
+        process.signedInto("team")
+        process.conversationDao.rows.value = listOf(ConversationEntity("team", "$CHANNEL", ConversationKind.CHANNEL, "general", false, true, null, null, 0, null, null, null).copy(projectKey = "WEB"))
+        process.workspaceApi.projects = { throw httpError(503) }
+        runCatching { process.conversations.refresh("team") }
+        runCurrent()
+        opened(process)
+        assertEquals(listOf(null, true, "WEB"), listOf(process.viewModel.taskProjects.value, process.viewModel.taskProjectsFailed.value, process.sheet?.projectKey))
+        process.workspaceApi.projects = { listOf(project("WEB"), project("CORE")) }
+        process.viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf(2, false, "WEB"), listOf(process.viewModel.taskProjects.value?.size, process.viewModel.taskProjectsFailed.value, process.sheet?.projectKey))
+    }
+
+    /** The lists say whose workspace a channel is of, before any of its messages is read. */
+    @Test
+    fun aListOfChannelsTellsWhereTheyAre() = runTest {
+        val process = TasksProcess(testScheduler)
+        process.currentWorkspace.set("team")
+        process.arrive()
+        assertTrue(process.tasks.plaques.knowsPlace("$CHANNEL"))
+    }
+
+    /** The list of projects went out first, and comes in last: the page knows better. */
+    @Test
+    fun aListOfProjectsAskedForBeforeAPageHidesNothingOfIt() = runTest {
+        val process = process()
+        val gate = CompletableDeferred<Unit>()
+        process.workspaceApi.projects = { gate.await(); listOf(project("WEB")) }
+        process.channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+        val reading = async { process.conversations.refresh("team") }
+        runCurrent()
+        process.messagesApi.server[0] = process.messagesApi.server[0].copy(tasks = listOf(app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner("CORE-1", "CORE", "TODO", "t")))
+        process.messages.refreshLatest("$CHANNEL")
+        assertEquals(listOf("CORE-1"), process.plaques())
+        gate.complete(Unit)
+        reading.await()
+        assertEquals(listOf("CORE-1"), process.plaques())
     }
 
     /** The press waits for the list, and the message goes meanwhile. */
@@ -404,6 +495,45 @@ class TaskFromMessageTest {
         press(next)
         advanceUntilIdle()
         assertEquals(listOf("CORE" to idOf("message:1")), next.taskApi.createCalls.map { it.second to it.third.sourceMessageId })
+    }
+
+    /** Room says whether the reader may still see the message: until then nothing of the text is there, and then it is at once. */
+    @Test
+    fun theTextOfARestoredSheetWaitsForTheWordOnItsChannel() = runTest {
+        for (way in listOf("here", "lost", "gone on")) {
+            val process = opened(process())
+            process.viewModel.updateNewTaskTitle("mine")
+            runCurrent()
+            process.end()
+            if (way == "lost") process.conversationDao.rows.value = emptyList()
+            val room = CompletableDeferred<Unit>()
+            process.conversationDao.beforeObserveChannel = { room.await() }
+            val next = process.reborn()
+            val seen = mutableListOf<NewTaskState?>()
+            val watching = launch(UnconfinedTestDispatcher(testScheduler)) { next.viewModel.newTask.collect { seen += it } }
+            next.signedInto("team", "other")
+            runCurrent()
+            assertEquals(way, listOf<NewTaskState?>(null), seen)
+            assertTrue(way, next.savedText().contains("mine"))
+            if (way == "gone on") {
+                next.currentWorkspace.set("other")
+                runCurrent()
+            }
+            room.complete(Unit)
+            runCurrent()
+            when (way) {
+                "here" -> assertEquals(listOf("mine" to TaskSourceState.HERE), seen.drop(1).map { it?.title to it?.source }.distinct())
+                "lost" -> assertEquals(listOf(TaskSourceState.LOST), seen.drop(1).map { it?.source }.distinct())
+                else -> {
+                    next.currentWorkspace.set("team")
+                    runCurrent()
+                    assertNull("it is opened from its message", next.sheet)
+                    assertEquals("mine", opened(next).sheet?.title)
+                }
+            }
+            watching.cancel()
+            next.end()
+        }
     }
 
     @Test

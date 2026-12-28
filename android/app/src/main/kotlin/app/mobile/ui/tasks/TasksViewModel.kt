@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -169,10 +170,13 @@ class TasksViewModel @Inject constructor(
     private val newTaskState = MutableStateFlow<NewTaskState?>(null)
     val newTask: StateFlow<NewTaskState?> = newTaskState.asStateFlow()
 
-    /** The projects that take a task from the reader (UL-643), as on the web; null until they are known. */
+    /** The projects that take a task from the reader (UL-643), as on the web; null while not known, see [taskProjectsFailed]. */
     val taskProjects: StateFlow<List<Project>?> = shown.map { it.takers() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private fun Shown.takers(): List<Project>? = rows?.filter { it.canCreateChannel } ?: if (projectsFailed) emptyList() else null
+    /** Their list was read in vain, and there is none from before. */
+    val taskProjectsFailed: StateFlow<Boolean> = shown.map { it.rows == null && it.projectsFailed }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private fun Shown.takers(): List<Project>? = rows?.filter { it.canCreateChannel }
 
     private val madeTaskState = MutableStateFlow<TaskRoute?>(null)
 
@@ -399,21 +403,25 @@ class TasksViewModel @Inject constructor(
         }
     }
 
-    /** The user puts the text away for good, except while a request is out: what becomes of it is not known yet. */
+    /**
+     * The user puts the text away for good, except while a request is out: what becomes of it is not known yet. Nor a
+     * text that is hidden: nobody throws away what they do not see.
+     */
     fun dismissNewTask() {
         val open = sheet ?: return
-        if (open.controller.state.value.submitting) parkNewTask() else discardNewTask(open)
+        val state = open.controller.state.value
+        if (state.submitting || state.source == TaskSourceState.LOST) parkNewTask() else discardNewTask(open)
     }
 
     /** [fresh] is what a sheet without a draft starts with. */
-    private fun openSheet(current: Stay, key: NewTaskKey, fresh: NewTaskState = NewTaskState()) {
+    private fun openSheet(current: Stay, key: NewTaskKey, fresh: NewTaskState = NewTaskState(), known: TaskSourceState? = null) {
         unanswered.remove(key)
         val controller = NewTaskController(
             tasks,
             current.signIn,
             current.slug,
             key.projectKey.takeIf { key.source == null },
-            initialState = drafts.find(key) ?: fresh,
+            initialState = (drafts.find(key) ?: fresh).copy(source = known),
             source = key.source,
             sourceNow = { key.source?.let { sourceState(it).firstOrNull() } },
             currentUserId = { signIns.user.value },
@@ -424,7 +432,26 @@ class TasksViewModel @Inject constructor(
         opened.following = listOfNotNull(
             viewModelScope.launch { controller.state.collect { follow(opened, it) } },
             key.source?.let { source -> viewModelScope.launch { sourceState(source).collect(controller::noteSource) } },
+            key.source?.let { source -> viewModelScope.launch { askForChannel(source.channelId) } },
         )
+    }
+
+    /**
+     * A channel that was lost and is listed again counts as lost until a page of its history is read, and its feed may not
+     * be open: it is asked for here, once each time it comes back and once on each new connection.
+     */
+    private suspend fun askForChannel(channelId: String) {
+        combine(tasks.plaques.changes, connection) { _, state ->
+            state == ConnectionState.CONNECTED && tasks.plaques.isListedAgain(channelId)
+        }.distinctUntilChanged().filter { it }.collect {
+            try {
+                messages?.refreshLatest(channelId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The sheet stays as it is, with its text.
+            }
+        }
     }
 
     /** What the sheet shows is what is saved. */
@@ -459,8 +486,21 @@ class TasksViewModel @Inject constructor(
     private fun restoreNewTask(current: Stay) {
         if (sheet != null) return
         val key = signIns.currentId?.let { drafts.openIn(it, current.slug) } ?: return
-        if (key.source == null) pick(current, key.projectKey)
-        openSheet(current, key)
+        if (key.source == null) {
+            pick(current, key.projectKey)
+            openSheet(current, key)
+            return
+        }
+        // The text quotes the message: nothing of it shows before it is known whether the reader may still see that.
+        viewModelScope.launch {
+            val known = sourceState(key.source).firstOrNull() ?: return@launch
+            if (sheet == null && place.value == current && signIns.currentId == key.owner) {
+                openSheet(current, key, known = known)
+            } else if (sheet?.key != key) {
+                // The reader went on: it is opened from its message again.
+                drafts.find(key)?.let { drafts.put(key, it, open = false) }
+            }
+        }
     }
 
     private companion object {

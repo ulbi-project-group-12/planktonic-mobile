@@ -141,7 +141,7 @@ class NewTaskDrafts(
 
     private fun saved(): List<SavedNewTask> = savedState.get<String>(SAVED)?.let {
         try {
-            Json.decodeFromString(ListSerializer(SavedNewTask.serializer()), it)
+            json.decodeFromString(ListSerializer(SavedNewTask.serializer()), it)
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -151,6 +151,9 @@ class NewTaskDrafts(
 
     companion object {
         const val SAVED = "tasks.newTask"
+
+        /** A later version may have written more. */
+        private val json = Json { ignoreUnknownKeys = true }
         const val MAX_DRAFTS = 10
 
         /** Title and description together: far above what the server takes (1080). */

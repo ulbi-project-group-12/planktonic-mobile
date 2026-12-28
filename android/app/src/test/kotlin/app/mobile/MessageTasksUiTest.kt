@@ -179,6 +179,17 @@ class MessageTasksUiTest {
     }
 
     @Test
+    fun projectsThatCouldNotBeReadAreAskedForAgain() {
+        compose.setContent { AppTheme { NewTaskSheet(sheet, {}, {}, {}, {}, projects = null, projectsFailed = true, onReadProjects = { done += "read" }) } }
+        compose.waitForIdle()
+        compose.onNodeWithText("There is no project in this workspace where you can create tasks.").assertDoesNotExist()
+        compose.onNodeWithText("Couldn’t load the projects").assertIsDisplayed()
+        compose.onNodeWithText("WEB").assertExists()
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(listOf("read"), done)
+    }
+
+    @Test
     fun nothingChangesWhileTheTaskIsMade() {
         sheet = sheet.copy(submitting = true)
         sheet()

@@ -107,6 +107,7 @@ fun SessionRoot(
             val openedTask by tasksViewModel.openedTask.collectAsStateWithLifecycle()
             val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
             val taskProjects by tasksViewModel.taskProjects.collectAsStateWithLifecycle()
+            val taskProjectsFailed by tasksViewModel.taskProjectsFailed.collectAsStateWithLifecycle()
             val madeTask by tasksViewModel.madeTask.collectAsStateWithLifecycle()
             Box(Modifier.fillMaxSize()) {
                 MainScaffold(
@@ -165,6 +166,8 @@ fun SessionRoot(
                     onDismiss = tasksViewModel::dismissNewTask,
                     projects = taskProjects,
                     onProject = { tasksViewModel.pickNewTaskProject(it) },
+                    projectsFailed = taskProjectsFailed,
+                    onReadProjects = tasksViewModel::refresh,
                 )
             }
         }
