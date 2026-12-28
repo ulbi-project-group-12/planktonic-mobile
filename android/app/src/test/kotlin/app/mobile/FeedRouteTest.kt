@@ -28,6 +28,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.mobile.chats.ChannelOpening
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
@@ -144,7 +145,7 @@ class FeedRouteTest {
     private fun showShell(restoration: StateRestorationTester? = null) {
         val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow(channel, "Ada", kind = ConversationKind.GROUP)))))
         // Handled once, as in the app: a restored shell does not open it again over "About channel".
-        var opened by mutableStateOf<String?>(channel)
+        var opened by mutableStateOf<ChannelOpening?>(openingOf(channel))
         val content: @Composable () -> Unit = {
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                 AppTheme {
@@ -152,7 +153,7 @@ class FeedRouteTest {
                         chats = chats,
                         profile = {},
                         openedChannel = opened,
-                        onOpenedHandled = { opened = null },
+                        takeOpened = { opened = null; true },
                         conversation = { id, _ -> ChannelFeedRoute(id) },
                         channelInfo = { id, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${composerTexts(id).isNotEmpty()}") } },
                     )

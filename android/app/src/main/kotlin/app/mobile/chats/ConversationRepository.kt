@@ -134,6 +134,11 @@ class ConversationRepository @Inject constructor(
     private val removedAt = mutableMapOf<String, Long>()
     private val createdAt = mutableMapOf<String, Long>()
 
+    /** When a list lacked a channel that was listed here, until it is listed again. */
+    private val droppedAt = ConcurrentHashMap<String, Long>()
+
+    private val readProjectsState = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+
     /** How often a list named a channel that was not listed here. */
     private val listings = ConcurrentHashMap<String, Int>()
 
@@ -182,6 +187,9 @@ class ConversationRepository @Inject constructor(
     fun observe(slug: String): Flow<List<Conversation>> =
         dao.observe(slug).map { rows -> rows.map(::toConversation) }.distinctUntilChanged()
 
+    /** The projects whose channels the stored list of [slug] has, in this process: of any other nobody knows them yet. */
+    fun observeReadProjects(slug: String): Flow<Set<String>> = readProjectsState.map { it[slug].orEmpty() }.distinctUntilChanged()
+
     /** The read state of one conversation, null while its list row has not reached the device. */
     fun observeUnread(channelId: String): Flow<ChannelUnread?> =
         dao.observeChannel(channelId).map { it?.unread }.distinctUntilChanged()
@@ -198,6 +206,9 @@ class ConversationRepository @Inject constructor(
 
     /** See [ChannelAccess.isRemoved]. */
     fun isRemoved(channelId: String): Boolean = access.isRemoved(channelId)
+
+    /** Removed, or dropped by a list, and not listed again since. One that Room could not store was never listed, and is not lost. */
+    fun isLost(channelId: String): Boolean = isRemoved(channelId) || droppedAt.containsKey(channelId)
 
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
@@ -261,6 +272,7 @@ class ConversationRepository @Inject constructor(
         }
         // The other person of each direct message, null for one who left the workspace.
         val people = mutableMapOf<String, String?>()
+        val projectKeys = mutableSetOf<String>()
         val rows = coroutineScope {
             // Their failure waits: the project list is told whatever becomes of the chats.
             val directs = beside.async {
@@ -280,6 +292,7 @@ class ConversationRepository @Inject constructor(
                 }
             }
             val projectRows = readProjects(slug, request, asked)
+            projectRows.mapTo(projectKeys) { it.key }
             for (read in listOf(directs, groups)) if (read.isCompleted) read.await().getOrThrow()
             val channels = projectRows
                 .map { project -> async { project to hearing(slug, asked) { channelsApi { channelList(slug, project.key) } }.also { list -> returned(list.map { it.id }) } } }
@@ -323,6 +336,7 @@ class ConversationRepository @Inject constructor(
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
                 store(slug, rows, request, requestedAt)
+                readProjectsState.update { it + (slug to projectKeys) }
                 peersState.update { known -> known - people.keys + people.mapNotNull { (id, peer) -> peer?.let { id to it } } }
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
@@ -374,8 +388,15 @@ class ConversationRepository @Inject constructor(
         // The server has said it: what the cards show of them does not wait for Room, which may fail.
         if (gone.isNotEmpty()) tasks?.channelsLost(gone, slug)
         dao.replaceWorkspace(slug, list + kept)
+        if (gone.isNotEmpty()) {
+            val at = ++eventClock
+            gone.forEach { droppedAt[it] = at }
+        }
         // Without those removed since the list was asked for, see above.
-        ids.forEach { access.noteRead(it) }
+        ids.forEach {
+            access.noteRead(it)
+            droppedAt -= it
+        }
         tasks?.channelsListed(slug, ids)
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
@@ -569,21 +590,51 @@ class ConversationRepository @Inject constructor(
         OpenResult.Opened(channelId)
     }
 
+    /** When a request went out: a removal noticed after it is newer than its answer. */
+    class Asked internal constructor(internal val at: Long)
+
+    /** For [addCreated], before the request is sent. */
+    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock) }
+
     /**
      * A conversation the server has just made or found (UL-625): it is listed by what is known of it
-     * until a list answer brings its row. A row that is there already stays.
+     * until a list answer brings its row. A row that is there already stays. False, and nothing is changed, when the
+     * channel was removed after the request was [asked]: only a read can bring it back (UL-619).
      */
-    suspend fun addCreated(slug: String, channelId: String, kind: ConversationKind, name: String) = signIns.bound {
+    suspend fun addCreated(
+        slug: String,
+        channelId: String,
+        kind: ConversationKind,
+        name: String,
+        projectKey: String? = null,
+        projectName: String? = null,
+        isPrivate: Boolean = false,
+        asked: Asked? = null,
+    ): Boolean = signIns.bound {
         write {
             unreadLock.withLock {
                 val rows = dao.workspaceRows(slug)
                 if (rows.none { it.id == channelId }) {
+                    if (asked != null && maxOf(removedAt[channelId] ?: -1, droppedAt[channelId] ?: -1) > asked.at) return@withLock false
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
-                    dao.insert(listOf(Conversation(channelId, kind, name).toEntity(slug, position)))
+                    val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)
+                    dao.insert(listOf(made.toEntity(slug, position)))
                     access.noteRead(channelId)
                 }
+                true
             }
+        }
+    }
+
+    /**
+     * See [ProjectRepository.revoke]: the refusal is numbered among the lists, so one asked before it does not take it back. The
+     * tasks are not told: it is no list from the server.
+     */
+    suspend fun refusedCreate(slug: String, projectKey: String, gone: Boolean) = signIns.bound {
+        val request = unreadLock.withLock { ++listRequests }
+        write {
+            projects?.revoke(signIn, slug, request, projectKey, gone)
         }
     }
 
@@ -626,6 +677,8 @@ class ConversationRepository @Inject constructor(
             removedAt.clear()
             access.forgetRemovals()
             createdAt.clear()
+            droppedAt.clear()
+            readProjectsState.value = emptyMap()
             unsettled.clear()
             newestForeign.clear()
             provenSeqs.clear()

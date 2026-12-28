@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -75,7 +76,15 @@ sealed interface SectionTitle {
 }
 
 /** A block of the list under a sticky header: one project's channels, or the direct messages. */
-data class ChannelSection(val key: String, val title: SectionTitle, val rows: List<ChannelRow>)
+data class ChannelSection(
+    val key: String,
+    val title: SectionTitle,
+    val rows: List<ChannelRow>,
+    /** The key of the project, where the user may create a channel in it (UL-619). */
+    val newChannelIn: String? = null,
+    /** Its channels were read: without rows it has none. */
+    val isRead: Boolean = false,
+)
 
 /** What the chats tab shows and how it asks for fresh data. */
 data class ChatsUi(
@@ -86,6 +95,7 @@ data class ChatsUi(
     val connection: ConnectionState = ConnectionState.CONNECTED,
     /** Archived channels (UL-834): not in the list, but an open one is named by its row. */
     val archived: List<ChannelRow> = emptyList(),
+    val onNewChannel: (projectKey: String) -> Unit = {},
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
 
@@ -239,7 +249,20 @@ fun ChannelListPane(
                     }
                 }
                 chats.sections.forEach { section ->
-                    stickyHeader(key = "header:${section.key}") { SectionHeader(section.title) }
+                    stickyHeader(key = "header:${section.key}") {
+                        SectionHeader(section.title, onNewChannel = section.newChannelIn?.let { { chats.onNewChannel(it) } })
+                    }
+                    // Not while the list is on its way or could not be read, whoever read it: then nobody knows.
+                    if (section.rows.isEmpty() && section.isRead && !chats.refreshing && !chats.syncFailed) {
+                        item(key = "${section.key}:none") {
+                            Text(
+                                stringResource(R.string.chats_no_channels),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                     items(section.rows, key = { "${section.key}:${it.id}" }) { channel ->
                         ChannelListItem(channel, selected = channel.id == selectedId, onOpen = onOpen)
                         HorizontalDivider()
@@ -251,19 +274,27 @@ fun ChannelListPane(
 }
 
 @Composable
-private fun SectionHeader(title: SectionTitle) {
+private fun SectionHeader(title: SectionTitle, onNewChannel: (() -> Unit)? = null) {
+    val name = when (title) {
+        is SectionTitle.Project -> title.name
+        SectionTitle.Direct -> stringResource(R.string.chats_section_direct)
+    }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            when (title) {
-                is SectionTitle.Project -> title.name
-                SectionTitle.Direct -> stringResource(R.string.chats_section_direct)
-            },
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
+            )
+            if (onNewChannel != null) {
+                IconButton(onClick = onNewChannel, modifier = Modifier.padding(end = 4.dp).size(48.dp)) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = stringResource(R.string.new_channel_in, name))
+                }
+            }
+        }
     }
 }
 

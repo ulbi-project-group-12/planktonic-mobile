@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -20,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import app.mobile.chats.ChannelOpening
 import app.mobile.data.local.ConversationKind
 import app.mobile.ui.chats.ChannelRow
 import app.mobile.ui.chats.ChannelSection
@@ -92,6 +96,42 @@ class AdaptiveNavigationTest {
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("general").assertIsDisplayed()
+    }
+
+    /**
+     * Where the shell goes by itself is no wish of the user; that they come back to the same place later is one. And each time
+     * it is said which conversation is there.
+     */
+    @Test
+    fun onlyTheUsersOwnChangesAreWishes() {
+        var opened by mutableStateOf<ChannelOpening?>(null)
+        var departed by mutableStateOf(emptySet<String>())
+        var left = 0
+        val places = mutableListOf<Pair<String?, Boolean>>()
+        var isThere by mutableStateOf(true)
+        compose.setContent {
+            AppTheme {
+                if (isThere) MainScaffold(
+                    chats = chats, profile = { Text("me") }, openedChannel = opened, onLeave = { left += 1 }, onPlace = { id, isWish -> places += id to isWish },
+                    departed = departed, conversation = { id, _ -> Text("feed of $id") },
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(listOf<Any?>(null to false), places.toList())
+        fun after(what: String, shown: String?, isWish: Boolean, leaves: Int = 1, act: () -> Unit) {
+            left = 0
+            places.clear()
+            act()
+            compose.waitForIdle()
+            assertEquals(what, leaves to listOf(shown to isWish), left to places.toList())
+        }
+        after("an opening", "a", false) { opened = openingOf("a") }
+        after("another tab", null, true) { compose.onNodeWithText("Profile").performClick() }
+        after("back to the same place", "a", true) { compose.onNodeWithText("Chats").performClick() }
+        after("a leave", null, false) { departed = setOf("a") }
+        after("another opening", "b", false) { opened = openingOf("b") }
+        after("no shell", null, false, leaves = 0) { isThere = false }
     }
 
     /** Each way out of a conversation is told of, once, and nothing else: not the first screen, and not the same one after a rotation. */

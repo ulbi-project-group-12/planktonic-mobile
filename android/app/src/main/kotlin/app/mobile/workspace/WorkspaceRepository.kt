@@ -119,6 +119,9 @@ class WorkspaceRepository @Inject constructor(
         combine(workspaces, currentStore.slug) { list, slug -> list.firstOrNull { it.slug == slug } ?: list.firstOrNull() }
             .distinctUntilChanged()
 
+    /** How often a workspace was chosen, the open one again too. */
+    private var choices = 0
+
     /** Replaces the stored list with the server's; throws when the request fails. */
     suspend fun refresh() = signIns.bound {
         val list = workspaceApi { workspaceList() }
@@ -128,7 +131,7 @@ class WorkspaceRepository @Inject constructor(
     private suspend fun store(list: List<WorkspaceList200ResponseInner>) {
         dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
         val slug = currentStore.slug.value
-        if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
+        if (slug == null || list.none { it.slug == slug }) choose(list.firstOrNull()?.slug)
     }
 
     /**
@@ -156,13 +159,25 @@ class WorkspaceRepository @Inject constructor(
     suspend fun idOf(slug: String): String? = dao.idOf(slug)
 
     /** Switches to a workspace from the stored list, without asking the server. */
-    suspend fun switchTo(slug: String) = signIns.bound { write { currentStore.set(slug) } }
+    suspend fun switchTo(slug: String): Int = signIns.bound { write { choose(slug) } }
+
+    /**
+     * Takes back the [switchTo] that returned [choice] and that the screen never showed, unless another choice was made since,
+     * also of the same workspace.
+     */
+    suspend fun undoSwitch(choice: Int, back: String) = signIns.bound { write { if (choices == choice) choose(back) } }
+
+    /** The number of the choice. One at a time: in a write of the sign-in, or at its end. */
+    private fun choose(slug: String?): Int {
+        currentStore.set(slug)
+        return ++choices
+    }
 
     /** Switches to [slug] after the server confirms the user may open it. */
     suspend fun select(slug: String): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
         call {
             workspaceApi { workspaceGetBySlug(slug) }
-            write { currentStore.set(slug) }
+            write { choose(slug) }
             WorkspaceResult.Success(slug)
         }.also { result ->
             if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent()
@@ -173,7 +188,7 @@ class WorkspaceRepository @Inject constructor(
         val created = workspaceApi { workspaceCreate(WorkspaceCreateRequest(name = name.trim(), slug = slug.trim())) }
         write {
             dao.upsert(listOf(WorkspaceEntity(created.slug, created.id.toString(), created.name, dao.nextPosition())))
-            currentStore.set(created.slug)
+            choose(created.slug)
         }
         WorkspaceResult.Success(created.slug)
     }
@@ -201,7 +216,7 @@ class WorkspaceRepository @Inject constructor(
             throw cancelled
         } catch (_: Exception) {
         }
-        write { currentStore.set(answer.workspaceSlug) }
+        write { choose(answer.workspaceSlug) }
         // JOINED and ALREADY_MEMBER end the same way: the user is in, and lands there.
         WorkspaceResult.Success(answer.workspaceSlug)
     }
@@ -209,17 +224,17 @@ class WorkspaceRepository @Inject constructor(
     /** The account's workspaces go; a pending invitation stays, since signing in is how it is accepted. */
     override suspend fun onSignOut() {
         dao.clear()
-        currentStore.set(null)
+        choose(null)
     }
 
     private suspend fun SignedIn.resetCurrent() {
-        write { currentStore.set(null) }
+        write { choose(null) }
         try {
             refresh()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            write { currentStore.set(workspaces.first().firstOrNull()?.slug) }
+            write { choose(workspaces.first().firstOrNull()?.slug) }
         }
     }
 

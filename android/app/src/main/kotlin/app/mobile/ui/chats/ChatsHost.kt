@@ -7,13 +7,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mobile.chats.ChannelOpening
 
 /**
  * The chats tab wired to [ChatsViewModel]: the shell gets the list and the "New message" action,
  * the sheet opens over it. The list refreshes each time the app comes back to the foreground.
  */
 @Composable
-fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
+fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? = null): ChatsHost {
     val list by viewModel.list.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
@@ -34,9 +35,11 @@ fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
             syncFailed = syncFailed,
             onRefresh = viewModel::refresh,
             connection = connection,
+            onNewChannel = { channels?.start(it) },
         ),
         opened = opened,
-        onOpenedHandled = viewModel::consumeOpened,
+        takeOpened = viewModel::take,
+        onPlace = viewModel::show,
         onNewMessage = viewModel::startNewMessage,
         departed = departed,
         onDepartedClosed = viewModel::consumeDeparted,
@@ -46,8 +49,9 @@ fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
 /** What [rememberChatsHost] gives the shell. */
 data class ChatsHost(
     val chats: ChatsUi,
-    val opened: String?,
-    val onOpenedHandled: () -> Unit,
+    val opened: ChannelOpening?,
+    val takeOpened: (ChannelOpening) -> Boolean,
+    val onPlace: (channelId: String?, isWish: Boolean) -> Unit,
     val onNewMessage: () -> Unit,
     val departed: Set<String>,
     val onDepartedClosed: (Set<String>) -> Unit,

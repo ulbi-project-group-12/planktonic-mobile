@@ -64,6 +64,9 @@ import app.mobile.auth.User
 import app.mobile.ui.chats.ChannelInfoRoute
 import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.MadeChannelHost
+import app.mobile.ui.chats.NewChannelHost
+import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.chats.rememberOnlinePeople
@@ -100,7 +103,8 @@ fun SessionRoot(
         WorkspaceGate { workspaces, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
             val tasksViewModel: TasksViewModel = viewModel()
-            val host = rememberChatsHost(chatsViewModel)
+            val newChannelViewModel: NewChannelViewModel = viewModel()
+            val host = rememberChatsHost(chatsViewModel, newChannelViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
             val tasksNow by tasksViewModel.now.collectAsStateWithLifecycle()
             val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
@@ -117,7 +121,7 @@ fun SessionRoot(
                     online = rememberOnlinePeople(viewModel()),
                     onNewMessage = host.onNewMessage,
                     openedChannel = host.opened,
-                    onOpenedHandled = host.onOpenedHandled,
+                    takeOpened = host.takeOpened,
                     departed = host.departed,
                     onDepartedClosed = host.onDepartedClosed,
                     conversation = { channelId, onOpenThread ->
@@ -154,10 +158,13 @@ fun SessionRoot(
                     openedTask = openedTask,
                     onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
                     onLeave = tasksViewModel::leaveMessages,
+                    onPlace = host.onPlace,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
+                MadeChannelHost(newChannelViewModel, chatsViewModel, hasOtherSheet = newTask != null, isCovered = madeTask != null)
             }
             NewMessageHost(chatsViewModel)
+            NewChannelHost(newChannelViewModel)
             newTask?.let { state ->
                 NewTaskSheet(
                     state,
