@@ -588,6 +588,20 @@ class SavedRepositoryTest {
         assertEquals(listOf(false, false, false, false), marks())
     }
 
+    /** The request of the account before is still out: the same press of the next one is no part of it. */
+    @Test
+    fun aPressDoesNotJoinOneOfThePreviousAccount() = savedWorld {
+        val next = hold()
+        set(2, on = true)
+        signOut()
+        signIn("next")
+        set(2, on = true)
+        assertEquals(listOf("save 2", "save 2"), server.names())
+        answer(next)
+        answerAll()
+        assertEquals(listOf(2L), server.all())
+    }
+
     @Test
     fun aRefusalOfThePreviousAccountIsDropped() = savedWorld {
         server.failures += noChannel()
