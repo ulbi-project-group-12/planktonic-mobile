@@ -853,7 +853,7 @@ public final class MessageFeed: ComposerDraft {
         guard !loadingNewer else { return false }
         // The visit began with a newest page that did not come.
         if loadFailure != nil, destination == nil { return await loadNewest(byItself: true) && !hasNewer }
-        let failure = await loadForward(toEnd: true)
+        let failure = await loadForward(toEnd: true, byItself: true)
         // Too far behind, as in `catchUp`: the newest page takes over.
         // Not under a reader who is up in these rows, on another screen: then it goes on page by page.
         if failure == nil, isStuck, newerFailed, !someoneIsUp { await loadNewest(byItself: true) }
@@ -865,9 +865,12 @@ public final class MessageFeed: ComposerDraft {
 
     /// One page forward; with [toEnd], on to the live end. A page that says nothing follows is asked
     /// for again when it cannot know that: a message came live meanwhile, or events were lost.
-    /// Returns the error that stopped it. A [deadline] holds for all its requests together.
+    /// Returns the error that stopped it. A [deadline] holds for all its requests together. [byItself]: the reader did
+    /// not ask, so each page waits for the time that the server named, also to another request meanwhile.
     @discardableResult
-    private func loadForward(toEnd: Bool, by deadline: ContinuousClock.Instant? = nil) async -> (any Error)? {
+    private func loadForward(
+        toEnd: Bool, byItself: Bool = false, by deadline: ContinuousClock.Instant? = nil
+    ) async -> (any Error)? {
         guard hasNewer, !loadingNewer, !retired else { return nil }
         loadingNewer = true
         endLoads += 1
@@ -879,6 +882,8 @@ public final class MessageFeed: ComposerDraft {
             checkEnd()
         }
         for _ in 0..<Self.forwardPages {
+            // `checkEnd` goes on after the pause.
+            if byItself, isHeld { return CancellationError() }
             let last = messages.last?.seq ?? 0
             let catchUpsAtRequest = catchUps
             let asked = askedNow
@@ -2269,7 +2274,7 @@ public final class MessageFeed: ComposerDraft {
                 owesEnd = true
                 if arrival > end { newBelowCount = Int(arrival - end) }
                 highestArrivalSeq = max(arrival, end)
-                await loadForward(toEnd: true)
+                await loadForward(toEnd: true, byItself: byItself)
             }
             // The reconciliation await may have cost this load the navigation; only the owner
             // may clear a failure a newer opening reported.
@@ -2452,17 +2457,12 @@ public final class MessageFeed: ComposerDraft {
     /// One message as the server has it now; nil when the server does not show it. The caller decides
     /// what to do with it: the feed may be showing another part of the history.
     func storedCopy(id: String, seq: Int64) async throws -> FeedMessage? {
-        let access = accessMoment
-        do {
-            let page = try await client.messagesList(
+        let page = try await reading { [client, channelID] in
+            try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(seq - 1), limit: "1")
             ).ok.body.json
-            return page.messages.compactMap(Self.message).first { $0.id == id }
-        } catch {
-            // The caller only hears that there is no copy.
-            if Self.closesChannel(error) { noteRefused(askedAt: access) }
-            throw error
         }
+        return page.messages.compactMap(Self.message).first { $0.id == id }
     }
 
     /// After a reconnect: what was posted while the socket was down, by `afterSeq` from the last

@@ -450,7 +450,10 @@ public final class ChannelPins {
         case 404? where code == "message.not_found": tell(press, .messageNotFound)
         case 403?, 404?:
             tell(press, press.failure)
-            if answeredAt < press.at { return refuse(WorkspaceFailure(error), access: access) }
+            // Not a refusal of the account: that says nothing of the channel.
+            if answeredAt < press.at, MessageFeed.closesChannel(error) {
+                return refuse(WorkspaceFailure(error), access: access)
+            }
         default:
             tell(press, press.failure)
             // Without a connection nothing would come.
