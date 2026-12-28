@@ -817,7 +817,7 @@ class MessageRepository @Inject constructor(
 
     /** The rows in Room get what [reactions] and [plaques] have. When Room fails they get it the next time: the screens have it already. */
     suspend fun saveReactions() = signIns.boundOr(Unit) {
-        if (reactions.unsaved().isNotEmpty() || reactions.uncleared().isNotEmpty() || plaques.unsaved().isNotEmpty()) write { runMutex.withLock { storeReactions() } }
+        if (reactions.unsaved().isNotEmpty() || reactions.uncleared().isNotEmpty() || plaques.unsaved() != null) write { runMutex.withLock { storeReactions() } }
         reactions.forgetSurplus()
     }
 
@@ -841,21 +841,20 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    /** Under [runMutex]. A row that loses a task nobody has read again in this process is read again. */
+    /**
+     * Under [runMutex]. Whatever was told, one look compares all rows that may have a task, and those that differ are
+     * written. A row that loses a task nobody has read again in this process is read again.
+     */
     private suspend fun storeTasks() {
+        val change = plaques.unsaved() ?: return
         try {
-            for ((what, at) in plaques.unsaved()) {
-                val rows = when (what) {
-                    is TaskPlaques.Unsaved.Message -> listOfNotNull(dao.findById(what.id))
-                    is TaskPlaques.Unsaved.Channel -> dao.withTasks(what.id)
-                    is TaskPlaques.Unsaved.Task -> dao.withTasksIn(what.slug, "%\"${what.key}\"%")
-                    is TaskPlaques.Unsaved.Workspace -> dao.withTasksIn(what.slug, "%")
-                }
-                val withheld = rows.filter(plaques::isWithheld).map { it.channelId }.distinct()
-                for (row in rows) plaques.over(row).takeIf { it != row }?.let { dao.setTasks(row.channelId, row.id ?: return@let, it.tasksJson) }
-                plaques.saved(what, at)
-                withheld.forEach(::doubt)
-            }
+            val stored = dao.withTasks()
+            val ids = stored.mapNotNullTo(mutableSetOf()) { it.id?.lowercase() }
+            val rows = stored + (plaques.told() - ids).chunked(CLEAR_CHUNK).flatMap { dao.findByIds(it) }
+            val differing = rows.map { it to plaques.over(it) }.filter { (row, over) -> row != over }
+            for ((row, over) in differing) dao.setTasks(row.channelId, row.id ?: continue, over.tasksJson)
+            plaques.saved(change)
+            differing.map { (row) -> row }.filter(plaques::isWithheld).map { it.channelId }.distinct().forEach(::doubt)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1543,7 +1542,7 @@ class MessageRepository @Inject constructor(
     suspend fun readMessage(known: MessageEntity): MessageEntity? {
         return try {
             val seq = known.seq ?: storedCopy(known)?.seq ?: return null
-            readWindowAfter(known.channelId, seq - 1, 1).messages.firstOrNull { it.id == known.id }?.also(answersFlow::tryEmit)
+            readPage(known.channelId, isSingle = true) { messagesList(UUID.fromString(known.channelId), afterSeq = (seq - 1).toString(), limit = "1") }.rows.firstOrNull { it.id == known.id }?.also(answersFlow::tryEmit)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

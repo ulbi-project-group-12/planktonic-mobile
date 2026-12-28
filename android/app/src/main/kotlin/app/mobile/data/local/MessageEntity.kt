@@ -161,15 +161,12 @@ abstract class MessageDao {
     @Query("UPDATE messages SET tasksJson = :json WHERE channelId = :channelId AND id = :messageId")
     abstract suspend fun setTasks(channelId: String, messageId: String, json: String?)
 
-    @Query("SELECT * FROM messages WHERE channelId = :channelId AND tasksJson IS NOT NULL")
-    abstract suspend fun withTasks(channelId: String): List<MessageEntity>
+    /** Of all channels. */
+    @Query("SELECT * FROM messages WHERE tasksJson IS NOT NULL")
+    abstract suspend fun withTasks(): List<MessageEntity>
 
-    /** Those of a workspace whose tasks are [like] this. */
-    @Query(
-        "SELECT * FROM messages WHERE tasksJson LIKE :like" +
-            " AND channelId IN (SELECT id FROM conversations WHERE workspaceSlug = :slug)",
-    )
-    abstract suspend fun withTasksIn(slug: String, like: String): List<MessageEntity>
+    @Query("SELECT * FROM messages WHERE id IN (:ids)")
+    abstract suspend fun findByIds(ids: List<String>): List<MessageEntity>
 
     @Query("SELECT workspaceSlug FROM conversations WHERE id = :channelId LIMIT 1")
     abstract suspend fun workspaceOf(channelId: String): String?

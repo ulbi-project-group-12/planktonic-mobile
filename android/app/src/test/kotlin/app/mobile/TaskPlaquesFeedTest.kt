@@ -125,6 +125,9 @@ class TaskPlaquesFeedTest {
         messages.plaques.clear()
         messages.plaques.place("team", listOf(channel))
         now()
+        assertEquals("not told of yet" to "WEB-1:v1", "not told of yet" + shown(1) to inRoom(1))
+        messages.plaques.listed("team", setOf("WEB"), messages.plaques.asking())
+        now()
         assertBoth(1, "WEB-1:v1")
         val before = reads
         messages.plaques.listed("team", setOf("CORE"), messages.plaques.asking())
@@ -132,6 +135,82 @@ class TaskPlaquesFeedTest {
         assertBoth(1, "")
         settle()
         assertTrue("read again", reads > before)
+    }
+
+    /** The channel's workspace is known last of all: what was told before is in Room then too. */
+    @Test
+    fun whatWasToldBeforeTheChannelHadItsPlaceIsStored() = reactionWorld {
+        val rows = conversationDao.rows.value
+        conversationDao.rows.value = emptyList()
+        messages.plaques.clear()
+        put(3, "WEB-1")
+        messages.refreshLatest(channel)
+        messages.plaques.hearUpdated("team", plaque("WEB-1", "v2"), 2)
+        now()
+        conversationDao.rows.value = rows
+        assertBoth(3, "WEB-1:v1")
+        messages.plaques.place("team", listOf(channel))
+        now()
+        assertBoth(3, "WEB-1:v2")
+    }
+
+    /** The page is of a window, and has nothing of the row that shows more because of it. */
+    @Test
+    fun aPageThatEndsTheLossOfAProjectStoresTheOthersToo() = reactionWorld(count = 200) {
+        api.listFailure = { httpError(503) }
+        messages.plaques.lose("team", "WEB")
+        messages.plaques.hearCreated("team", ref(199), plaque("WEB-2"), 1)
+        settle()
+        assertBoth(199, "")
+        api.listFailure = null
+        put(10, "WEB-1")
+        messages.readWindowAround(channel, 10, 3)
+        now()
+        assertBoth(199, "WEB-2:v1")
+    }
+
+    @Test
+    fun aLaterWordWithTheSameFieldsIsStored() = reactionWorld {
+        messages.plaques.hearUpdated("team", plaque("WEB-1", "A"), 1)
+        put(3, "WEB-1", title = "B")
+        messages.refreshLatest(channel)
+        now()
+        assertBoth(3, "WEB-1:B")
+        messages.plaques.hearUpdated("team", plaque("WEB-1", "A"), 3)
+        now()
+        assertBoth(3, "WEB-1:A")
+    }
+
+    /** However many tasks were never seen here. */
+    @Test
+    fun oneLookThroughTheRowsIsForAllThatWasTold() = reactionWorld {
+        val before = dao.taskScans
+        messages.plaques.learn("team", (1..500).map { app.mobile.tasks.TaskItem(task(number = it)) }, messages.plaques.asking())
+        now()
+        assertTrue("${dao.taskScans - before}", dao.taskScans - before in 1..2)
+    }
+
+    /** Room has none of it any more, and neither has a window that is still open. */
+    @Test
+    fun aChannelThatIsForgottenLosesThem() = reactionWorld {
+        put(3, "WEB-1")
+        messages.refreshLatest(channel)
+        now()
+        val row = dao.messages.value.first { it.seq == 3L }
+        messages.leaveChannel(channel) { _, delete -> delete(null); true }
+        now()
+        assertEquals("", messages.plaques.shown(row).text())
+        assertTrue(messages.plaques.isRefused(channel))
+    }
+
+    /** The one message as it is now, for an edit: nothing of the others is known by it. */
+    @Test
+    fun aMessageReadForItsEditorBringsBackNothingOfTheOthers() = reactionWorld {
+        val row = dao.messages.value.first { it.seq == 2L }
+        messages.plaques.refuse(listOf(channel))
+        messages.plaques.hearCreated("team", ref(3), plaque("WEB-1"), 1)
+        messages.readMessage(row)
+        assertTrue(messages.plaques.isRefused(channel))
     }
 
     @Test

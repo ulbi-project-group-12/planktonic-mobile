@@ -217,7 +217,8 @@ Versions without a path in their filter leave its links to the browser.
   `source-text.ts`), the channel's project picked if the reader can create tasks there. The sheet's text belongs to that
   message, and is kept, lost and warned of as in the other one. While the request is out nothing in it changes. It does
   not leave when the message was deleted, its channel archived or lost, or the project lost; that is asked again after a wait
-  for a new token. The texts quote the message, so they are hidden while the reader is out of the channel. The reader stays
+  for a new token. The texts quote the message, so they are hidden while the reader is out of the channel (a sheet
+  closed then keeps them, and a restored one opens once Room said that the channel is there). The reader stays
   in the feed: "Task WEB-12 created" offers "Open" in that workspace only.
   Under the message are the tasks made from it. `tasks/TaskPlaques.kt` lies over every row as `ReactionLedger` does,
   wherever the row is: in Room, in a window or on screen. A history page has all tasks of its messages; `task:created`,
@@ -226,6 +227,9 @@ Versions without a path in their filter leave its links to the browser.
   After a project, a task or a channel is lost nothing of it shows until a history page asked for later has it: no other
   answer brings back what only an event told of. Events of every workspace are taken, since the stored rows of all of them
   count as current while the connection is up; task keys are unique per workspace only.
+  Room is written by one rule: after anything was told, all rows that may have a task are compared with what the ledger
+  says, and those that differ are written. What a former process stored shows only once this one was told of it, by a page
+  with the row or a list with the project: that process may have ended after a loss and before Room took it.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
   `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the

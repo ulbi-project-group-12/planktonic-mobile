@@ -373,12 +373,12 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         messages.update { rows -> rows.map { if (it.channelId == channelId && it.id == messageId) it.copy(tasksJson = json) else it } }
     }
 
-    override suspend fun withTasks(channelId: String): List<MessageEntity> = messages.value.filter { it.channelId == channelId && it.tasksJson != null }
+    /** How often all rows with tasks were looked through. */
+    var taskScans = 0
 
-    override suspend fun withTasksIn(slug: String, like: String): List<MessageEntity> {
-        val channels = conversations?.rows?.value.orEmpty().filter { it.workspaceSlug == slug }.map { it.id }
-        return messages.value.filter { it.channelId in channels && it.tasksJson?.contains(like.trim('%')) == true }
-    }
+    override suspend fun withTasks(): List<MessageEntity> = messages.value.filter { it.tasksJson != null }.also { taskScans++ }
+
+    override suspend fun findByIds(ids: List<String>): List<MessageEntity> = messages.value.filter { it.id in ids }
 
     override suspend fun workspaceOf(channelId: String): String? = conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug
 

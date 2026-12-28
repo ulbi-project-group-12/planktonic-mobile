@@ -43,8 +43,6 @@ class TaskPlaquesTest {
         assertEquals("WEB-2:v1", shown())
         page(row("m"))
         assertEquals("", shown())
-        // Without a page it is what Room has.
-        assertEquals("WEB-3:v1", shown(row("other", plaque("WEB-3"))))
     }
 
     @Test
@@ -210,6 +208,7 @@ class TaskPlaquesTest {
     @Test
     fun aListWithoutTheProjectHidesWhatWasAskedForBeforeItOnly() {
         // A former process stored it.
+        plaques.listed("team", setOf("CORE", "WEB"), plaques.asking())
         assertEquals("WEB-1:v1", shown(row("old", plaque("WEB-1"))))
         page(row("m", plaque("WEB-1")))
         val list = plaques.asking()
@@ -294,8 +293,85 @@ class TaskPlaquesTest {
         plaques.made("team", m, item("WEB-2", 1), asked)
         plaques.listed("team", emptySet(), asked)
         assertEquals("", shown())
-        assertEquals("WEB-1:v1", shown(row("m", plaque("WEB-1"))))
-        assertEquals(emptyMap<TaskPlaques.Unsaved, Long>(), plaques.unsaved())
+        assertEquals(row("m", plaque("WEB-1")), plaques.over(row("m", plaque("WEB-1"))))
+    }
+
+    /** The one before may have ended after a loss and before Room took it. */
+    @Test
+    fun whatAFormerProcessStoredShowsOnceThisOneWasToldOfIt() {
+        val stored = row("m", plaque("CORE-1"), plaque("WEB-1"))
+        val fresh = TaskPlaques()
+        fun text() = fresh.shown(stored).joinToString(" ") { it.key }
+        assertEquals("no word yet", "", text())
+        assertEquals("Room keeps them", stored, fresh.over(stored))
+        fresh.listed("team", setOf("CORE"), fresh.asking())
+        assertEquals("whose channel it is, is not known", "", text())
+        assertEquals(stored, fresh.over(stored))
+        fresh.place("team", listOf("general"))
+        assertEquals("CORE-1", text())
+        assertEquals(listOf("CORE-1"), fresh.over(stored).tasks().map { it.key })
+        // A page of the row says all.
+        fresh.takePage("general", listOf(stored), fresh.asking())
+        assertEquals("CORE-1 WEB-1", text())
+    }
+
+    /** Nothing said whose channel it is when the page came in, so the loss it was asked for before hides its task. */
+    @Test
+    fun aChannelThatGetsItsPlaceAfterItsPageIsReadOnceMore() {
+        val asked = plaques.asking()
+        plaques.lose("team", "WEB")
+        page(row("m", plaque("WEB-1"), channel = "far"), askedAt = asked, channel = "far")
+        doubts.clear()
+        repeat(2) { plaques.place("team", listOf("far")) }
+        assertEquals(listOf("far"), doubts)
+        page(row("m", plaque("WEB-1"), channel = "far"), channel = "far")
+        assertEquals("WEB-1:v1", shown(row("m", channel = "far")))
+        assertEquals(listOf("far"), doubts)
+    }
+
+    /** The page was read by the server before the reader came into the project, and comes in after the word of it. */
+    @Test
+    fun aPageThatWasOutWhenAProjectCameIsReadOnceMore() {
+        val asked = plaques.asking()
+        plaques.regain("team")
+        page(row("m"), askedAt = asked)
+        assertEquals(listOf("general"), doubts)
+        page(row("m", plaque("WEB-1")))
+        assertEquals(listOf("general"), doubts)
+    }
+
+    /** Whatever made a row differ from Room's, there is something to save, and it is among what is compared. */
+    @Test
+    fun everyChangeIsSaved() {
+        val n = MessageRef("general", "n")
+        val events = listOf<Pair<String, () -> Unit>>(
+            "a page" to { page(row("m", plaque("WEB-1"))) },
+            "the same words, asked for later" to { plaques.hearUpdated("team", plaque("WEB-1", "v2"), 2) },
+            "a new task" to { plaques.hearCreated("team", n, plaque("WEB-2"), 1) },
+            "a loss" to { plaques.lose("team", "WEB") },
+            "a page of another message" to { page(row("m", plaque("WEB-1"))) },
+            "a list" to { plaques.listed("team", emptySet(), plaques.asking()) },
+            "a refusal" to { plaques.refuse(listOf("general")) },
+            "listed again" to { plaques.place("team", listOf("general")) },
+        )
+        var room = listOf(row("m"), row("n"))
+        for ((name, event) in events) {
+            event()
+            val change = plaques.unsaved()
+            assertTrue(name, change != null)
+            room = room.map { if (it.tasksJson != null || it.id in plaques.told()) plaques.over(it) else it }
+            plaques.saved(checkNotNull(change))
+            assertEquals(name, null, plaques.unsaved())
+            for (row in room) assertEquals("$name ${row.id}", plaques.shown(row), row.tasks())
+        }
+        // What nobody has to look through the rows for.
+        plaques.place("team", listOf("general"))
+        assertEquals(null, plaques.unsaved())
+        plaques.hearUpdated("team", plaque("WEB-1", "v3"), 3)
+        val early = checkNotNull(plaques.unsaved())
+        plaques.hearUpdated("team", plaque("WEB-1", "v4"), 4)
+        plaques.saved(early)
+        assertTrue("told while Room was written", plaques.unsaved() != null)
     }
 
     @Test
@@ -322,17 +398,21 @@ class TaskPlaquesRandomTest {
 
     private inner class World(seed: Int) {
         val random = Random(seed)
-        val ids = listOf("m1", "m2", "m3")
+        val channels = mapOf("general" to listOf("m1", "m2", "m3"), "random" to listOf("m4", "m5"))
+        val ids = channels.values.flatten()
         val projects = listOf("WEB", "CORE")
         val tasks = LinkedHashMap<String, ServerTask>()
         val access = projects.toMutableSet()
         var inChannel = true
         val events = ArrayDeque<() -> Unit>()
         val calls = mutableListOf<Call>()
-        var room = ids.map { row(it) }
+        var room = channels.flatMap { (channel, ids) -> ids.map { row(it, channel = channel) } }
         var plaques = TaskPlaques()
         var pagesAsked = 0
         val log = mutableListOf<String>()
+
+        val readAt = mutableMapOf<String, Long>()
+        val refusedAt = mutableMapOf<String, Long>()
 
         /** Since when each project is hidden, and the last read that had it. */
         val lostAt = mutableMapOf<String, Long>()
@@ -343,24 +423,51 @@ class TaskPlaquesRandomTest {
         }
 
         fun start() {
-            plaques = TaskPlaques().apply { onDoubt = { askPage() } }
+            plaques = TaskPlaques().apply { onDoubt = { askPage(it) } }
+            // What the former process was told is lost stays hidden until this one reads that it is not.
+            val hidden = lostAt.filter { (project, at) -> (seenAt[project] ?: 0) <= at }.keys
             lostAt.clear()
+            hidden.forEach { lostAt[it] = 0 }
             seenAt.clear()
             listAsked = 0
-            readAt = 0
+            readAt.clear()
+            refusedAt.clear()
             reconnect()
         }
 
         fun reconnect() {
             events.clear()
-            plaques.place("team", listOf("general"))
             askProjects()
-            askPage()
+            askChannels()
+            channels.keys.forEach { askPage(it) }
+        }
+
+        fun canRead(channel: String) = channel != "general" || inChannel
+
+        /** Until then nobody knows whose workspace they are of. */
+        fun askChannels() {
+            val of = plaques
+            calls += Call {
+                val there = channels.keys.filter(::canRead)
+                fun() { if (of === plaques) of.place("team", there) }
+            }
+        }
+
+        /** Of a page without its place in Room: a window, or [isSingle] one message alone. */
+        fun askWindow(isSingle: Boolean) {
+            val channel = channels.keys.random(random)
+            val wanted = channels.getValue(channel).shuffled(random).take(if (isSingle) 1 else 2)
+            askPage(channel, wanted, isStored = false, isSingle)
         }
 
         fun wire(id: String) = tasks.filter { (key, task) -> task.message == id && key.substringBefore('-') in access }.map { (key, task) -> plaque(key, task.title) }
 
         fun saw(projects: Collection<String>, asked: Long) = projects.forEach { seenAt[it] = maxOf(asked, seenAt[it] ?: 0) }
+
+        fun refuse(channel: String) {
+            refusedAt[channel] = plaques.asking()
+            plaques.refuse(listOf(channel))
+        }
 
         fun lose(project: String) {
             lost(project, plaques.asking())
@@ -371,25 +478,25 @@ class TaskPlaquesRandomTest {
             lostAt[project] = maxOf(at, lostAt[project] ?: 0)
         }
 
-        fun askPage() {
+        fun askPage(channel: String, wanted: List<String> = channels.getValue(channel), isStored: Boolean = true, isSingle: Boolean = false) {
             pagesAsked++
             val of = plaques
             val asked = of.asking(isPage = true)
             calls += Call {
-                val rows = if (inChannel) ids.map { row(it, *wire(it).toTypedArray()) } else null
+                val rows = if (canRead(channel)) wanted.map { row(it, *wire(it).toTypedArray(), channel = channel) } else null
                 fun() {
                     if (of === plaques) {
                         if (rows == null) {
                             // As `ReactionLedger.refuse`: a later answer knows better, and a refusal is news once.
-                            if (asked >= readAt && !of.isRefused("general")) {
-                                of.refuse(listOf("general"))
-                                of.doubt("general")
+                            if (asked >= (readAt[channel] ?: 0) && !of.isRefused(channel)) {
+                                refuse(channel)
+                                of.doubt(channel)
                             }
                         } else {
-                            readAt = maxOf(asked, readAt)
-                            of.takePage("general", rows, asked)
-                            if (!of.isRefused("general")) saw(rows.flatMap { row -> row.tasks().map { it.projectKey } }, asked)
-                            room = rows.map(of::over)
+                            readAt[channel] = maxOf(asked, readAt[channel] ?: 0)
+                            of.takePage(channel, rows, asked, isSingle)
+                            if (asked > (refusedAt[channel] ?: 0)) saw(rows.flatMap { row -> row.tasks().map { it.projectKey } }, asked)
+                            if (isStored) room = room.map { old -> rows.firstOrNull { it.id == old.id }?.let(of::over) ?: old }
                         }
                         of.answered(asked)
                     }
@@ -416,7 +523,6 @@ class TaskPlaquesRandomTest {
         }
 
         var listAsked = 0L
-        var readAt = 0L
 
         fun askTasks(project: String) {
             val of = plaques
@@ -440,12 +546,17 @@ class TaskPlaquesRandomTest {
             val of = plaques
             val asked = of.asking()
             val call = Call {
-                if (project !in access || !inChannel) return@Call fun() {}
+                val (channel, ids) = channels.entries.random(random)
+                if (project !in access || !canRead(channel)) return@Call fun() {}
                 val id = ids.random(random)
                 val key = "$project-${tasks.keys.count { it.startsWith(project) } + 1}"
                 tasks[key] = ServerTask(id, "v1", 1)
-                events.addLast { plaques.hearCreated("team", MessageRef("general", id), plaque(key), 1) }
-                fun() { if (byMe && of === plaques) of.made("team", MessageRef("general", id), item(key, 1), asked).also { saw(listOf(project), asked) } }
+                events.addLast {
+                    // Of a loss in a former process nothing is known here, and the event says that it is over.
+                    if (lostAt[project] == 0L) lostAt -= project
+                    plaques.hearCreated("team", MessageRef(channel, id), plaque(key), 1)
+                }
+                fun() { if (byMe && of === plaques) of.made("team", MessageRef(channel, id), item(key, 1), asked).also { saw(listOf(project), asked) } }
             }
             if (byMe) calls += call else call.read()
         }
@@ -470,27 +581,19 @@ class TaskPlaquesRandomTest {
 
         fun changeChannel() {
             inChannel = !inChannel
-            if (inChannel) events.addLast { plaques.place("team", listOf("general")) } else events.addLast { plaques.refuse(listOf("general")) }
+            if (inChannel) events.addLast { plaques.place("team", listOf("general")) } else events.addLast { refuse("general") }
         }
 
         /** As `MessageRepository.storeTasks`. */
         fun store() {
-            for ((what, at) in plaques.unsaved()) {
-                room = room.map { row ->
-                    val isMeant = when (what) {
-                        is TaskPlaques.Unsaved.Message -> row.id == what.id
-                        is TaskPlaques.Unsaved.Channel -> row.tasksJson != null
-                        is TaskPlaques.Unsaved.Task -> row.tasksJson?.contains("\"${what.key}\"") == true
-                        is TaskPlaques.Unsaved.Workspace -> row.tasksJson != null
-                    }
-                    if (isMeant) plaques.over(row) else row
-                }
-                plaques.saved(what, at)
-            }
+            val change = plaques.unsaved() ?: return
+            val told = plaques.told()
+            room = room.map { row -> if (row.tasksJson != null || row.id in told) plaques.over(row) else row }
+            plaques.saved(change)
         }
 
         fun step() {
-            val what = random.nextInt(15)
+            val what = random.nextInt(17)
             log += "$what access=$access channel=$inChannel events=${events.size} calls=${calls.size}"
             when (what) {
                 0, 1 -> create(projects.random(random), byMe = random.nextBoolean())
@@ -502,6 +605,7 @@ class TaskPlaquesRandomTest {
                 8 -> if (random.nextInt(8) == 0) start()
                 9, 10 -> events.removeFirstOrNull()?.invoke()
                 11 -> store()
+                12 -> askWindow(isSingle = random.nextBoolean())
                 else -> advance(calls.randomOrNull(random) ?: return)
             }
         }
@@ -531,17 +635,28 @@ class TaskPlaquesRandomTest {
                 if (event != null) event() else advance(calls.first())
                 verify()
                 // `RealtimeSync.repairFeeds` asks a refused channel again after a pause.
-                if (events.isEmpty() && calls.isEmpty() && inChannel && plaques.isRefused("general")) askPage()
+                if (events.isEmpty() && calls.isEmpty() && inChannel && plaques.isRefused("general")) askPage("general")
             }
             store()
         }
 
         fun assertTruth() {
             for (row in room) {
-                val truth = if (inChannel) wire(checkNotNull(row.id)).sortedWith(compareBy({ it.key.substringAfter('-').toInt() }, { it.key })) else emptyList()
+                val truth = if (canRead(row.channelId)) wire(checkNotNull(row.id)).sortedWith(compareBy({ it.key.substringAfter('-').toInt() }, { it.key })) else emptyList()
                 assertEquals("${row.id}\n" + log.joinToString("\n"), truth, plaques.shown(row))
                 assertEquals("${row.id} in Room\n" + log.joinToString("\n"), truth, row.tasks())
             }
+        }
+
+        /** A process that has only Room and the lists. */
+        fun assertTruthAfterARestart() {
+            val shown = room.map { plaques.shown(it) }
+            val next = TaskPlaques()
+            for (row in room) assertEquals(emptyList<MessageTask>(), next.shown(row))
+            next.place("team", channels.keys)
+            next.listed("team", access.toSet(), next.asking())
+            assertEquals(shown, room.map { next.shown(it) })
+            assertEquals(room, room.map { next.over(it) })
         }
     }
 
@@ -557,9 +672,10 @@ class TaskPlaquesRandomTest {
                 }
                 world.rest()
                 world.assertTruth()
+                world.assertTruthAfterARestart()
                 plaques += world.room.sumOf { it.tasks().size }
             }
-            assertTrue("seed $seed: ${world.pagesAsked} pages", world.pagesAsked < 400)
+            assertTrue("seed $seed: ${world.pagesAsked} pages", world.pagesAsked < 800)
         }
         assertTrue("$plaques", plaques > SEEDS)
     }

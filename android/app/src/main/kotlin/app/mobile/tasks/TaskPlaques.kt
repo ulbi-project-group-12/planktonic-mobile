@@ -54,16 +54,6 @@ class TaskPlaques @Inject constructor() {
     /** [scope] is the key of a project or of a task: a project key has no "-". */
     private data class Scope(val slug: String, val scope: String)
 
-    /** Rows in Room that may not have the last word. */
-    sealed interface Unsaved {
-        data class Message(val id: String) : Unsaved
-
-        /** Those with tasks. */
-        data class Channel(val id: String) : Unsaved
-        data class Task(val slug: String, val key: String) : Unsaved
-        data class Workspace(val slug: String) : Unsaved
-    }
-
     private val lock = Any()
     private var moment = 0L
 
@@ -78,6 +68,9 @@ class TaskPlaques @Inject constructor() {
     private val proofs = mutableMapOf<Scope, Long>()
     private val listings = mutableMapOf<String, Listing>()
 
+    /** When the reader last came into a project of the workspace. */
+    private val regains = mutableMapOf<String, Long>()
+
     /** By message id, the one read last at the end. */
     private val pages = LinkedHashMap<String, Page>()
 
@@ -88,11 +81,13 @@ class TaskPlaques @Inject constructor() {
     private val refusals = mutableMapOf<String, Long>()
     private val readAt = mutableMapOf<String, Long>()
 
-    /** Refused channels whose rows were asked for again since they are listed. */
+    /** Refused channels that were listed since: their rows were asked for again. */
     private val asked = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
     private val readsOut = mutableListOf<Long>()
-    private val unsaved = LinkedHashMap<Unsaved, Long>()
+
+    /** The last of [changes] that Room has. */
+    private var savedChange = 0L
 
     private val changesState = MutableStateFlow(0L)
 
@@ -101,7 +96,7 @@ class TaskPlaques @Inject constructor() {
 
     private val saveSignals = Channel<Unit>(Channel.CONFLATED)
 
-    /** Something was told apart from a page: Room is to get it. */
+    /** Something was told: Room is to get what it changes there. */
     val saves: Flow<Unit> = saveSignals.receiveAsFlow()
 
     /** The rows of a channel are to be read again. Never called under the lock here. */
@@ -111,6 +106,7 @@ class TaskPlaques @Inject constructor() {
     /** [block] returns the channels to read again. */
     private fun change(block: () -> Collection<String>) {
         val doubts = synchronized(lock) { block().toSet().also { changesState.value += 1 } }
+        saveSignals.trySend(Unit)
         doubts.forEach(onDoubt)
     }
 
@@ -123,19 +119,29 @@ class TaskPlaques @Inject constructor() {
 
     // What shows.
 
-    /** [row] with the last word on its tasks. */
+    /**
+     * [row] as Room is to have it. Beside what shows, it keeps what a former process stored and nothing confirmed or took
+     * away yet, see [shown].
+     */
     fun over(row: MessageEntity): MessageEntity {
-        val shown = shown(row)
-        // A deleted message shows none, and neither does one of a lost project after a restart.
+        val shown = tasksOf(row, isForRoom = true)
         return if (shown == row.tasks()) row else row.copy(tasksJson = encodeTasks(shown))
     }
 
-    /** The plaques under [row], by number. */
-    fun shown(row: MessageEntity): List<MessageTask> = synchronized(lock) {
+    /**
+     * The plaques under [row], by number. Those that a former process stored show once this one was told of their project
+     * by a list, or of the row by a page: that process may have ended after a loss, and before Room took it.
+     */
+    fun shown(row: MessageEntity): List<MessageTask> = tasksOf(row, isForRoom = false)
+
+    private fun tasksOf(row: MessageEntity, isForRoom: Boolean): List<MessageTask> = synchronized(lock) {
         val id = row.id?.lowercase()
         if (id == null || row.deleted || row.status != MessageStatus.SENT || id in deleted) return emptyList()
-        shownLocked(id, row.channelId.lowercase(), row::tasks)
+        val channel = row.channelId.lowercase()
+        shownLocked(id, channel) { row.tasks().filter { isForRoom || isListed(channel, it) } }
     }
+
+    private fun isListed(channelId: String, task: MessageTask) = slugs[channelId]?.let { listings[it] }?.projects?.contains(task.projectKey) == true
 
     private fun shownLocked(id: String, channelId: String, stored: () -> List<MessageTask>): List<MessageTask> {
         val slug = slugs[channelId]
@@ -177,6 +183,9 @@ class TaskPlaques @Inject constructor() {
         refusals[id]?.let { (readAt[id] ?: 0) <= it } == true
     }
 
+    /** It was listed since, which a page of its history has not confirmed yet. */
+    fun isListedAgain(channelId: String): Boolean = synchronized(lock) { isRefused(channelId) && channelId.lowercase() in asked }
+
     fun isDeleted(messageId: String): Boolean = synchronized(lock) { messageId.lowercase() in deleted }
 
     /** Something that [row] has is hidden, and no page has told of the row since the process began. */
@@ -199,10 +208,15 @@ class TaskPlaques @Inject constructor() {
     fun knowsPlace(channelId: String): Boolean = synchronized(lock) { channelId.lowercase() in slugs }
 
     /** These channels are listed in the workspace [slug]. A refused one is read again, once. */
-    fun place(slug: String, channelIds: Collection<String>) = change {
+    fun place(slug: String, channelIds: Collection<String>) {
         val ids = channelIds.map { it.lowercase() }
-        ids.forEach { slugs[it] = slug }
-        ids.filter { id -> refusals[id]?.let { (readAt[id] ?: 0) <= it } == true && asked.add(id) }
+        val isKnown = synchronized(lock) { ids.all { slugs[it] == slug && (!isRefused(it) || it in asked) } }
+        if (isKnown) return
+        change {
+            // A page that came in before could not be held against what is known of the workspace.
+            val isUnclear = ids.filterTo(mutableSetOf()) { slugs.put(it, slug) != slug && it in readAt }
+            ids.filterTo(isUnclear) { isRefused(it) && asked.add(it) }
+        }
     }
 
     /**
@@ -214,13 +228,12 @@ class TaskPlaques @Inject constructor() {
         if (askedAt <= floor || askedAt <= (refusals[channel] ?: 0)) return@change emptySet()
         if (!isSingle) readAt[channel] = maxOf(askedAt, readAt[channel] ?: 0)
         val slug = slugs[channel]
-        var isUnclear = false
+        var isUnclear = askedAt < (regains[slug] ?: 0)
         for (row in rows) {
             val id = row.id?.lowercase() ?: continue
             if (row.deleted || askedAt < (pages[id]?.asked ?: 0)) continue
             val tasks = row.tasks()
             if (slug != null && !isSingle) tasks.forEach { prove(slug, it, askedAt) }
-            if (tasks.isNotEmpty() || pages[id]?.tasks?.isNotEmpty() == true || id in added) note(Unsaved.Message(id))
             pages -= id
             pages[id] = Page(channel, askedAt, tasks)
             added[id]?.let { to ->
@@ -230,7 +243,6 @@ class TaskPlaques @Inject constructor() {
             // Of a loss that was heard while the page was out, too: the project may be there again.
             if (slug != null && tasks.any { contradicts(slug, it, askedAt) || !mayShow(slug, it, askedAt) }) isUnclear = true
         }
-        note(Unsaved.Channel(channel))
         forgetSurplus()
         if (isUnclear) setOf(channel) else emptySet()
     }
@@ -243,7 +255,7 @@ class TaskPlaques @Inject constructor() {
         slugs[channel] = slug
         add(source, task.key, now)
         unlessShown(slug, channel, task, now)
-    }.also { saveSignals.trySend(Unit) }
+    }
 
     /** A task of a lost project or in a refused channel: the reader may be back in it, which the channel's page says. */
     private fun unlessShown(slug: String, channel: String, task: MessageTask, asked: Long): Set<String> =
@@ -253,7 +265,7 @@ class TaskPlaques @Inject constructor() {
     fun hearUpdated(slug: String, task: MessageTask, version: Int) = change {
         take(slug, task, version, ++moment)
         emptySet()
-    }.also { saveSignals.trySend(Unit) }
+    }
 
     /** The answer to a read or a save of the task that went out at [askedAt]. */
     fun learn(slug: String, items: List<TaskItem>, askedAt: Long) = change {
@@ -269,7 +281,7 @@ class TaskPlaques @Inject constructor() {
             }
         }
         doubts
-    }.also { saveSignals.trySend(Unit) }
+    }
 
     /** The answer to the creation, from [source], of a task that went out at [askedAt]. */
     fun made(slug: String, source: MessageRef, item: TaskItem, askedAt: Long) {
@@ -281,7 +293,6 @@ class TaskPlaques @Inject constructor() {
             add(source, item.key.uppercase(), askedAt)
             unlessShown(slug, channel, item.asPlaque(), askedAt)
         }
-        saveSignals.trySend(Unit)
     }
 
     /** Whether something new was told. */
@@ -294,7 +305,6 @@ class TaskPlaques @Inject constructor() {
             if (version == old.version && asked < old.asked) return false
         }
         known[scope] = Known(version, task, maxOf(asked, old?.asked ?: 0), ++moment)
-        if (old?.task != task) note(Unsaved.Task(slug, task.key))
         return old?.task != task
     }
 
@@ -302,7 +312,6 @@ class TaskPlaques @Inject constructor() {
         val id = source.messageId.lowercase()
         val tasks = added.getOrPut(id) { AddedTo(source.channelId.lowercase()) }.tasks
         tasks[key] = Added(maxOf(asked, tasks[key]?.asked ?: 0), ++moment)
-        note(Unsaved.Message(id))
     }
 
     private fun prove(slug: String, task: MessageTask, asked: Long) {
@@ -321,9 +330,8 @@ class TaskPlaques @Inject constructor() {
     fun lose(slug: String, scope: String) = change {
         val doubts = showing(slug, listOf(scope)).map { it.channelId }
         losses[Scope(slug, scope)] = ++moment
-        note(Unsaved.Workspace(slug))
         doubts
-    }.also { saveSignals.trySend(Unit) }
+    }
 
     /** A list of all projects, asked for at [askedAt]. A page asked for later knows better than it. */
     fun listed(slug: String, projects: Set<String>, askedAt: Long) = change {
@@ -336,15 +344,18 @@ class TaskPlaques @Inject constructor() {
         // One that is back: what was asked for before it was missed stays hidden.
         val back = if (old == null) emptySet() else projects - old.projects
         for (project in back) Scope(slug, project).let { losses[it] = maxOf(old?.asked ?: 0, losses[it] ?: 0) }
-        if (old?.projects != projects) note(Unsaved.Workspace(slug))
         // Of the first list too: Room may have rows from a former process.
         (before - showing(slug, lost)).map { it.channelId } + (if (back.isEmpty()) emptySet() else channelsRead(slug))
-    }.also { saveSignals.trySend(Unit) }
+    }
 
     /** The reader came into a project: messages may have tasks that no page brought. */
     fun regain(slug: String) = change { channelsRead(slug) }
 
-    private fun channelsRead(slug: String) = readAt.keys.filterTo(mutableSetOf()) { slugs[it] == slug }
+    /** Those whose page is still on its way are read again after it. */
+    private fun channelsRead(slug: String): Set<String> {
+        regains[slug] = ++moment
+        return readAt.keys.filterTo(mutableSetOf()) { slugs[it] == slug }
+    }
 
     /** The rows of the channel are read again: something of it may have been made without a word. */
     fun doubt(channelId: String) = change { setOf(channelId.lowercase()) }
@@ -356,10 +367,9 @@ class TaskPlaques @Inject constructor() {
             asked -= id
             pages.values.removeAll { it.channelId == id }
             added.values.removeAll { it.channelId == id }
-            note(Unsaved.Channel(id))
         }
         emptySet()
-    }.also { saveSignals.trySend(Unit) }
+    }
 
     /** For good. */
     fun noteDeleted(messageId: String) {
@@ -376,7 +386,7 @@ class TaskPlaques @Inject constructor() {
     /** The session is over. */
     fun clear() = change {
         floor = ++moment
-        for (all in listOf(slugs, known, losses, proofs, listings, pages, added, refusals, readAt, unsaved)) all.clear()
+        for (all in listOf(slugs, known, losses, proofs, listings, regains, pages, added, refusals, readAt)) all.clear()
         asked.clear()
         deleted.clear()
         emptySet()
@@ -392,15 +402,16 @@ class TaskPlaques @Inject constructor() {
 
     // The rows in Room.
 
-    private fun note(what: Unsaved) {
-        unsaved -= what
-        unsaved[what] = ++moment
-    }
+    /**
+     * The change that Room does not have yet, for [saved]; null when it has all. Whatever was told, the rows are compared
+     * with [over] then: those with tasks, and those of [told].
+     */
+    fun unsaved(): Long? = synchronized(lock) { changesState.value.takeIf { it != savedChange } }
 
-    /** What is to get the last word, with the moment for [saved]. */
-    fun unsaved(): Map<Unsaved, Long> = synchronized(lock) { unsaved.toMap() }
+    fun saved(change: Long): Unit = synchronized(lock) { savedChange = maxOf(change, savedChange) }
 
-    fun saved(what: Unsaved, at: Long): Unit = synchronized(lock) { if (unsaved[what] == at) unsaved -= what }
+    /** The messages that may show a task here: Room may have them without. */
+    fun told(): Set<String> = synchronized(lock) { added.keys + pages.filterValues { it.tasks.isNotEmpty() }.keys }
 
     private companion object {
         /** Messages remembered, but for those with tasks. */

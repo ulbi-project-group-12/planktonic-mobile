@@ -66,7 +66,7 @@ class MessageDaoTransactionTest {
         assertEquals(emptyList<String>(), dao.idsWithExtras("general"))
     }
 
-    /** The rows whose plaques change, by channel, by workspace and by task (UL-643). */
+    /** The rows whose plaques may change (UL-643). */
     @Test
     fun theTasksOfAMessageAreFoundAndWrittenAlone() = runBlocking {
         fun conversation(slug: String, id: String) = ConversationEntity(slug, id, ConversationKind.CHANNEL, id, false, true, null, null, 0, null, null, null)
@@ -77,13 +77,12 @@ class MessageDaoTransactionTest {
         dao.setTasks("general", "m2", eleventh)
         dao.setTasks("far", "m4", first)
         dao.setTasks("far", "m3", first)
-        assertEquals(listOf("m1", "m2"), dao.withTasks("general").map { it.id }.sortedBy { it })
-        assertEquals(listOf("m1"), dao.withTasksIn("team", "%\"WEB-1\"%").map { it.id })
-        assertEquals(listOf("m4"), dao.withTasksIn("other", "%").map { it.id })
+        assertEquals(listOf("m1", "m2", "m4"), dao.withTasks().map { it.id }.sortedBy { it })
+        assertEquals(listOf("m3", "m4"), dao.findByIds(listOf("m3", "m4", "nothing")).map { it.id }.sortedBy { it })
         assertEquals(listOf("team", "other", null), listOf("general", "far", "nowhere").map { dao.workspaceOf(it) })
         assertEquals(listOf(1, "[]", "100% _done_"), dao.observeById("m1").first()?.let { listOf(it.version, it.reactionsJson, it.tasks().single().title) })
         dao.setTasks("general", "m1", null)
-        assertEquals(listOf("m2"), dao.withTasks("general").map { it.id })
+        assertEquals(listOf("m2", "m4"), dao.withTasks().map { it.id }.sortedBy { it })
         assertEquals(null, dao.observeById("nothing").first())
     }
 
