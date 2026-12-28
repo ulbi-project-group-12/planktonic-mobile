@@ -1178,7 +1178,7 @@ public final class MessageFeed: ComposerDraft {
     private func fetchPastEnd() async -> Bool {
         if isStuck { return await reachEnd() }
         if behind { return await catchUp() && !behind }
-        guard let end = catchUpEnd else { return await loadNewest(byItself: true) }
+        guard let end = catchUpEnd else { return await loadLatest() }
         endLoads += 1
         defer { endLoads -= 1 }
         let started = historyGeneration
@@ -1385,7 +1385,7 @@ public final class MessageFeed: ComposerDraft {
         }
         // A closed channel without a row to ask for.
         guard let first = unverified.min() else {
-            await loadLatest()
+            await loadNewest(byItself: true)
             return !accessRefused
         }
         let asked = askedNow
@@ -1456,9 +1456,22 @@ public final class MessageFeed: ComposerDraft {
     private var someoneIsUp: Bool {
         guard !visitors.isEmpty else { return visits > 0 && !followsEnd }
         return visitors.contains { screen, isHere in
-            if let held = places[screen]?.held { return !held.atEnd }
-            return isHere ? !followsEnd(on: screen) : places[screen]?.covered.map { !$0.atEnd } ?? false
+            if let place = placeAway(on: screen, isHere: isHere) { return !place.atEnd }
+            return isHere && !followsEnd(on: screen)
         }
+    }
+
+    /// Whether a reader is among the rows past [end], on any screen: in sight, or up there on one that is covered or
+    /// has yet to go back.
+    private func someoneIsPast(_ end: Int64) -> Bool {
+        visibleSeqs.contains { $0 > end } || visitors.contains { screen, isHere in
+            placeAway(on: screen, isHere: isHere).map { !$0.atEnd && $0.seq > end } ?? false
+        }
+    }
+
+    /// Where the reader of [screen] is while it shows none of the rows.
+    private func placeAway(on screen: ReadingScreen, isHere: Bool) -> Place? {
+        places[screen]?.held ?? (isHere ? nil : places[screen]?.covered)
     }
 
     private func isNewestRow(_ seq: Int64) -> Bool {
@@ -2007,7 +2020,8 @@ public final class MessageFeed: ComposerDraft {
     }
 
     /// The rows go from the screen: the reader reads none of them, and their place is kept.
-    private func close() {
+    /// [moment]: when the refused request was asked for.
+    private func close(askedAt moment: Int) {
         // One that is still held stays: the channel closed again before the screen went back to it.
         for screen in Set(screenRows.keys).union(places.keys) where places[screen]?.held == nil {
             if visitors[screen] == false {
@@ -2019,7 +2033,7 @@ public final class MessageFeed: ComposerDraft {
         }
         closings += 1
         accessRefused = true
-        onRefused(SavedOrder.next())
+        onRefused(moment)
         pauseBeforeCheck()
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelRefused() }
@@ -2029,9 +2043,9 @@ public final class MessageFeed: ComposerDraft {
     func noteRefused() { noteRefused(askedAt: accessMoment) }
 
     /// The first refusal of an open channel.
-    private func lose() {
+    private func lose(askedAt moment: Int) {
         guard !retired else { return }
-        close()
+        close(askedAt: moment)
         pins.noteChannelRefused()
         // A press under way ends here: its answers bring no bar back.
         presses += 1
@@ -2059,7 +2073,7 @@ public final class MessageFeed: ComposerDraft {
             if !retired { onRefused(moment[0]) }
             pins.noteChannelRefused()
         } else {
-            lose()
+            lose(askedAt: moment[0])
         }
         return true
     }
@@ -2208,7 +2222,7 @@ public final class MessageFeed: ComposerDraft {
             let arrivalBeforeCommit = highestArrivalSeq
             let latest = History(page)
             let gapAfter = contiguousEnd.flatMap { end in latest.rows.first?.seq.map { $0 > end + 1 } == true ? end : nil }
-            let staysShort = byItself && someoneIsUp && gapAfter.map { end in !visibleSeqs.contains { $0 > end } } ?? false
+            let staysShort = byItself && someoneIsUp && gapAfter.map { !someoneIsPast($0) } ?? false
             if let gapAfter, staysShort {
                 stayShort(at: gapAfter, of: latest, asked: asked)
             } else if gapAfter != nil {
@@ -2464,7 +2478,7 @@ public final class MessageFeed: ComposerDraft {
         // The visit has not opened yet: at the place it was opened for, if there is one.
         guard loadedOnce else { return visits > 0 ? await openAgain() : await loadLatest() }
         guard let end = catchUpEnd else {
-            return await loadNewest(byItself: true)
+            return await loadLatest()
         }
         let started = historyGeneration
         let asked = askedNow

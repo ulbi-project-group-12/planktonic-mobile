@@ -92,6 +92,8 @@ private struct FeedContent: View {
     /// The first page is laid out at the bottom: only then may the top row ask for older ones
     /// (a lazy stack lays out its top rows while it settles).
     @State private var settled = false
+    /// How often the channel was opened again: a pause of an earlier time does nothing.
+    @State private var reopenings = 0
     @State private var arrivals = FeedArrivals()
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
@@ -485,6 +487,7 @@ private struct FeedContent: View {
     private func hideEverything() {
         closeEndedViewer()
         composing = false
+        (downloadFailed, saveFailed) = (false, false)
         // A reader who had it open is told.
         if feed.loadedOnce, onScreen { announce(String(localized: "This channel is not available to you.")) }
     }
@@ -492,16 +495,20 @@ private struct FeedContent: View {
     /// The channel is open again: the rows are back, and the reader where they were.
     private func showAgain(using proxy: ScrollViewProxy) {
         settled = false
+        reopenings += 1
+        let reopening = reopenings
         // A jump that failed meanwhile said nothing: the banner offers its place.
         if feed.failedTarget != nil { openFailed = true }
         Task {
             try? await Task.sleep(for: .milliseconds(100))
+            // Closed and opened once more meanwhile: the later one goes there, or this would use the place up.
+            guard reopening == reopenings else { return }
             if !goToHeldPlace(using: proxy) {
                 // A jump can have got there meanwhile.
                 if feed.followsEnd(on: screen) { scrollToNewest(using: proxy) } else { scrollToJump(using: proxy) }
             }
             try? await Task.sleep(for: .milliseconds(300))
-            settled = true
+            if reopening == reopenings { settled = true }
         }
     }
 

@@ -134,7 +134,7 @@ public final class ChannelDirectory {
     /// Of those, the ones that no list asked for since has named, each with the order of its refusal. The row, the
     /// title, the search and "Saved" follow this: the lists know who is in a channel.
     private var unnamed: [String: Int] = [:]
-    /// When the newest list that named a refused channel was asked for.
+    /// When the newest lists were asked for, by each channel that they name.
     @ObservationIgnored private var namedAt: [String: Int] = [:]
     /// Removed while there was no outbox to take their messages and drafts from.
     @ObservationIgnored private var lostBeforeProfile: Set<String> = []
@@ -435,9 +435,10 @@ public final class ChannelDirectory {
             for id in unavailable.intersection(listedNow.map { $0.lowercased() }) {
                 makeAvailable(id)
             }
+            // Kept for a refusal still on its way: one asked for before these lists hides no name.
+            namedAt = Dictionary(uniqueKeysWithValues: listedIDs.map { ($0, askedAt) })
             for id in refused.intersection(listedIDs) where unnamed[id].map({ $0 < askedAt }) ?? true {
                 unnamed[id] = nil
-                namedAt[id] = max(namedAt[id] ?? 0, askedAt)
                 feeds[id]?.noteListed()
             }
             search?.keepFilters(within: filterChannels)
@@ -511,7 +512,7 @@ public final class ChannelDirectory {
             guard let self else { return }
             guard let refusedAt else {
                 refused.remove(id)
-                (unnamed[id], namedAt[id]) = (nil, nil)
+                unnamed[id] = nil
                 return
             }
             refused.insert(id)

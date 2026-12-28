@@ -232,20 +232,19 @@ private struct ThreadContent: View {
             changes: composer.changes, closed: feed.isClosed, deleting: $deleting.over(feed),
             authorName: { feed.authorName(for: $0, readerID: user.id) }, onDelete: delete))
         .onChange(of: thread.root == nil, initial: true) { _, hidden in
-            if hidden { (deleting, file) = (nil, nil) }
+            if hidden { (deleting, file, downloadFailed) = (nil, nil, false) }
             noteShown()
         }
         .onChange(of: newCount) { old, new in
             // Once, not for every reply that follows.
             if old == 0, new > 0 { announce(String(localized: "\(new) new replies")) }
         }
-        .onChange(of: thread.failure) { _, failure in
-            switch failure {
-            case .notAvailable?:
-                announce(
-                    feed.isClosed
-                        ? String(localized: "This channel is not available to you.")
-                        : String(localized: "This message is not available."))
+        .onChange(of: thread.notice) { _, notice in
+            switch notice {
+            // The feed beside the thread says it itself.
+            case .channelClosed?:
+                if covers || !feed.loadedOnce { announce(String(localized: "This channel is not available to you.")) }
+            case .notAvailable?: announce(String(localized: "This message is not available."))
             case .notLoaded?: announce(String(localized: "Couldn't load the thread."))
             case nil: break
             }

@@ -60,6 +60,22 @@ public final class ThreadStore {
     public private(set) var hasMore = false
     /// Why nothing is shown.
     public private(set) var failure: Failure?
+    public enum Notice: Equatable, Sendable {
+        case channelClosed
+        case notAvailable
+        case notLoaded
+    }
+
+    /// What VoiceOver is told when it changes. The closed channel is news of its own, also when the thread
+    /// was refused before.
+    public var notice: Notice? {
+        if feed?.isClosed == true { return .channelClosed }
+        return switch failure {
+        case .notAvailable: .notAvailable
+        case .notLoaded: .notLoaded
+        case nil: nil
+        }
+    }
     /// The last try to read further failed: the reader can ask again.
     public private(set) var moreFailed = false
     /// The number of the newest reply known to exist, loaded or not.
@@ -87,17 +103,6 @@ public final class ThreadStore {
     private var misses = 0
     /// Refused writes that emptied the thread.
     private var refusals = 0
-
-    /// What was here when the channel closed. It is in memory only, and back with the first read that succeeds.
-    private struct Kept {
-        let root: FeedMessage
-        let replies: [ThreadReply]
-        let ahead: [ThreadReply]
-        let hasMore: Bool
-        let summary: ThreadSummary?
-        let newestKnown: Int
-    }
-    @ObservationIgnored private var kept: Kept?
 
     @ObservationIgnored private var runner: Task<Void, Never>?
     private var reading = false
@@ -199,7 +204,7 @@ public final class ThreadStore {
         case 403, 404: break
         default: return
         }
-        clear(keeping: MessageFeed.closesChannel(error))
+        clear()
         failure = .notAvailable
         refusals += 1
         firstWanted = true
@@ -211,7 +216,7 @@ public final class ThreadStore {
     /// `noteChannelBack`. An answer on its way is dropped.
     func noteChannelRefused() {
         guard !retired else { return }
-        clear(keeping: true)
+        clear()
         failure = .notAvailable
         refusals += 1
         stopBackingOff()
@@ -256,7 +261,6 @@ public final class ThreadStore {
         runner?.cancel()
         retry?.cancel()
         heldChanges = [:]
-        kept = nil
     }
 
     // MARK: live replies
@@ -390,7 +394,6 @@ public final class ThreadStore {
     private func land(
         _ root: FeedMessage, _ page: [ThreadReply], more: Bool, of read: Read, nothingMissed: Bool, knownAtRequest: Int
     ) {
-        takeBackKept()
         let wasAtEnd = self.root != nil && !hasMore
         firstWanted = false
         failure = nil
@@ -439,7 +442,7 @@ public final class ThreadStore {
     /// [missed]: a reconnect came since the request. [access]: when it went out.
     private func fail(_ error: any Error, of read: Read, missed: Bool, access: [Int]) {
         if let api = error.apiError, api.status == 403 || api.status == 404 {
-            clear(keeping: MessageFeed.closesChannel(error))
+            clear()
             failure = .notAvailable
             // An old answer hides the thread, but does not decide: it is asked for again.
             if missed || feed?.decides(access) == false {
@@ -461,30 +464,8 @@ public final class ThreadStore {
         }
     }
 
-    /// The channel was closed and a read of the thread, asked for since, succeeded. The replies past its page are
-    /// read again like after a reconnect.
-    private func takeBackKept() {
-        guard let kept, root == nil else { return }
-        self.kept = nil
-        root = kept.root
-        replies = kept.replies
-        let written = ahead.filter { new in !kept.ahead.contains { $0.id == new.id } }
-        ahead = (kept.ahead + written).sorted { $0.threadSeq < $1.threadSeq }
-        hasMore = kept.hasMore
-        newestKnown = max(newestKnown, kept.newestKnown)
-        note(kept.summary)
-        unverifiedAfter = 0
-    }
-
-    /// Refused: nothing of the thread shows again until a read succeeds. [keeping]: the channel is closed, which
-    /// may pass. Otherwise the thread itself is gone.
-    private func clear(keeping: Bool) {
-        if !keeping {
-            kept = nil
-        } else if let root {
-            kept = Kept(
-                root: root, replies: replies, ahead: ahead, hasMore: hasMore, summary: summary, newestKnown: newestKnown)
-        }
+    /// Refused: nothing of the thread shows again until a read succeeds.
+    private func clear() {
         root = nil
         replies = []
         ahead = []
