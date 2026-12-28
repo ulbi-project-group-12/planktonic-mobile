@@ -382,7 +382,7 @@ private struct ChannelListColumn: View {
                                 title: channel.name,
                                 systemImage: channel.access == .private ? "lock" : "number",
                                 unreadCount: channel.unreadCount, mentionCount: channel.mentionCount, id: channel.id,
-                                pushes: showsWorkspaceSwitcher)
+                                pushes: showsWorkspaceSwitcher, closed: directory.isClosed(channel.id))
                         }
                         if project.channels.isEmpty {
                             Text("No channels yet.").foregroundStyle(.secondary)
@@ -398,7 +398,8 @@ private struct ChannelListColumn: View {
                                 systemImage: conversation.isGroup ? "person.2" : "person",
                                 unreadCount: conversation.unreadCount, mentionCount: conversation.mentionCount, id: conversation.id,
                                 pushes: showsWorkspaceSwitcher, dimmed: !conversation.active,
-                                online: directory.isPeerOnline(in: conversation.id))
+                                online: directory.isPeerOnline(in: conversation.id),
+                                closed: directory.isClosed(conversation.id))
                         }
                     }
                 }
@@ -449,14 +450,17 @@ private struct ChannelRow: View {
     var dimmed = false
     /// The other person of a direct message is known to be online.
     var online = false
+    /// Closed to the reader: the row stays until the next list, since the channel may be the one on screen,
+    /// but does not name it.
+    var closed = false
 
     var body: some View {
         link {
             Label {
                 HStack(spacing: 8) {
-                    Text(verbatim: title)
+                    if closed { Text("Unavailable channel") } else { Text(verbatim: title) }
                     Spacer(minLength: 0)
-                    if let mentionCount, mentionCount > 0 {
+                    if let mentionCount, mentionCount > 0, !closed {
                         Text(verbatim: "@\(mentionCount)")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.tint)
@@ -467,21 +471,21 @@ private struct ChannelRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } icon: {
-                Image(systemName: systemImage)
+                Image(systemName: closed ? "lock" : systemImage)
                     .overlay(alignment: .bottomTrailing) {
                         if online { OnlineDot().accessibilityHidden(true) }
                     }
             }
-            .foregroundStyle(dimmed ? .secondary : .primary)
+            .foregroundStyle(dimmed || closed ? .secondary : .primary)
         }
-        .badge(unreadCount ?? 0)
+        .badge(closed ? 0 : unreadCount ?? 0)
         .accessibilityValue(spokenValue)
         .hoverEffect(.highlight)
     }
 
     private var spokenValue: String {
         var parts = online ? [String(localized: "Online")] : []
-        if let mentionCount, mentionCount > 0 { parts.append(String(localized: "\(mentionCount) unread mentions")) }
+        if let mentionCount, mentionCount > 0, !closed { parts.append(String(localized: "\(mentionCount) unread mentions")) }
         return parts.joined(separator: ", ")
     }
 
@@ -512,7 +516,7 @@ private struct ChannelSwitcherSheet: View {
         let conversations = directory.conversations.map {
             Entry(id: $0.id, title: $0.title, systemImage: $0.isGroup ? "person.2" : "person")
         }
-        let all = channels + conversations
+        let all = (channels + conversations).filter { !directory.isClosed($0.id) }
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return all }
         return all.filter { $0.title.localizedStandardContains(needle) }

@@ -314,6 +314,27 @@ private final class PlaqueWorld {
 struct TaskPlaquesTests {
     // MARK: a page and events
 
+    /// UL-1053: the sheet starts with the words of the message. Those go with the channel, the reader's stay.
+    @Test func theSheetOfAClosedChannelHidesTheMessagesWords() async throws {
+        let world = await PlaqueWorld()
+        let sheet = try world.sheet()
+        #expect(!sheet.hidesTitle && !sheet.hidesDetails)
+        let title = sheet.title
+        sheet.details = "mine"
+        world.feed.noteRefused()
+        #expect(sheet.hidesTitle && !sheet.hidesDetails && sheet.block == .sourceGone)
+        #expect(sheet.title == title)
+        sheet.title = "mine too"
+        #expect(!sheet.hidesTitle)
+        sheet.title = title
+        await world.feed.retryOpen()
+        #expect(!sheet.hidesTitle && sheet.block == nil && sheet.title == title)
+        // Without a message there is nothing to hide.
+        let plain = NewTask(store: world.store, projectKey: "WEB", currentUserID: { ada })
+        world.feed.noteRefused()
+        #expect(!plain.hidesTitle && !plain.hidesDetails)
+    }
+
     @Test func aPageBringsThePlaquesInTheOrderOfTheirNumbers() async {
         let world = await PlaqueWorld { server in
             for _ in 1...10 { await server.make(from: 1) }

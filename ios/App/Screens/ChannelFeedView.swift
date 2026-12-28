@@ -95,15 +95,15 @@ private struct FeedContent: View {
     @State private var arrivals = FeedArrivals()
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
-    @State private var showsPins = false
+    @State private var pinsOpen: ChannelBound<Bool>?
     @State private var pinAlert: PinActionAlert?
     @State private var saveFailed = false
     /// A failed message the device could neither delete nor mark as never to send (UL-822).
     @State private var discardFailed = false
     /// The stored message whose deletion waits for the confirmation (UL-507).
-    @State private var deleting: FeedMessage?
+    @State private var deleting: ChannelBound<FeedMessage>?
     /// The message a reaction is chosen for (UL-601).
-    @State private var reacting: FeedMessage?
+    @State private var reacting: ChannelBound<FeedMessage>?
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
     @State private var markingAllRead = false
@@ -120,7 +120,7 @@ private struct FeedContent: View {
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     /// A downloaded file in Quick Look or the share sheet.
-    @State private var filePresentation: DownloadPresentation?
+    @State private var filePresentation: ChannelBound<DownloadPresentation>?
     @State private var downloadFailed = false
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: FeedAccessibilityFocus?
@@ -162,13 +162,13 @@ private struct FeedContent: View {
             Button("OK", role: .cancel) {}
         }
         .modifier(MessageChangeDialogs(
-            changes: feed.changes, deleting: $deleting, authorName: authorName(for:), onDelete: delete))
-        .modifier(ReactionDialogs(feed: feed, target: $reacting, navigation: navigation, onScreen: onScreen))
+            changes: feed.changes, deleting: $deleting.over(feed), authorName: authorName(for:), onDelete: delete))
+        .modifier(ReactionDialogs(feed: feed, target: $reacting.over(feed), navigation: navigation, onScreen: onScreen))
         .fullScreenCover(item: lightbox) { selection in
             AttachmentLightbox(selection: selection, store: attachments, window: navigation.windowID)
                 .coversFeed(navigation)
         }
-        .sheet(item: $filePresentation) { presentation in
+        .sheet(item: $filePresentation.over(feed)) { presentation in
             presentation.view.coversFeed(navigation)
         }
     }
@@ -265,15 +265,19 @@ private struct FeedContent: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            // The draft or the open edit stays in the feed.
-            if !feed.isClosed {
-                Composer(
-                    feed: feed, directory: directory, navigation: navigation, focused: $composing,
-                    sharesScreen: navigation.thread != nil,
-                    onSent: { sentID in withAnimation { anchor = sentID } },
-                    // A save goes on when the reader leaves; its result is not for the next screen.
-                    announce: { text in if onScreen { announce(text) } })
-            }
+            // Of a closed channel it is out of sight, but not gone: the camera or a picker over it stays, and
+            // what the reader picks there is kept with the draft. Not `disabled`: that would reach them too.
+            Composer(
+                feed: feed, directory: directory, navigation: navigation, focused: $composing,
+                sharesScreen: navigation.thread != nil,
+                onSent: { sentID in withAnimation { anchor = sentID } },
+                // A save goes on when the reader leaves; its result is not for the next screen.
+                announce: { text in if onScreen, !feed.isClosed { announce(text) } })
+                .frame(height: feed.isClosed ? 0 : nil)
+                .clipped()
+                .opacity(feed.isClosed ? 0 : 1)
+                .allowsHitTesting(!feed.isClosed)
+                .accessibilityHidden(feed.isClosed)
         }
         .task {
             // The screen can be gone before its task starts.
@@ -283,7 +287,7 @@ private struct FeedContent: View {
                 await feed.beginVisit(unread: unread, target: target, on: screen)
             } else if await feed.returnToVisit(unread: unread, on: screen) {
                 // Back from a thread: the rows and the place in them are as they were left.
-                goToHeldPlace(using: proxy)
+                if !goToHeldPlace(using: proxy), feed.followsEnd(on: screen) { scrollToNewest(using: proxy) }
                 return
             }
             // A feed with cached rows reports its opening failure through the banner instead
@@ -347,14 +351,14 @@ private struct FeedContent: View {
         .toolbar {
             if !feed.isClosed {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showsPins = true } label: {
+                    Button { pinsOpen = ChannelBound(true, over: feed) } label: {
                         Label(pinnedTitle, systemImage: "pin")
                     }
                     .accessibilityLabel(pinnedTitle)
                 }
             }
         }
-        .sheet(isPresented: $showsPins) {
+        .sheet(isPresented: Binding(get: { pinsOpen?.shown == true }, set: { if !$0 { pinsOpen = nil } })) {
             PinnedMessagesSheet(
                 pins: feed.pins, canChange: !archived, authorName: authorName(for:),
                 preview: { body in
@@ -457,7 +461,7 @@ private struct FeedContent: View {
                 ReactionChips(
                     reactions: reactions,
                     toggle: feed.canReact(to: message) ? { feed.toggleReaction($0, on: message) } : nil,
-                    add: { reacting = message })
+                    add: { reacting = ChannelBound(message, over: feed) })
             }
             if let thread = message.thread, thread.replyCount > 0 {
                 ThreadLine(thread: thread, name: { $0 == userID ? userName : feed.names[$0] }) {
@@ -481,13 +485,13 @@ private struct FeedContent: View {
             in: feed.channelID, messages: feed.messages, canSend: feed.canSend && !feed.isClosed)
     }
 
-    /// The channel closed: what stands over the feed shows its messages too.
+    /// The channel closed. What stands over the feed goes by itself (`ChannelBound`).
     private func hideEverything() {
         closeEndedViewer()
+        composing = false
         // A reader who had it open is told.
         if feed.loadedOnce, onScreen { announce(String(localized: "This channel is not available to you.")) }
-        showsPins = false
-        (deleting, reacting, filePresentation, failedJumpSeq) = (nil, nil, nil, nil)
+        failedJumpSeq = nil
     }
 
     /// The channel is open again: the rows are back, and the reader where they were.
@@ -504,7 +508,7 @@ private struct FeedContent: View {
     @discardableResult
     private func goToHeldPlace(using proxy: ScrollViewProxy) -> Bool {
         guard let seq = feed.takeHeldPlace(on: screen),
-            let row = feed.messages.first(where: { ($0.seq ?? 0) >= seq })
+            let row = feed.messages.first(where: { ($0.seq ?? 0) >= seq }) ?? feed.messages.last
         else { return false }
         proxy.scrollTo(row.id, anchor: .top)
         return true
@@ -530,9 +534,9 @@ private struct FeedContent: View {
             do {
                 let file = try await attachments.downloaded(attachment)
                 // The reader went on: the file is there for the next tap.
-                if onScreen { filePresentation = file }
+                if onScreen { filePresentation = ChannelBound(file, over: feed) }
             } catch {
-                if onScreen, !(error is CancellationError) { downloadFailed = true }
+                if onScreen, !feed.isClosed, !(error is CancellationError) { downloadFailed = true }
             }
         }
     }
@@ -698,7 +702,7 @@ private struct FeedContent: View {
 
     @ViewBuilder private func messageMenuItems(for message: FeedMessage, forwardSource: Bool) -> some View {
         if feed.canReact(to: message) {
-            Button { reacting = message } label: {
+            Button { reacting = ChannelBound(message, over: feed) } label: {
                 Label("Add reaction", systemImage: "face.smiling")
             }
         }
@@ -736,7 +740,7 @@ private struct FeedContent: View {
             }
         }
         if actions.delete {
-            Button(role: .destructive) { deleting = message } label: {
+            Button(role: .destructive) { deleting = ChannelBound(message, over: feed) } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
@@ -851,16 +855,15 @@ extension MessageFeed {
     }
 }
 
-extension AttachmentStore {
-    /// Opens one ready image full screen, paging through the ready images of its message.
-    func openImage(_ attachment: FeedAttachment, of message: FeedMessage, in feed: MessageFeed) {
-        let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
-        // Not while the lists miss the channel: the viewer was closed with its access.
-        guard feed.canSend, !feed.isClosed, let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
-        viewer = AttachmentLightboxSelection(
-            channelID: feed.channelID, messageID: message.id, seq: seq, images: images, initialFileID: attachment.fileId)
+extension Binding {
+    /// What a view presents over the rows of [feed]: see `ChannelBound`.
+    @MainActor func over<Item>(_ feed: MessageFeed) -> Binding<Item?> where Value == ChannelBound<Item>? {
+        Binding<Item?>(
+            get: { wrappedValue?.shown }, set: { wrappedValue = $0.flatMap { ChannelBound($0, over: feed) } })
     }
+}
 
+extension AttachmentStore {
     /// A downloaded file, ready to be shown.
     func downloaded(_ attachment: FeedAttachment) async throws -> DownloadPresentation {
         let url = try await download(attachment)
@@ -1562,14 +1565,14 @@ struct Composer: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if takesFiles {
-                    AttachButton(uploads: feed.uploads, navigation: navigation)
-                        .disabled(block != nil)
+                    AttachButton(uploads: feed.uploads, navigation: navigation, enabled: block == nil)
                 }
                 TextField(thread == nil ? "Message" : "Reply…", text: text, selection: validSelection, axis: .vertical)
                     .lineLimit(1...6)
                     .focused(focused)
-                    // As on the web: an archived channel shows the draft but takes no typing.
-                    .disabled(block == .archived)
+                    // As on the web: an archived channel shows the draft but takes no typing. Nor does the
+                    // hidden field of a closed one.
+                    .disabled(block == .archived || feed.isClosed)
                     .focusedValue(\.formatText, canFormat ? FormatText(composer: ObjectIdentifier(field), format: format) : nil)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

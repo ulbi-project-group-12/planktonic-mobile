@@ -326,6 +326,8 @@ struct AttachmentLightbox: View {
                     downloadFailed = true
                     return
                 }
+                // The viewer was closed meanwhile, or its channel.
+                guard store.viewer(in: selection.channelID) != nil else { return }
                 downloadPresentation = DownloadPresentation(url: url, title: attachment.displayName, kind: .share)
             } catch {
                 if !(error is CancellationError) { downloadFailed = true }

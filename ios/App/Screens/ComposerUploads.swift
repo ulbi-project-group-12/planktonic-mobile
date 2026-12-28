@@ -10,6 +10,7 @@ import UIKit
 struct AttachButton: View {
     let uploads: AttachmentUploads
     let navigation: AppNavigation
+    let enabled: Bool
     @State private var pickingMedia = false
     @State private var pickedMedia: [PhotosPickerItem] = []
     @State private var pickingFiles = false
@@ -35,6 +36,8 @@ struct AttachButton: View {
                 Button { uploads.noteFull() } label: { icon }
             }
         }
+        // Only the button: a camera that is open goes on.
+        .disabled(!enabled)
         .accessibilityLabel("Attach a file")
         .photosPicker(
             isPresented: $pickingMedia, selection: $pickedMedia, maxSelectionCount: max(1, uploads.free),

@@ -288,6 +288,8 @@ public final class AttachmentStore {
             if viewer == nil { evictUnusedFullScreenImages() }
         }
     }
+    /// Of the viewer that `openImage` opened: it goes with the access to its channel.
+    private var viewerBound: ChannelBound<UUID>?
     var cachedLinkCountForTests: Int { linkCache.count }
 
     public let accountID: String
@@ -553,15 +555,32 @@ public final class AttachmentStore {
         linkCache[fileID] = nil
     }
 
+    /// Opens one ready image full screen, paging through the ready images of its message.
+    public func openImage(_ attachment: FeedAttachment, of message: FeedMessage, in feed: MessageFeed) {
+        let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
+        // Not while the lists miss the channel: the viewer was closed with its access.
+        guard feed.canSend, let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
+        let selection = AttachmentLightboxSelection(
+            channelID: feed.channelID, messageID: message.id, seq: seq, images: images, initialFileID: attachment.fileId)
+        guard let bound = ChannelBound(selection.id, over: feed) else { return }
+        (viewerBound, viewer) = (bound, selection)
+    }
+
     /// The open viewer, for the feed of [channelID] only.
     public func viewer(in channelID: String) -> AttachmentLightboxSelection? {
-        guard let viewer, viewer.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return nil }
-        return viewer
+        guard let viewer = openViewer(in: channelID) else { return nil }
+        guard let viewerBound else { return viewer }
+        return viewerBound.shown == viewer.id ? viewer : nil
+    }
+
+    /// Also one that is not shown any more.
+    private func openViewer(in channelID: String) -> AttachmentLightboxSelection? {
+        viewer.flatMap { $0.channelID.caseInsensitiveCompare(channelID) == .orderedSame ? $0 : nil }
     }
 
     /// Closes the viewer of [channelID]; one that another window opened over its channel stays.
     public func closeViewer(in channelID: String) {
-        if viewer(in: channelID) != nil { viewer = nil }
+        if openViewer(in: channelID) != nil { viewer = nil }
     }
 
     /// A live deletion closes the viewer of that message, in every window. The feed may not have the
@@ -573,7 +592,7 @@ public final class AttachmentStore {
     /// Applies terminal feed facts to an open viewer. An empty replacement after a reconnect is
     /// only a gap being filled, not proof that the message disappeared, so the viewer stays open.
     public func closeViewerUnlessVisible(in channelID: String, messages: [FeedMessage], canSend: Bool) {
-        guard let selection = viewer(in: channelID) else { return }
+        guard let selection = openViewer(in: channelID) else { return }
         guard canSend else {
             viewer = nil
             return

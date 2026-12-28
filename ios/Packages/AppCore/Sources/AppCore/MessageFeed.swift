@@ -318,8 +318,23 @@ public final class MessageFeed: ComposerDraft {
     @ObservationIgnored private(set) var grantedAt = 0
     /// Whether the reader was removed from the channel, or left it. The directory knows.
     @ObservationIgnored var isRemoved: @MainActor () -> Bool = { false }
-    /// Where the reader was on each screen that did not follow the end when the channel closed.
-    @ObservationIgnored private var heldPlaces: [ReadingScreen: Int64] = [:]
+    /// Told when the server refuses the channel, and when it lets the reader in again.
+    @ObservationIgnored var onRefused: @MainActor (Bool) -> Void = { _ in }
+    /// How often the channel was closed: what stood over the rows before is gone (`ChannelBound`).
+    private var closings = 0
+    private struct Place {
+        /// The row on top; for a reader at the end the last one.
+        let seq: Int64
+        var atEnd = false
+    }
+    private struct Places {
+        /// Where the reader was when the channel closed, unless the screen followed the end in sight.
+        var held: Place?
+        /// The same as something came over the screen. A thread on a phone takes the rows away with it, so a
+        /// refusal that comes then finds none.
+        var covered: Place?
+    }
+    @ObservationIgnored private var places: [ReadingScreen: Places] = [:]
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     /// False while the lists do not name the channel: nothing is sent or marked, and the draft and
@@ -427,6 +442,9 @@ public final class MessageFeed: ComposerDraft {
     /// shown, neither messages nor names, until a read asked for later succeeds. The rows, the unsent
     /// messages and the draft stay here for that; only a removal ends them.
     public var isClosed: Bool { accessRefused || isRemoved() }
+
+    /// What may stand over the rows now; nil: nothing may.
+    fileprivate var opening: Int? { isClosed || retired ? nil : closings }
 
     /// Everything to show, oldest first: the stored messages, with the user's own changes over them,
     /// then the outbox. Nothing of a closed channel.
@@ -575,7 +593,8 @@ public final class MessageFeed: ComposerDraft {
         if visitedBefore { grantAttachmentSettlingRound() }
         visitedBefore = true
         unseen = (false, false)
-        if let screen { heldPlaces[screen] = nil }
+        // Of a visit that is over, or was only covered and does not go on, for a jump under way.
+        if let screen { places = places.filter { $0.key.window != screen.window } }
         // A channel opens at its newest row; a window says otherwise below. Another window on it stays
         // where its reader is.
         if let screen { followEnd(on: screen) } else { followsEnd = true }
@@ -767,7 +786,7 @@ public final class MessageFeed: ComposerDraft {
 
     /// The rows are the newest page, and what followed it did not come, or a visit began and the newest
     /// page did not. Not so in a window, a place in the history that the reader went to: there
-    /// `hasNewer` stays until they go on.
+    /// `hasNewer` stays until they go on. Without `hasNewer` it says nothing.
     private var owesEnd = false
 
     /// Cut off from the live end while the reader waits at it: the feed goes on by itself. A jump that
@@ -1337,7 +1356,7 @@ public final class MessageFeed: ComposerDraft {
             if shown { noteVisible(seq: seq, on: screen) } else { noteHidden(seq: seq, on: screen) }
         } else if shown {
             visibleOutbox[screen, default: []].insert(message.id)
-            if message.id == outbox.last?.id, heldPlaces[screen] == nil { followEnd(on: screen) }
+            if message.id == outbox.last?.id, places[screen]?.held == nil { followEnd(on: screen) }
         } else if visibleOutbox[screen]?.remove(message.id) != nil, message.id == outbox.last?.id, !isClosed {
             leaveEnd(on: screen)
         }
@@ -1374,7 +1393,7 @@ public final class MessageFeed: ComposerDraft {
         screenRows[screen, default: []].insert(seq)
         if !visibleSeqs.contains(seq) { visibleSeqs.insert(seq) }
         endFailedJump(reaching: CollectionOfOne(seq))
-        if isNewestRow(seq), heldPlaces[screen] == nil { followEnd(on: screen) }
+        if isNewestRow(seq), places[screen]?.held == nil { followEnd(on: screen) }
         updateReading()
     }
 
@@ -1391,9 +1410,21 @@ public final class MessageFeed: ComposerDraft {
         if isNewestRow(seq), !isClosed { leaveEnd(on: screen) }
     }
 
-    /// The channel is open again: the row that [screen] had on top when it closed. nil: it follows the end.
-    /// Asked once, right before the screen goes there.
-    public func takeHeldPlace(on screen: ReadingScreen) -> Int64? { heldPlaces.removeValue(forKey: screen) }
+    /// The channel is open again: the row that [screen] had on top when it closed. nil: it follows the end,
+    /// or cannot go anywhere now, closed or under a thread. Asked once, right before the screen goes there.
+    public func takeHeldPlace(on screen: ReadingScreen) -> Int64? {
+        guard !isClosed, visitors[screen] != false, let place = places[screen]?.held else { return nil }
+        places[screen]?.held = nil
+        // Its last row came on screen while the place was held, and did not count.
+        if place.atEnd, newestRowIsVisible(on: screen) { followEnd(on: screen) }
+        return place.seq
+    }
+
+    private func newestRowIsVisible(on screen: ReadingScreen) -> Bool {
+        if let unsent = outbox.last { return visibleOutbox[screen]?.contains(unsent.id) == true }
+        return messages.last?.seq.map { screenRows[screen]?.contains($0) == true } ?? false
+    }
+
 
     /// One screen of a feed. A rotation shows two in one window for a moment, so the window is not enough.
     public struct ReadingScreen: Hashable, Sendable {
@@ -1409,6 +1440,10 @@ public final class MessageFeed: ComposerDraft {
     /// Whether the reader sees the feed on [screen]: its window is in front and nothing covers it. Time
     /// in the background or under a sheet does not count toward the second.
     public func setReadingActive(_ active: Bool, on screen: ReadingScreen) {
+        if !active {
+            let (rows, atEnd) = (screenRows[screen], followsEnd(on: screen))
+            places[screen, default: Places()].covered = (atEnd ? rows?.max() : rows?.min()).map { Place(seq: $0, atEnd: atEnd) }
+        }
         readingScreens[screen] = active
         updateReading()
     }
@@ -1422,7 +1457,6 @@ public final class MessageFeed: ComposerDraft {
         }
         visibleOutbox[screen] = nil
         scrolledUp.remove(screen)
-        heldPlaces[screen] = nil
         readingScreens[screen] = nil
         updateReading()
     }
@@ -1862,8 +1896,10 @@ public final class MessageFeed: ComposerDraft {
 
     func noteGranted(askedAt moment: [Int]) {
         grantedAt = max(grantedAt, moment[0])
-        guard accessRefused else { return }
+        // The channel may have another feed by now, with an answer of its own.
+        guard accessRefused, !retired else { return }
         accessRefused = false
+        onRefused(false)
         reopen()
     }
 
@@ -1872,13 +1908,24 @@ public final class MessageFeed: ComposerDraft {
         behind = true
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelBack() }
+        uploads.noteChannelBack()
         checkEnd()
     }
 
     /// The rows go from the screen: the reader reads none of them, and their place is kept.
     private func close() {
-        for (screen, rows) in screenRows where !followsEnd(on: screen) { heldPlaces[screen] = rows.min() }
+        // One that is still held stays: the channel closed again before the screen went back to it.
+        for screen in Set(screenRows.keys).union(places.keys) where places[screen]?.held == nil {
+            if visitors[screen] == false {
+                let covered = places[screen]?.covered
+                places[screen]?.held = covered
+            } else if !followsEnd(on: screen) {
+                places[screen, default: Places()].held = screenRows[screen]?.min().map { Place(seq: $0) }
+            }
+        }
+        closings += 1
         accessRefused = true
+        onRefused(true)
         pauseBeforeCheck()
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelRefused() }
@@ -2053,7 +2100,6 @@ public final class MessageFeed: ComposerDraft {
             }
             loadedOnce = true
             hasNewer = false
-            owesEnd = false
             newerFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
@@ -2723,4 +2769,21 @@ extension MessageFeed: ChangeTarget {
         }
         onChanged(message)
     }
+}
+
+/// Something of a channel that stands over its rows: a sheet, a question, an open file, the image viewer. A
+/// refusal of the channel ends it for good, also when the channel comes back at once, and none is made while the
+/// channel is closed, as for a download that ends then.
+@MainActor
+public struct ChannelBound<Item> {
+    private let item: Item
+    private let opening: Int
+    private weak var feed: MessageFeed?
+
+    public init?(_ item: Item, over feed: MessageFeed) {
+        guard let opening = feed.opening else { return nil }
+        (self.item, self.opening, self.feed) = (item, opening, feed)
+    }
+
+    public var shown: Item? { feed?.opening == opening ? item : nil }
 }

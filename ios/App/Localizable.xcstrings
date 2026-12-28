@@ -3303,6 +3303,16 @@
         }
       }
     },
+    "Unavailable channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Недоступный канал"
+          }
+        }
+      }
+    },
     "Unpin the message by %@: %@": {
       "localizations": {
         "ru": {

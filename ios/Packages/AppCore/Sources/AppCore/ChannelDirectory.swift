@@ -129,6 +129,8 @@ public final class ChannelDirectory {
     /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
     /// again.
     private var removed: Set<String> = []
+    /// Those whose feed the server refused (`MessageFeed.accessRefused`), for whoever shows a channel's name.
+    private var refused: Set<String> = []
     /// Removed while there was no outbox to take their messages and drafts from.
     @ObservationIgnored private var lostBeforeProfile: Set<String> = []
     /// The number of each channel's last removal, kept when the channel comes back and over a
@@ -209,8 +211,8 @@ public final class ChannelDirectory {
     /// named too (`isArchived` marks it). A closed channel (`MessageFeed.isClosed`) has no name, although
     /// the last list still has it.
     public func title(for id: String) -> String? {
-        let id = id.lowercased()
         guard !isClosed(id) else { return nil }
+        let id = id.lowercased()
         for channels in filterChannels.values {
             if let channel = channels.first(where: { $0.id.lowercased() == id }) { return channel.name }
         }
@@ -495,6 +497,9 @@ public final class ChannelDirectory {
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
         feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
+        feed.onRefused = { [weak self] isRefused in
+            if isRefused { self?.refused.insert(id) } else { self?.refused.remove(id) }
+        }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
@@ -580,10 +585,20 @@ public final class ChannelDirectory {
     /// The same of the other person in a direct message. A group has no such mark, as on the web, and
     /// nothing is said of somebody who left the workspace.
     public func isPeerOnline(in channelID: String) -> Bool {
-        !isClosed(channelID.lowercased()) && directPeers[channelID.lowercased()].map(isOnline) == true
+        !isClosed(channelID) && directPeers[channelID.lowercased()].map(isOnline) == true
     }
 
-    private func isClosed(_ id: String) -> Bool { removed.contains(id) || feeds[id]?.accessRefused == true }
+    /// The channel is closed to the reader (`MessageFeed.isClosed`): nothing of it is shown, although the last
+    /// list may still have it.
+    public func isClosed(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return removed.contains(id) || refused.contains(id)
+    }
+
+    /// "Try again" of a screen about a closed channel: only a read of its feed opens it.
+    func reopen(_ channelID: String) async {
+        if isClosed(channelID) { await keptFeed(channelID)?.retryOpen() }
+    }
 
     /// The feed of [channelID] if it is open and its channel available.
     public func openFeed(_ channelID: String) -> MessageFeed? {
@@ -881,7 +896,7 @@ public final class ChannelDirectory {
     /// one, was not refused.
     func reaches(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
-        return !unavailable.contains(id) && !removed.contains(id) && feeds[id]?.accessRefused != true
+        return !unavailable.contains(id) && !isClosed(id)
     }
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go, with the draft and
@@ -902,6 +917,7 @@ public final class ChannelDirectory {
             let id = channelID.lowercased()
             unavailable.insert(id)
             let feed = feeds.removeValue(forKey: id)
+            refused.remove(id)
             // Suspended first: a channel the reader lost gets no last read mark.
             feed?.suspend()
             feed?.retire()
@@ -1302,6 +1318,7 @@ public final class ChannelDirectory {
         shownThreads = [:]
         unavailable = []
         removed = []
+        refused = []
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

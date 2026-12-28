@@ -212,6 +212,16 @@ public final class AttachmentUploads {
         start(entry)
     }
 
+    /// The channel was closed for a moment: a file picked before or meanwhile was refused with it, and the
+    /// reader could not try it again. Once for each return.
+    func noteChannelBack() {
+        for item in items where item.state.failure?.reason == .forbidden {
+            guard let entry = entries[item.id] else { continue }
+            update(entry) { $0.state = entry.prepared == nil ? .preparing : .uploading(percent: 0) }
+            start(entry)
+        }
+    }
+
     /// Takes a file out and ends its upload. A tap right after another removal or a Retry was meant for
     /// that one; an action chosen by name ([spoken], VoiceOver) never is.
     public func remove(_ id: UUID, spoken: Bool = false) {

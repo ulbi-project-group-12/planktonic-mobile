@@ -170,10 +170,10 @@ private struct ThreadContent: View {
     @State private var onScreen = false
     /// The last reply before a page the reader asked for: VoiceOver goes on after it.
     @State private var continuesAfter: Int?
-    @State private var file: DownloadPresentation?
+    @State private var file: ChannelBound<DownloadPresentation>?
     @State private var downloadFailed = false
     /// The stored reply whose deletion waits for the confirmation.
-    @State private var deleting: FeedMessage?
+    @State private var deleting: ChannelBound<FeedMessage>?
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: String?
 
@@ -229,10 +229,10 @@ private struct ThreadContent: View {
             }
         }
         .modifier(MessageChangeDialogs(
-            changes: composer.changes, deleting: $deleting,
+            changes: composer.changes, deleting: $deleting.over(feed),
             authorName: { feed.authorName(for: $0, readerID: user.id) }, onDelete: delete))
         .onChange(of: thread.root == nil, initial: true) { _, hidden in
-            if hidden { deleting = nil }
+            if hidden { (deleting, file) = (nil, nil) }
             noteShown()
         }
         .onChange(of: newCount) { old, new in
@@ -254,7 +254,7 @@ private struct ThreadContent: View {
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
         }
-        .sheet(item: $file) { $0.view.coversFeed(navigation) }
+        .sheet(item: $file.over(feed)) { $0.view.coversFeed(navigation) }
         .fullScreenCover(item: lightbox) { selection in
             AttachmentLightbox(selection: selection, store: attachments, window: navigation.windowID)
                 .coversFeed(navigation)
@@ -377,7 +377,7 @@ private struct ThreadContent: View {
             }
         }
         if actions.delete {
-            Button(role: .destructive) { deleting = message } label: {
+            Button(role: .destructive) { deleting = ChannelBound(message, over: feed) } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
@@ -411,9 +411,9 @@ private struct ThreadContent: View {
         Task {
             do {
                 let downloaded = try await attachments.downloaded(attachment)
-                if onScreen { file = downloaded }
+                if onScreen, thread.root != nil { file = ChannelBound(downloaded, over: feed) }
             } catch {
-                if onScreen, !(error is CancellationError) { downloadFailed = true }
+                if onScreen, thread.root != nil, !(error is CancellationError) { downloadFailed = true }
             }
         }
     }

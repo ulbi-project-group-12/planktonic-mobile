@@ -166,9 +166,12 @@ private actor Server: ClientTransport {
         let (method, path) = (request.method.rawValue, request.path ?? "")
         asked.append("\(method) \(path)")
         let number = asked.count
-        var (status, answer) = answer(method, path, text)
+        var (status, answer) = (0, "")
         var headers: [HTTPField.Name: String] = [:]
-        if let index = faults.firstIndex(where: { path.contains($0.part) && $0.left > 0 }) {
+        let index = faults.firstIndex(where: { "\(method) \(path)".contains($0.part) && $0.left > 0 })
+        // What is refused is not done either; the answer of another failure is only lost.
+        if index.map({ !(400..<500).contains(faults[$0].fault.status) }) ?? true { (status, answer) = self.answer(method, path, text) }
+        if let index {
             faults[index].left -= 1
             let fault = faults[index].fault
             (status, answer) = (fault.status, #"{"statusCode":\#(fault.status),"code":"\#(fault.code)","message":"no"}"#)
@@ -207,7 +210,11 @@ private final class RecoveryWorld {
             server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
         let outbox = Outbox(client: api.current, accountID: ada, clock: clock)
         self.outbox = outbox
-        directory = ChannelDirectory(client: api, outbox: { outbox }, clock: clock)
+        directory = ChannelDirectory(
+            client: api, outbox: { outbox },
+            // Its own folder: other tests empty the usual one.
+            uploads: UploadSupport(root: FileManager.default.temporaryDirectory.appending(path: "closed-\(UUID().uuidString)")),
+            clock: clock)
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([]), currentUserID: { ada }, token: { "a1" }, refreshToken: {})
@@ -807,7 +814,8 @@ struct FeedRecoveryTests {
         let second = MessageFeed.ReadingScreen(window: UUID())
         let feed = await world.open()
         await world.open(on: second)
-        await world.server.fail("/messages", .unavailable, times: 1)
+        // Refused, so it waits for the reader.
+        await world.server.fail("POST ", Fault(status: 403, code: "message.send_forbidden"))
         let key = try #require(feed.enqueue("not sent"))
         await feed.deliver(key)
         let unsent = try #require(feed.outbox.last)
@@ -821,6 +829,10 @@ struct FeedRecoveryTests {
         #expect(feed.isClosed)
         feed.noteRow(unsent, shown: false, on: world.screen)
         #expect(feed.followsEnd(on: world.screen))
+        #expect(feed.takeHeldPlace(on: second) == nil)
+        await world.server.heal()
+        #expect(await world.pass(upTo: 61) { !feed.isClosed })
+        #expect(feed.outbox.last?.id == unsent.id)
         // The list comes up at its end on both.
         feed.noteRow(unsent, shown: true, on: world.screen)
         feed.noteRow(unsent, shown: true, on: second)
@@ -985,6 +997,8 @@ struct FeedRecoveryTests {
         /// Requests up to this number do not decide any more: the channel or the socket has come back.
         var decidesAfter = 0
         var (comebacks, inWindow, here) = (feed.accessMoment[1], false, true)
+        // What the reader opens over the rows, and what of it a refusal has ended.
+        var (sheets, ended): ([ChannelBound<Int>], [ChannelBound<Int>]) = ([], [])
         for _ in 0..<40 {
             let step = Int.random(in: 0..<22, using: &random)
             steps.append(step)
@@ -1070,7 +1084,13 @@ struct FeedRecoveryTests {
                         return feed.isClosed || later.contains { $0.contains("/messages?") || $0.hasSuffix("/messages") || $0.hasSuffix("/read") }
                     }, "seed \(seed): \(steps)")
             }
-            if feed.isClosed { #expect(world.shown == [], "seed \(seed): \(steps)") }
+            let sheet = ChannelBound(step, over: feed)
+            #expect((sheet == nil) == feed.isClosed && world.directory.isClosed(channel) == feed.isClosed)
+            if let sheet { sheets.append(sheet) } else {
+                #expect(world.shown == [], "seed \(seed): \(steps)")
+                (sheets, ended) = ([], ended + sheets)
+            }
+            #expect(ended.allSatisfy { $0.shown == nil }, "seed \(seed): \(steps)")
         }
         await world.server.heal()
         await world.server.release()
@@ -1105,5 +1125,257 @@ struct FeedRecoveryTests {
         let asked = await world.server.asked.count
         await world.pass(seconds: 130, step: 10)
         #expect(await world.server.asked.count == asked, "seed \(seed): \(steps)")
+    }
+}
+
+/// What stands over the feed, or beside it, when the channel is refused (UL-1053).
+@MainActor
+struct ClosedChannelScreensTests {
+    /// Closes the open channel by a read that the server refuses.
+    private func close(_ world: RecoveryWorld) async {
+        await world.server.set(readable: false)
+        await world.feed.loadLatest()
+        #expect(world.feed.isClosed)
+    }
+
+    private func open(_ world: RecoveryWorld) async {
+        await world.server.set(readable: true)
+        #expect(await world.pass(upTo: 61) { !world.feed.isClosed })
+    }
+
+    // MARK: sheets, questions, files
+
+    @Test func aRefusalEndsWhatStandsOverTheRows() async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        let file = try #require(ChannelBound("report.pdf", over: feed))
+        #expect(file.shown == "report.pdf")
+        await close(world)
+        #expect(file.shown == nil)
+        // A download that ends now.
+        #expect(ChannelBound("late.pdf", over: feed) == nil)
+        await open(world)
+        // It does not open again by itself.
+        #expect(file.shown == nil)
+        #expect(ChannelBound("again.pdf", over: feed)?.shown == "again.pdf")
+    }
+
+    @Test func aRemovalAndAnotherWorkspaceEndItToo() async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        let file = try #require(ChannelBound("report.pdf", over: feed))
+        await world.removed()
+        #expect(file.shown == nil && ChannelBound("late.pdf", over: feed) == nil)
+        // The list has it again: the new feed is another one.
+        await world.directory.load(workspace: "team")
+        #expect(!world.directory.isClosed(channel) && world.feed !== feed)
+        #expect(file.shown == nil && ChannelBound("late.pdf", over: feed) == nil)
+        let sheet = try #require(ChannelBound(1, over: world.feed))
+        await world.directory.load(workspace: "other")
+        #expect(sheet.shown == nil)
+    }
+
+    /// Also when the feed's view, under a thread, does not tell the store.
+    @Test func theViewerGoesWithTheChannel() async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        let store = AttachmentStore(
+            client: client(world.server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
+            accountID: ada, cacheRoot: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let image = FeedAttachment(fileId: "one", name: "a.png", mime: "image/png", size: 5, status: .ready)
+        let message = FeedMessage(
+            id: messageID(2), clientMsgId: "key-2", seq: 2, authorId: grace, body: "", createdAt: .now,
+            attachments: [image])
+        store.openImage(image, of: message, in: feed)
+        let shown = try #require(store.viewer(in: channel))
+        #expect(shown.images == [image] && shown.initialFileID == "one" && shown.messageID == messageID(2))
+        await close(world)
+        #expect(store.viewer(in: channel) == nil)
+        await open(world)
+        #expect(store.viewer(in: channel) == nil)
+        // The feed's view, once it hears: the image is not kept in memory for it.
+        store.closeViewer(in: channel)
+        #expect(store.viewer == nil)
+        await close(world)
+        store.openImage(image, of: message, in: feed)
+        #expect(store.viewer == nil)
+        await open(world)
+        store.openImage(image, of: message, in: feed)
+        #expect(store.viewer(in: channel) != nil)
+        await close(world)
+        store.closeViewerUnlessVisible(in: channel, messages: [], canSend: false)
+        #expect(store.viewer == nil)
+    }
+
+    // MARK: "About channel", the rows of the lists
+
+    /// Its members are read by themselves, so only the feed says that they may not be shown.
+    @Test func theAboutScreenOfAChannelNamesNobody() async throws {
+        let world = await RecoveryWorld()
+        await world.open()
+        let about = try #require(
+            ChannelAbout(directory: world.directory, channelID: channel, site: URL(string: "http://localhost")!))
+        await about.load()
+        #expect(about.members?.count == 2 && !about.isUnavailable)
+        await close(world)
+        #expect(about.isUnavailable && !about.isRefused)
+        // "Try again".
+        await about.retry()
+        #expect(about.isUnavailable)
+        await world.server.set(readable: true)
+        await about.retry()
+        #expect(!about.isUnavailable && !world.feed.isClosed && about.members?.count == 2)
+        // Its own read alone hides its own names, and nothing of the feed.
+        await world.server.fail("/members", .missing, times: 1)
+        await about.load()
+        #expect(about.isUnavailable && !world.feed.isClosed)
+    }
+
+    /// A list drew its rows before the channel had a feed. It has to hear of the refusal too.
+    @Test func aRowDrawnBeforeTheFeedHearsOfTheRefusal() async {
+        let world = await RecoveryWorld()
+        let changed = Flag()
+        withObservationTracking {
+            #expect(!world.directory.isClosed(channel.uppercased()))
+        } onChange: {
+            Task { await changed.raise() }
+        }
+        await world.open()
+        await close(world)
+        #expect(await eventually { await changed.raised == 1 })
+        #expect(world.directory.isClosed(channel.uppercased()))
+        await world.directory.load(workspace: "other")
+        #expect(!world.directory.isClosed(channel))
+    }
+
+    /// A read of the feed before a workspace switch answers after it.
+    @Test func anOldFeedDecidesNothing() async {
+        let world = await RecoveryWorld()
+        let old = await world.open()
+        await close(world)
+        await world.directory.load(workspace: "other")
+        await world.directory.load(workspace: "team")
+        #expect(world.feed !== old)
+        old.noteRefused()
+        #expect(!world.directory.isClosed(channel))
+        world.feed.noteRefused()
+        old.noteGranted(askedAt: [.max])
+        #expect(world.directory.isClosed(channel) && world.feed.isClosed)
+    }
+
+    // MARK: files picked meanwhile
+
+    /// The camera and the pickers stay open over a refusal that passes, so a file can come in the middle.
+    @Test func aFilePickedWhileClosedIsUploadedAfterwards() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await close(world)
+        #expect(feed.uploads.attach([.bytes("photo.txt")]))
+        #expect(await until { feed.uploads.items.first?.state.failure?.reason == .forbidden })
+        @Sendable func asked() async -> Int { await world.server.asked.count { $0.contains("/upload-url") } }
+        #expect(await asked() == 1)
+        await open(world)
+        #expect(await until { await asked() == 2 })
+        #expect(feed.uploads.items.map(\.name) == ["photo.txt"])
+        // One that failed for another reason waits for the reader, as always.
+        #expect(await until { feed.uploads.items.first?.state.failure?.reason == .failed })
+        await close(world)
+        await open(world)
+        await quiet()
+        #expect(await asked() == 2)
+    }
+
+    // MARK: the reader's place
+
+    /// Closed, open and closed again before the screen went back to its place.
+    @Test func thePlaceSurvivesASecondRefusal() async {
+        let world = await RecoveryWorld(30)
+        let feed = await world.open()
+        for seq in 10...15 { feed.noteVisible(seq: Int64(seq), on: world.screen) }
+        feed.noteHidden(seq: 30, on: world.screen)
+        await close(world)
+        for seq in 10...15 { feed.noteHidden(seq: Int64(seq), on: world.screen) }
+        await open(world)
+        await close(world)
+        #expect(feed.takeHeldPlace(on: world.screen) == nil)
+        await open(world)
+        #expect(feed.takeHeldPlace(on: world.screen) == 10)
+    }
+
+    /// iPhone: the thread takes the rows off the screen, then the channel is refused for a while.
+    @Test(arguments: [false, true], [false, true]) func thePlaceUnderAThreadIsKept(atEnd: Bool, rowsGoFirst: Bool) async {
+        let world = await RecoveryWorld(30)
+        let feed = await world.open()
+        let rows = atEnd ? 25...30 : 10...15
+        for seq in rows { feed.noteVisible(seq: Int64(seq), on: world.screen) }
+        if !atEnd { feed.noteHidden(seq: 30, on: world.screen) }
+        world.directory.showThread(ThreadTarget(channelID: channel, rootID: messageID(1)), in: world.screen.window)
+        #expect(await eventually { await feed.threads[messageID(1)]?.root != nil })
+        feed.setReadingActive(false, on: world.screen)
+        if rowsGoFirst { for seq in rows { feed.noteHidden(seq: Int64(seq), on: world.screen) } }
+        feed.readingEnded(on: world.screen)
+        feed.endVisit(leaving: false, on: world.screen)
+        await close(world)
+        await open(world)
+        // The feed's view hears of it under the thread, and cannot go anywhere yet.
+        #expect(feed.takeHeldPlace(on: world.screen) == nil)
+        await close(world)
+        feed.setReadingActive(true, on: world.screen)
+        #expect(await feed.returnToVisit(unread: nil, on: world.screen))
+        // Back while it is closed: still nowhere to go.
+        #expect(feed.takeHeldPlace(on: world.screen) == nil)
+        await open(world)
+        // The list comes up at its end.
+        feed.noteVisible(seq: 30, on: world.screen)
+        #expect(!feed.followsEnd(on: world.screen))
+        #expect(feed.takeHeldPlace(on: world.screen) == (atEnd ? 30 : 10))
+        #expect(feed.followsEnd(on: world.screen) == atEnd)
+    }
+
+    /// A sheet was open earlier: what counts is where the reader is when the channel closes.
+    @Test func anOlderPlaceDoesNotCount() async {
+        let world = await RecoveryWorld(30)
+        let feed = await world.open()
+        world.directory.showThread(ThreadTarget(channelID: channel, rootID: messageID(1)), in: world.screen.window)
+        func go(to rows: ClosedRange<Int>, from old: ClosedRange<Int>) {
+            for seq in rows { feed.noteVisible(seq: Int64(seq), on: world.screen) }
+            for seq in old where !rows.contains(seq) { feed.noteHidden(seq: Int64(seq), on: world.screen) }
+        }
+        go(to: 5...10, from: 30...30)
+        feed.setReadingActive(false, on: world.screen)
+        feed.setReadingActive(true, on: world.screen)
+        go(to: 25...30, from: 5...10)
+        await close(world)
+        await open(world)
+        #expect(feed.takeHeldPlace(on: world.screen) == nil && feed.followsEnd(on: world.screen))
+        go(to: 15...20, from: 25...30)
+        await close(world)
+        // The screen goes while the channel is closed, and only then is it closed again.
+        feed.readingEnded(on: world.screen)
+        feed.endVisit(leaving: false, on: world.screen)
+        await open(world)
+        await close(world)
+        #expect(await feed.returnToVisit(unread: nil, on: world.screen))
+        await open(world)
+        #expect(feed.takeHeldPlace(on: world.screen) == 15)
+    }
+
+    /// The channel was left, or a jump leads elsewhere: the old place is nobody's.
+    @Test(arguments: ["left", "left under the thread", "jump"]) func anotherVisitHasNoOldPlace(how: String) async {
+        let world = await RecoveryWorld(100)
+        let feed = await world.open()
+        for seq in 60...65 { feed.noteVisible(seq: Int64(seq), on: world.screen) }
+        feed.noteHidden(seq: 100, on: world.screen)
+        feed.setReadingActive(false, on: world.screen)
+        await close(world)
+        feed.readingEnded(on: world.screen)
+        feed.endVisit(leaving: how == "left", on: world.screen)
+        if how == "left under the thread" { feed.leftUnderThread(in: world.screen.window) }
+        if how == "jump" { #expect(await feed.jump(to: 20) == .failed) }
+        await world.server.set(readable: true)
+        feed.setReadingActive(true, on: world.screen)
+        #expect(await !feed.returnToVisit(unread: nil, on: world.screen))
+        #expect(await world.pass(upTo: 61) { !feed.isClosed })
+        #expect(feed.takeHeldPlace(on: world.screen) == nil)
     }
 }

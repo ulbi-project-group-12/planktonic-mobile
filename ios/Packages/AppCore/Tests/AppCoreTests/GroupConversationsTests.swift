@@ -1657,6 +1657,46 @@ struct GroupAboutTests {
         #expect(await world.transport.count(detailPath) == 2)
     }
 
+    /// UL-1053: nobody of a closed group is named, whoever heard the refusal first. Leaving stays possible.
+    @Test func theAboutScreenOfAClosedGroupNamesNobody() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        // Nothing is read here: this server refuses the marks.
+        feed.setReadingActive(false, on: .init(window: UUID()))
+        await about.load()
+        #expect(about.participants?.count == 2 && !about.isUnavailable)
+        // The feed's own read.
+        feed.noteRefused()
+        #expect(about.isUnavailable && about.participants == nil && !about.exit.isGone)
+        // This screen's read succeeds, but does not open the feed; "Try again" asks for that too.
+        await about.load()
+        #expect(about.isUnavailable && about.participants == nil)
+        await about.retry()
+        #expect(!about.isUnavailable && about.participants?.count == 2 && !feed.isClosed)
+        // This screen hears it first. A failure that says nothing of the channel keeps the names.
+        await world.server.update { $0.detail = refusal(500) }
+        await about.load()
+        #expect(about.participants?.count == 2)
+        #expect(about.loadFailed)
+        await world.server.update { $0.detail = refusal(404) }
+        await about.load()
+        #expect(about.isUnavailable && about.participants == nil && !about.loadFailed && feed.isClosed)
+        await world.server.update { $0.detail = (200, GroupServer.present) }
+        await about.retry()
+        #expect(!about.isUnavailable && about.participants?.count == 2)
+    }
+
+    /// The same without a feed that could be told.
+    @Test func theAboutScreenHidesTheNamesByItself() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        await about.load()
+        await world.server.update { $0.detail = refusal(404) }
+        await about.load()
+        #expect(about.isUnavailable && about.participants == nil)
+    }
+
     private func liveMessage(_ seq: Int, in channel: String = oldGroup) -> SocketEvent {
         SocketEvent(
             payload:
