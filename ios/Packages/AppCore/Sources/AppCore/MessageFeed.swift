@@ -2250,8 +2250,12 @@ public final class MessageFeed: ComposerDraft {
         // A history window does not follow the live end; leaving it fetches the newest page. Its own
         // rows are read again beside the catch-up (`noteReconnected`).
         if hasNewer {
-            // The pause that the server asked for is kept by `checkEnd`, which goes on after it.
-            if isStuck { return isHeld ? true : await reachEnd() }
+            // Tried once now, unless the server asked for a pause. `checkEnd` goes on after a failure, so the
+            // caller need not.
+            if isStuck {
+                if !isHeld { _ = await reachEnd() }
+                return true
+            }
             // The visit has not reached the place it was opened for: the caller keeps its retry. A
             // reader who has scrolled up from the newest row is reading, and is left there.
             // Between two screens nobody is there to be taken anywhere.
@@ -2552,9 +2556,8 @@ public final class MessageFeed: ComposerDraft {
         }
     }
 
-    /// Once, and again when the channel opens after it was closed to this request.
+    /// Asked again by the next load when the channel was closed to this request.
     private func loadNames() async {
-        guard !namesRequested else { return }
         namesRequested = true
         let members: [Operations.ChannelListMembers.Output.Ok.Body.JsonPayload.MembersPayloadPayload]
         do {

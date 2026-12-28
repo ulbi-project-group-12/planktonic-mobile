@@ -319,6 +319,8 @@ struct FeedRecoveryTests {
         await world.open()
         await world.getStuck(fault)
         await world.server.fail("/messages", fault)
+        // The socket's own repeats would come on top of the feed's.
+        #expect(await world.feed.catchUp())
         let pages = await world.server.pages
         await world.pass(seconds: 600)
         // Two questions, the rows from before the reconnect and what follows them.
@@ -711,13 +713,13 @@ struct FeedRecoveryTests {
         #expect(await world.pass(upTo: 5) { feed.isClosed })
     }
 
-    /// What was posted in a closed channel is found although no event and no count told of it.
+    /// What the reader posted elsewhere meanwhile is found, although no event and no count told of it.
     @Test func whatWasPostedMeanwhileIsFound() async {
         let world = await RecoveryWorld()
         let feed = await world.open()
         await world.server.set(readable: false)
         await feed.loadLatest()
-        await world.server.post()
+        await world.server.post(by: ada)
         await world.server.set(readable: true)
         #expect(await world.pass(upTo: 61) { !feed.isClosed })
         #expect(await world.pass(upTo: 5) { world.seqs() == [1, 2, 3, 4] })
@@ -852,10 +854,12 @@ struct FeedRecoveryTests {
         if !refused { await world.server.set(readable: false) }
         await feed.loadLatest()
         #expect(feed.isClosed == !refused)
+        let pages = await world.server.pages
         await answer.release.raise()
         await quiet()
         #expect(feed.isClosed == !refused)
-        if !refused { #expect(world.shown == []) }
+        // No question about the channel either.
+        if refused { #expect(await world.server.pages == pages) } else { #expect(world.shown == []) }
     }
 
     /// A row that was on screen when the channel closed is not read, however late SwiftUI takes it away.
