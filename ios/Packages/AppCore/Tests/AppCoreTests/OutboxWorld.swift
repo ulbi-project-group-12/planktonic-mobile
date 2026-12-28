@@ -22,6 +22,7 @@ enum World {
     /// The messages whose threads the replies are in.
     static let root = "0190f5c4-0000-7000-9000-00000000aaaa"
     static let otherRoot = "0190f5c4-0000-7000-9000-00000000bbbb"
+    static let roots = [root, otherRoot]
 }
 
 /// One run of the app. Once it is over, nothing of it reaches the files or the server.
@@ -531,6 +532,14 @@ actor OutboxServer {
         return SocketEvent(payload: #"["thread:reply:new",{"reply":\#(Self.wire(reply)),"thread":\#(thread)}]"#)!
     }
 
+    /// Every message and reply request that arrived.
+    var allPosts: [(author: String, channel: String, root: String?, key: String, body: String)] {
+        posts.map { ($0.author, $0.channel, nil, $0.key, $0.body) }
+            + replyPosts.map { ($0.author, $0.channel, $0.root, $0.key, $0.body) }
+    }
+    /// The keys of all it has, in the order they came.
+    var storedKeys: [String] { rows.map(\.key) + replies.map(\.key) }
+
     func replies(to root: String) -> [Reply] { replies.filter { $0.root == root } }
 
     /// Any id is a root here.
@@ -709,6 +718,16 @@ final class Device {
         func replies(_ channel: String = World.general, to root: String = World.root) -> [FeedMessage] {
             session.outbox?.threadComposers[channel]?[root]?.unsent ?? []
         }
+        /// The unsent messages and replies of the channel; nil is the channel itself.
+        func everything(_ channel: String) -> [(root: String?, message: FeedMessage)] {
+            unsent(channel).map { (nil, $0) }
+                + World.roots.flatMap { root in replies(channel, to: root).map { (root, $0) } }
+        }
+        /// Not the replies that wait for the lists of their workspace.
+        func isSending(in channel: String) -> Bool {
+            let threads = (session.outbox?.threadComposers[channel] ?? [:]).values
+            return (unsent(channel) + threads.filter { !$0.isWaiting }.flatMap(\.unsent)).contains { $0.delivery == .sending }
+        }
         /// The composer of the thread. Without a screen: that one's read would confirm what the server has.
         func thread(_ channel: String = World.general, _ root: String = World.root) -> ThreadComposer {
             let feed = feed(channel)
@@ -795,7 +814,7 @@ final class Device {
     /// Until nothing is on its way, except answers the server holds. Pauses pass at once.
     func settle() async {
         for _ in 0..<20_000 {
-            let waits = World.channels.keys.contains { app.unsent($0).contains { $0.delivery == .sending } }
+            let waits = World.channels.keys.contains { app.isSending(in: $0) }
             if !waits || app.life.over { return }
             if await server.isHolding { return }
             if clock.waiting > 0 {

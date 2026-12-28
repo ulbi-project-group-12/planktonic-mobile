@@ -10,7 +10,7 @@ import Testing
 struct OutboxChaosTests {
     /// More with `OUTBOX_SEEDS=1000 swift test --filter OutboxChaos`.
     nonisolated static let seeds = ProcessInfo.processInfo.environment["OUTBOX_SEEDS"].flatMap(UInt64.init) ?? 60
-    struct Msg { let key: String; let author: String; let channel: String }
+    struct Msg { let key: String; let author: String; let channel: String; var root: String? = nil }
 
     /// marksWork: the marks file can always be read and written; then nothing erased may ever be back.
     @Test(arguments: 0..<seeds, [true, false]) func chaos(seed: UInt64, marksWork: Bool) async {
@@ -37,21 +37,25 @@ struct OutboxChaosTests {
         func noted(_ channel: String) -> Set<String> {
             (try? device.app.storage.files.loadLeaveNotes())?.channels[channel] ?? []
         }
-        func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
+        func posts(_ key: String) async -> Int { await device.server.allPosts.count { $0.key == key } }
         func check() async {
             let c = Comment(rawValue: "seed \(seed) \(marksWork): \(log.joined(separator: " "))")
             for ch in World.channels.keys {
-                for m in device.app.unsent(ch) {
+                for (_, m) in device.app.everything(ch) {
                     #expect(me() != nil && m.body.hasPrefix("by \(me() ?? "?")"), c)
                     if marksWork { #expect(!gone.contains(m.clientMsgId), c) }
                 }
             }
-            for p in await device.server.posts { #expect(p.body.hasPrefix("by \(p.author)"), c) }
+            for p in await device.server.allPosts {
+                #expect(p.body.hasPrefix("by \(p.author)"), c)
+                // Never a reply into the channel, nor into another thread.
+                if let m = written.first(where: { $0.key == p.key }) { #expect(m.root == p.root && m.channel == p.channel, c) }
+            }
             for (k, n) in frozen { #expect(await posts(k) == n, "resent, \(c)") }
             let files = names()
-            let rows = await device.server.rows
-            #expect(Set(rows.map(\.key)).count == rows.count, c)
-            let stored = Set(rows.map(\.key))
+            let keys = await device.server.storedKeys
+            #expect(Set(keys).count == keys.count, c)
+            let stored = Set(keys)
             for m in written where !gone.contains(m.key) && !unsure.contains(m.key) {
                 #expect(stored.contains(m.key) || files.contains(m.key + ".json"), "LOST \(m.key) \(c)")
             }
@@ -61,6 +65,10 @@ struct OutboxChaosTests {
             for m in written where keys.contains(m.key) {
                 #expect(m.author == who && m.channel == channel, "TAKEN \(m) by \(who) in \(channel), seed \(seed) \(marksWork): \(log.joined(separator: " "))")
             }
+        }
+        /// A new reply and a Retry take the failed ones of their thread along.
+        func pressed(_ ch: String, _ root: String) {
+            for m in device.app.replies(ch, to: root) { frozen[m.clientMsgId] = nil }
         }
         func enter() async {
             let n = pct(55) ? "ada" : "grace"; log.append("in:\(n)")
@@ -82,18 +90,32 @@ struct OutboxChaosTests {
             switch a {
             case 0...6:
                 guard let who = me() else { await enter(); break }
+                if pct(40) {
+                    let root = World.roots.randomElement(using: &rng)!
+                    let id = device.app.reply("by \(who) \(written.count)", in: ch, to: root).id
+                    guard let id else { break }
+                    written.append(Msg(key: id, author: who, channel: ch, root: root))
+                    pressed(ch, root)
+                    break
+                }
                 if let id = device.app.feed(ch).send("by \(who) \(written.count)").id { written.append(Msg(key: id, author: who, channel: ch)) }
-            case 7, 8: await device.server.fail([[.unavailable, .offline, .answerLost, .refused].randomElement(using: &rng)!])
+            case 7, 8: 
+                let fault: OutboxServer.Fault = [.unavailable, .offline, .answerLost, .refused].randomElement(using: &rng)!
+                if pct(50) { await device.server.fail([fault]) } else { await device.server.failReplies([fault]) }
             case 9:
-                guard me() != nil, let m = device.app.unsent(ch).filter({ $0.delivery == .failed }).randomElement(using: &rng) else { break }
-                frozen[m.clientMsgId] = nil; device.app.feed(ch).retry(m.clientMsgId)
+                guard me() != nil, let (root, m) = device.app.everything(ch).filter({ $0.message.delivery == .failed }).randomElement(using: &rng) else { break }
+                frozen[m.clientMsgId] = nil
+                if let root {
+                    device.app.thread(ch, root).retry(m.clientMsgId)
+                    pressed(ch, root)
+                } else { device.app.feed(ch).retry(m.clientMsgId) }
             case 10:
-                guard me() != nil, let m = device.app.unsent(ch).filter({ $0.delivery == .failed }).randomElement(using: &rng) else { break }
-                if device.app.feed(ch).discard(m.clientMsgId) { gone.insert(m.clientMsgId) }
+                guard me() != nil, let (root, m) = device.app.everything(ch).filter({ $0.message.delivery == .failed }).randomElement(using: &rng) else { break }
+                if root.map({ device.app.thread(ch, $0).discard(m.clientMsgId) }) ?? device.app.feed(ch).discard(m.clientMsgId) { gone.insert(m.clientMsgId) }
             case 11...13: // the server ends it
                 guard let who = me() else { break }
                 await device.settle()
-                let stored = Set(await device.server.rows.map(\.key))
+                let stored = Set(await device.server.storedKeys)
                 let mine = written.filter { $0.author == who && !stored.contains($0.key) && !gone.contains($0.key) }.map(\.key)
                 for k in mine where frozen[k] == nil { frozen[k] = await posts(k) }
                 await device.app.forceOut()
@@ -122,12 +144,14 @@ struct OutboxChaosTests {
                 log.append("clock")
                 let shift = Double.random(in: -48...48, using: &rng) * 3600
                 for file in device.files {
-                    let moved = StoredMessage(
+                    var moved = StoredMessage(
                         clientMsgId: file.clientMsgId, channelId: file.channelId, authorId: file.authorId,
                         signIn: file.signIn, body: file.body, createdAt: file.createdAt.addingTimeInterval(shift),
                         failed: file.failed, afterSeq: file.afterSeq,
                         endedAt: file.endedAt?.addingTimeInterval(shift), searchUntil: file.searchUntil,
                         keptSince: file.keptSince)
+                    if let root = file.rootId { moved = moved.asReply(to: root) }
+                    (moved.refused, moved.isFinal, moved.drafts) = (file.refused, file.isFinal, file.drafts)
                     try? device.app.storage.files.save(moved)
                 }
             case 22:
@@ -136,7 +160,7 @@ struct OutboxChaosTests {
                 guard let who = me(), !device.app.life.over else { break }
                 await device.settle()
                 // Also those noted there whose records cannot be read now.
-                var there = Set(device.app.unsent(ch).map(\.clientMsgId))
+                var there = Set(device.app.everything(ch).map(\.message.clientMsgId))
                     .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
                 let onDisk = noted(ch)
                 log.append("removed")
@@ -177,8 +201,12 @@ struct OutboxChaosTests {
                 guard let who = me(), !device.app.life.over else { break }
                 await device.settle()
                 // One that a start would send, and mostly a disk that fails then.
+                if pct(40), let id = device.app.reply("by \(who) \(written.count)", in: ch).id {
+                    written.append(Msg(key: id, author: who, channel: ch, root: World.root))
+                    pressed(ch, World.root)
+                }
                 if let id = device.app.feed(ch).enqueue("by \(who) \(written.count)") { written.append(Msg(key: id, author: who, channel: ch)) }
-                var there = Set(device.app.unsent(ch).map(\.clientMsgId))
+                var there = Set(device.app.everything(ch).map(\.message.clientMsgId))
                     .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
                 let onDisk = noted(ch)
                 log.append("removed-end")
@@ -212,8 +240,8 @@ struct OutboxChaosTests {
             await device.app.forceOut()
             await device.app.signIn(name); await device.app.directory.load(workspace: "team")
             _ = await until { device.files.filter { $0.authorId == who }.allSatisfy { $0.searchUntil == nil } }
-            let stored = Set(await device.server.rows.map(\.key))
-            let seen = Set(World.channels.keys.flatMap { device.app.unsent($0) }.map(\.clientMsgId))
+            let stored = Set(await device.server.storedKeys)
+            let seen = Set(World.channels.keys.flatMap { device.app.everything($0) }.map(\.message.clientMsgId))
             let want = Set(written.filter { $0.author == who && !gone.contains($0.key) && !unsure.contains($0.key) && !stored.contains($0.key) }.map(\.key))
             #expect(want.isSubset(of: seen), "LOST at end seed \(seed) \(marksWork) \(name): \(log.joined(separator: " "))")
             if marksWork { #expect(seen.isDisjoint(with: gone), "BACK seed \(seed) \(name): \(log.joined(separator: " "))") }
