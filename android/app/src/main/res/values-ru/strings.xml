@@ -532,7 +532,7 @@
     <string name="quiet_dnd_error_unconfirmed">Нет ясного ответа: режим «Не беспокоить» мог измениться. Попробуйте ещё раз.</string>
     <string name="quiet_hours_title">Рабочие часы</string>
     <string name="quiet_hours_hint">Часы, когда вам нужны Telegram и push; в центре уведомлений всё сохранится. Время — в вашем часовом поясе, %1$s.</string>
-    <string name="quiet_hours_limit">Присылать уведомления только в рабочие часы</string>
+    <string name="quiet_hours_limit">Учитывать рабочие часы</string>
     <string name="quiet_hours_days">Рабочие дни</string>
     <string name="quiet_day_mon_short">Пн</string>
     <string name="quiet_day_tue_short">Вт</string>

@@ -513,7 +513,7 @@
     <string name="quiet_dnd_error_unconfirmed">No clear answer: “Do not disturb” may have been changed. Try again.</string>
     <string name="quiet_hours_title">Working hours</string>
     <string name="quiet_hours_hint">The hours when you want Telegram and push; the notification center keeps everything. Times are in your time zone, %1$s.</string>
-    <string name="quiet_hours_limit">Limit notifications to working hours</string>
+    <string name="quiet_hours_limit">Use working hours</string>
     <string name="quiet_hours_days">Working days</string>
     <string name="quiet_day_mon_short">Mon</string>
     <string name="quiet_day_tue_short">Tue</string>

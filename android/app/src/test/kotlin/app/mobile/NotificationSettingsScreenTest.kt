@@ -144,7 +144,7 @@ class NotificationSettingsScreenTest {
         show()
         tap("Notifications")
 
-        tap("Limit notifications to working hours")
+        tap("Use working hours")
         tap("Save")
 
         assertEquals(null, hours.sets.single().workHours.value)
@@ -291,6 +291,49 @@ class NotificationSettingsScreenTest {
         val expected = opened.plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MINUTES)
         assertEquals("a picked time has no seconds", sent.truncatedTo(ChronoUnit.MINUTES), sent)
         assertTrue("$sent", Duration.between(expected, sent).toMinutes() in 0..1)
+    }
+
+    private fun rotate() {
+        compose.activityRule.scenario.recreate()
+        show()
+    }
+
+    private fun letTheMessageTimeOut(text: String) {
+        compose.mainClock.advanceTimeBy(15_000)
+        compose.waitForIdle()
+        compose.onNodeWithText(text).assertDoesNotExist()
+    }
+
+    @Test
+    fun dndNewsThatWasShownIsNotSaidAgainAfterARotation() {
+        show()
+        tap("Notifications")
+        tap("For 1 hour")
+        letTheMessageTimeOut("Do not disturb is on")
+
+        rotate()
+
+        compose.onNodeWithText("Do not disturb is on").assertDoesNotExist()
+    }
+
+    @Test
+    fun savedHoursThatWereShownAreNotSaidAgainAfterARotation() {
+        show()
+        tap("Notifications")
+        tap("Save")
+        letTheMessageTimeOut("Working hours saved")
+
+        rotate()
+
+        compose.onNodeWithText("Working hours saved").assertDoesNotExist()
+
+        // The next save is news again. Held, as a real one is: the screen sees "saved" go before it comes back.
+        val gate = CompletableDeferred<Unit>()
+        hours.onWrite = { gate.await() }
+        tap("Save")
+        gate.complete(Unit)
+        compose.waitForIdle()
+        compose.onNodeWithText("Working hours saved").assertIsDisplayed()
     }
 
     @Test

@@ -24,8 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -116,10 +118,14 @@ internal fun NotificationSettingsScreen(quietTime: QuietTime, profileZone: Strin
 @Composable
 private fun News(snackbar: SnackbarHostState, @StringRes message: Int?) {
     val text = message?.let { stringResource(it) }
-    LaunchedEffect(text) {
-        if (text == null) return@LaunchedEffect
+    // The news stays in the state: what was shown to its end is not said again after a rotation.
+    var shown by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(message) {
+        if (message == null) shown = null
+        if (text == null || message == shown) return@LaunchedEffect
         // The latest news does not wait for an older one to time out.
         snackbar.currentSnackbarData?.dismiss()
         snackbar.showSnackbar(text)
+        shown = message
     }
 }
