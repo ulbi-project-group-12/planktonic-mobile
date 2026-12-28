@@ -599,6 +599,8 @@ public final class MessageFeed: ComposerDraft {
             return
         }
         jumpSeq = nil
+        // The rows can be a window that an earlier visit left. This one wants the end.
+        owesEnd = hasNewer
         let knewState = unreadState != nil
         let opened = await loadLatest()
         // Opened before the lists said how far the channel is read, the feed stays at the end, even
@@ -765,17 +767,21 @@ public final class MessageFeed: ComposerDraft {
         await loadForward(toEnd: false)
     }
 
-    /// The rows are the newest page, and what followed it did not come. Not so in a window, a place in the
-    /// history that the reader went to: there `hasNewer` stays until they go on.
+    /// The rows are the newest page, and what followed it did not come, or a visit began and the newest
+    /// page did not. Not so in a window, a place in the history that the reader went to: there
+    /// `hasNewer` stays until they go on.
     private var owesEnd = false
 
-    /// Cut off from the live end while the reader waits at it: the feed goes on by itself.
+    /// Cut off from the live end while the reader waits at it: the feed goes on by itself. A jump that
+    /// failed left them there; one under way is about to take them elsewhere.
     private var isStuck: Bool {
-        owesEnd && hasNewer && followsEnd && visits > 0 && canSend && loadedOnce && destination == nil
+        owesEnd && hasNewer && followsEnd && visits > 0 && canSend && loadedOnce && destination?.failed != false
     }
 
     /// The rest of the way to the live end. False: not there yet.
     private func reachEnd() async -> Bool {
+        // The visit began with a newest page that did not come.
+        if loadFailure != nil, destination == nil { return await loadLatest() && !hasNewer }
         let failure = await loadForward(toEnd: true)
         // Too far behind, as in `catchUp`: the newest page takes over.
         if failure == nil, isStuck, newerFailed { await loadLatest() }
@@ -1250,7 +1256,8 @@ public final class MessageFeed: ComposerDraft {
     private func verifyRows() {
         guard verification == nil, needsVerification else { return }
         verification = Task { [weak self, clock] in
-            if let due = self?.accessPauseEnd, due > clock.now { await clock.pause(until: due) }
+            let due = [self?.accessPauseEnd, self?.heldUntil].compactMap { $0 }.max()
+            if let due, due > clock.now { await clock.pause(until: due) }
             var pause = Self.firstEndPause
             while !Task.isCancelled, let fetched = await self?.verifyPage() {
                 if fetched {
@@ -1318,7 +1325,8 @@ public final class MessageFeed: ComposerDraft {
             }
             return true
         } catch {
-            if !Task.isCancelled { noteRefusedPage(error, asked: asked) }
+            // Also for a reader who has left: the next visit must not begin with these rows.
+            noteRefusedPage(error, asked: asked)
             return false
         }
     }

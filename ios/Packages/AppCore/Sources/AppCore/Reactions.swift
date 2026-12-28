@@ -237,6 +237,7 @@ public final class ChannelReactions {
             notice = .forbidden
         case (403?, _), (404?, _):
             notice = .failed
+            guard MessageFeed.closesChannel(error) else { return }
             guard outdated else {
                 feed?.noteRefused()
                 return

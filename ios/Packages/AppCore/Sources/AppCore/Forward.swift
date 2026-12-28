@@ -184,7 +184,7 @@ extension ChannelDirectory {
             let status = error.apiError?.status
             if status != 403, status != 404 {
                 outcome = .failed
-            } else if error.apiError?.code != "message.not_found", isCurrent(ticket), let feed, let access {
+            } else if MessageFeed.closesChannel(error), isCurrent(ticket), let feed, let access {
                 feed.noteRefused(askedAt: access)
             }
         }
@@ -524,11 +524,10 @@ public final class ForwardMessage: Identifiable {
             lastFailure = .targetGone
         } catch {
             guard isLive else { return }
-            let status = error.apiError?.status
             if error.apiError?.code == "message.not_found" {
                 originalGone = true
                 sourceInDoubt = false
-            } else if status == 403 || status == 404, feed.noteRefused(askedAt: access) {
+            } else if MessageFeed.closesChannel(error), feed.noteRefused(askedAt: access) {
                 // `hidden` says it.
             } else {
                 lastFailure = .failed
