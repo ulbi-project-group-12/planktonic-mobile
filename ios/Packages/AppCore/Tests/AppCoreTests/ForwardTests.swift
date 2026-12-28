@@ -606,6 +606,22 @@ struct ForwardRequestTests {
         #expect(model.hidden == .unconfirmed && model.failure == .failed)
     }
 
+    /// The sheet is gone by then, the feed is not.
+    @Test func aRefusalOfTheSourceCountsWithoutTheSheet() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        let feed = try #require(world.directory.keptFeed(general))
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await world.server.answer(around: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold("aroundMessageId")
+        let press = Task { await model.submit() }
+        await gate.arrived.untilRaised()
+        model.close()
+        await gate.release.raise()
+        await press.value
+        #expect(feed.accessRefused)
+    }
+
     /// A refusal of the account says nothing about the source.
     @Test func aRefusalOfTheAccountDoesNotCloseTheSource() async throws {
         let world = ForwardWorld()

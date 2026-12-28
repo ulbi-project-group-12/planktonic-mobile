@@ -386,7 +386,12 @@ public final class ThreadStore {
                 root, page.replies.map(ThreadReply.init), more: page.hasMore, of: read,
                 nothingMissed: missesAtRequest == misses, knownAtRequest: knownAtRequest)
         } catch {
-            guard !retired, refusalsAtRequest == refusals else { return }
+            guard !retired else { return }
+            guard refusalsAtRequest == refusals else {
+                // Nothing of the thread is left to hide, but the channel may be closed for longer than was known.
+                if MessageFeed.closesChannel(error) { feed?.noteRefused(askedAt: access) }
+                return
+            }
             fail(error, of: read, missed: missesAtRequest != misses, access: access)
         }
     }

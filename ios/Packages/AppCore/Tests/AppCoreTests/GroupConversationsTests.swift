@@ -1707,6 +1707,25 @@ struct GroupAboutTests {
         #expect(!about.isUnavailable && about.participants?.count == 2)
     }
 
+    /// A page asked for after it was let in: that is the newer news, and the names stay.
+    @Test func anOldRefusalOfTheAboutScreenHidesNobody() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        feed.setReadingActive(false, on: .init(window: UUID()))
+        await about.load()
+        await world.server.update { $0.detail = refusal(404) }
+        let gate = await world.server.hold(detailPath)
+        let load = Task { await about.load() }
+        await gate.arrived.untilRaised()
+        feed.noteGranted(askedAt: feed.accessMoment)
+        await gate.release.raise()
+        await load.value
+        #expect(!about.isUnavailable && about.participants?.count == 2 && about.loadFailed && !feed.isClosed)
+        await about.load()
+        #expect(about.isUnavailable && about.participants == nil && feed.isClosed)
+    }
+
     /// The same without a feed that could be told.
     @Test func theAboutScreenHidesTheNamesByItself() async throws {
         let world = GroupWorld()

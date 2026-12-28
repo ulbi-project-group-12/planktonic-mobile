@@ -271,7 +271,8 @@ public final class ChannelDirectory {
             let sightings = sessionClient.sightings
             // Each keeps its failure until all have answered: a refusal is of the whole workspace, and the
             // first failure would cancel the list that brings it.
-            // With the moment each came: what it says was read before that.
+            // With the moment each came: what it says was read before that. The channels of a project are asked for
+            // after the projects, so they also bring the moment of asking.
             async let projectList = outcome(of: started, askedAt) {
                 let list = try await client.projectList(path: .init(slug: slug)).ok.body.json
                 return (list, await self.noteAnswer())
@@ -289,10 +290,11 @@ public final class ChannelDirectory {
 
             let projectsOutcome = await projectList
             let channelsOutcome = await outcome(of: started, askedAt) { try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int).self
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int).self
             ) { group in
                 for (index, project) in try projectsOutcome.get().0.enumerated() {
                     group.addTask {
+                        let askedAt = await SavedOrder.next()
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
@@ -302,16 +304,16 @@ public final class ChannelDirectory {
                             return (
                                 index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
                                 filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState),
-                                answeredAt: answeredAt)
+                                askedAt: askedAt, answeredAt: answeredAt)
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [], filter: [], states: [], answeredAt: await self.noteAnswer())
+                            return (index: index, summaries: [], archived: [], filter: [], states: [], askedAt: askedAt, answeredAt: await self.noteAnswer())
                         }
                     }
                 }
-                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int)] = [:]
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int)] = [:]
                 for try await result in group {
-                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.answeredAt)
+                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.askedAt, result.answeredAt)
                 }
                 return byIndex
             } }
@@ -437,7 +439,10 @@ public final class ChannelDirectory {
             }
             // Kept for a refusal still on its way: one asked for before these lists hides no name.
             namedAt = Dictionary(uniqueKeysWithValues: listedIDs.map { ($0, askedAt) })
-            for id in refused.intersection(listedIDs) where unnamed[id].map({ $0 < askedAt }) ?? true {
+            for list in channels.values {
+                for channel in list.filter { namedAt[channel.id.lowercased()] = list.askedAt }
+            }
+            for id in refused.intersection(listedIDs) where unnamed[id] ?? 0 < namedAt[id] ?? 0 {
                 unnamed[id] = nil
                 feeds[id]?.noteListed()
             }

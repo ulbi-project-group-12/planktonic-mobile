@@ -176,7 +176,11 @@ public final class ChannelReactions {
         let answer: Result<[Reaction], any Error>
         do { answer = .success(try await send(toggle)) } catch { answer = .failure(error) }
         // Retired or refused meanwhile: the queue was dropped.
-        guard let sent = queue.first, sent.number == toggle.number else { return }
+        guard let sent = queue.first, sent.number == toggle.number else {
+            // The chips are gone, but the channel may be closed for longer than was known.
+            if case .failure(let error) = answer, MessageFeed.closesChannel(error) { feed.noteRefused(askedAt: access) }
+            return
+        }
         queue.removeFirst()
         switch answer {
         case .success(let chips): land(chips, of: sent, sentAt: sentAt)

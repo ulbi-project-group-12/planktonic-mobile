@@ -523,11 +523,14 @@ public final class ForwardMessage: Identifiable {
             refused[target] = directory.listsAsked
             lastFailure = .targetGone
         } catch {
+            // Also without the sheet: the feed is still there.
+            let isClosed = directory.isCurrent(ticket) && MessageFeed.closesChannel(error)
+                && feed.noteRefused(askedAt: access)
             guard isLive else { return }
             if error.apiError?.code == "message.not_found" {
                 originalGone = true
                 sourceInDoubt = false
-            } else if MessageFeed.closesChannel(error), feed.noteRefused(askedAt: access) {
+            } else if isClosed {
                 // `hidden` says it.
             } else {
                 lastFailure = .failed

@@ -265,6 +265,7 @@ public final class ChannelPins {
     private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
         // Also of a read that another one has replaced.
         hold(after: error)
+        feed?.noteStillRefused(error, askedAt: access ?? [])
         let isRefusal = ChannelDirectory.isRefusal(error)
         guard reading?.askedAt == askedAt else {
             // The later one may fail, so the list goes now. It goes on, and brings the list back if it can.
@@ -436,6 +437,7 @@ public final class ChannelPins {
     private func fail(_ press: Press, _ error: any Error, access: [Int]?) {
         hold(after: error)
         guard !retired else { return }
+        feed?.noteStillRefused(error, askedAt: access ?? [])
         let (status, code) = (error.apiError?.status, error.apiError?.code ?? "")
         if !error.neverLeft, status.map({ $0 >= 500 || $0 == 408 }) ?? true {
             // The server may have done it all the same.

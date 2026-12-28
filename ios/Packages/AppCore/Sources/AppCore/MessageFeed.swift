@@ -1462,9 +1462,14 @@ public final class MessageFeed: ComposerDraft {
     }
 
     /// Whether a reader is among the rows past [end], on any screen: in sight, or up there on one that is covered or
-    /// has yet to go back.
+    /// has yet to go back. The latter does not count while another one is up in the first rows, in sight: only one of
+    /// the two can keep the row.
     private func someoneIsPast(_ end: Int64) -> Bool {
-        visibleSeqs.contains { $0 > end } || visitors.contains { screen, isHere in
+        if visibleSeqs.contains(where: { $0 > end }) { return true }
+        let isUpInSight = visitors.contains { screen, isHere in
+            placeAway(on: screen, isHere: isHere) == nil && !followsEnd(on: screen)
+        }
+        return !isUpInSight && visitors.contains { screen, isHere in
             placeAway(on: screen, isHere: isHere).map { !$0.atEnd && $0.seq > end } ?? false
         }
     }
@@ -2087,6 +2092,14 @@ public final class MessageFeed: ComposerDraft {
         return true
     }
 
+    /// The same for a closed channel only, and whatever the pins do with the answer: nothing asked for before it
+    /// opens the channel. The pins themselves are not told, or they would ask on and on.
+    func noteStillRefused(_ error: any Error, askedAt moment: [Int]) {
+        guard accessRefused, !retired, Self.closesChannel(error), decides(moment) else { return }
+        refusedAt = max(refusedAt, moment[0])
+        onRefused(moment[0])
+    }
+
     /// For one request, right before it goes out: its place in the order of asking, and how often the socket
     /// or the channel had come back by then.
     var accessMoment: [Int] { [SavedOrder.next(), accessChanges] }
@@ -2430,10 +2443,17 @@ public final class MessageFeed: ComposerDraft {
     /// One message as the server has it now; nil when the server does not show it. The caller decides
     /// what to do with it: the feed may be showing another part of the history.
     func storedCopy(id: String, seq: Int64) async throws -> FeedMessage? {
-        let page = try await client.messagesList(
-            path: .init(channelId: channelID), query: .init(afterSeq: String(seq - 1), limit: "1")
-        ).ok.body.json
-        return page.messages.compactMap(Self.message).first { $0.id == id }
+        let access = accessMoment
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID), query: .init(afterSeq: String(seq - 1), limit: "1")
+            ).ok.body.json
+            return page.messages.compactMap(Self.message).first { $0.id == id }
+        } catch {
+            // The caller only hears that there is no copy.
+            if Self.closesChannel(error) { noteRefused(askedAt: access) }
+            throw error
+        }
     }
 
     /// After a reconnect: what was posted while the socket was down, by `afterSeq` from the last
@@ -2493,7 +2513,8 @@ public final class MessageFeed: ComposerDraft {
                 return windowLoadInProgress || hasNewer && !isStuck
             }
             if !page.hasMore { merge(History(page), asked: asked) }
-            return await loadNewest(byItself: true)
+            // The rows can have stayed for a reader up in them, on another screen.
+            return await loadNewest(byItself: true) && !isStuck
         } catch {
             noteRefusedPage(error, asked: asked)
             return Self.isCancellation(error)
