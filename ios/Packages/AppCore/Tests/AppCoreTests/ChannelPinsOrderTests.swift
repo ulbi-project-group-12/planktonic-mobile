@@ -1274,6 +1274,41 @@ struct ChannelPinsOrderTests {
         #expect(world.shown == [3])
     }
 
+    @Test func theLastPressOnAMessageIsTheOneThatIsOut() async {
+        let world = await PinWorld()
+        await world.server.fail(.lost(stored: true))
+        world.press(4)
+        await world.expectOut("pin 4")
+        world.press(4, on: false)
+        await world.expectOut("pin 4", "unpin 4")
+        // The same wish again is the same request.
+        world.press(4, on: false)
+        await world.expectQuiet()
+        await world.answer(0)
+        await world.expectOut("unpin 4", "list")
+        // A third press does not make the list say more of the first one.
+        world.press(4)
+        await world.expectOut("unpin 4", "list", "pin 4")
+        await world.answer(1)
+        #expect(world.pins.notices[window] == [.unclear])
+        // The event is about the last press, so it can be made again.
+        await world.store.handle(await world.server.pin(4))
+        await world.expectOut("unpin 4", "pin 4", "list")
+        world.press(4)
+        await world.expectOut("unpin 4", "pin 4", "list", "pin 4")
+    }
+
+    @Test func aListIsNotRememberedWithoutEnd() async {
+        let world = await PinWorld(pinned: [3, 2, 1])
+        world.pins.copiesLimit = 2
+        world.pins.refetch()
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.shown == [3, 2, 1])
+        #expect(world.pins.copies.count <= 2)
+        await world.expectQuiet()
+    }
+
     @Test func aListFromBeforeTheNewerPressStillTells() async {
         let world = await PinWorld()
         await world.server.fail(.lost(stored: false))

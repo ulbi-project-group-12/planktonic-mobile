@@ -209,7 +209,6 @@ public final class ChannelPins {
             // Another channel or a press may have met the limit since this was queued.
             guard pauseEnd == nil else {
                 traffic.asked -= 1
-                guard reading?.askedAt == askedAt else { return }
                 drop()
                 return want()
             }
