@@ -425,6 +425,122 @@ class SavedListTest {
         assertEquals(listOf(101L, 1L), rows())
     }
 
+    // A save while the list is open.
+
+    @Test
+    fun aSaveThatSettlesWithTheListOpenShowsThere() = savedWorld {
+        saves(1)
+        server.isSlow = true
+        val next = hold()
+        set(2, on = true)
+        openList()
+        answer(next + 1)
+        assertEquals(listOf(1L), rows())
+        answer(next)
+        assertEquals(listOf("save 2", "list", "list"), server.names().drop(next))
+        answer(next + 2)
+        assertEquals(listOf(2L, 1L), rows())
+        // What the list did not have to learn is not asked for.
+        set(1, on = false)
+        answerAll()
+        assertEquals(listOf(2L), rows())
+        assertEquals(next + 4, server.asked.size)
+    }
+
+    /** Only the end of a row of presses asks, and what settles during a read asks once more for all. */
+    @Test
+    fun manySavesAskForOneMoreList() = savedWorld {
+        openList()
+        val next = hold()
+        openList()
+        listOf(1L, 2L, 3L).forEach { set(it, on = true) }
+        set(3, on = false)
+        set(3, on = true)
+        (1..3).forEach { answer(next + it) }
+        assertEquals(1, server.names().drop(next).count { it == "list" })
+        answerAll()
+        assertEquals(listOf(3L, 2L, 1L), rows())
+        assertEquals(2, server.names().drop(next).count { it == "list" })
+        // A save that is taken back at once is no news for the list.
+        hold()
+        set(4, on = true)
+        set(4, on = false)
+        answerAll()
+        assertEquals(listOf("save 4", "remove 4"), server.names().takeLast(2))
+    }
+
+    /** The remove that followed a save was turned down: the message is saved, and the list has not heard of it. */
+    @Test
+    fun aSaveBeforeARefusedRemovalShowsToo() = savedWorld {
+        openList()
+        hold()
+        set(2, on = true)
+        set(2, on = false)
+        server.writes += httpError(400) to false
+        answerAll()
+        assertEquals(listOf(Kind.REMOVE_FAILED), notices)
+        assertEquals(listOf(2L), rows())
+    }
+
+    @Test
+    fun aLostSaveThatALaterReadConfirmsShowsInTheList() = savedWorld {
+        openList()
+        server.writes += IOException() to true
+        val next = hold()
+        set(2, on = true)
+        answer(next)
+        assertEquals(listOf("save 2", "ids general"), server.names().drop(next))
+        answerAll()
+        assertEquals(listOf(2L), rows())
+        assertEquals(emptyList<Kind>(), notices)
+        // Lost and not done: the list lacks nothing.
+        server.writes += IOException() to false
+        val lists = server.count("list")
+        set(1, on = true)
+        assertEquals(lists, server.count("list"))
+        assertEquals(listOf(Kind.SAVE_FAILED), notices)
+        // Lost again, and pressed again before anything was read: the new request may find it done.
+        server.writes += listOf(IOException() to true, httpError(400) to false)
+        hold()
+        set(3, on = true)
+        answer(server.asked.lastIndex)
+        set(3, on = true)
+        answerAll()
+        assertEquals(server.all(), rows())
+    }
+
+    @Test
+    fun aPauseHoldsTheListAfterASave() = savedWorld {
+        openList()
+        server.writes += limited(20_000) to false
+        set(1, on = true)
+        val before = server.count("list")
+        set(2, on = true)
+        assertEquals(before, server.count("list"))
+        later(20_000)
+        assertEquals(before + 1, server.count("list"))
+        assertEquals(listOf(2L), rows())
+    }
+
+    /** The read that is out may lack the save, also when nobody saw the list as it settled. */
+    @Test
+    fun aListThatWasAwayWhenTheSaveSettledHasItToo() = savedWorld {
+        server.isSlow = true
+        val next = hold()
+        openList()
+        set(2, on = true)
+        saved.closeList()
+        answer(next + 1)
+        openList()
+        answerAll()
+        assertEquals(listOf(2L), rows())
+        // Closed: nothing is asked for.
+        saved.closeList()
+        val asked = server.asked.size
+        set(3, on = true)
+        assertEquals(asked + 1, server.asked.size)
+    }
+
     // Another person, another workspace.
 
     /** An older page of the workspace before is not followed by one of the next. */
@@ -467,6 +583,52 @@ class SavedListTest {
     }
 
     // Any order.
+
+    /** Nothing but presses: the open list ends as the server's by itself, without a reconnect. */
+    @Test
+    fun anOpenListEndsAtTheServersByItself() {
+        for (seed in 1..400) {
+            val random = Random(seed * 7919)
+            savedWorld {
+                val log = mutableListOf<String>()
+                server.pageSize = 3
+                saves(1, 101)
+                open()
+                open(DM)
+                openList()
+                server.holds = true
+                val all = listOf(1L, 2L, 3L, 101L, 102L)
+                fun out() = server.asked.indices.filter { !server.asked[it].gate.isCompleted }
+                repeat(30) {
+                    server.isSlow = random.nextBoolean()
+                    when (random.nextInt(11)) {
+                        in 0..3 -> {
+                            val seq = all.random(random)
+                            val on = random.nextBoolean()
+                            log += "set $seq $on"
+                            set(seq, on, fromList = random.nextBoolean())
+                        }
+                        in 4..7 -> out().randomOrNull(random)?.let { index ->
+                            log += "answer $index ${server.asked[index].name}"
+                            answer(index)
+                        }
+                        8 -> { log += "list"; openList() }
+                        9 -> { log += "close"; saved.closeList(); now() }
+                        10 -> { log += "switch"; workspaces.switchTo(listOf("other", "team").random(random)); now() }
+                    }
+                }
+                workspaces.switchTo("team")
+                openList()
+                while (out().isNotEmpty()) answer(out().random(random))
+                val text = "seed $seed: $log"
+                assertEquals(text, server.all().take(rows()!!.size), rows())
+                assertTrue(text, list!!.hasOlder || rows() == server.all())
+                assertEquals(text, all.map { it in server.all() }, all.map { mark(it) })
+                assertTrue(text, list!!.entries!!.none { it.isRemoving })
+                assertTrue(text, server.asked.size < 200)
+            }
+        }
+    }
 
     @Test
     fun anyOrderEndsAtTheServersList() {

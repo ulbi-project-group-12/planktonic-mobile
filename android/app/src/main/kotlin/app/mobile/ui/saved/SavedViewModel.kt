@@ -15,7 +15,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -24,6 +23,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -49,13 +49,13 @@ class SavedViewModel @Inject constructor(
 
     val readerId: StateFlow<String?> = messages.observeCurrentUserId().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private val noticeState = MutableStateFlow<SavedNotice.Kind?>(null)
-    val notice: StateFlow<SavedNotice.Kind?> = noticeState.asStateFlow()
+    private val noticeState = MutableStateFlow<SavedNotice?>(null)
+    val notice: StateFlow<SavedNotice.Kind?> = noticeState.map { it?.kind }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private var showing: Job? = null
 
     init {
-        viewModelScope.launch { saved.notices.filter { it.fromList }.collect { noticeState.value = it.kind } }
+        viewModelScope.launch { saved.notices.filter { it.fromList && it.slug == slug.value }.collect { noticeState.value = it } }
     }
 
     /** The screen appeared; it follows the workspace until [hide]. */
@@ -63,7 +63,8 @@ class SavedViewModel @Inject constructor(
         showing?.cancel()
         showing = viewModelScope.launch {
             slug.collectLatest { current ->
-                noticeState.value = null
+                // It stays when the screen is only made anew.
+                noticeState.update { notice -> notice?.takeIf { it.slug == current } }
                 if (current == null) return@collectLatest
                 saved.openList(current)
                 try {

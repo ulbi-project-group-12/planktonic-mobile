@@ -605,8 +605,9 @@ class SavedRepositoryTest {
         assertEquals(emptyList<Kind>(), notices)
     }
 
+    /** The channel and the person are the same, and the last press is the reader's word. */
     @Test
-    fun aWishThatWaitsIsNotSentAfterAWorkspaceSwitch() = savedWorld {
+    fun aWishThatWaitsIsSentAlsoAfterAWorkspaceSwitch() = savedWorld {
         open()
         val next = hold()
         set(2, on = true)
@@ -614,10 +615,10 @@ class SavedRepositoryTest {
         workspaces.switchTo("other")
         now()
         answerAll()
-        assertEquals(listOf("save 2", "ids general"), server.names().drop(next))
-        // What the server has is what shows.
-        assertEquals(listOf(2L), server.all())
-        assertEquals(true, mark(2))
+        assertEquals(listOf("save 2", "remove 2", "ids general"), server.names().drop(next))
+        assertEquals(emptyList<Long>(), server.all())
+        assertEquals(false, mark(2))
+        assertEquals(emptyList<Kind>(), notices)
     }
 
     // Any order.

@@ -82,12 +82,16 @@ fun SavedRoute(conversationName: (String) -> String?, onOpen: (OpenRequest) -> U
         viewModel.show()
         onDispose { viewModel.hide() }
     }
-    BackHandler(onBack = onBack)
+    val leave = {
+        viewModel.consumeNotice()
+        onBack()
+    }
+    BackHandler(onBack = leave)
     val unknown = stringResource(R.string.feed_unknown_author)
     val mentions = remember(names, readerId, unknown) { MentionNames(names, readerId, unknown) }
     SavedScreen(
         state, mentions, notice, conversationName,
-        SavedActions(onBack, viewModel::reload, viewModel::loadOlder, onOpen, viewModel::remove, viewModel::consumeNotice),
+        SavedActions(leave, viewModel::reload, viewModel::loadOlder, onOpen, viewModel::remove, viewModel::consumeNotice),
     )
 }
 

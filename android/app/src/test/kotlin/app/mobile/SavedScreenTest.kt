@@ -295,7 +295,7 @@ class SavedScreenTest {
                 MainScaffold(
                     chats = ChatsUi(listOf(ChannelSection("project:CORE", SectionTitle.Project("Core"), listOf(row).filter { isListed }))),
                     profile = { open ->
-                        SavedRoute({ null }, open, onBack = {})
+                        SavedRoute({ null }, open, onBack = { done += "left" })
                         TextButton(onClick = { open(OpenRequest("$CHANNEL", 3)); open(OpenRequest("$CHANNEL", 4)) }) { Text("two") }
                     },
                     openedChannel = opened, onOpenedHandled = { opened = null },
@@ -377,6 +377,44 @@ class SavedScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText("Conversation not found").assertIsDisplayed()
         compose.onNodeWithText("m5").assertDoesNotExist()
+    }
+
+    /** A notice stays over a rotation, and is of the workspace where the button was pressed. */
+    @Test
+    fun aNoticeStaysAfterARotationAndOnlyInItsWorkspace() {
+        val world = shell(5)
+        val text = "Couldn't remove it from saved. Try again."
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent(content)
+        tap("Profile")
+        world.server.writes += httpError(400) to false
+        described("Remove from saved the message by").performClick()
+        compose.onNodeWithText(text).assertIsDisplayed()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText(text).assertIsDisplayed()
+        // Left by "Back" it is over.
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText(text).assertDoesNotExist()
+        assertEquals(listOf("left"), done)
+        world.server.writes += httpError(400) to false
+        described("Remove from saved the message by").performClick()
+        compose.onNodeWithText(text).assertIsDisplayed()
+        runBlocking { world.workspaces.switchTo("other") }
+        compose.waitForIdle()
+        compose.onNodeWithText(text).assertDoesNotExist()
+        // Pressed here, refused in the other workspace.
+        world.server.writes += httpError(400) to false
+        val next = world.server.asked.size
+        world.server.holds = true
+        described("Remove from saved the message by").performClick()
+        runBlocking { world.workspaces.switchTo("team") }
+        compose.waitForIdle()
+        world.server.holds = false
+        world.server.asked.drop(next).forEach { it.gate.complete(Unit) }
+        compose.waitForIdle()
+        compose.onNodeWithText(text).assertDoesNotExist()
+        described("Remove from saved the message by").assertExists()
+        assertEquals(listOf(5L), world.server.all())
     }
 
     @Test

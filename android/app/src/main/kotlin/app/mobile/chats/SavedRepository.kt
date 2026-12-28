@@ -65,8 +65,8 @@ data class SavedListState(
     val olderFailed: Boolean = false,
 )
 
-/** Why a save or a removal did not go through, for the screen it was pressed on. */
-data class SavedNotice(val channelId: String, val kind: Kind, val fromList: Boolean) {
+/** Why a save or a removal did not go through, for the screen it was pressed on: a feed, or the list of the workspace [slug]. */
+data class SavedNotice(val channelId: String, val kind: Kind, val fromList: Boolean, val slug: String?) {
     enum class Kind {
         SAVE_FAILED,
         REMOVE_FAILED,
@@ -130,12 +130,18 @@ class SavedRepository @Inject constructor(
     }
 
     private class Write(val channelId: String, val messageId: String, var wish: Boolean, var fromList: Boolean) {
+        /** The workspace of the last press. */
+        var slug: String? = null
+
         /** What the request that is out asks for, and since when. */
         var sent = wish
         var at = 0L
 
         /** When its answer was lost: a read asked for later tells what became of it. */
         var lostAt: Long? = null
+
+        /** A save of this row of presses was done, or may have been: a list read before does not have it. */
+        var listLacks = false
     }
 
     private class Row(val at: Long, val entry: SavedEntry)
@@ -326,7 +332,7 @@ class SavedRepository @Inject constructor(
 
     // The connection, from its one owner.
 
-    /** The workspace on screen. A wish that still waits in the one before is not sent. */
+    /** The workspace on screen. What was pressed in the one before goes on: its channels are the reader's all the same. */
     fun openWorkspace(slug: String?): Unit = change {
         if (slug == listing?.slug) return
         enter(slug)
@@ -335,7 +341,6 @@ class SavedRepository @Inject constructor(
 
     private fun enter(slug: String?) {
         if (slug == listing?.slug) return
-        writes.values.forEach { it.wish = it.sent }
         listing?.reading = null
         listing = slug?.let(::Listing)
     }
@@ -488,11 +493,15 @@ class SavedRepository @Inject constructor(
         val signIn = signIns.current ?: return
         val write = Write(channelId.lowercase(), messageId.lowercase(), on, fromList)
         change {
-            writes[write.messageId]?.takeIf { it.lostAt == null }?.let { out ->
-                out.wish = on
-                out.fromList = fromList
+            val before = writes[write.messageId]
+            if (before != null && before.lostAt == null) {
+                before.wish = on
+                before.fromList = fromList
+                before.slug = listing?.slug
                 return
             }
+            write.slug = listing?.slug
+            write.listLacks = before?.listLacks == true
             writes[write.messageId] = write
         }
         scope.launch {
@@ -535,6 +544,7 @@ class SavedRepository @Inject constructor(
             // The server removes a save without a look at the channel.
             if (isDone && write.sent) channel.provenAt = maxOf(channel.provenAt, write.at)
         }
+        if (write.sent && (isDone || isLost)) write.listLacks = true
         if (write.wish != write.sent) return true
         if (isLost) {
             write.lostAt = ledger.nextMoment()
@@ -542,6 +552,7 @@ class SavedRepository @Inject constructor(
             if (pauses.isNotEmpty()) end(write, SavedNotice.Kind.UNCLEAR)
             return false
         }
+        if (isOff && !write.sent) write.listLacks = false
         end(write, if (isOff) null else if (isGone) SavedNotice.Kind.MESSAGE_GONE else failureOf(write))
         if (channel.isShown) want(channel)
         return false
@@ -551,6 +562,7 @@ class SavedRepository @Inject constructor(
     private fun settleLost(channel: Channel, reading: Reading) {
         for (write in writes.values.filter { write -> write.channelId == channel.id && write.lostAt.let { it != null && it < reading.at } }) {
             val saved = channel.ids?.takeIf { channel.idsAt == reading.at && !channel.failed }?.contains(write.messageId)
+            if (saved == false) write.listLacks = false
             end(write, if (saved == null) SavedNotice.Kind.UNCLEAR else failureOf(write).takeIf { saved != write.wish })
         }
     }
@@ -559,14 +571,19 @@ class SavedRepository @Inject constructor(
 
     private fun end(write: Write, notice: SavedNotice.Kind?) {
         writes.remove(write.messageId, write)
-        notice?.let { noticesFlow.tryEmit(SavedNotice(write.channelId, it, write.fromList)) }
+        notice?.let { noticesFlow.tryEmit(SavedNotice(write.channelId, it, write.fromList, write.slug)) }
+        if (write.listLacks) wantList()
     }
 
     // The list.
 
     private fun wantList() {
         val list = listing ?: return
-        if (!isListShown) return
+        if (!isListShown) {
+            // The list may be back before the read that is out.
+            if (list.reading != null) list.isWanted = true
+            return
+        }
         if (list.reading == null && (list.isAsked || pauses.isEmpty())) readList(isOlder = false) else list.isWanted = true
     }
 

@@ -575,12 +575,14 @@ Versions without a path in their filter leave its links to the browser.
     read counts from when it was asked for, a write from its answer, by the moments of `ReactionLedger`. Without a word it is
     not known: no mark, and the menu offers both.
   - A message has one request out at a time. The last wish shows at once in the feed and goes out after it; the list keeps a
-    row until the server has removed it. After a lost answer the channel's saves are read, on screen or not.
+    row until the server has removed it. After a lost answer the channel's saves are read, on screen or not. A save that was
+    done, or may have been, asks an open list again, once its message has no request left.
   - The saves of a channel are read when its feed comes on screen, after a write and once the catch-up of a connect is over;
     the list when it is opened, and then all its pages again. After a 429 only what the reader presses goes out, for the
     server's time or a pause that grows.
   - After a 403 or 404 nothing of the channel shows, also in the list, until a read asked for later has it. A removal, a
-    leave and a sign-out drop everything, with the writes that wait; a workspace switch drops the wishes not sent yet.
+    leave and a sign-out drop everything, with the writes that wait. A workspace switch drops no press, but a failure of one
+    is told only in the feed of its channel or in the list of its workspace; elsewhere the next read shows the truth.
   - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
     the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
