@@ -157,16 +157,12 @@ fun SessionRoot(
                     },
                     openedTask = openedTask,
                     onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
-                    onLeave = {
-                        tasksViewModel.leaveMessages()
-                        host.onLeave()
-                    },
+                    onLeave = tasksViewModel::leaveMessages,
+                    onWish = host.onWish,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
-                MadeChannelHost(newChannelViewModel, chatsViewModel, isCovered = newTask != null || madeTask != null)
+                MadeChannelHost(newChannelViewModel, chatsViewModel, hasOtherSheet = newTask != null, isCovered = madeTask != null)
             }
-            // Another sheet is a newer wish than a channel that is still being created.
-            LaunchedEffect(newTask != null) { if (newTask != null) host.onLeave() }
             NewMessageHost(chatsViewModel)
             NewChannelHost(newChannelViewModel)
             newTask?.let { state ->

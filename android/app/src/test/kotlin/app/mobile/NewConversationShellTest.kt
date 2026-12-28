@@ -3,6 +3,8 @@ package app.mobile
 import android.app.Application
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -14,8 +16,10 @@ import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.tasks.ProjectRepository
 import app.mobile.chats.NewChannels
 import app.mobile.api.models.ChannelList200ResponseInner
+import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.ChannelUpdate200Response
 import app.mobile.auth.SessionApi
+import app.mobile.chats.ChannelOpening
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.GroupMembership
@@ -100,6 +104,7 @@ class NewConversationShellTest {
     }
 
     private val made = mutableListOf<ChannelList200ResponseInner>()
+    private var hasTaskSheet by mutableStateOf(false)
 
     private class ChannelShell(val chats: ChatsViewModel, val channels: NewChannelViewModel, val pushOpen: PendingPushOpen)
 
@@ -123,10 +128,12 @@ class NewConversationShellTest {
                 profile = { Text("the profile") },
                 openedChannel = host.opened,
                 takeOpened = host.takeOpened,
-                onLeave = host.onLeave,
+                departed = host.departed,
+                onDepartedClosed = host.onDepartedClosed,
+                onWish = host.onWish,
                 conversation = { id, _ -> Text("feed of $id") },
             )
-            MadeChannelHost(channels, chats)
+            MadeChannelHost(channels, chats, hasOtherSheet = hasTaskSheet)
         }
         compose.waitForIdle()
         return ChannelShell(chats, channels, pushOpen)
@@ -208,7 +215,7 @@ class NewConversationShellTest {
     /** The list is slow to take the new row, and the user goes on. */
     @Test
     fun aNewChannelDoesNotTakeTheUserFromWhereTheyWentAndIsToldOnceNoSheetCoversIt() {
-        for (way in listOf("tab", "channel sheet", "people sheet")) {
+        for (way in listOf("tab", "channel sheet", "people sheet", "task sheet")) {
             val shell = if (way == "tab") channelShell().also { last = it } else last!!
             val held = CompletableDeferred<Unit>()
             conversationDao.beforeRows = { held.await() }
@@ -219,6 +226,7 @@ class NewConversationShellTest {
             }
             when (way) {
                 "tab" -> compose.onNodeWithText("Profile").performClick()
+                "task sheet" -> hasTaskSheet = true
                 "channel sheet" -> compose.runOnIdle { shell.channels.start("WEB") }
                 else -> compose.runOnIdle { shell.chats.startNewMessage() }
             }
@@ -230,12 +238,46 @@ class NewConversationShellTest {
             val notice = compose.onNodeWithText("Channel “n of $way” created")
             if (way != "tab") notice.assertDoesNotExist()
             compose.runOnIdle {
+                hasTaskSheet = false
                 shell.channels.dismiss()
                 shell.chats.dismissNewMessage()
             }
             notice.assertExists()
             compose.onNodeWithContentDescription("Close").performClick()
             notice.assertDoesNotExist()
+        }
+    }
+
+    /** A notification tapped before the press is ready while the request is out: the shell shows it, and then what was asked for last. */
+    @Test
+    fun whatIsCreatedOpensOverAnOlderNotificationThatWasSlow() {
+        val shell = channelShell()
+        val openings = shell.pushOpen.openings
+        for (kind in listOf("direct", "group", "channel")) {
+            val held = CompletableDeferred<Unit>()
+            channelsApi.open = { held.await(); ChannelOpenDirectMessage200Response(idOf("new $kind")) }
+            channelsApi.create = { held.await(); ChannelOpenDirectMessage200Response(idOf("new $kind")) }
+            channelsApi.createChannel = { held.await(); ChannelUpdate200Response(archivedAt = null, description = "", id = idOf("new $kind"), name = it.name, type = "PUBLIC") }
+            val older = compose.runOnIdle { openings.ask() }
+            compose.runOnIdle {
+                if (kind == "channel") {
+                    shell.channels.start("CORE")
+                    shell.channels.updateName("design")
+                    shell.channels.submit()
+                } else {
+                    shell.chats.startNewMessage()
+                    (if (kind == "group") listOf("Ada", "Alan") else listOf("Ada")).forEach { shell.chats.togglePerson(idOf("user:$it").toString()) }
+                    shell.chats.submitNewMessage()
+                }
+            }
+            compose.runOnIdle { openings.offer(ChannelOpening(idOf("tapped $kind").toString(), tokens.signIns.current!!, "team", older)) }
+            showsFeedOf("tapped $kind")
+            // Nor is it a wish of the user that a conversation left elsewhere closes.
+            compose.runOnIdle { departed.add(idOf("tapped $kind").toString()) }
+            compose.onNodeWithText("feed of", substring = true).assertDoesNotExist()
+
+            compose.runOnIdle { held.complete(Unit) }
+            showsFeedOf("new $kind")
         }
     }
 

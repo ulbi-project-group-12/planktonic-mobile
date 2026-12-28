@@ -304,6 +304,36 @@ class GroupConversationsTest {
         held.complete(Unit)
     }
 
+    /** For a direct message and for a group: a newer wish, and a removal noticed while the request was out. */
+    @Test
+    fun whatIsCreatedOpensOnlyIfNothingNewerWasAskedForAndTheUserIsStillInIt() = runTest {
+        for (picked in listOf(listOf("Ada"), listOf("Ada", "Alan"))) for (event in listOf("nothing", "wish", "removal")) {
+            val where = "${picked.size} $event"
+            val release = CompletableDeferred<Unit>()
+            channelsApi.open = { release.await(); ChannelOpenDirectMessage200Response(group.channelId) }
+            channelsApi.create = { release.await(); ChannelOpenDirectMessage200Response(group.channelId) }
+            conversationDao.clear()
+            val pushOpen = PendingPushOpen()
+            workspaces.refresh()
+            val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), DepartedChats())
+            advanceUntilIdle()
+            viewModel.startNewMessage()
+            runCurrent()
+            picked.forEach { viewModel.togglePerson(id(it)) }
+            viewModel.submitNewMessage()
+            runCurrent()
+            when (event) {
+                "wish" -> pushOpen.openings.ask()
+                "removal" -> conversations.removeChannels(listOf(groupId))
+            }
+            release.complete(Unit)
+            runCurrent()
+
+            assertEquals(where, groupId.takeIf { event == "nothing" }, viewModel.openedId)
+            assertNull(where, viewModel.newMessage.value)
+        }
+    }
+
     /** The sheet is locked then, but a tapped notification opens its conversation under it. */
     @Test
     fun aNotificationTappedWhileTheGroupIsAskedForIsNotReplacedByIt() = runTest {

@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -60,14 +61,16 @@ fun NewChannelHost(viewModel: NewChannelViewModel) {
 
 /**
  * "Channel … created", when the user went on to something else meanwhile. It waits for the sheets, which would cover it:
- * these two, and with [isCovered] any other.
+ * these two, with [hasOtherSheet] another one, and with [isCovered] what else is over it. Another sheet is also a newer wish
+ * than a channel that is still being created.
  */
 @Composable
-fun MadeChannelHost(viewModel: NewChannelViewModel, chats: ChatsViewModel, isCovered: Boolean = false) {
+fun MadeChannelHost(viewModel: NewChannelViewModel, chats: ChatsViewModel, hasOtherSheet: Boolean = false, isCovered: Boolean = false) {
+    LaunchedEffect(hasOtherSheet) { if (hasOtherSheet) chats.leave() }
     val made by viewModel.made.collectAsStateWithLifecycle()
     val sheet by viewModel.state.collectAsStateWithLifecycle()
     val newMessage by chats.newMessage.collectAsStateWithLifecycle()
-    if (isCovered || sheet != null || newMessage != null) return
+    if (hasOtherSheet || isCovered || sheet != null || newMessage != null) return
     made?.let { MadeNotice(it, stringResource(R.string.new_channel_made, it.name), onOpen = viewModel::openMade, onClose = viewModel::forgetMade) }
 }
 

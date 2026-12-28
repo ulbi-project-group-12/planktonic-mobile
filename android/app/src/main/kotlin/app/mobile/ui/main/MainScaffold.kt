@@ -25,8 +25,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -76,7 +77,8 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
  * shell opens it if [takeOpened] says that it is still to be opened. [departed] names the conversations the user left
  * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed]. [onLeave] is told of every change of the
- * tab or of what is open in the chats, whoever made it.
+ * tab or of what is open in the chats, whoever made it, and [onWish] of those that the user made: neither [openedChannel] nor
+ * [departed] is one, or an older notification would count as newer than what the user asked for since (UL-619).
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -100,6 +102,7 @@ fun MainScaffold(
     openedTask: TaskRoute? = null,
     onOpenedTaskHandled: () -> Unit = {},
     onLeave: () -> Unit = {},
+    onWish: () -> Unit = {},
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
@@ -110,17 +113,29 @@ fun MainScaffold(
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
     val leave by rememberUpdatedState(onLeave)
+    val wish by rememberUpdatedState(onWish)
+    val place = { destination to chatsBackStack.toList() }
+    // Where the shell went by itself, until the next change.
+    val ownPlace = remember { arrayOfNulls<Any>(1) }
     // Not the first of them, which a rotation or a new process restores.
-    LaunchedEffect(chatsBackStack) { snapshotFlow { destination to chatsBackStack.toList() }.drop(1).collect { leave() } }
+    LaunchedEffect(chatsBackStack) {
+        snapshotFlow(place).drop(1).collect {
+            leave()
+            if (it != ownPlace[0]) wish()
+            ownPlace[0] = null
+        }
+    }
     LaunchedEffect(openedChannel) {
         val opening = openedChannel ?: return@LaunchedEffect
         if (!takeOpened(opening)) return@LaunchedEffect
         destination = Destination.CHATS
         chatsBackStack.openChannel(opening.channelId)
+        ownPlace[0] = place()
     }
     LaunchedEffect(departed) {
         if (departed.isEmpty()) return@LaunchedEffect
         departed.forEach(chatsBackStack::removeChannel)
+        ownPlace[0] = place()
         onDepartedClosed(departed)
     }
     LaunchedEffect(openedTask) {

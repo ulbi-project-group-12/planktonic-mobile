@@ -266,7 +266,8 @@ Versions without a path in their filter leave its links to the browser.
   at their next list read.
 - **One way to open a conversation** (UL-619): a tapped notification, an accepted invitation, "New message" and "New channel"
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
-  newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet. The
+  newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
+  Another tab, conversation or sheet is a wish too, but not where the shell goes by itself (`onWish` of `MainScaffold`). The
   shell asks again when it takes one (sign-in, workspace, order, not lost since), and whoever asked is told once whether it opened.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49

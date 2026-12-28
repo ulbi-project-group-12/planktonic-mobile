@@ -585,10 +585,10 @@ class ConversationRepository @Inject constructor(
     }
 
     /** When a request went out: a removal noticed after it is newer than its answer. */
-    class Asked internal constructor(internal val at: Long, internal val removal: Int)
+    class Asked internal constructor(internal val at: Long)
 
     /** For [addCreated], before the request is sent. */
-    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock, access.lastRemoval()) }
+    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock) }
 
     /**
      * A conversation the server has just made or found (UL-625): it is listed by what is known of it
@@ -614,7 +614,7 @@ class ConversationRepository @Inject constructor(
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)
                     dao.insert(listOf(made.toEntity(slug, position)))
-                    access.noteRead(channelId, asked?.removal ?: access.lastRemoval())
+                    access.noteRead(channelId)
                 }
                 true
             }

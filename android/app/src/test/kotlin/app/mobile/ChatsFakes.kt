@@ -183,7 +183,7 @@ class FakeChannelsApi : ChannelsApi {
     var channels: suspend (String) -> List<ChannelList200ResponseInner> = { emptyList() }
     var directMessages: suspend (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
     var groups: suspend (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
-    var open: (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
+    var open: suspend (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
     val opened = mutableListOf<Pair<String, UUID>>()
 
     override suspend fun channelList(slug: String, key: String) = channels(key)

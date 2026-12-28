@@ -89,6 +89,9 @@ class NewChannelDrafts(
     private val drafts = LinkedHashMap<NewChannelKey, Draft>()
     private var released = false
 
+    /** The drafts whose list of channels is saved, the newest first. */
+    private var withBaseline = emptySet<NewChannelKey>()
+
     init {
         saved().forEach {
             val form = ChannelForm(it.name, it.description, it.isPrivate, it.doubt, nameCut = it.nameCut, descriptionCut = it.descriptionCut)
@@ -137,9 +140,6 @@ class NewChannelDrafts(
         shareBaselines()
         save()
     }
-
-    /** The drafts whose list of channels is saved, the newest first. */
-    private var withBaseline = emptySet<NewChannelKey>()
 
     private fun shareBaselines() {
         var left = BASELINES_MAX

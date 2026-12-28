@@ -64,6 +64,22 @@ class NewChannelDraftsTest {
         assertEquals("in memory it is whole", 5_000, drafts.find(key(0))?.sending?.before?.size)
     }
 
+    /** Restored, saved again because a message took the room, and restored again: the list is still there to name the channel by. */
+    @Test
+    fun theListOutlivesTwoProcesses() {
+        val doubt = ChannelDoubt.after(null, "design", channels(3))
+        drafts.put(key(0), ChannelForm("design", "x".repeat(5_000), sending = doubt), open = true)
+        var state = saved
+        repeat(2) { n ->
+            state = SavedStateHandle(mapOf(NewChannelDrafts.SAVED to state.get<String>(NewChannelDrafts.SAVED)))
+            val room = SavedTexts()
+            val next = NewChannelDrafts(state, room) { _, _ -> }
+            assertEquals("process $n", doubt, next.find(key(0))?.doubt)
+            room.put("feed", "x", SavedTexts.MAX_LENGTH - 3_000, least = SavedTexts.MAX_LENGTH - 3_000) {}
+        }
+        assertEquals(doubt, NewChannelDrafts(state, SavedTexts()) { _, _ -> }.find(key(0))?.doubt)
+    }
+
     /** The room is shared: what the lists take is not promised to a message as well. */
     @Test
     fun theListsAreCountedInTheSharedRoom() {
