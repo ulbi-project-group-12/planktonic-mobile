@@ -321,7 +321,7 @@ public final class MessageFeed: ComposerDraft {
     /// Whether the reader was removed from the channel, or left it. The directory knows.
     @ObservationIgnored var isRemoved: @MainActor () -> Bool = { false }
     /// Told when the server refuses the channel, and when it lets the reader in again.
-    @ObservationIgnored var onRefused: @MainActor (Bool) -> Void = { _ in }
+    @ObservationIgnored var onRefused: @MainActor (Int?) -> Void = { _ in }
     /// How often the channel was closed: what stood over the rows before is gone (`ChannelBound`).
     private var closings = 0
     private struct Place {
@@ -747,6 +747,8 @@ public final class MessageFeed: ComposerDraft {
         let deadline = clock.now + Self.jumpDeadline
         let outcome = await loadAround(seq, by: deadline)
         guard outcome == .opened else { return outcome }
+        // In a closed channel: the reader goes back to the place they chose, not to the one before it.
+        for screen in places.keys { places[screen]?.held = nil }
         let unproven = endUnproven
         endUnproven = false
         guard (messages.last?.seq ?? 0) < seq else {
@@ -850,10 +852,11 @@ public final class MessageFeed: ComposerDraft {
         // Another load is on that way already, and a newest page would throw its answer away.
         guard !loadingNewer else { return false }
         // The visit began with a newest page that did not come.
-        if loadFailure != nil, destination == nil { return await loadLatest() && !hasNewer }
+        if loadFailure != nil, destination == nil { return await loadNewest(byItself: true) && !hasNewer }
         let failure = await loadForward(toEnd: true)
         // Too far behind, as in `catchUp`: the newest page takes over.
-        if failure == nil, isStuck, newerFailed { await loadLatest() }
+        // Not under a reader who is up in these rows, on another screen: then it goes on page by page.
+        if failure == nil, isStuck, newerFailed, !someoneIsUp { await loadNewest(byItself: true) }
         return !hasNewer
     }
 
@@ -1175,7 +1178,7 @@ public final class MessageFeed: ComposerDraft {
     private func fetchPastEnd() async -> Bool {
         if isStuck { return await reachEnd() }
         if behind { return await catchUp() && !behind }
-        guard let end = catchUpEnd else { return await loadLatest() }
+        guard let end = catchUpEnd else { return await loadNewest(byItself: true) }
         endLoads += 1
         defer { endLoads -= 1 }
         let started = historyGeneration
@@ -1186,7 +1189,7 @@ public final class MessageFeed: ComposerDraft {
             ).ok.body.json
             guard started == historyGeneration, !hasNewer, !retired else { return false }
             // Too far behind, as in `catchUp`: the newest page takes over.
-            if page.hasMore { return await loadLatest() }
+            if page.hasMore { return await loadNewest(byItself: true) }
             merge(History(page), asked: asked)
             highestArrivalSeq = max(highestArrivalSeq ?? 0, messages.last?.seq ?? 0)
             return true
@@ -1446,6 +1449,16 @@ public final class MessageFeed: ComposerDraft {
     /// Whether [screen] is scrolled to the next new row; else it counts it.
     public func followsEnd(on screen: ReadingScreen) -> Bool {
         followsEnd && !scrolledUp.contains(screen)
+    }
+
+    /// Whether a reader is somewhere above the end of these rows, on any screen, also one that is covered or has
+    /// yet to go back to its place.
+    private var someoneIsUp: Bool {
+        guard !visitors.isEmpty else { return visits > 0 && !followsEnd }
+        return visitors.contains { screen, isHere in
+            if let held = places[screen]?.held { return !held.atEnd }
+            return isHere ? !followsEnd(on: screen) : places[screen]?.covered.map { !$0.atEnd } ?? false
+        }
     }
 
     private func isNewestRow(_ seq: Int64) -> Bool {
@@ -1976,7 +1989,7 @@ public final class MessageFeed: ComposerDraft {
         // The channel may have another feed by now, with an answer of its own.
         guard accessRefused, !retired else { return }
         accessRefused = false
-        onRefused(false)
+        onRefused(nil)
         reopen()
     }
 
@@ -2006,7 +2019,7 @@ public final class MessageFeed: ComposerDraft {
         }
         closings += 1
         accessRefused = true
-        onRefused(true)
+        onRefused(SavedOrder.next())
         pauseBeforeCheck()
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelRefused() }
@@ -2041,7 +2054,13 @@ public final class MessageFeed: ComposerDraft {
     func noteRefused(askedAt moment: [Int]) -> Bool {
         guard decides(moment) else { return false }
         refusedAt = max(refusedAt, moment[0])
-        if accessRefused { pins.noteChannelRefused() } else { lose() }
+        if accessRefused {
+            // What a list from before it gave back goes again.
+            if !retired { onRefused(moment[0]) }
+            pins.noteChannelRefused()
+        } else {
+            lose()
+        }
         return true
     }
 
@@ -2150,9 +2169,9 @@ public final class MessageFeed: ComposerDraft {
         messages.first { $0.seq == seq }.map { Landing(id: $0.id, seq: seq, generation: historyGeneration) }
     }
 
-    /// Whether no other navigation has taken over since [landing] was reached.
+    /// Whether no other navigation has taken over since [landing] was reached, and the channel is open.
     public func isCurrent(_ landing: Landing) -> Bool {
-        landing.generation == historyGeneration && messages.contains { $0.id == landing.id }
+        !isClosed && landing.generation == historyGeneration && messages.contains { $0.id == landing.id }
     }
 
     /// Clears the pill's count when the reader returns to the newest end.
@@ -2163,7 +2182,12 @@ public final class MessageFeed: ComposerDraft {
     /// The newest page (on open, and again on return). Keeps older pages already loaded when the
     /// new page overlaps them. False when the page could not be fetched.
     @discardableResult
-    public func loadLatest() async -> Bool {
+    public func loadLatest() async -> Bool { await loadNewest(byItself: false) }
+
+    /// [byItself]: nobody asked for it. Then it takes no row from a reader who is up in the history: too far
+    /// behind, the feed stays short of its end, and goes on once they are at its last row.
+    @discardableResult
+    private func loadNewest(byItself: Bool) async -> Bool {
         var fetched = false
         endLoads += 1
         defer {
@@ -2183,7 +2207,11 @@ public final class MessageFeed: ComposerDraft {
             guard ownership == historyGeneration else { return false }
             let arrivalBeforeCommit = highestArrivalSeq
             let latest = History(page)
-            if let oldestNew = latest.rows.first?.seq, let newestKept = contiguousEnd, oldestNew > newestKept + 1 {
+            let gapAfter = contiguousEnd.flatMap { end in latest.rows.first?.seq.map { $0 > end + 1 } == true ? end : nil }
+            let staysShort = byItself && someoneIsUp && gapAfter.map { end in !visibleSeqs.contains { $0 > end } } ?? false
+            if let gapAfter, staysShort {
+                stayShort(at: gapAfter, of: latest, asked: asked)
+            } else if gapAfter != nil {
                 // A gap: what was shown is no longer contiguous with the newest page.
                 beginNavigation()
                 ownership = historyGeneration
@@ -2196,16 +2224,18 @@ public final class MessageFeed: ComposerDraft {
                 if !loadedOnce || wasEmpty { hasOlder = page.hasMore }
             }
             loadedOnce = true
-            hasNewer = false
+            if !staysShort {
+                hasNewer = false
+                newBelowCount = 0
+                highestArrivalSeq = messages.last?.seq
+            }
             newerFailed = false
-            newBelowCount = 0
-            highestArrivalSeq = messages.last?.seq
             // What arrived before this commit is either in the page or reconciled below: a
             // capture left over from an abandoned window load must not leak into the next one.
             missedArrivalSeq = nil
             let end = messages.last?.seq ?? 0
             let arrival = messages.isEmpty ? 0 : arrivalBeforeCommit ?? 0
-            if arrival > end || catchUpsAtRequest != catchUps {
+            if !staysShort, arrival > end || catchUpsAtRequest != catchUps {
                 // A live event arrived while this page was in flight, or a reconnect found a window
                 // here and fetched nothing. Fetch it now instead of hiding it until another event.
                 hasNewer = true
@@ -2241,6 +2271,21 @@ public final class MessageFeed: ComposerDraft {
         // navigation (a jump, or this feed's own catch-up chain) the chance to supersede it,
         // and the caller clears window state only for the navigation that is still in charge.
         return fetched && ownership == historyGeneration
+    }
+
+    /// The rows end at [end], far from the newest page. What came live past the hole goes with it: the way to the
+    /// end brings it.
+    private func stayShort(at end: Int64, of page: History, asked: Asked) {
+        let newest = max(page.rows.last?.seq ?? 0, highestArrivalSeq ?? 0, messages.last?.seq ?? 0)
+        messages.removeAll { ($0.seq ?? 0) > end }
+        noteProvenEnd(newest)
+        (hasNewer, owesEnd) = (true, true)
+        newBelowCount = Int(newest - end)
+        highestArrivalSeq = newest
+        // Nothing of the page joins the rows, but it was let in.
+        var none = page
+        none.rows = []
+        merge(none, asked: asked)
     }
 
     /// A `message:new` arrived before the first page: caught up once that page is in.
@@ -2419,7 +2464,7 @@ public final class MessageFeed: ComposerDraft {
         // The visit has not opened yet: at the place it was opened for, if there is one.
         guard loadedOnce else { return visits > 0 ? await openAgain() : await loadLatest() }
         guard let end = catchUpEnd else {
-            return await loadLatest()
+            return await loadNewest(byItself: true)
         }
         let started = historyGeneration
         let asked = askedNow
@@ -2430,10 +2475,11 @@ public final class MessageFeed: ComposerDraft {
             guard started == historyGeneration else {
                 // The navigation that took over may fail and leave these rows as they are.
                 behind = true
-                return true
+                // Not there yet, unless the reader is at another place now.
+                return windowLoadInProgress || hasNewer && !isStuck
             }
             if !page.hasMore { merge(History(page), asked: asked) }
-            return await loadLatest()
+            return await loadNewest(byItself: true)
         } catch {
             noteRefusedPage(error, asked: asked)
             return Self.isCancellation(error)

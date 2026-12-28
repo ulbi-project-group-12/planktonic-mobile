@@ -489,46 +489,75 @@ public final class RealtimeStore {
         catchUps += 1
         let connection = connections
         state = .syncing
-        var listed = true
-        if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
-        await retryAttachments()
-        // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
-        for feed in directory.openFeeds {
-            feed.pins.refetch()
-            feed.saved.refetch()
+        // Only a feed short of its end is left: asking for the rest again would tell nothing new.
+        let isWhole = attempt == 1 || !listsAreComplete
+        if isWhole {
+            var listed = true
+            if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
+            if connection == connections { listsAreComplete = listed }
+            await retryAttachments()
+            // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
+            for feed in directory.openFeeds {
+                feed.pins.refetch()
+                feed.saved.refetch()
+            }
+            // Not awaited either: socket events, such as a lost channel, wait for this function. Its
+            // failure shows on the Saved screen with its own retry.
+            directory.savedMessagesList?.refetch()
         }
-        // Not awaited either: socket events, such as a lost channel, wait for this function. Its
-        // failure shows on the Saved screen with its own retry.
-        directory.savedMessagesList?.refetch()
         // Once for a connection, not for each try. The feeds read their older rows again by themselves,
         // after what the catch-up brings: live events do not wait for that.
         if feedsMissedEvents {
             feedsMissedEvents = false
             directory.noteReconnected()
         }
-        let complete = await withTaskGroup(of: Bool.self) { group in
-            for feed in directory.openFeeds {
-                group.addTask { await feed.catchUp() }
+        let feeds = directory.openFeeds.filter { isWhole || shortFeeds.contains($0.channelID.lowercased()) }
+        if isWhole { shortFeeds = [] }
+        let short = await withTaskGroup(of: String?.self) { group in
+            for feed in feeds {
+                group.addTask { await feed.catchUp() ? nil : feed.channelID.lowercased() }
             }
-            var all = true
-            for await done in group where !done { all = false }
-            return all
+            var short: Set<String> = []
+            for await id in group { if let id { short.insert(id) } }
+            return short
         }
+        if connection == connections {
+            shortFeeds.subtract(feeds.map { $0.channelID.lowercased() })
+            shortFeeds.formUnion(short)
+            // A channel that was lost meanwhile is not waited for.
+            shortFeeds.formIntersection(directory.openFeeds.map { $0.channelID.lowercased() })
+        }
+        let complete = shortFeeds.isEmpty
         // A mark whose request failed goes out now: once for the connection, and once the server answers
         // everything again. The tries between leave it to its own pause.
-        if attempt == 1 || (complete && listed) {
+        if attempt == 1 || (complete && listsAreComplete) {
             for feed in directory.openFeeds { feed.retryVisibleReads() }
         }
+        if !isWhole, complete, connection == connections { refetchWhatFailed() }
         guard connection == connections else { return }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
-        if complete, listed {
+        if complete, listsAreComplete {
             state = .connected
             directory.catchUpCompleted()
         } else {
             scheduleCatchUpRetry(attempt: attempt)
         }
     }
+
+    /// The server answers again: once more what else a connection asks for and did not get.
+    private func refetchWhatFailed() {
+        for feed in directory.openFeeds {
+            if feed.pins.loadFailure != nil { feed.pins.refetch() }
+            if feed.saved.loadFailure != nil { feed.saved.refetch() }
+        }
+        if let list = directory.savedMessagesList, list.loadFailure != nil { list.refetch() }
+    }
+
+    /// The feeds that a pass left short of their ends, by lowercased channel id.
+    @ObservationIgnored private var shortFeeds: Set<String> = []
+    /// Whether the last whole pass of this connection had every list.
+    @ObservationIgnored private var listsAreComplete = false
 
     private func scheduleCatchUpRetry(attempt: Int) {
         guard running, catchUpRetry == nil else { return }
@@ -637,6 +666,7 @@ public final class RealtimeStore {
                 }
             }
             if let open = directory.openFeed(message.channelId), !(await open.receive(feed)) {
+                shortFeeds.insert(message.channelId.lowercased())
                 scheduleCatchUpRetry(attempt: 1)
             }
         case "read:updated":

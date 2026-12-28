@@ -134,6 +134,8 @@ public final class ChannelDirectory {
     /// Of those, the ones that no list asked for since has named, each with the order of its refusal. The row, the
     /// title, the search and "Saved" follow this: the lists know who is in a channel.
     private var unnamed: [String: Int] = [:]
+    /// When the newest list that named a refused channel was asked for.
+    @ObservationIgnored private var namedAt: [String: Int] = [:]
     /// Removed while there was no outbox to take their messages and drafts from.
     @ObservationIgnored private var lostBeforeProfile: Set<String> = []
     /// The number of each channel's last removal, kept when the channel comes back and over a
@@ -435,6 +437,7 @@ public final class ChannelDirectory {
             }
             for id in refused.intersection(listedIDs) where unnamed[id].map({ $0 < askedAt }) ?? true {
                 unnamed[id] = nil
+                namedAt[id] = max(namedAt[id] ?? 0, askedAt)
                 feeds[id]?.noteListed()
             }
             search?.keepFilters(within: filterChannels)
@@ -504,9 +507,16 @@ public final class ChannelDirectory {
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
         feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
-        feed.onRefused = { [weak self] isRefused in
-            if isRefused { self?.refused.insert(id) } else { self?.refused.remove(id) }
-            self?.unnamed[id] = isRefused ? SavedOrder.next() : nil
+        feed.onRefused = { [weak self] refusedAt in
+            guard let self else { return }
+            guard let refusedAt else {
+                refused.remove(id)
+                (unnamed[id], namedAt[id]) = (nil, nil)
+                return
+            }
+            refused.insert(id)
+            // A list asked for after it is the newer news.
+            if namedAt[id] ?? 0 < refusedAt { unnamed[id] = max(unnamed[id] ?? 0, refusedAt) }
         }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
@@ -608,6 +618,25 @@ public final class ChannelDirectory {
     public func hidesName(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
         return removed.contains(id) || unnamed[id] != nil
+    }
+
+    /// The entries of "Saved" that may show. nil: nothing is loaded.
+    public func shown(_ list: SavedMessagesList) -> [SavedMessage]? {
+        list.items?.filter { !hidesName($0.channelID) }
+    }
+
+    public enum SavedNote: Equatable, Sendable {
+        case nothingSaved
+        /// What is loaded is all in channels whose name is hidden.
+        case allHidden
+    }
+
+    /// What "Saved" says in place of entries. nil: there are some, nothing is loaded yet, or a page or a retry that
+    /// can bring some is offered (with hidden ones the reader is told all the same).
+    public func savedNote(_ list: SavedMessagesList) -> SavedNote? {
+        guard let items = list.items, shown(list)?.isEmpty == true else { return nil }
+        if !items.isEmpty { return .allHidden }
+        return list.hasMore || list.loadFailure != nil ? nil : .nothingSaved
     }
 
     /// `filterChannels` without the ones whose name is hidden.
@@ -945,7 +974,7 @@ public final class ChannelDirectory {
             unavailable.insert(id)
             let feed = feeds.removeValue(forKey: id)
             refused.remove(id)
-            unnamed[id] = nil
+            (unnamed[id], namedAt[id]) = (nil, nil)
             // Suspended first: a channel the reader lost gets no last read mark.
             feed?.suspend()
             feed?.retire()
@@ -1347,7 +1376,7 @@ public final class ChannelDirectory {
         unavailable = []
         removed = []
         refused = []
-        unnamed = [:]
+        (unnamed, namedAt) = ([:], [:])
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

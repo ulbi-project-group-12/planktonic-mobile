@@ -229,7 +229,7 @@ private struct ThreadContent: View {
             }
         }
         .modifier(MessageChangeDialogs(
-            changes: composer.changes, deleting: $deleting.over(feed),
+            changes: composer.changes, closed: feed.isClosed, deleting: $deleting.over(feed),
             authorName: { feed.authorName(for: $0, readerID: user.id) }, onDelete: delete))
         .onChange(of: thread.root == nil, initial: true) { _, hidden in
             if hidden { (deleting, file) = (nil, nil) }
@@ -397,7 +397,9 @@ private struct ThreadContent: View {
     /// The composer owns the request, so it goes on when the thread closes.
     private func delete(_ message: FeedMessage) {
         Task {
-            if await directory.delete(message, of: feed, thread: composer) { announce(String(localized: "Message deleted")) }
+            if await directory.delete(message, of: feed, thread: composer), !feed.isClosed {
+                announce(String(localized: "Message deleted"))
+            }
         }
     }
 

@@ -874,6 +874,40 @@ struct ChannelPinsOrderTests {
         await world.expectQuiet()
     }
 
+    /// The feed heard of the refusal and asks for itself: until it is let in, the pins ask for nothing.
+    @Test func aRefusalTheFeedTookWaitsForItsAnswer() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(403, "channel.forbidden"), .answer(500, "internal"))
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.pins.refetch()
+        await world.expectOut("list", "list")
+        await world.answer(1)
+        await world.server.refusePages(503)
+        await world.answer(0)
+        #expect(world.pins.pins == nil)
+        await world.expectNoneOut()
+        await world.server.refusePages(nil)
+        world.clock.advance(by: .seconds(60))
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.shown == [3])
+    }
+
+    /// Only a limit is news of a replaced read.
+    @Test func anotherFailureOfAReplacedReadAsksForNothing() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(500, "internal"))
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.pins.refetch()
+        await world.expectOut("list", "list")
+        await world.answer(1)
+        await world.answer(0)
+        await world.expectNoneOut()
+        #expect(world.shown == [3] && world.pins.loadFailure == nil)
+    }
+
     @Test func aShorterLimitDoesNotCutALongerOne() async {
         let world = await PinWorld()
         await world.server.fail(.limited(90_000))

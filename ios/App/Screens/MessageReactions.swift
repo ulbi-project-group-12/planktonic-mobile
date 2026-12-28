@@ -138,7 +138,7 @@ struct ReactionDialogs: ViewModifier {
     /// A sheet over the feed would swallow it, so it waits.
     private var noticePresented: Binding<Bool> {
         Binding(
-            get: { feed.reactions.notice != nil && onScreen && !navigation.feedIsCovered },
+            get: { feed.reactions.notice != nil && onScreen && !navigation.feedIsCovered && !feed.isClosed },
             set: { if !$0 { feed.reactions.notice = nil } })
     }
 

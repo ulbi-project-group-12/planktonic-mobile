@@ -241,6 +241,16 @@
         }
       }
     },
+    "The messages saved here are in channels that are not available to you.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранённые здесь сообщения — из каналов, которые вам сейчас недоступны."
+          }
+        }
+      }
+    },
     "They will lose access to this private channel and its history. To come back, they will need a new invitation.": {
       "localizations": {
         "ru": {
