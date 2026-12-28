@@ -2,6 +2,7 @@ package app.mobile.data.local
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -66,6 +67,25 @@ fun MessageEntity.thread(): ThreadSummary? {
         ThreadSummary(threadReplyCount, wire.lastReplyAt.toInstant().toEpochMilli(), wire.recentReplierIds.map { it.toString() })
     } catch (_: IllegalArgumentException) {
         null
+    }
+}
+
+/** A task made from a message, as the message shows it (`MessageTaskSchema` in packages/contracts/src/message.ts); [status] is its column's category. */
+data class MessageTask(val key: String, val projectKey: String, val title: String, val status: String)
+
+private val wireTasks = ListSerializer(MessagesList200ResponseMessagesInnerTasksInner.serializer())
+
+/** As the api sends them; null for none. */
+fun encodeTasks(tasks: List<MessageTask>): String? =
+    encodeWire(wireTasks, tasks.takeIf { it.isNotEmpty() }?.map { MessagesList200ResponseMessagesInnerTasksInner(it.key, it.projectKey, it.status, it.title) })
+
+/** The tasks on the row; an unknown or malformed value shows none. */
+fun MessageEntity.tasks(): List<MessageTask> {
+    val encoded = tasksJson ?: return emptyList()
+    return try {
+        Serializer.kotlinxSerializationJson.decodeFromString(wireTasks, encoded).map { MessageTask(it.key.uppercase(), it.projectKey.uppercase(), it.title, it.status) }
+    } catch (_: IllegalArgumentException) {
+        emptyList()
     }
 }
 

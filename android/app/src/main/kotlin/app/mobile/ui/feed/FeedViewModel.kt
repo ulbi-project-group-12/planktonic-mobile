@@ -37,6 +37,7 @@ import app.mobile.data.local.ThreadSummary
 import app.mobile.data.local.attachments
 import app.mobile.data.local.thread
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.MessageTask
 import app.mobile.data.local.Reaction
 import app.mobile.data.local.withExtrasOf
 import app.mobile.di.ApplicationScope
@@ -126,6 +127,8 @@ data class FeedItem(
     val thread: FeedThread? = null,
     /** In the channel's list of pinned messages (UL-604), as far as that is known. */
     val pinned: Boolean = false,
+    /** The tasks made from it (UL-643). */
+    val tasks: List<MessageTask> = emptyList(),
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -141,6 +144,9 @@ data class FeedItem(
 
     /** The menu's "Pin" and "Unpin": whoever reads an active channel may do both, as on the web. */
     val canPin: Boolean get() = !archived && status == MessageStatus.SENT && !deleted && id != null && seq != null
+
+    /** The menu's "Create task" (UL-643). Which projects take one is for its sheet to say. */
+    val canMakeTask: Boolean get() = canPin
 
     /** A tap sends a message again that did not go out. */
     val canRetry: Boolean get() = !archived && status == MessageStatus.FAILED && !filesInvalid && !isFinal
@@ -376,9 +382,10 @@ class FeedViewModel @Inject constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                // The chips and the threads are looked up below, for the rows as they are shown.
+                // The chips, the threads and the tasks are looked up below, for the rows as they are shown.
+                val extras = combine(messages.reactions.changes, messages.threads.changes, messages.plaques.changes) { reactions, threads, tasks -> Triple(reactions, threads, tasks) }
                 val pinnedIds = pins.map { state -> state?.takeIf { it.channelId.equals(id, ignoreCase = true) }?.pins.orEmpty().mapTo(mutableSetOf()) { it.messageId } }.distinctUntilChanged()
-                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, pinnedIds, messages.reactions.changes, messages.threads.changes) { rows, settlements, pinned, _, _ ->
+                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, pinnedIds, extras) { rows, settlements, pinned, _ ->
                     Triple(rows.map { messages.withFileSettlements(it, settlements) }, settlements, pinned)
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
@@ -404,7 +411,7 @@ class FeedViewModel @Inject constructor(
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
                     val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
                     val feedItems = shown.map {
-                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in pinnedIds)
+                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in pinnedIds, tasks = messages.plaques.shown(it))
                     }
                     loadedItems = id to feedItems
                     if (id == channel.value) {
@@ -2571,7 +2578,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, tasks: List<MessageTask>) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2594,6 +2601,7 @@ class FeedViewModel @Inject constructor(
             canReact = reacts && status == MessageStatus.SENT && !deleted && seq != null,
             thread = thread?.let { FeedThread(it.replyCount, it.lastReplyAt, it.repliers.take(REPLIERS_SHOWN).map(authors::get)) },
             pinned = isPinned && !deleted,
+            tasks = tasks,
         )
     }
 }

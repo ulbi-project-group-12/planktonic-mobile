@@ -11,6 +11,9 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.MessageTask
+import app.mobile.data.local.encodeTasks
+import app.mobile.data.local.tasks
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -61,6 +64,26 @@ class MessageDaoTransactionTest {
         dao.clearExtras(listOf("m1"))
         assertEquals(listOf(0 to null, 0 to null, 0 to null), threads())
         assertEquals(emptyList<String>(), dao.idsWithExtras("general"))
+    }
+
+    /** The rows whose plaques may change (UL-643). */
+    @Test
+    fun theTasksOfAMessageAreFoundAndWrittenAlone() = runBlocking {
+        fun conversation(slug: String, id: String) = ConversationEntity(slug, id, ConversationKind.CHANNEL, id, false, true, null, null, 0, null, null, null)
+        db.conversationDao().insert(listOf(conversation("team", "general"), conversation("other", "far")))
+        dao.upsert(listOf(row(1).copy(reactionsJson = "[]"), row(2), row(3), row(4).copy(channelId = "far")))
+        val (first, eleventh) = listOf("WEB-1", "WEB-11").map { encodeTasks(listOf(MessageTask(it, "WEB", "100% _done_", "DONE"))) }
+        dao.setTasks("general", "m1", first)
+        dao.setTasks("general", "m2", eleventh)
+        dao.setTasks("far", "m4", first)
+        dao.setTasks("far", "m3", first)
+        assertEquals(listOf("m1", "m2", "m4"), dao.withTasks().map { it.id }.sortedBy { it })
+        assertEquals(listOf("m3", "m4"), dao.findByIds(listOf("m3", "m4", "nothing")).map { it.id }.sortedBy { it })
+        assertEquals(listOf("team", "other", null), listOf("general", "far", "nowhere").map { dao.workspaceOf(it) })
+        assertEquals(listOf(1, "[]", "100% _done_"), dao.observeById("m1").first()?.let { listOf(it.version, it.reactionsJson, it.tasks().single().title) })
+        dao.setTasks("general", "m1", null)
+        assertEquals(listOf("m2", "m4"), dao.withTasks().map { it.id }.sortedBy { it })
+        assertEquals(null, dao.observeById("nothing").first())
     }
 
     /** What `LostChannels` looks for; messages kept for their author are of no channel here (UL-889). */

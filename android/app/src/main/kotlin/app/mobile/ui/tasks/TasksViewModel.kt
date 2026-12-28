@@ -5,9 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
+import app.mobile.tasks.MessageRef
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskState
 import app.mobile.tasks.Place
@@ -15,8 +17,10 @@ import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
+import app.mobile.tasks.TaskSourceState
 import app.mobile.tasks.UnsavedTasks
 import app.mobile.tasks.WorkspaceTasks
+import app.mobile.tasks.taskDraftFromMessage
 import app.mobile.ui.feed.SavedTexts
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,21 +31,30 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the Tasks tab shows. `projects` is null until the first project-list answer. */
 data class TasksUiState(
@@ -67,6 +80,7 @@ class TasksViewModel @Inject constructor(
     savedState: SavedStateHandle,
     savedTexts: SavedTexts = SavedTexts(),
     clock: Clock = Clock(System::currentTimeMillis),
+    private val messages: MessageRepository? = null,
 ) : ViewModel() {
     val connection: StateFlow<ConnectionState> = realtime.state
 
@@ -160,9 +174,30 @@ class TasksViewModel @Inject constructor(
     private val newTaskState = MutableStateFlow<NewTaskState?>(null)
     val newTask: StateFlow<NewTaskState?> = newTaskState.asStateFlow()
 
-    private class Sheet(val key: NewTaskKey, val signIn: Int, val controller: NewTaskController, var following: Job? = null)
+    /** The projects that take a task from the reader (UL-643), as on the web; null while not known, see [taskProjectsFailed]. */
+    val taskProjects: StateFlow<List<Project>?> = shown.map { it.takers() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Their list was read in vain, and there is none from before. */
+    val taskProjectsFailed: StateFlow<Boolean> = shown.map { it.rows == null && it.projectsFailed }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private fun Shown.takers(): List<Project>? = rows?.filter { it.canCreateChannel }
+
+    private val madeTaskState = MutableStateFlow<TaskRoute?>(null)
+
+    /** The task that was just made from a message, to be told of where the reader is: in its own workspace, and only while it can be read. */
+    val madeTask: StateFlow<TaskRoute?> = madeTaskState.asStateFlow()
+    private var telling: Job? = null
+
+    private class Sheet(val key: NewTaskKey, val stay: Stay, val controller: NewTaskController, var following: List<Job> = emptyList()) {
+        val signIn: Int get() = stay.signIn
+    }
 
     private var sheet: Sheet? = null
+
+    /** A sheet on its way. */
+    private class Opening(val key: NewTaskKey, val jobs: MutableList<Job> = mutableListOf())
+
+    private var opening: Opening? = null
     private val textRoom = TaskTextRoom(savedTexts)
     private val drafts = NewTaskDrafts(savedState, textRoom) { key, fits ->
         if (sheet?.key == key) newTaskState.update { it?.copy(keptInFull = fits) }
@@ -188,11 +223,13 @@ class TasksViewModel @Inject constructor(
         }
         viewModelScope.launch {
             place.collect { current ->
+                giveUpOpening()
                 val open = sheet
                 if (open != null && (current == null || open.signIn != current.signIn || open.key.slug != current.slug)) parkNewTask()
                 if (current != null) restoreNewTask(current)
             }
         }
+        viewModelScope.launch { shown.collect { sheet?.let(::keepPick) } }
         // Read the project of the picker whenever the place or the effective choice changes.
         viewModelScope.launch {
             combine(shown, pickChanges) { current, _ -> current.place?.let { it to selectedIn(current) } }
@@ -207,6 +244,7 @@ class TasksViewModel @Inject constructor(
                 pickedProjects.clear()
                 openedTaskState.value = null
                 unanswered.clear()
+                forgetMadeTask()
                 closeSheet()
                 drafts.keepOnly(signIns.currentId)
             }
@@ -216,6 +254,7 @@ class TasksViewModel @Inject constructor(
     override fun onCleared() = drafts.release()
 
     fun pickProject(projectKey: String) {
+        giveUpOpening()
         val current = place.value ?: return
         pick(current, projectKey.uppercase())
     }
@@ -243,6 +282,7 @@ class TasksViewModel @Inject constructor(
 
     /** The one way to a task (UL-635): the shell switches to Tasks and puts its key on that back stack. */
     fun openTask(projectKey: String, taskKey: String) {
+        giveUpOpening()
         val project = projectKey.uppercase()
         // The list under the card is the task's own project, also when the route came from outside the tab.
         place.value?.let { pick(it, project) }
@@ -279,6 +319,7 @@ class TasksViewModel @Inject constructor(
     }
 
     fun startNewTask() {
+        giveUpOpening()
         if (sheet != null) return
         val current = place.value ?: return
         val now = shown.value.takeIf { it.place == current } ?: return
@@ -289,6 +330,110 @@ class TasksViewModel @Inject constructor(
         openSheet(current, NewTaskKey(owner, current.slug, project))
     }
 
+    /** "Create task" on a message (UL-643): what was typed for it before, or its own words. */
+    fun startTaskFromMessage(channelId: String, messageId: String, body: String) {
+        val current = place.value ?: return
+        val owner = signIns.currentId ?: return
+        val source = MessageRef(channelId.lowercase(), messageId.lowercase())
+        if (sheet != null) return
+        val (title, details) = taskDraftFromMessage(body)
+        open(current, NewTaskKey(owner, current.slug, projectKey = "", source), source, NewTaskState(title, details, seeksProject = true))
+    }
+
+    private suspend fun projectOf(channelId: String): String? = try {
+        conversations.projectOf(channelId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Room failed: the reader picks one.
+        null
+    }
+
+    /**
+     * The one way to a sheet of a message, by a press or after the process ended. Its text quotes the message, so it opens
+     * once Room said whether the reader is in the channel, and is told of that by the same read from then on. A sheet that
+     * Room keeps waiting opens without the text. [giveUpOpening] ends that.
+     */
+    private fun open(current: Stay, key: NewTaskKey, source: MessageRef, fresh: NewTaskState = NewTaskState()) {
+        giveUpOpening()
+        val waiting = Opening(key)
+        opening = waiting
+        val state = MutableStateFlow(TaskSourceState.UNKNOWN)
+        waiting.jobs += viewModelScope.launch { sourceState(source).retryWhen { _, _ -> delay(ROOM_PAUSE_MS); true }.collect { state.value = it } }
+        val seeksProject = (drafts.find(key) ?: fresh).seeksProject
+        val project = viewModelScope.async { if (seeksProject) projectOf(source.channelId) else null }
+        waiting.jobs += project
+        waiting.jobs += viewModelScope.launch {
+            withTimeoutOrNull(OPENING_MS) {
+                project.await()
+                state.first { it != TaskSourceState.UNKNOWN }
+            }
+            // The sign-in may have ended a moment ago: nobody would erase what is kept from now on.
+            if (signIns.currentId != key.owner) return@launch
+            opening = null
+            val opened = openSheet(current, key, fresh, state)
+            opened.following += waiting.jobs
+            val found = project.await()
+            if (opened.controller.state.value.seeksProject) opened.controller.pick(found)
+        }
+    }
+
+    /** The reader did something else: no sheet comes over that. Its text waits for its message. */
+    private fun giveUpOpening() {
+        val given = opening ?: return
+        opening = null
+        given.jobs.forEach(Job::cancel)
+        drafts.find(given.key)?.let { drafts.put(given.key, it, open = false) }
+    }
+
+    /** The reader goes to another tab or screen: a sheet on its way does not come over it. One that is there stays. */
+    fun leaveMessages() = giveUpOpening()
+
+    /** The project of a task from a message. */
+    fun pickNewTaskProject(projectKey: String) = sheet?.controller?.pick(projectKey)
+
+    /** A project that takes no tasks from the reader, or not any more, is not picked. */
+    private fun keepPick(open: Sheet) {
+        val picked = open.controller.state.value.projectKey
+        if (open.key.source == null || picked == null) return
+        val projects = shown.value.takeIf { it.place == open.stay }?.takers() ?: return
+        if (projects.none { it.key == picked }) open.controller.pick(null)
+    }
+
+    private fun sourceState(source: MessageRef): Flow<TaskSourceState> = combine(
+        conversations.observeListed(source.channelId),
+        messages?.observeMessage(source.messageId) ?: flowOf(null),
+        tasks.plaques.changes,
+    ) { listed, row, _ ->
+        when {
+            listed == null || tasks.plaques.isRefused(source.channelId) -> TaskSourceState.LOST
+            row?.deleted == true || tasks.plaques.isDeleted(source.messageId) -> TaskSourceState.GONE
+            listed.archived -> TaskSourceState.ARCHIVED
+            else -> TaskSourceState.HERE
+        }
+    }
+
+    private fun tellOfMadeTask(stay: Stay, route: TaskRoute) {
+        forgetMadeTask()
+        telling = viewModelScope.launch {
+            // The workspace's tasks are forgotten when it is left, and with the sign-in.
+            tasks.state(stay.signIn, stay.slug).map { it.cards[route.taskKey]?.item != null }.takeWhile { it }.collect { madeTaskState.value = route }
+            madeTaskState.value = null
+        }
+    }
+
+    /** It was read, or is not to be told any more. */
+    fun forgetMadeTask() {
+        telling?.cancel()
+        madeTaskState.value = null
+    }
+
+    fun openMadeTask() {
+        val route = madeTaskState.value ?: return
+        forgetMadeTask()
+        openTask(route.projectKey, route.taskKey)
+    }
+
     fun updateNewTaskTitle(value: String) = sheet?.controller?.updateTitle(value)
 
     fun updateNewTaskDetails(value: String) = sheet?.controller?.updateDetails(value)
@@ -296,7 +441,9 @@ class TasksViewModel @Inject constructor(
     fun submitNewTask() {
         val pressed = sheet ?: return
         viewModelScope.launch {
-            val done = pressed.controller.submit { route -> openTask(route.projectKey, route.taskKey) }
+            val done = pressed.controller.submit { route ->
+                if (pressed.key.source == null) openTask(route.projectKey, route.taskKey) else tellOfMadeTask(pressed.stay, route)
+            }
             if (sheet === pressed) {
                 if (done) discardNewTask(pressed)
             } else if (unanswered[pressed.key] === pressed) {
@@ -307,33 +454,65 @@ class TasksViewModel @Inject constructor(
         }
     }
 
-    /** The user puts the text away for good, except while a request is out: what becomes of it is not known yet. */
+    /**
+     * The user puts the text away for good, except while a request is out: what becomes of it is not known yet. Nor a
+     * text that is hidden: nobody throws away what they do not see.
+     */
     fun dismissNewTask() {
+        giveUpOpening()
         val open = sheet ?: return
-        if (open.controller.state.value.submitting) parkNewTask() else discardNewTask(open)
+        val state = open.controller.state.value
+        if (state.submitting || state.isHidden) parkNewTask() else discardNewTask(open)
     }
 
-    private fun openSheet(current: Stay, key: NewTaskKey) {
+    /** [fresh] is what a sheet without a draft starts with, [sourceState] what is known of its message. */
+    private fun openSheet(current: Stay, key: NewTaskKey, fresh: NewTaskState = NewTaskState(), sourceState: StateFlow<TaskSourceState>? = null): Sheet {
         unanswered.remove(key)
         val controller = NewTaskController(
             tasks,
             current.signIn,
             current.slug,
-            key.projectKey,
-            initialState = drafts.find(key) ?: NewTaskState(),
+            key.projectKey.takeIf { key.source == null },
+            initialState = (drafts.find(key) ?: fresh).copy(source = sourceState?.value),
+            source = key.source,
+            // When Room fails the press goes by what is known without it, and the server says the rest.
+            sourceNow = { key.source?.let { this.sourceState(it).catch { }.firstOrNull() } },
             currentUserId = { signIns.user.value },
         )
-        val opened = Sheet(key, current.signIn, controller)
+        val opened = Sheet(key, current, controller)
         sheet = opened
         follow(opened, controller.state.value)
-        opened.following = viewModelScope.launch {
-            controller.state.collect { follow(opened, it) }
+        opened.following = listOfNotNull(
+            viewModelScope.launch { controller.state.collect { follow(opened, it) } },
+            sourceState?.let { viewModelScope.launch { it.collect(controller::noteSource) } },
+            key.source?.let { source -> viewModelScope.launch { askForChannel(source.channelId) } },
+        )
+        return opened
+    }
+
+    /**
+     * A channel that was lost and is listed again counts as lost until a page of its history is read, and its feed may not
+     * be open: it is asked for here, once each time it comes back and once on each new connection.
+     */
+    private suspend fun askForChannel(channelId: String) {
+        combine(tasks.plaques.changes, connection) { _, state ->
+            state == ConnectionState.CONNECTED && tasks.plaques.isListedAgain(channelId)
+        }.distinctUntilChanged().filter { it }.collect {
+            try {
+                messages?.refreshLatest(channelId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The sheet stays as it is, with its text.
+            }
         }
     }
 
     /** What the sheet shows is what is saved. */
     private fun follow(opened: Sheet, state: NewTaskState) {
         if (sheet === opened) newTaskState.value = state.copy(keptInFull = drafts.put(opened.key, state, open = true))
+        // It may have gone while the choice was locked.
+        if (!state.isLocked) keepPick(opened)
     }
 
     /** The sheet goes, its text stays for the next one of its project. */
@@ -351,7 +530,7 @@ class TasksViewModel @Inject constructor(
     }
 
     private fun closeSheet() {
-        sheet?.following?.cancel()
+        sheet?.following?.forEach(Job::cancel)
         sheet?.controller?.close()
         sheet = null
         newTaskState.value = null
@@ -361,11 +540,19 @@ class TasksViewModel @Inject constructor(
     private fun restoreNewTask(current: Stay) {
         if (sheet != null) return
         val key = signIns.currentId?.let { drafts.openIn(it, current.slug) } ?: return
-        pick(current, key.projectKey)
-        openSheet(current, key)
+        if (key.source == null) {
+            pick(current, key.projectKey)
+            openSheet(current, key)
+        } else {
+            open(current, key, key.source)
+        }
     }
 
     private companion object {
         const val MINUTE_MS = 60_000L
+        const val ROOM_PAUSE_MS = 1_000L
+
+        /** A press that shows nothing for longer seems to be lost. */
+        const val OPENING_MS = 500L
     }
 }

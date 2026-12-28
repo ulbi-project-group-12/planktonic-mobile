@@ -115,6 +115,7 @@ class UnsavedTasks internal constructor(
     private val api: SessionApi<TasksApi>,
     private val signIns: SignIns,
     private val scope: CoroutineScope,
+    private val plaques: TaskPlaques,
     private val onTexts: (List<UnsavedText>) -> Unit,
 ) {
     internal val lock = Any()
@@ -300,9 +301,10 @@ class UnsavedTasks internal constructor(
         try {
             do {
                 val save = synchronized(lock) { editLocked(route, field)?.takeIf { it.id == id }?.save } ?: return
+                var askedAt = 0L
                 val answer = signIns.bound(place.signIn) {
                     try {
-                        val task = leaving({ synchronized(lock) { mayLeaveLocked(route, field, isRepeat) } }) {
+                        val task = leaving({ synchronized(lock) { mayLeaveLocked(route, field, isRepeat).also { if (it) askedAt = plaques.asking() } } }) {
                             TaskItem(api { taskUpdate(place.slug, route.projectKey, route.taskKey, save.value.request(save.version)) })
                         }
                         if (task.key == route.taskKey) Result.success(task) else throw IOException("Another task was answered")
@@ -314,7 +316,7 @@ class UnsavedTasks internal constructor(
                         Result.failure(error)
                     }
                 }
-                isRepeat = signIns.bound(place.signIn) { write { synchronized(lock) { takeLocked(route, field, save, answer) } } }
+                isRepeat = signIns.bound(place.signIn) { write { synchronized(lock) { takeLocked(route, field, save, answer, askedAt) } } }
             } while (isRepeat)
         } catch (_: SignInChangedException) {
         }
@@ -328,11 +330,12 @@ class UnsavedTasks internal constructor(
         editLocked(route, field)?.refused == false && (!isRepeat || store != null)
 
     /** Takes in the answer to [sent]; true when the same value has to go out at a newer version. */
-    private fun takeLocked(route: TaskRoute, field: TaskField, sent: TaskFieldSave, answer: Result<TaskItem>): Boolean {
-        val edit = editLocked(route, field) ?: return false
-        val seen = sightingsLocked(route.taskKey)
+    private fun takeLocked(route: TaskRoute, field: TaskField, sent: TaskFieldSave, answer: Result<TaskItem>, askedAt: Long): Boolean {
         val error = answer.exceptionOrNull()
         val refusal = error?.let(::TaskRefusal)
+        plaques.learn(place.slug, listOfNotNull(answer.getOrNull(), refusal?.current?.takeIf { it.key == route.taskKey }), askedAt)
+        val edit = editLocked(route, field) ?: return false
+        val seen = sightingsLocked(route.taskKey)
         if (refusal == null || refusal.mayHaveLanded) seen.mayHaveStored(SentValue(sent.value, sent.version))
         if (edit.refused) {
             // Asked before the task was taken away: whatever it says only frees the field. What the reader sees, and what
@@ -373,6 +376,8 @@ class UnsavedTasks internal constructor(
 
     /** The server does not have the task for the reader. A read made since can know better: both are asked again. */
     private fun endLostLocked(route: TaskRoute, edit: TaskEdit, loss: TaskFailure) {
+        // Also while another workspace is open.
+        plaques.lose(place.slug, if (loss == TaskFailure.TASK_GONE) route.taskKey else route.projectKey)
         store?.lostLocked(route, loss)
         refuseLocked { if (loss == TaskFailure.TASK_GONE) it == route.taskKey else it.startsWith("${route.projectKey}-") }
         dropLocked(route, edit)

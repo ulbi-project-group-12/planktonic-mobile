@@ -26,7 +26,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -51,6 +53,7 @@ import app.mobile.ui.feed.rememberComposerDrafts
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TaskListKey
 import app.mobile.ui.tasks.openTask
+import kotlinx.coroutines.flow.drop
 
 /** The four top-level destinations (UL-536). */
 enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
@@ -71,7 +74,8 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  *
  * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
  * shell opens it, then calls [onOpenedHandled]. [departed] names the conversations the user left
- * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed].
+ * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed]. [onLeave] is told of every change of the
+ * tab or of what is open in the chats, whoever made it.
  */
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -94,6 +98,7 @@ fun MainScaffold(
     tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, openChannel: (String) -> Unit) -> Unit)? = null,
     openedTask: TaskRoute? = null,
     onOpenedTaskHandled: () -> Unit = {},
+    onLeave: () -> Unit = {},
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
 ) {
@@ -103,6 +108,9 @@ fun MainScaffold(
     val tasksBackStack = key(workspaceSlug) { rememberNavBackStack(TaskListKey) }
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
+    val leave by rememberUpdatedState(onLeave)
+    // Not the first of them, which a rotation or a new process restores.
+    LaunchedEffect(chatsBackStack) { snapshotFlow { destination to chatsBackStack.toList() }.drop(1).collect { leave() } }
     LaunchedEffect(openedChannel) {
         val id = openedChannel ?: return@LaunchedEffect
         destination = Destination.CHATS
