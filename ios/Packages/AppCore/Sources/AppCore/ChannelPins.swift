@@ -46,7 +46,7 @@ final class PinsPause {
 @MainActor
 @Observable
 public final class ChannelPins {
-    /// Why a press changed nothing, or may not have; the screen says it once.
+    /// Why a press changed nothing, or may not have; the window it was made in says it once.
     public enum Notice: Equatable, Sendable {
         case pinFailed, unpinFailed
         /// Nobody can pin here: archived meanwhile.
@@ -57,8 +57,10 @@ public final class ChannelPins {
     }
 
     /// Of one message, as heard last: nil when it is not pinned.
-    private struct Heard {
+    struct Heard {
         let at: Int
+        /// Of the answer to a press: when it was made. Between two answers the later press decides.
+        let askedAt: Int
         let pin: ChannelPin?
     }
 
@@ -77,8 +79,14 @@ public final class ChannelPins {
         var isDone = false
         /// When its answer was lost: a list asked for later tells what became of it.
         var lostAt: Int?
+        /// When the message was pressed again: a list asked for after that does not tell which press it shows.
+        var overtakenAt: Int?
+        /// Where it was made, and made again while it was out.
+        var windows: Set<UUID>
 
-        init(_ messageID: String, on: Bool) { (self.messageID, self.on) = (messageID, on) }
+        init(_ messageID: String, on: Bool, in window: UUID) {
+            (self.messageID, self.on, windows) = (messageID, on, [window])
+        }
 
         var failure: Notice { on ? .pinFailed : .unpinFailed }
     }
@@ -87,7 +95,8 @@ public final class ChannelPins {
     public private(set) var pins: [ChannelPin]?
     public private(set) var loading = false
     public private(set) var loadFailure: WorkspaceFailure?
-    public var notice: Notice?
+    /// What was not told yet, by the window of the press.
+    public internal(set) var notices: [UUID: [Notice]] = [:]
 
     public let channelID: String
     private let client: Client
@@ -98,27 +107,32 @@ public final class ChannelPins {
     /// One more read once `reading` has ended or the pause is over.
     @ObservationIgnored private var isWanted = false
     @ObservationIgnored private var timer: Task<Void, Never>?
-    /// When the list shown was asked for, and the newest request that the server answered in full.
-    @ObservationIgnored private var listAt = 0
+    /// The newest request that the server answered in full.
     @ObservationIgnored private var answeredAt = 0
     @ObservationIgnored private var isRefused = false
     /// Reads made because the rest of the channel can be read after a refusal.
     @ObservationIgnored private var triesAfterRefusal = 0
-    @ObservationIgnored private var heard: [String: Heard] = [:]
+    @ObservationIgnored private(set) var heard: [String: Heard] = [:]
     /// The newest copy of every message that came here, whatever brought it: an older one must not take its place.
     @ObservationIgnored private(set) var copies: [String: (message: FeedMessage, order: Int)] = [:]
     @ObservationIgnored private var copyCount = 0
-    @ObservationIgnored private var deleted: Set<String> = []
-    @ObservationIgnored private var presses: [String: Press] = [:]
+    @ObservationIgnored private(set) var deleted: [String: Int] = [:]
+    /// When something was last forgotten to keep the three above small: an answer asked for before that may be older
+    /// than what was known.
+    @ObservationIgnored private var forgotAt = 0
+    /// In the order they were made.
+    @ObservationIgnored private var presses: [Press] = []
     @ObservationIgnored private var retired = false
     /// Requests made so far, and answers handled; tests wait on them.
-    @ObservationIgnored private(set) var traffic = (asked: 0, answered: 0)
+    @ObservationIgnored private(set) var traffic = (asked: 0, answered: 0, outdated: 0)
     /// For tests: the end of a pause is waited for.
     var isWaiting: Bool { timer != nil }
 
     private static let triesLimit = 3
     /// Smaller in tests.
     @ObservationIgnored var copiesLimit = 1000
+    /// Of `heard` and of `deleted`, as on Android.
+    @ObservationIgnored var heardLimit = 500
 
     public init(client: Client, channelID: String, clock: any PauseClock = SystemPauseClock()) {
         self.client = client
@@ -192,6 +206,13 @@ public final class ChannelPins {
         // Its own task: the panel that asked may close.
         traffic.asked += 1
         let task = Task {
+            // Another channel or a press may have met the limit since this was queued.
+            guard pauseEnd == nil else {
+                traffic.asked -= 1
+                guard reading?.askedAt == askedAt else { return }
+                drop()
+                return want()
+            }
             defer { traffic.answered += 1 }
             do {
                 let answer = try await client.pinsList(path: .init(channelId: channelID)).ok.body.json
@@ -210,24 +231,29 @@ public final class ChannelPins {
     private func land(_ list: [ChannelPin], askedAt: Int) {
         guard reading?.askedAt == askedAt else { return }
         drop()
+        answeredAt = max(answeredAt, askedAt)
+        guard askedAt > forgotAt else {
+            traffic.outdated += 1
+            return want()
+        }
         // What is shown may be newer than the answer.
         for pin in (pins ?? []) + list { keep(pin.message) }
-        heard = heard.filter { $0.value.at > askedAt }
         var shown = list.compactMap(withNewestCopy)
-        for (messageID, news) in heard {
+        for (messageID, news) in heard where news.at > askedAt {
             shown = news.pin.flatMap(withNewestCopy).map { Self.withPin(shown, $0) }
                 ?? shown.filter { $0.messageID != messageID }
         }
         pins = shown
         loadFailure = nil
         (isRefused, triesAfterRefusal) = (false, 0)
-        listAt = askedAt
-        answeredAt = max(answeredAt, askedAt)
+        trim()
         // By the server's rows alone: an event over them may be somebody else's.
         let pinned = Set(list.map(\.messageID))
         for press in lostPresses(before: askedAt) {
             end(press)
-            if pinned.contains(press.messageID) != press.on { notice = press.failure }
+            if pinned.contains(press.messageID) != press.on {
+                tell(press, press.overtakenAt.map { $0 < askedAt } ?? false ? .unclear : press.failure)
+            }
         }
         if isWanted { want() }
     }
@@ -243,13 +269,15 @@ public final class ChannelPins {
             loadFailure = WorkspaceFailure(error)
         }
         tellLost(before: askedAt)
-        if isWanted { want() }
+        // The list shown may be wrong, so one read follows the pause.
+        if isWanted || error.apiError?.status == 429 { want() }
     }
 
     /// The server's whole time after a 429, of a list or of a press.
     private func hold(after error: any Error) {
         guard let api = error.apiError, api.status == 429 else { return }
-        pause.hold(until: clock.now + api.limitedFor)
+        // Never so short that lists would be asked for one after the other.
+        pause.hold(until: clock.now + max(api.limitedFor, .seconds(1)))
         // The list that would tell is far off now, unless it is out already.
         tellLost(after: reading?.askedAt ?? 0)
     }
@@ -313,27 +341,36 @@ public final class ChannelPins {
         timer?.cancel()
         timer = nil
         isWanted = false
-        (heard, copies, deleted, presses) = ([:], [:], [], [:])
+        (heard, copies, deleted, presses) = ([:], [:], [:], [])
         pins = nil
         // A panel that is still open has nothing to wait for.
         loadFailure = .unavailable
-        notice = nil
+        notices = [:]
     }
 
     // MARK: the reader's presses
 
     /// Pins the message (`PUT`, idempotent on the server). A loaded list takes the answer at once;
-    /// the refetch after the write reconciles it with everyone else's changes. `notice` tells what went wrong.
-    public func pin(messageID: String) async { await press(Press(messageID, on: true)) }
+    /// the refetch after the write reconciles it with everyone else's changes. `notices` tells what went wrong.
+    public func pin(messageID: String, in window: UUID) async { await press(Press(messageID, on: true, in: window)) }
 
     /// Removes the pin (`DELETE`, idempotent: an already unpinned message answers 204). A loaded
     /// list drops it at once and is then refetched like after a pin.
-    public func unpin(messageID: String) async { await press(Press(messageID, on: false)) }
+    public func unpin(messageID: String, in window: UUID) async { await press(Press(messageID, on: false, in: window)) }
+
+    /// What the window has to tell now; it is not told again.
+    public func takeNotices(in window: UUID) -> [Notice] { notices.removeValue(forKey: window) ?? [] }
+
+    private func tell(_ press: Press, _ notice: Notice) {
+        for window in press.windows { notices[window, default: []].append(notice) }
+    }
 
     private func press(_ press: Press) async {
         guard !retired else { return }
-        if let out = presses[press.messageID], out.on == press.on, !out.isDone { return }
-        presses[press.messageID] = press
+        let earlier = presses.filter { $0.messageID == press.messageID }
+        if let out = earlier.last, out.on == press.on, !out.isDone { return out.windows.formUnion(press.windows) }
+        for out in earlier where out.overtakenAt == nil { out.overtakenAt = press.at }
+        presses.append(press)
         let access = feed?.accessMoment
         // Its own task: it goes on when the screen is left.
         traffic.asked += 1
@@ -358,15 +395,16 @@ public final class ChannelPins {
     }
 
     private func end(_ press: Press) {
-        if presses[press.messageID] === press { presses[press.messageID] = nil }
+        presses.removeAll { $0 === press }
     }
 
     private func done(_ press: Press, _ pin: ChannelPin?) {
         end(press)
         answeredAt = max(answeredAt, press.at)
-        // Of a list asked for or an event heard since the press nobody knows whether it came before; the read tells.
-        let isOvertaken = max(listAt, heard[press.messageID]?.at ?? 0) > press.at
-        if !isOvertaken, pin != nil || !press.on { hear(press.messageID, pin, at: press.at) }
+        // Of an event heard since the press nobody knows whether it came before; the read tells.
+        let isOvertaken = max(heard[press.messageID]?.askedAt ?? 0, forgotAt) > press.at
+        // News of now: a list asked for since the press may have been read before the change.
+        if !isOvertaken, pin != nil || !press.on { hear(press.messageID, pin, askedAt: press.at) }
         want()
     }
 
@@ -381,28 +419,28 @@ public final class ChannelPins {
         }
         end(press)
         switch status {
-        case 403? where code.hasPrefix("pin."): notice = .forbidden
-        case 404? where code == "message.not_found": notice = .messageNotFound
+        case 403? where code.hasPrefix("pin."): tell(press, .forbidden)
+        case 404? where code == "message.not_found": tell(press, .messageNotFound)
         case 403?, 404?:
-            notice = press.failure
+            tell(press, press.failure)
             if answeredAt < press.at { return refuse(WorkspaceFailure(error), access: access) }
         default:
-            notice = press.failure
-            // After a 429 nothing is asked for, and without a connection nothing would come.
-            if status == 429 || status == nil { return }
+            tell(press, press.failure)
+            // Without a connection nothing would come.
+            if status == nil { return }
         }
         want()
     }
 
     private func lostPresses(after start: Int = 0, before end: Int = .max) -> [Press] {
-        presses.values.filter { press in press.lostAt.map { $0 > start && $0 < end } ?? false }
+        presses.filter { press in press.lostAt.map { $0 > start && $0 < end } ?? false }
     }
 
     /// No list will tell what became of them.
     private func tellLost(after start: Int = 0, before end: Int = .max) {
         for press in lostPresses(after: start, before: end) {
             self.end(press)
-            notice = .unclear
+            tell(press, .unclear)
         }
     }
 
@@ -428,13 +466,15 @@ public final class ChannelPins {
     }
 
     private func applyEvent(_ messageID: String, _ pin: ChannelPin?) {
-        if let press = presses[messageID], press.on == (pin != nil) { press.isDone = true }
-        hear(messageID, pin, at: SavedOrder.next())
+        if let press = presses.last(where: { $0.messageID == messageID }), press.on == (pin != nil) { press.isDone = true }
+        hear(messageID, pin)
         want()
     }
 
-    private func hear(_ messageID: String, _ pin: ChannelPin?, at moment: Int) {
-        heard[messageID] = Heard(at: moment, pin: pin)
+    private func hear(_ messageID: String, _ pin: ChannelPin?, askedAt: Int? = nil) {
+        defer { trim() }
+        let now = SavedOrder.next()
+        heard[messageID] = Heard(at: now, askedAt: askedAt ?? now, pin: pin)
         for shown in pins ?? [] where shown.messageID == messageID { keep(shown.message) }
         if let pin { keep(pin.message) }
         guard let current = pins else { return }
@@ -449,14 +489,21 @@ public final class ChannelPins {
     /// `message:deleted`: the server removes the pin in the delete transaction and sends no
     /// `pin:removed`, so the list drops it here and refetches.
     public func applyMessageDeleted(messageID: String) {
-        deleted.insert(messageID)
+        noteDeleted(messageID)
         showNewestCopies(of: [messageID])
+        trim()
     }
 
     /// Copies the server gave of messages of this channel: a page of the feed, an event, an answer.
     func learn(_ messages: [FeedMessage]) {
         for message in messages { keep(message) }
         showNewestCopies(of: Set(messages.map(\.id)))
+        trim()
+    }
+
+    private func noteDeleted(_ messageID: String) {
+        copyCount += 1
+        deleted[messageID] = copyCount
     }
 
     private func showNewestCopies(of ids: Set<String>) {
@@ -467,20 +514,30 @@ public final class ChannelPins {
     }
 
     private func keep(_ message: FeedMessage) {
-        if message.deletedAt != nil { deleted.insert(message.id) }
+        if message.deletedAt != nil { noteDeleted(message.id) }
         if let known = copies[message.id], known.message.version >= message.version { return }
         copyCount += 1
         copies[message.id] = (message, copyCount)
-        guard copies.count > copiesLimit else { return }
-        // Only what races an answer matters: the older half goes. Those in the list are kept there too.
-        let middle = copies.values.map(\.order).sorted()[copies.count / 2]
-        copies = copies.filter { $0.value.order > middle }
+    }
+
+    /// Only what races an answer matters: of too many the older half goes. The copies in the list stay there.
+    private func trim() {
+        func cut<Value>(_ all: inout [String: Value], to limit: Int, by order: (Value) -> Int) {
+            guard all.count > limit else { return }
+            let middle = all.values.map(order).sorted()[all.count / 2]
+            all = all.filter { order($0.value) > middle }
+            forgotAt = SavedOrder.next()
+        }
+        cut(&copies, to: copiesLimit) { $0.order }
+        cut(&deleted, to: heardLimit) { $0 }
+        cut(&heard, to: heardLimit) { $0.at }
     }
 
     /// The pin with the newest known copy of its message; nil when that one is deleted, which is final.
     private func withNewestCopy(_ pin: ChannelPin) -> ChannelPin? {
-        guard !deleted.contains(pin.messageID), pin.message.deletedAt == nil else { return nil }
+        guard deleted[pin.messageID] == nil, pin.message.deletedAt == nil else { return nil }
         guard let newer = copies[pin.messageID]?.message, newer.version > pin.message.version else { return pin }
+        guard newer.deletedAt == nil else { return nil }
         var updated = pin
         updated.message = newer
         return updated

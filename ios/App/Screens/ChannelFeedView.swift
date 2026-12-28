@@ -152,7 +152,8 @@ private struct FeedContent: View {
         } message: {
             Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
         }
-        .modifier(PinNotices(pins: feed.pins, shows: onScreen && !navigation.feedIsCovered))
+        .modifier(PinNotices(
+            pins: feed.pins, window: navigation.windowID, shows: onScreen && !navigation.feedIsCovered))
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
         }
@@ -306,8 +307,6 @@ private struct FeedContent: View {
         }
         .onAppear {
             onScreen = true
-            // What failed while the reader was elsewhere is no news on the next visit.
-            feed.pins.notice = nil
             feed.setReadingActive(isRead, on: screen)
             attachments?.channelOpened(feed.channelID, window: navigation.windowID)
         }
@@ -338,7 +337,7 @@ private struct FeedContent: View {
         }
         .sheet(isPresented: $showsPins) {
             PinnedMessagesSheet(
-                pins: feed.pins, canChange: !archived, authorName: authorName(for:),
+                pins: feed.pins, window: navigation.windowID, canChange: !archived, authorName: authorName(for:),
                 preview: { body in
                     MessageMarkdown.plainPreview(
                         body, names: mentionNames, currentUserID: userID,
@@ -689,11 +688,11 @@ private struct FeedContent: View {
     }
 
     private func pin(_ message: FeedMessage) {
-        Task { await feed.pins.pin(messageID: message.id) }
+        Task { await feed.pins.pin(messageID: message.id, in: navigation.windowID) }
     }
 
     private func unpin(_ message: FeedMessage) {
-        Task { await feed.pins.unpin(messageID: message.id) }
+        Task { await feed.pins.unpin(messageID: message.id, in: navigation.windowID) }
     }
 
     /// Follows a new newest row, or counts it while the reader is up in the history. An own message
@@ -842,6 +841,7 @@ struct MessageChangeDialogs: ViewModifier {
 /// of the history; opening the sheet refetches the shared list.
 private struct PinnedMessagesSheet: View {
     let pins: ChannelPins
+    let window: UUID
     let canChange: Bool
     let authorName: (String) -> String
     /// The body as one line of plain text, mentions resolved as in the feed.
@@ -863,7 +863,7 @@ private struct PinnedMessagesSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await pins.load() }
-        .modifier(PinNotices(pins: pins, shows: true))
+        .modifier(PinNotices(pins: pins, window: window, shows: true))
     }
 
     @ViewBuilder private var content: some View {
@@ -952,7 +952,7 @@ private struct PinnedMessagesSheet: View {
     }
 
     private func unpin(_ pin: ChannelPin) {
-        Task { await pins.unpin(messageID: pin.messageID) }
+        Task { await pins.unpin(messageID: pin.messageID, in: window) }
     }
 }
 
