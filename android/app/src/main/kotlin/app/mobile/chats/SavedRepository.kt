@@ -121,9 +121,11 @@ class SavedRepository @Inject constructor(
         var provenAt = 0L
         var refusedAt = 0L
         var triesAfterRefusal = 0
+
+        /** When the reader was last removed from it. */
         var goneAt = 0L
 
-        /** Removed, and in no list since. */
+        /** Removed, and in no list of conversations since. */
         var awaitsListing = false
     }
 
@@ -226,7 +228,7 @@ class SavedRepository @Inject constructor(
     private fun channel(id: String): Channel = channels.getOrPut(id) { Channel(id) }
 
     /** What was asked for up to this moment says nothing of the channel any more. */
-    private fun bar(channel: Channel): Long = maxOf(channel.goneAt, channel.refusedAt, ledger.refusedAt(channel.id))
+    private fun bar(channel: Channel): Long = maxOf(channel.refusedAt, ledger.refusedAt(channel.id))
 
     private fun checkChannels() {
         val now = messages.removalCounts.value
@@ -267,7 +269,7 @@ class SavedRepository @Inject constructor(
     /** Refused, but the channel can be read. */
     private fun readAfterRefusal(channel: Channel) {
         val refusedAt = maxOf(channel.refusedAt, ledger.refusedAt(channel.id))
-        if (!channel.isShown || refusedAt <= maxOf(channel.idsAt, channel.goneAt) || channel.reading != null) return
+        if (!channel.isShown || refusedAt <= channel.idsAt || channel.reading != null) return
         if (channel.isWanted || ledger.isRefused(channel.id) || channel.triesAfterRefusal >= REFUSED_TRIES) return
         channel.triesAfterRefusal += 1
         want(channel)
@@ -334,6 +336,7 @@ class SavedRepository @Inject constructor(
     private fun enter(slug: String?) {
         if (slug == listing?.slug) return
         writes.values.forEach { it.wish = it.sent }
+        listing?.reading = null
         listing = slug?.let(::Listing)
     }
 
@@ -510,7 +513,7 @@ class SavedRepository @Inject constructor(
                     // Signed out, or removed from the channel.
                     if (writes[write.messageId] !== write || signIn != signIns.current) return@launch
                     isNews = answer != null && isOfChannel(answer) && refuse(channel(write.channelId), write.at)
-                    settle(write, isDone = failure == null, answer, isRefused = isNews)
+                    settle(write, isDone = failure == null, answer)
                 }
                 if (isNews) noteRefused(write.channelId, signIn, write.at)
             } while (goesOn)
@@ -520,7 +523,7 @@ class SavedRepository @Inject constructor(
     private fun isOfChannel(answer: UploadApiException) = answer.status in REFUSALS && answer.code != MESSAGE_GONE
 
     /** The request of [write] has ended. True when the reader wants something else by now. */
-    private fun settle(write: Write, isDone: Boolean, answer: UploadApiException?, isRefused: Boolean): Boolean {
+    private fun settle(write: Write, isDone: Boolean, answer: UploadApiException?): Boolean {
         val channel = channel(write.channelId)
         val status = answer?.status
         val isGone = status == 404 && answer.code == MESSAGE_GONE
@@ -540,8 +543,7 @@ class SavedRepository @Inject constructor(
             return false
         }
         end(write, if (isOff) null else if (isGone) SavedNotice.Kind.MESSAGE_GONE else failureOf(write))
-        // After a refusal the channel's own read comes first, see [readAfterRefusal].
-        if (channel.isShown && status != 429 && !isRefused) want(channel)
+        if (channel.isShown) want(channel)
         return false
     }
 
@@ -604,7 +606,7 @@ class SavedRepository @Inject constructor(
     }
 
     private fun landList(list: Listing, reading: ListReading, answer: Map<String, Row>, cursor: String?, pages: Int) {
-        if (listing !== list || list.reading !== reading) return
+        if (list.reading !== reading) return
         list.reading = null
         limited = 0
         // Nothing is kept of a channel that the reader has lost since.
@@ -621,7 +623,7 @@ class SavedRepository @Inject constructor(
     }
 
     private fun failList(list: Listing, reading: ListReading, answer: UploadApiException?) {
-        if (listing !== list || list.reading !== reading) return
+        if (list.reading !== reading) return
         list.reading = null
         if (reading.isOlder) list.olderFailed = true else list.failed = true
         if (answer?.status in REFUSALS) {
@@ -716,6 +718,7 @@ class SavedRepository @Inject constructor(
     override suspend fun onSignOut(): Unit = change {
         channels.clear()
         writes.clear()
+        listing?.reading = null
         listing = null
         isListShown = false
         pauses.forEach(Job::cancel)

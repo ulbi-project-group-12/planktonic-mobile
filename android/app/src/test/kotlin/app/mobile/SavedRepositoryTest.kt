@@ -59,6 +59,18 @@ class SavedRepositoryTest {
         assertEquals(listOf(false, false, true, false), marks())
         answer(next)
         assertEquals(listOf(false, false, true, false), marks())
+        // Nor does an older failure end the newer read.
+        server.failures += noChannel()
+        disconnect()
+        connect()
+        disconnect()
+        saves(4)
+        connect()
+        answer(next + 2)
+        assertEquals(listOf(false, false, true, false), marks())
+        assertEquals(next + 4, server.asked.size)
+        answer(next + 3)
+        assertEquals(listOf(false, false, true, true), marks())
     }
 
     @Test
@@ -306,6 +318,8 @@ class SavedRepositoryTest {
         saves(1)
         open()
         somebodyDeletes(2)
+        api.listFailure = { IOException() }
+        server.failures += IOException()
         set(2, on = true)
         assertEquals(listOf(Kind.MESSAGE_GONE), notices)
         assertEquals(listOf(true, false, false, false), marks())
@@ -360,6 +374,36 @@ class SavedRepositoryTest {
         assertNull(mark(4))
         later(20_000)
         assertEquals(true, mark(4))
+    }
+
+    /** It waited for a read behind the one that is out. */
+    @Test
+    fun aPauseThatBeginsLaterEndsTheWaitToo() = savedWorld {
+        val next = hold()
+        open()
+        server.writes += listOf(IOException() to true, limited(20_000) to false)
+        set(1, on = true)
+        set(3, on = true)
+        answer(next + 1)
+        assertEquals(emptyList<Kind>(), notices)
+        answer(next + 2)
+        assertEquals(setOf(Kind.UNCLEAR, Kind.SAVE_FAILED), notices.toSet())
+        answer(next)
+        assertNull(mark(1))
+        server.holds = false
+        later(20_000)
+        assertEquals(true, mark(1))
+        assertEquals(2, notices.size)
+    }
+
+    @Test
+    fun aPauseEndsWithTheSignIn() = savedWorld {
+        server.writes += limited(60_000) to false
+        set(2, on = true)
+        signOut()
+        signIn("next")
+        open()
+        assertEquals(false, mark(2))
     }
 
     @Test
@@ -481,6 +525,12 @@ class SavedRepositoryTest {
         repeat(2) { conversations.refresh("team") }
         now()
         assertEquals(listOf(true, true, false, false), marks())
+        assertEquals(next + 3, server.asked.size)
+        // Without a feed on screen nothing is read.
+        saved.close(channel)
+        messages.removeChannels(listOf(channel))
+        conversations.refresh("team")
+        now()
         assertEquals(next + 3, server.asked.size)
     }
 

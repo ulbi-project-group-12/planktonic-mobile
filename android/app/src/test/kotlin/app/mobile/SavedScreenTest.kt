@@ -52,6 +52,7 @@ import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.FeedViewModel
+import app.mobile.ui.feed.LocalOpenRequests
 import app.mobile.ui.feed.MessageActions
 import app.mobile.ui.feed.OpenRequest
 import app.mobile.ui.feed.OpenRequests
@@ -349,6 +350,21 @@ class SavedScreenTest {
         compose.runOnIdle { assertEquals(4L, model().jumpSeq.value) }
     }
 
+    /** Asked for by something beside the feed. */
+    @Test
+    fun aRequestReachesAFeedThatIsOnScreen() {
+        shell()
+        val requests = OpenRequests()
+        compose.setContent {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalOpenRequests provides requests) { AppTheme { ChannelFeedRoute("$CHANNEL") } }
+        }
+        compose.onNodeWithText("m99").assertIsDisplayed()
+        compose.runOnUiThread { requests.ask(OpenRequest("$CHANNEL", 5)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("m5").assertIsDisplayed()
+        compose.runOnIdle { assertNull(requests.waiting) }
+    }
+
     @Test
     fun aTargetInALostChannelShowsNotFound() {
         val world = shell(5)
@@ -374,6 +390,10 @@ class SavedScreenTest {
         described("general. ").assertDoesNotExist()
         described("Direct message. ").assertExists()
         assertEquals(listOf(101L), world.server.all())
+        world.server.writes += httpError(400) to false
+        world.saved.set("$DM", "${world.server.row(102).id}", on = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Couldn't update your saved messages. Try again.").assertDoesNotExist()
         world.server.writes += httpError(400) to false
         described("Remove from saved the message by").performClick()
         compose.onNodeWithText("Couldn't remove it from saved. Try again.").assertIsDisplayed()

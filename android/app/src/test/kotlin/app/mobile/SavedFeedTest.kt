@@ -169,6 +169,7 @@ class SavedFeedTest {
 
     @Test
     fun theMessageComesBeforeTheFirstUnreadOne() = feedTest(count = 99, at = 5, before = { readUpTo(90) }) {
+        assertEquals(91L, model.firstUnreadSeq.value)
         assertEquals(5L, model.jumpSeq.value)
         assertTrue(items().any { it.seq == 5L })
     }
@@ -194,5 +195,6 @@ class SavedFeedTest {
 
 /** The reader has read the channel up to [seq]. */
 private fun SavedWorld.readUpTo(seq: Long) {
+    listChannel()
     conversationDao.rows.value = conversationDao.rows.value.map { it.copy(lastReadSeq = seq, unreadCount = (99 - seq).toInt()) }
 }

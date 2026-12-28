@@ -35,6 +35,7 @@ class SavedListTest {
         assertEquals(null to ConversationKind.DIRECT, direct.channelName to direct.kind)
         // Opened twice while it is read.
         repeat(2) { openList() }
+        answerAll()
         assertEquals(2, server.count("list"))
     }
 
@@ -109,6 +110,26 @@ class SavedListTest {
         disconnect()
         connect()
         assertEquals(next + 3, server.asked.size)
+    }
+
+    /** What was asked for on the connection before may lack what happened since. */
+    @Test
+    fun aReconnectDoesNotWaitForTheReadBeforeIt() = savedWorld {
+        saves(1)
+        for (failure in listOf(null, IOException())) {
+            failure?.let { server.failures += it }
+            val next = hold()
+            openList()
+            disconnect()
+            server.set(2, on = failure == null)
+            connect()
+            assertEquals(next + 2, server.asked.size)
+            answer(next)
+            assertFalse(list!!.failed)
+            assertTrue(list!!.loading)
+            answer(next + 1)
+            assertEquals(if (failure == null) listOf(2L, 1L) else listOf(1L), rows())
+        }
     }
 
     @Test
@@ -374,9 +395,54 @@ class SavedListTest {
         assertEquals(next + 2, server.asked.size)
         repeat(3) { messages.refreshLatest(channel); now() }
         assertEquals(next + 2, server.asked.size)
+        // Not before it can be read, and once also when that read fails.
+        messages.noteRefused(channel, messages.reactions.nextMoment())
+        now()
+        saved.close(channel)
+        now()
+        assertEquals(next + 2, server.asked.size)
+        server.failures += IOException()
+        repeat(3) { messages.refreshLatest(channel); now() }
+        assertEquals(listOf(101L), rows())
+        assertEquals(next + 3, server.asked.size)
+    }
+
+    /** The feed's own reads go through, and the ledger knows it. */
+    @Test
+    fun aRefusalOfTheSavesAloneHidesTheRowsUntilTheListIsReadAgain() = savedWorld {
+        saves(1, 101)
+        openList()
+        val next = hold()
+        server.failures += httpError(403)
+        open()
+        messages.refreshLatest(channel)
+        now()
+        answer(next)
+        assertFalse(messages.reactions.isRefused(channel))
+        assertEquals(listOf(101L), rows())
+        saved.close(channel)
+        answerAll()
+        assertEquals(listOf(101L, 1L), rows())
     }
 
     // Another person, another workspace.
+
+    /** An older page of the workspace before is not followed by one of the next. */
+    @Test
+    fun whatWaitsInAWorkspaceEndsWithIt() = savedWorld {
+        server.pageSize = 1
+        saves(1, 2, 3)
+        openList()
+        val next = hold()
+        openList()
+        saved.loadOlder()
+        workspaces.switchTo("other")
+        now()
+        answer(next)
+        answer(next + 1)
+        assertEquals(listOf(3L), rows())
+        assertEquals(next + 2, server.asked.size)
+    }
 
     @Test
     fun aLateAnswerOfAnotherWorkspaceOrAccountIsDropped() = savedWorld {
