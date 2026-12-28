@@ -16,6 +16,7 @@ import app.mobile.api.models.FilesCreateUploadUrlRequest
 import app.mobile.api.models.FilesDownload200Response
 import app.mobile.api.models.FilesSign200Response
 import app.mobile.api.models.FilesSignRequest
+import app.mobile.api.models.RateLimitedResponse
 
 interface FilesApi {
     /**
@@ -48,6 +49,7 @@ interface FilesApi {
      *  - 404: No such channel
      *  - 413: The declared size is over the limit
      *  - 415: Files of the declared type are not allowed
+     *  - 429: Over the per-user upload limit; `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param filesCreateUploadUrlRequest 
      * @return [FilesCreateUploadUrl201Response]

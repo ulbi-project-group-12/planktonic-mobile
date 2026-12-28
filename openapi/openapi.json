@@ -19781,6 +19781,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Over the per-user upload limit; `Retry-After` and `retryAfterMs` say when to retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitedResponse"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -29635,6 +29645,30 @@
                             "type": "string",
                             "format": "date-time",
                             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          },
+                          "pullRequest": {
+                            "nullable": true,
+                            "type": "object",
+                            "properties": {
+                              "number": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true,
+                                "maximum": 9007199254740991
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "url": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "number",
+                              "title",
+                              "url"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -54540,12 +54574,6 @@
         ],
         "additionalProperties": false
       },
-      "FileDownloadDisposition": {
-        "type": "string",
-        "enum": [
-          "attachment"
-        ]
-      },
       "RateLimitedResponse": {
         "type": "object",
         "properties": {
@@ -54583,6 +54611,12 @@
         ],
         "additionalProperties": false,
         "description": "A per-user rate limit refused the request; retry after `retryAfterMs`."
+      },
+      "FileDownloadDisposition": {
+        "type": "string",
+        "enum": [
+          "attachment"
+        ]
       },
       "NotificationLevelResponse": {
         "type": "object",
