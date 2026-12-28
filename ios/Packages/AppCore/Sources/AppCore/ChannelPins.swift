@@ -208,6 +208,8 @@ public final class ChannelPins {
         // Its own task: the panel that asked may close.
         traffic.asked += 1
         let task = Task {
+            // Replaced before it left: the later one tells more, and is not this one's to end.
+            guard reading?.askedAt == askedAt else { return traffic.asked -= 1 }
             // Another channel or a press may have met the limit since this was queued.
             guard pauseEnd == nil else {
                 traffic.asked -= 1
@@ -268,8 +270,11 @@ public final class ChannelPins {
             // The later one may fail, so the list goes now. It goes on, and brings the list back if it can.
             if isRefusal, answeredAt < askedAt, pins != nil {
                 hide(WorkspaceFailure(error))
-                _ = feed?.noteRefusedPins(askedAt: access ?? [])
+                // An old answer changes nothing in the feed, so no page of its brings the list back.
+                if feed?.noteRefusedPins(askedAt: access ?? []) == false { readAfterRefusal() }
             }
+            // The pause is this channel's news too, also when the later one has ended already.
+            if error.apiError?.status == 429 { want() }
             return
         }
         drop()

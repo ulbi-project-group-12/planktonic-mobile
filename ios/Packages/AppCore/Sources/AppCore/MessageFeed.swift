@@ -1332,8 +1332,7 @@ public final class MessageFeed: ComposerDraft {
     private func verifyRows() {
         guard verification == nil, needsVerification else { return }
         verification = Task { [weak self, clock] in
-            let due = [self?.accessPauseEnd, self?.heldUntil].compactMap { $0 }.max()
-            if let due, due > clock.now { await clock.pause(until: due) }
+            if let due = self?.accessPauseEnd, due > clock.now { await clock.pause(until: due) }
             await Self.pause(clock) { self?.heldUntil }
             while !Task.isCancelled, let due = await self?.verifyOnce() {
                 await clock.pause(until: due)
@@ -2406,7 +2405,7 @@ public final class MessageFeed: ComposerDraft {
             // reader who has scrolled up from the newest row is reading, and is left there.
             // Between two screens nobody is there to be taken anywhere.
             guard visits > 0, destination?.incomplete == true, windowLoadInProgress || followsEnd else { return true }
-            return windowLoadInProgress ? false : await openAgain()
+            return windowLoadInProgress || isHeld ? false : await openAgain()
         }
         // The reader is on the way to another place: this load must not take that over. The window
         // makes up for what was missed; if it fails, the look past the end does (`behind`). Nothing
@@ -2415,6 +2414,8 @@ public final class MessageFeed: ComposerDraft {
             behind = true
             return loadedOnce
         }
+        // The server said when it takes requests again; the caller tries once more.
+        guard !isHeld else { return false }
         // The visit has not opened yet: at the place it was opened for, if there is one.
         guard loadedOnce else { return visits > 0 ? await openAgain() : await loadLatest() }
         guard let end = catchUpEnd else {
@@ -2655,6 +2656,7 @@ public final class MessageFeed: ComposerDraft {
         }
         for pause in Self.attachmentSettlePauses {
             await clock.pause(until: clock.now + pause)
+            await Self.pause(clock) { heldUntil }
             guard !Task.isCancelled, !retired else { return }
             var covered: Set<String> = []
             var reads = 0
