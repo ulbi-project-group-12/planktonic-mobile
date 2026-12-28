@@ -704,6 +704,24 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
 - **Icon and mark**: vector drawables drawn from the brand kit (the web's `BrandMark` outline and
   colors): an adaptive launcher icon with a themed (monochrome) layer, and `brand_mark` with a
   light and a dark variant.
+- **Notification settings** (UL-675): the profile's "Notifications" row opens "Do not disturb" and "Working hours"
+  (`ui/profile/NotificationSettingsScreen`, one composable per section, so the next settings add a file and a line).
+  `notifications/QuietTime` holds the signed-in account's values in memory, is emptied at sign-out, a session end or
+  another account, and is the twin of iOS's `QuietTimeStore`.
+  - The two sections are read and written apart. They are read when the screen opens, on the return to the app and on
+    pull-to-refresh, and "Do not disturb" also for the profile row. Within a section the newest read wins and a write
+    drops the reads asked before it. A 403 or 404 hides that section until a later read succeeds.
+  - Nothing is optimistic. After a lost answer the section is read again: an end within two minutes of the one asked
+    for counts for the half hour, the hour and a picked time, "morning" only the next 09:00 of the profile zone
+    exactly, "off" only the server's null. If that cannot be told, the screen says that it may have been changed.
+  - An ended period switches itself off by the clock, without a request. Times are picked and shown in the profile
+    zone; an id the device does not know falls back to the device zone.
+  - Unsaved working hours stay while the screen is open, through a rotation; they go when it is left, also by
+    switching the tab, and with the process (they are only in memory). They never go while a save is out
+    (`WorkHoursFormState`). Switched off, they are sent as a literal `"workHours": null`.
+  - "Saved" and "Do not disturb is on/off" are snackbars, so they are seen on a small screen and no button moves.
+    "Changed elsewhere" stands above Save, in room kept for it.
+  - The settings are only stored and shown: pushes follow them once the server does (UL-724).
 
 ## Build
 

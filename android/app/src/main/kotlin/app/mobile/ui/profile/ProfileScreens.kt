@@ -60,12 +60,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
 import app.mobile.auth.ApiIssue
 import app.mobile.auth.AuthResult
 import app.mobile.auth.User
+import app.mobile.notifications.QuietTime
+import app.mobile.notifications.knownZone
 import app.mobile.profile.languageDisplayName
 import app.mobile.profile.NameProblem
 import app.mobile.profile.acceptedTimeZones
@@ -79,10 +82,11 @@ import app.mobile.ui.auth.PasskeyPromptHost
 import app.mobile.ui.auth.PasswordField
 import app.mobile.ui.auth.ResultText
 import app.mobile.ui.auth.rememberRetryCountdown
+import java.time.ZoneId
 import java.util.TimeZone
 
 /** Which of the profile tab's screens is up; saved, so rotation keeps the open editor. */
-private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS }
+private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS, NOTIFICATIONS }
 
 /**
  * The profile tab (UL-713): the account with its edit action, the email confirmation and passkey
@@ -94,6 +98,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
     // One per account: a save still out for the last one must not show in the next one's editor.
     val profileViewModel: ProfileViewModel = viewModel(key = "profile-${user?.id}")
     var screen by rememberSaveable { mutableStateOf(ProfileScreen.MAIN) }
+    val quietTime = viewModel<QuietTimeViewModel>().quietTime
     // The editor needs a loaded profile; without one (offline right after sign-in) it cannot open.
     val current = if (screen == ProfileScreen.EDIT && user == null) ProfileScreen.MAIN else screen
     when (current) {
@@ -108,11 +113,13 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
             },
             onSettings = { screen = ProfileScreen.SETTINGS },
             onLinkedAccounts = { screen = ProfileScreen.LINKED_ACCOUNTS },
+            notifications = { NotificationsRow(quietTime, user?.timeZone, onClick = { screen = ProfileScreen.NOTIFICATIONS }) },
         )
         // `current` is only EDIT with a loaded profile, so the user is never null here.
         ProfileScreen.EDIT -> user?.let { key(it.id) { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) } }
         ProfileScreen.SETTINGS -> SettingsScreen(profileViewModel, onBack = { screen = ProfileScreen.MAIN })
         ProfileScreen.LINKED_ACCOUNTS -> LinkedAccountsScreen(viewModel<LinkedAccountsViewModel>().accounts, onBack = { screen = ProfileScreen.MAIN })
+        ProfileScreen.NOTIFICATIONS -> NotificationSettingsScreen(quietTime, user?.timeZone, onBack = { screen = ProfileScreen.MAIN })
     }
 }
 
@@ -126,6 +133,8 @@ internal fun ProfileMainScreen(
     onEdit: () -> Unit,
     onSettings: () -> Unit,
     onLinkedAccounts: () -> Unit,
+    /** The row that opens the notification settings ([NotificationsRow]). */
+    notifications: @Composable () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -152,6 +161,7 @@ internal fun ProfileMainScreen(
                 if (user != null) OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.profile_edit)) }
                 OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_title)) }
                 OutlinedButton(onClick = onLinkedAccounts, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.linked_accounts_title)) }
+                notifications()
                 val notice by authViewModel.notice.collectAsStateWithLifecycle()
                 when (notice) {
                     Notice.EMAIL_CONFIRMED -> NoticeText(stringResource(R.string.verify_confirmed))
@@ -177,6 +187,27 @@ internal fun ProfileMainScreen(
                 OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.sign_out_action)) }
             }
         }
+    }
+}
+
+/** Opens the notification settings, and says until when "do not disturb" is on (UL-675). */
+@Composable
+private fun NotificationsRow(quietTime: QuietTime, profileZone: String?, onClick: () -> Unit) {
+    val state by quietTime.state.collectAsStateWithLifecycle()
+    // Another device may have changed it meanwhile.
+    LifecycleStartEffect(quietTime) {
+        quietTime.loadDnd()
+        onStopOrDispose {}
+    }
+    val until = state.activeUntil
+    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            if (until == null) {
+                stringResource(R.string.quiet_title)
+            } else {
+                stringResource(R.string.quiet_row_active, dndEndText(until, knownZone(profileZone) ?: ZoneId.systemDefault()))
+            },
+        )
     }
 }
 
