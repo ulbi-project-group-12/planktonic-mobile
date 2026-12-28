@@ -568,6 +568,21 @@ Versions without a path in their filter leave its links to the browser.
     404 nothing shows until a read asked for later succeeds. A removal or a leave empties the list.
   - After a lost answer to a write the next read decides whether it was done, not an event, which may be somebody else's;
     if that read fails too, the reader is told to check.
+- **Saved messages** (UL-606): "Add to saved" and "Remove from saved" in a message's menu (and as TalkBack actions) under the
+  conditions of a pin, a mark on saved rows, and "Saved" on the profile tab with the list of the workspace
+  (`ui/saved/SavedScreen.kt`). `chats/SavedRepository.kt` keeps both in memory only. The server sends no event for a save.
+  - Whether a message is saved is what the latest word says: the read of a channel's saves, the list, or an ended write. A
+    read counts from when it was asked for, a write from its answer, by the moments of `ReactionLedger`. Without a word it is
+    not known: no mark, and the menu offers both.
+  - A message has one request out at a time. The last wish shows at once in the feed and goes out after it; the list keeps a
+    row until the server has removed it. After a lost answer the channel's saves are read, on screen or not.
+  - The saves of a channel are read when its feed comes on screen, after a write and once the catch-up of a connect is over;
+    the list when it is opened, and then all its pages again. After a 429 only what the reader presses goes out, for the
+    server's time or a pause that grows.
+  - After a 403 or 404 nothing of the channel shows, also in the list, until a read asked for later has it. A removal, a
+    leave and a sign-out drop everything, with the writes that wait; a workspace switch drops the wishes not sent yet.
+  - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
+    the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
 - **Threads** (UL-600; writing in them is UL-989, below). The line under a message (`ThreadLine`) has the last three repliers,
   the number of replies and the time of the last one; a tap opens the thread, over the feed on a phone and in a side
   column with room for two panes (`ThreadKey`). "Reply in thread" in the menu of a message

@@ -18,6 +18,9 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.PinNotice
 import app.mobile.chats.PinRepository
 import app.mobile.chats.PinsState
+import app.mobile.chats.SavedMarks
+import app.mobile.chats.SavedNotice
+import app.mobile.chats.SavedRepository
 import app.mobile.chats.ReactionNotice
 import app.mobile.chats.ReactionRepository
 import app.mobile.chats.SendResult
@@ -127,6 +130,8 @@ data class FeedItem(
     val thread: FeedThread? = null,
     /** In the channel's list of pinned messages (UL-604), as far as that is known. */
     val pinned: Boolean = false,
+    /** Among the reader's saved messages (UL-606); null while that is not known. */
+    val saved: Boolean? = null,
     /** The tasks made from it (UL-643). */
     val tasks: List<MessageTask> = emptyList(),
 ) {
@@ -145,6 +150,12 @@ data class FeedItem(
     /** The menu's "Pin" and "Unpin": whoever reads an active channel may do both, as on the web. */
     val canPin: Boolean get() = !archived && status == MessageStatus.SENT && !deleted && id != null && seq != null
 
+    /** The menu's "Add to saved" and "Remove from saved": under the same conditions, as on the web. */
+    val canSave: Boolean get() = canPin
+
+    /** What the menu offers: to save it (true) or to remove it. Both while it is not known. */
+    val saveChoices: List<Boolean> get() = if (!canSave) emptyList() else saved?.let { listOf(!it) } ?: listOf(true, false)
+
     /** The menu's "Create task" (UL-643). Which projects take one is for its sheet to say. */
     val canMakeTask: Boolean get() = canPin
 
@@ -162,8 +173,8 @@ data class FeedThread(val replyCount: Int, val lastReplyAt: Long, val repliers: 
 /** The read mark's sign-in is over, or its answer says no position. */
 private class MarkNotTaken : Exception()
 
-/** Why the last delete did not go through (UL-519) or a reaction or a pin was not saved, or an edit ended by itself; shown once, then cleared. */
-enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE, REACTION_FAILED, REACTION_FORBIDDEN, PIN_FAILED, UNPIN_FAILED, PIN_FORBIDDEN, PINS_UNCLEAR }
+/** Why the last delete did not go through (UL-519) or a reaction, a pin or a save did not, or an edit ended by itself; shown once, then cleared. */
+enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE, REACTION_FAILED, REACTION_FORBIDDEN, PIN_FAILED, UNPIN_FAILED, PIN_FORBIDDEN, PINS_UNCLEAR, SAVED_FAILED, SAVED_UNCLEAR }
 
 /** The floating unread-above bar; a failure keeps its actions available instead of dropping it. */
 data class UnreadAboveUi(
@@ -279,6 +290,7 @@ class FeedViewModel @Inject constructor(
     private val savedTexts: SavedTexts = SavedTexts(),
     private val reactions: ReactionRepository? = null,
     private val pinned: PinRepository? = null,
+    private val saved: SavedRepository? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -385,11 +397,13 @@ class FeedViewModel @Inject constructor(
                 // The chips, the threads and the tasks are looked up below, for the rows as they are shown.
                 val extras = combine(messages.reactions.changes, messages.threads.changes, messages.plaques.changes) { reactions, threads, tasks -> Triple(reactions, threads, tasks) }
                 val pinnedIds = pins.map { state -> state?.takeIf { it.channelId.equals(id, ignoreCase = true) }?.pins.orEmpty().mapTo(mutableSetOf()) { it.messageId } }.distinctUntilChanged()
-                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, pinnedIds, extras) { rows, settlements, pinned, _ ->
-                    Triple(rows.map { messages.withFileSettlements(it, settlements) }, settlements, pinned)
+                val savedMarks = (saved?.marks ?: flowOf(emptyMap())).map { it[id.lowercase()] ?: SavedMarks() }.distinctUntilChanged()
+                val marks = combine(pinnedIds, savedMarks, ::Pair)
+                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, marks, extras) { rows, settlements, marked, _ ->
+                    Triple(rows.map { messages.withFileSettlements(it, settlements) }, settlements, marked)
                 }
                 combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
-                    val (rows, settlements, pinnedIds) = stored
+                    val (rows, settlements, marked) = stored
                     val window = if (takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
                     val presented = window?.run { copy(window = this.window.following(rows)) }
@@ -411,7 +425,7 @@ class FeedViewModel @Inject constructor(
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
                     val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
                     val feedItems = shown.map {
-                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in pinnedIds, tasks = messages.plaques.shown(it))
+                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in marked.first, isSaved = it.id?.let { id -> marked.second[id.lowercase()] }, tasks = messages.plaques.shown(it))
                     }
                     loadedItems = id to feedItems
                     if (id == channel.value) {
@@ -791,6 +805,16 @@ class FeedViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // What was pressed in the "Saved" list is told there.
+            saved?.notices?.filter { !it.fromList && it.channelId.equals(channel.value, ignoreCase = true) }?.collect {
+                noticeState.value = when (it.kind) {
+                    SavedNotice.Kind.SAVE_FAILED, SavedNotice.Kind.REMOVE_FAILED -> FeedNotice.SAVED_FAILED
+                    SavedNotice.Kind.MESSAGE_GONE -> FeedNotice.GONE
+                    SavedNotice.Kind.UNCLEAR -> FeedNotice.SAVED_UNCLEAR
+                }
+            }
+        }
+        viewModelScope.launch {
             messages.doubts.filter { it.equals(channel.value, ignoreCase = true) }.collectLatest {
                 doubted = true
                 checkVisibleLater()
@@ -932,9 +956,15 @@ class FeedViewModel @Inject constructor(
         if (newBelowCountState.value != count) newBelowCountState.value = count
     }
 
-    /** A new visit id opens again; the id restored across rotation does not. */
-    fun open(channelId: String, visitId: String = UUID.randomUUID().toString()) {
-        if (activeVisitId == visitId && channel.value == channelId) return
+    /**
+     * A new visit id opens again; the id restored across rotation does not. With [messageSeq] the feed goes to that
+     * message instead of the first unread one (UL-606).
+     */
+    fun open(channelId: String, visitId: String = UUID.randomUUID().toString(), messageSeq: Long? = null) {
+        if (activeVisitId == visitId && channel.value == channelId) {
+            messageSeq?.let(::jumpTo)
+            return
+        }
         activeVisitId = visitId
         val switching = channel.value != channelId
         if (switching) {
@@ -984,10 +1014,10 @@ class FeedViewModel @Inject constructor(
         // Beside the feed, which does not wait for it.
         moderation.ask()
         val generation = beginNavigation(suppressReads = true)
-        viewModelScope.launch { openChannel(channelId, generation) }
+        viewModelScope.launch { openChannel(channelId, generation, messageSeq) }
     }
 
-    private suspend fun openChannel(id: String, generation: Int) {
+    private suspend fun openChannel(id: String, generation: Int, messageSeq: Long?) {
         try {
             val unread = conversations.observeUnread(id).first()
             val me = messages.observeCurrentUserId().first()
@@ -1013,6 +1043,12 @@ class FeedViewModel @Inject constructor(
                     noteKnownEnd(unread.lastReadSeq + unread.unreadCount, proven = false)
                     moveReaderTo(target ?: unread.lastReadSeq)
                 }
+            }
+            if (messageSeq != null) {
+                val stored = messages.seqRange(id)?.contains(messageSeq) == true
+                if (stored) loadLatestForNavigation(id, generation)
+                if (jumpToInternal(id, messageSeq, generation) && isCurrent(id, generation) && !stored && !runIsCurrent) learnEnd(id)
+                return
             }
             if (target == null) {
                 if (loadLatestForNavigation(id, generation)) {
@@ -1793,6 +1829,7 @@ class FeedViewModel @Inject constructor(
         screens += 1
         offScreen = false
         channel.value?.let { pinned?.open(it) }
+        channel.value?.let { saved?.open(it) }
         if (endOwed) jumpToLatest()
         if (rereadOwed && connection.value == ConnectionState.CONNECTED) channel.value?.let(::rereadChannelLater)
         checkVisibleLater()
@@ -1804,6 +1841,7 @@ class FeedViewModel @Inject constructor(
         if (screens > 0) return
         offScreen = true
         channel.value?.let { pinned?.close(it) }
+        channel.value?.let { saved?.close(it) }
         // The next screen says itself what it shows: a check of the rows on this one is not owed.
         if (rereadsLeft.value.isNotEmpty()) rereadOwed = true
         rereads.coroutineContext.cancelChildren()
@@ -2349,6 +2387,11 @@ class FeedViewModel @Inject constructor(
         if (!archivedState.value) pinned?.run { if (on) pin(id, messageId) else unpin(id, messageId) }
     }
 
+    /** Keeps the message among the reader's saved ones, or removes it from them (UL-606). */
+    fun setSaved(item: FeedItem, on: Boolean) {
+        if (item.canSave && !archivedState.value) saved?.set(channel.value ?: return, item.id ?: return, on)
+    }
+
     /** The reader opened the list of pinned messages, or asks for it again. */
     fun reloadPins() {
         channel.value?.let { pinned?.reload(it) }
@@ -2578,7 +2621,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, tasks: List<MessageTask>) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, isSaved: Boolean?, tasks: List<MessageTask>) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2601,6 +2644,7 @@ class FeedViewModel @Inject constructor(
             canReact = reacts && status == MessageStatus.SENT && !deleted && seq != null,
             thread = thread?.let { FeedThread(it.replyCount, it.lastReplyAt, it.repliers.take(REPLIERS_SHOWN).map(authors::get)) },
             pinned = isPinned && !deleted,
+            saved = isSaved,
             tasks = tasks,
         )
     }

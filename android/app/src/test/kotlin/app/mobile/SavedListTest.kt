@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.chats.SavedNotice.Kind
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.previewBody
@@ -8,7 +9,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.HttpException
 import java.io.IOException
+import java.util.UUID
 import kotlin.random.Random
 
 /** The "Saved" list of the workspace (UL-606). The rules are those of `SavedMessagesLiveTests.swift`. */
@@ -38,7 +41,7 @@ class SavedListTest {
     @Test
     fun aForwardedMessageKeepsTheTextOfTheOriginalAfterAnEdit() = savedWorld {
         val row = server.row(1)
-        server.messages[0] = row.copy(body = "", forwarded = app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded(body = "original", channelId = DM, createdAt = row.createdAt, messageId = idOf("original")))
+        server.messages[0] = row.copy(body = "", forwarded = MessagesList200ResponseMessagesInnerForwarded(body = "original", channelId = DM, createdAt = row.createdAt, messageId = idOf("original")))
         saves(1)
         openList()
         // An event says nothing of the original.
@@ -411,7 +414,7 @@ class SavedListTest {
                 server.holds = true
                 val all = listOf(1L, 2L, 3L, 4L, 101L, 102L)
                 // By channel, the number of the first request after its last loss.
-                val lostAt = mutableMapOf<java.util.UUID, Int>()
+                val lostAt = mutableMapOf<UUID, Int>()
                 val landed = mutableSetOf<Int>()
                 // A press after the loss shows, as every wish does.
                 val pressed = mutableSetOf<Long>()
@@ -433,7 +436,7 @@ class SavedListTest {
                     log += "answer $index ${request.name}"
                     if (request.failure == null) landed += index
                     answer(index)
-                    if ((request.failure as? retrofit2.HttpException)?.code() == 429) quietUntil = maxOf(quietUntil, test.testScheduler.currentTime + 60_000)
+                    if ((request.failure as? HttpException)?.code() == 429) quietUntil = maxOf(quietUntil, test.testScheduler.currentTime + 60_000)
                 }
                 repeat(35) {
                     server.isSlow = random.nextBoolean()

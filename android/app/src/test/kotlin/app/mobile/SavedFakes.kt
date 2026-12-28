@@ -32,6 +32,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -254,7 +255,7 @@ class SavedWorld(val test: TestScope, val scope: CoroutineScope, count: Int = 4)
     /** The reader is taken out of the channel. */
     suspend fun remove(id: UUID = CHANNEL) {
         server.readable -= id
-        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("$id")) }) })
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive("$id")) }) })
         now()
     }
 
@@ -283,7 +284,6 @@ fun savedWorld(count: Int = 4, test: suspend SavedWorld.() -> Unit) = runTest {
         world.workspaces.refresh()
         world.scope.launch { world.saved.notices.collect { world.notices += it.kind } }
         world.now()
-        // The workspace is known to the repository only once somebody asks, as here.
         world.connect()
         world.test()
     } finally {

@@ -74,6 +74,7 @@ import app.mobile.ui.feed.ThreadTextsViewModel
 import app.mobile.ui.feed.composerTexts
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
+import app.mobile.ui.saved.SavedRoute
 import app.mobile.ui.tasks.MadeTaskNotice
 import app.mobile.ui.tasks.NewTaskSheet
 import app.mobile.ui.tasks.TaskCardRoute
@@ -112,7 +113,9 @@ fun SessionRoot(
             Box(Modifier.fillMaxSize()) {
                 MainScaffold(
                     chats = host.chats,
-                    profile = { ProfileHome(user, viewModel, onSignOut) },
+                    profile = { open ->
+                        ProfileHome(user, viewModel, onSignOut, saved = { onBack -> SavedRoute({ host.chats.rowOf(it)?.name }, open, onBack) })
+                    },
                     workspaceSwitcher = switcher,
                     online = rememberOnlinePeople(viewModel()),
                     onNewMessage = host.onNewMessage,

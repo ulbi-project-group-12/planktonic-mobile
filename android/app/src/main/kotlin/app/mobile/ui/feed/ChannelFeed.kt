@@ -167,6 +167,8 @@ data class MessageActions(
     val onStartThread: ((FeedItem) -> Unit)? = null,
     /** Pins a message, or takes the pin away (UL-604); null where there are no pins. */
     val onPin: ((FeedItem, Boolean) -> Unit)? = null,
+    /** Saves a message for the reader, or removes it (UL-606); null where that is not offered. */
+    val onSave: ((FeedItem, Boolean) -> Unit)? = null,
     /** "Create task" from a message, and opening one that was made from it (UL-643); null where there are no tasks. */
     val onMakeTask: ((FeedItem) -> Unit)? = null,
     val onOpenTask: ((MessageTask) -> Unit)? = null,
@@ -197,6 +199,8 @@ fun ChannelFeedRoute(
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
     // Restored across rotation, new when this destination is entered again.
     val visitId = rememberSaveable(channelId) { UUID.randomUUID().toString() }
+    // Taken once: not again by a rotation or on the way back.
+    val requests = LocalOpenRequests.current
     // Back in the foreground: read what arrived meanwhile. The first start is the open above.
     var started by remember { mutableStateOf(false) }
     LifecycleStartEffect(viewModel) {
@@ -206,10 +210,12 @@ fun ChannelFeedRoute(
     }
     // The view model outlives the visit. In the background the connection itself ends.
     DisposableEffect(viewModel, visitId) {
-        viewModel.open(channelId, visitId)
+        viewModel.open(channelId, visitId, requests?.take(channelId))
         viewModel.noteShown()
         onDispose { viewModel.noteHidden() }
     }
+    // Asked for while the channel is open.
+    LaunchedEffect(requests?.waiting) { requests?.take(channelId)?.let(viewModel::jumpTo) }
     val items by viewModel.items.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
     val loadingOlder by viewModel.loadingOlder.collectAsStateWithLifecycle()
@@ -273,6 +279,7 @@ fun ChannelFeedRoute(
             onOpenThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onStartThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onPin = viewModel::setPinned,
+            onSave = viewModel::setSaved,
             onMakeTask = onMakeTask,
             onOpenTask = onOpenTask,
             onSaveEdit = { viewModel.saveEdit(it) },
@@ -403,6 +410,7 @@ fun ChannelFeed(
                         onOpenThread = actions.onOpenThread,
                         onStartThread = actions.onStartThread,
                         onPin = actions.onPin,
+                        onSave = actions.onSave,
                         onMakeTask = actions.onMakeTask,
                         onOpenTask = actions.onOpenTask,
                         attachmentActions = attachmentActions,
@@ -632,6 +640,7 @@ private fun MessageList(
     onOpenThread: ((FeedItem) -> Unit)?,
     onStartThread: ((FeedItem) -> Unit)?,
     onPin: ((FeedItem, Boolean) -> Unit)?,
+    onSave: ((FeedItem, Boolean) -> Unit)?,
     onMakeTask: ((FeedItem) -> Unit)?,
     onOpenTask: ((MessageTask) -> Unit)?,
     attachmentActions: AttachmentActions,
@@ -894,6 +903,7 @@ private fun MessageList(
                         onAddReaction,
                         onStartThread?.takeIf { item.canStartThread },
                         onPin?.takeIf { item.canPin },
+                        onSave?.takeIf { item.canSave },
                         onMakeTask?.takeIf { item.canMakeTask },
                         onOpenTask,
                         state.attachmentLinks,
@@ -1083,6 +1093,8 @@ internal fun MessageView(
     onStartThread: ((FeedItem) -> Unit)? = null,
     /** Null where nothing can be pinned, as in a thread. */
     onPin: ((FeedItem, Boolean) -> Unit)? = null,
+    /** Null where nothing can be saved, as in a thread. */
+    onSave: ((FeedItem, Boolean) -> Unit)? = null,
     /** Null where no task can be made of it, as in a thread. */
     onMakeTask: ((FeedItem) -> Unit)? = null,
     onOpenTask: ((MessageTask) -> Unit)? = null,
@@ -1097,7 +1109,7 @@ internal fun MessageView(
     // One edit at a time, and its message stays while its text is not saved.
     val canEdit = item.canEdit && editing == null
     val canDelete = item.canDelete && editing?.key != item.key
-    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null || onMakeTask != null
+    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null || onSave != null || onMakeTask != null
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
@@ -1105,6 +1117,7 @@ internal fun MessageView(
     val threadLabel = stringResource(R.string.thread_reply_in)
     val taskLabel = stringResource(R.string.task_from_message)
     val pinLabel = stringResource(if (item.pinned) R.string.pins_unpin else R.string.pins_pin)
+    val saveLabels = item.saveChoices.map { on -> on to stringResource(if (on) R.string.saved_add else R.string.saved_remove) }
     Box {
         Column(
             Modifier
@@ -1124,6 +1137,7 @@ internal fun MessageView(
                         if (item.canReact) add(CustomAccessibilityAction(reactLabel) { onAddReaction(item); true })
                         if (onStartThread != null) add(CustomAccessibilityAction(threadLabel) { onStartThread(item); true })
                         if (onPin != null) add(CustomAccessibilityAction(pinLabel) { onPin(item, !item.pinned); true })
+                        if (onSave != null) saveLabels.forEach { (on, label) -> add(CustomAccessibilityAction(label) { onSave(item, on); true }) }
                         if (onMakeTask != null) add(CustomAccessibilityAction(taskLabel) { onMakeTask(item); true })
                         if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
                         if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
@@ -1185,6 +1199,14 @@ internal fun MessageView(
                     onPin(item, !item.pinned)
                 })
             }
+            if (onSave != null) {
+                saveLabels.forEach { (on, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        menu = false
+                        onSave(item, on)
+                    })
+                }
+            }
             if (onMakeTask != null) {
                 DropdownMenuItem(text = { Text(taskLabel) }, onClick = {
                     menu = false
@@ -1225,6 +1247,14 @@ internal fun MessageContent(
                 painterResource(R.drawable.ic_pin),
                 contentDescription = stringResource(R.string.pins_mark),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(with(LocalDensity.current) { 14.sp.toDp() }),
+            )
+        }
+        if (item.saved == true) {
+            Icon(
+                painterResource(R.drawable.ic_bookmark),
+                contentDescription = stringResource(R.string.saved_mark),
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(with(LocalDensity.current) { 14.sp.toDp() }),
             )
         }
@@ -1391,6 +1421,8 @@ private fun noticeText(notice: FeedNotice): Int = when (notice) {
     FeedNotice.UNPIN_FAILED -> R.string.pins_unpin_failed
     FeedNotice.PIN_FORBIDDEN -> R.string.pins_forbidden
     FeedNotice.PINS_UNCLEAR -> R.string.pins_unclear
+    FeedNotice.SAVED_FAILED -> R.string.saved_change_failed
+    FeedNotice.SAVED_UNCLEAR -> R.string.saved_unclear
 }
 
 /** Longer than the pause within a double tap. */
