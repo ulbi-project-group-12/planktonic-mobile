@@ -771,9 +771,11 @@ public final class MessageFeed: ComposerDraft {
     private var owesEnd = false
 
     /// Cut off from the live end while the reader waits at it: the feed goes on by itself. A jump that
-    /// failed left them there; one under way is about to take them elsewhere.
+    /// failed left them there; one under way is about to take them elsewhere, and a visit that has not
+    /// reached its place still wants to (`catchUp`).
     private var isStuck: Bool {
-        owesEnd && hasNewer && followsEnd && visits > 0 && canSend && loadedOnce && destination?.failed != false
+        guard owesEnd, hasNewer, followsEnd, visits > 0, canSend, loadedOnce else { return false }
+        return destination.map { $0.failed && !$0.incomplete } ?? true
     }
 
     /// The rest of the way to the live end. False: not there yet.
