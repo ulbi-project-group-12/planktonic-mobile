@@ -378,6 +378,9 @@ class MessageRepository @Inject constructor(
     /** The `channel:removed` of a channel as they are counted, the count of now first. A removal is counted before it deletes. */
     fun observeRemovals(channelId: String): Flow<Int> = channelRemovals.map { it[channelId.lowercase()] ?: 0 }.distinctUntilChanged()
 
+    /** The same of all channels, by id in lower case: for what holds rows of many (UL-606). */
+    val removalCounts: StateFlow<Map<String, Int>> = channelRemovals.asStateFlow()
+
     /** The conversations the user has just left, until the shell has closed them. */
     val left: StateFlow<Set<String>> get() = departed.ids
 

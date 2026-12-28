@@ -18,6 +18,7 @@ import app.mobile.chats.PinRepository
 import app.mobile.chats.PresenceRepository
 import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
+import app.mobile.chats.SavedRepository
 import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
@@ -76,6 +77,7 @@ class RealtimeSync @Inject constructor(
     private val threads: ThreadRepository? = null,
     private val threadWork: ThreadWork? = null,
     private val pins: PinRepository? = null,
+    private val saved: SavedRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -183,6 +185,7 @@ class RealtimeSync @Inject constructor(
                 workspaces.current.collectLatest { workspace ->
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
+                    saved?.openWorkspace(workspace?.slug)
                     if (workspace == null) return@collectLatest
                     // Its debt could not be paid while another workspace was open.
                     if (owesList(workspace.slug)) settlements.trySend(Unit)
@@ -211,6 +214,7 @@ class RealtimeSync @Inject constructor(
         if (this.missed.value !== missed) return
         presence?.recovered(missed.slug)
         pins?.recovered(missed.slug)
+        saved?.recovered(missed.slug)
     }
 
     private enum class Repair { NONE, BEHIND, REFUSED }
@@ -288,6 +292,7 @@ class RealtimeSync @Inject constructor(
         // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
         if (state == ConnectionState.CONNECTED) pins?.connected() else pins?.disconnected()
+        if (state == ConnectionState.CONNECTED) saved?.connected() else saved?.disconnected()
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
@@ -367,8 +372,11 @@ class RealtimeSync @Inject constructor(
             MESSAGE_UPDATED, MESSAGE_DELETED -> {
                 (data["message"] as? JsonObject)?.let {
                     val decoded = runCatching { decodeMessage(it) }
-                    // First: Room may fail below, and the pins are not in it.
-                    decoded.getOrNull()?.let { message -> pins?.applyMessage(message) }
+                    // First: Room may fail below, and neither the pins nor the saved messages are in it.
+                    decoded.getOrNull()?.let { message ->
+                        pins?.applyMessage(message)
+                        saved?.applyMessage(message)
+                    }
                     // An edit can remove a mention and a deletion always does: the list has the count. One
                     // more doubt, so that edits without end are no requests without end.
                     uuid(it, "channelId")?.let { id -> write { conversations.doubtCount(id) } }

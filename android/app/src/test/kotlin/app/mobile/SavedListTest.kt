@@ -1,0 +1,507 @@
+package app.mobile
+
+import app.mobile.chats.SavedNotice.Kind
+import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.previewBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import kotlin.random.Random
+
+/** The "Saved" list of the workspace (UL-606). The rules are those of `SavedMessagesLiveTests.swift`. */
+class SavedListTest {
+    private fun SavedWorld.saves(vararg seqs: Long) = seqs.forEach { server.set(it, on = true) }
+
+    private fun limited(millis: Long) = httpError(429, """{"retryAfterMs":$millis}""")
+
+    @Test
+    fun theListHasTheNewestSaveFirstWithItsConversation() = savedWorld {
+        saves(1, 101, 3)
+        val next = hold()
+        openList()
+        assertNull(rows())
+        assertTrue(list!!.loading)
+        answer(next)
+        assertEquals(listOf(3L, 101L, 1L), rows())
+        assertFalse(list!!.loading || list!!.failed || list!!.hasOlder)
+        val (channel, direct) = list!!.entries!!
+        assertEquals("general" to ConversationKind.CHANNEL, channel.channelName to channel.kind)
+        assertEquals(null to ConversationKind.DIRECT, direct.channelName to direct.kind)
+        // Opened twice while it is read.
+        repeat(2) { openList() }
+        assertEquals(2, server.count("list"))
+    }
+
+    @Test
+    fun aForwardedMessageKeepsTheTextOfTheOriginalAfterAnEdit() = savedWorld {
+        val row = server.row(1)
+        server.messages[0] = row.copy(body = "", forwarded = app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded(body = "original", channelId = DM, createdAt = row.createdAt, messageId = idOf("original")))
+        saves(1)
+        openList()
+        // An event says nothing of the original.
+        hearAgain(server.row(1).copy(version = 2, forwarded = null))
+        assertEquals("original", list!!.entries!!.single().message.previewBody())
+    }
+
+    @Test
+    fun olderPagesAreAddedOnce() = savedWorld {
+        server.pageSize = 2
+        saves(1, 2, 3, 4, 101)
+        openList()
+        assertEquals(listOf(101L, 4L), rows())
+        assertTrue(list!!.hasOlder)
+        val next = hold()
+        repeat(2) { saved.loadOlder() }
+        now()
+        assertTrue(list!!.loadingOlder)
+        assertFalse(list!!.loading)
+        answer(next)
+        assertEquals(listOf(101L, 4L, 3L, 2L), rows())
+        assertEquals(next + 1, server.asked.size)
+        server.holds = false
+        // Its rows stay when one fails, and it can be asked for again.
+        server.failures += IOException()
+        saved.loadOlder()
+        now()
+        assertTrue(list!!.olderFailed)
+        assertFalse(list!!.failed)
+        saved.loadOlder()
+        now()
+        assertEquals(listOf(101L, 4L, 3L, 2L, 1L), rows())
+        assertFalse(list!!.hasOlder || list!!.olderFailed)
+        val asked = server.asked.size
+        saved.loadOlder()
+        now()
+        assertEquals(asked, server.asked.size)
+    }
+
+    @Test
+    fun aReconnectReadsTheSamePageSpan() = savedWorld {
+        server.pageSize = 2
+        saves(1, 2, 3, 4, 101)
+        openList()
+        saved.loadOlder()
+        now()
+        disconnect()
+        saves(102)
+        val next = hold()
+        connect()
+        assertEquals(listOf(101L, 4L, 3L, 2L), rows())
+        // "Show older" waits for it.
+        saved.loadOlder()
+        now()
+        assertTrue(list!!.loadingOlder)
+        answer(next)
+        assertEquals(listOf(101L, 4L, 3L, 2L), rows())
+        answer(next + 1)
+        assertEquals(listOf(102L, 101L, 4L, 3L), rows())
+        answer(next + 2)
+        assertEquals(listOf(102L, 101L, 4L, 3L, 2L, 1L), rows())
+        assertEquals(listOf("list", "list older", "list older"), server.names().drop(next))
+        // Without the screen nothing is read.
+        saved.closeList()
+        disconnect()
+        connect()
+        assertEquals(next + 3, server.asked.size)
+    }
+
+    @Test
+    fun aFailedReloadKeepsTheRowsAndTheNextOneReadsTheWholeSpan() = savedWorld {
+        server.pageSize = 2
+        saves(1, 2, 3, 4)
+        openList()
+        saved.loadOlder()
+        now()
+        server.failures += httpError(503)
+        openList()
+        assertEquals(listOf(4L, 3L, 2L, 1L), rows())
+        assertTrue(list!!.failed)
+        later(3_600_000)
+        val asked = server.asked.size
+        openList()
+        assertEquals(listOf("list", "list older"), server.names().drop(asked))
+        assertFalse(list!!.failed)
+    }
+
+    @Test
+    fun aWorkspaceThatIsRefusedShowsNothing() = savedWorld {
+        saves(1)
+        openList()
+        server.failures += httpError(404, """{"code":"workspace.not_found"}""")
+        openList()
+        assertNull(rows())
+        assertTrue(list!!.failed)
+        openList()
+        assertEquals(listOf(1L), rows())
+    }
+
+    @Test
+    fun aRecoveredServerIsAskedOnceMore() = savedWorld {
+        saves(1)
+        server.failures += httpError(503)
+        openList()
+        saved.recovered("team")
+        now()
+        assertEquals(listOf(1L), rows())
+        server.failures += httpError(503)
+        val next = hold()
+        openList()
+        saved.recovered("team")
+        server.holds = false
+        answer(next)
+        assertFalse(list!!.failed)
+        assertEquals(4, server.count("list"))
+    }
+
+    @Test
+    fun aPauseHoldsBackTheConnectionAndNotTheReader() = savedWorld {
+        saves(1)
+        openList()
+        server.failures += limited(20_000)
+        openList()
+        assertTrue(list!!.failed)
+        disconnect()
+        connect()
+        assertEquals(2, server.count("list"))
+        openList()
+        assertEquals(3, server.count("list"))
+        assertFalse(list!!.failed)
+        later(3_600_000)
+        assertEquals(3, server.count("list"))
+        // Asked for behind an older page that gets one.
+        server.pageSize = 1
+        saves(2)
+        openList()
+        server.failures += limited(20_000)
+        val next = hold()
+        saved.loadOlder()
+        now()
+        openList()
+        server.holds = false
+        answer(next)
+        assertEquals("list", server.names().last())
+        assertEquals(listOf(2L), rows())
+    }
+
+    // Removing.
+
+    @Test
+    fun aRowStaysUntilTheServerHasRemovedIt() = savedWorld {
+        saves(1, 2)
+        openList()
+        open()
+        val next = hold()
+        set(1, on = false, fromList = true)
+        assertEquals(listOf(2L, 1L), rows())
+        assertEquals(listOf(false, true), list!!.entries!!.map { it.isRemoving })
+        assertEquals(false, mark(1))
+        answer(next)
+        assertEquals(listOf(2L), rows())
+        answerAll()
+        assertEquals(listOf(2L), rows())
+        server.writes += httpError(400) to false
+        set(2, on = false, fromList = true)
+        assertEquals(listOf(2L), rows())
+        assertEquals(listOf(false), list!!.entries!!.map { it.isRemoving })
+        assertEquals(listOf(Kind.REMOVE_FAILED), notices)
+    }
+
+    @Test
+    fun aLostRemovalKeepsTheRowUntilARead() = savedWorld {
+        saves(1, 2)
+        openList()
+        server.writes += IOException() to true
+        val next = hold()
+        set(1, on = false, fromList = true)
+        answer(next)
+        assertEquals(listOf(2L, 1L), rows())
+        assertEquals(listOf(false, true), list!!.entries!!.map { it.isRemoving })
+        answer(next + 1)
+        assertEquals(listOf(2L), rows())
+        server.holds = false
+        server.writes += IOException() to true
+        server.failures += IOException()
+        set(2, on = false, fromList = true)
+        // Not known: the row is still there, and can be pressed again.
+        assertEquals(listOf(2L), rows())
+        assertEquals(listOf(false), list!!.entries!!.map { it.isRemoving })
+        assertEquals(listOf(Kind.UNCLEAR), notices)
+        openList()
+        assertEquals(emptyList<Long>(), rows())
+    }
+
+    @Test
+    fun aRemovalIsNotUndoneByAReadThatStartedBeforeIt() = savedWorld {
+        saves(1, 2)
+        openList()
+        val next = hold()
+        openList()
+        set(1, on = false, fromList = true)
+        answer(next + 1)
+        assertEquals(listOf(2L), rows())
+        answer(next)
+        assertEquals(listOf(2L), rows())
+        // Nor by a page that was asked for while it was out.
+        server.isSlow = true
+        set(2, on = false)
+        openList()
+        answer(next + 2)
+        answer(next + 3)
+        assertEquals(emptyList<Long>(), rows())
+    }
+
+    @Test
+    fun aRemovalIsUndoneByOneThatStartedAfter() = savedWorld {
+        saves(1, 2)
+        openList()
+        set(1, on = false, fromList = true)
+        assertEquals(listOf(2L), rows())
+        // Saved again on another device.
+        server.set(1, on = true)
+        openList()
+        assertEquals(listOf(1L, 2L), rows())
+        assertEquals(true, mark(1))
+    }
+
+    @Test
+    fun theFeedAndTheListKnowTheSame() = savedWorld {
+        saves(1)
+        openList()
+        assertEquals(true, mark(1))
+        assertNull(mark(2))
+        open()
+        set(1, on = false)
+        assertEquals(emptyList<Long>(), rows())
+        // Removed on another device, heard of by the channel's read alone.
+        saves(2)
+        openList()
+        server.set(2, on = false)
+        disconnect()
+        saved.closeList()
+        connect()
+        assertEquals(emptyList<Long>(), rows())
+    }
+
+    // What happens to the messages.
+
+    @Test
+    fun aLiveEditReplacesTheSavedCopyByVersion() = savedWorld {
+        saves(1, 2)
+        openList()
+        val old = server.row(1)
+        somebodyEdits(1, "new")
+        assertEquals(listOf("m2", "new"), bodies())
+        hearAgain(old)
+        assertEquals(listOf("m2", "new"), bodies())
+        // An edit during a read is over its answer, also of a page that is not here yet.
+        server.pageSize = 1
+        openList()
+        val next = hold()
+        saved.loadOlder()
+        now()
+        somebodyEdits(1, "newer")
+        answer(next)
+        assertEquals(listOf("m2", "newer"), bodies())
+    }
+
+    @Test
+    fun aDeletedMessageBecomesATombstone() = savedWorld {
+        saves(1, 2)
+        openList()
+        val next = hold()
+        openList()
+        val old = server.row(1)
+        somebodyDeletes(1)
+        assertEquals(listOf("m2", "–"), bodies())
+        answer(next)
+        hearAgain(old)
+        assertEquals(listOf("m2", "–"), bodies())
+        server.holds = false
+        set(1, on = false, fromList = true)
+        assertEquals(listOf("m2"), bodies())
+    }
+
+    // The channel is lost.
+
+    @Test
+    fun aLostChannelsEntriesGoAndAnOlderAnswerDoesNotBringThemBack() = savedWorld {
+        saves(1, 101)
+        openList()
+        val next = hold()
+        openList()
+        set(1, on = false, fromList = true)
+        repeat(2) { remove() }
+        assertEquals(listOf(101L), rows())
+        answer(next)
+        answer(next + 1)
+        assertEquals(listOf(101L), rows())
+        assertEquals(emptyList<Kind>(), notices)
+        // Back in the channel: what was saved is there again.
+        server.holds = false
+        server.set(2, on = true)
+        server.readable += CHANNEL
+        channelsApi.directMessages = { listOf(directMessage("Ada").copy(channelId = CHANNEL)) }
+        val lists = server.count("list")
+        repeat(2) { conversations.refresh("team") }
+        now()
+        assertEquals(listOf(2L, 101L), rows())
+        assertEquals(lists + 1, server.count("list"))
+    }
+
+    @Test
+    fun aRefusedChannelsEntriesHideUntilAListAskedLaterHasThem() = savedWorld {
+        saves(1, 101)
+        openList()
+        val next = hold()
+        openList()
+        messages.noteRefused(channel, messages.reactions.nextMoment())
+        now()
+        assertEquals(listOf(101L), rows())
+        answer(next)
+        assertEquals(listOf(101L), rows())
+        assertEquals(next + 1, server.asked.size)
+        // It can be read again: the list is asked for once.
+        server.holds = false
+        messages.refreshLatest(channel)
+        now()
+        assertEquals(listOf(101L, 1L), rows())
+        assertEquals(next + 2, server.asked.size)
+        repeat(3) { messages.refreshLatest(channel); now() }
+        assertEquals(next + 2, server.asked.size)
+    }
+
+    // Another person, another workspace.
+
+    @Test
+    fun aLateAnswerOfAnotherWorkspaceOrAccountIsDropped() = savedWorld {
+        saves(1)
+        val next = hold()
+        openList()
+        workspaces.switchTo("other")
+        now()
+        assertEquals("other", list!!.slug)
+        answer(next)
+        assertNull(rows())
+        // The screen follows the workspace.
+        answer(next + 1)
+        assertEquals(listOf(1L), rows())
+        saved.openList("other")
+        now()
+        signOut()
+        assertNull(list)
+        signIn("next")
+        answer(next + 2)
+        assertNull(rows())
+    }
+
+    // Any order.
+
+    @Test
+    fun anyOrderEndsAtTheServersList() {
+        for (seed in 1..400) {
+            val random = Random(seed)
+            savedWorld {
+                val log = mutableListOf<String>()
+                fun text() = "seed $seed: $log"
+                saves(1, 2, 101)
+                server.pageSize = 2
+                server.holds = true
+                val all = listOf(1L, 2L, 3L, 4L, 101L, 102L)
+                // By channel, the number of the first request after its last loss.
+                val lostAt = mutableMapOf<java.util.UUID, Int>()
+                val landed = mutableSetOf<Int>()
+                // A press after the loss shows, as every wish does.
+                val pressed = mutableSetOf<Long>()
+                var quietUntil = 0L
+                var isUp = true
+                fun out() = server.asked.indices.filter { !server.asked[it].gate.isCompleted }
+                fun reads(name: String) = server.names().count { it.startsWith(name) }
+                fun channelOf(seq: Long) = if (seq > 100) DM else CHANNEL
+                fun check() {
+                    for ((lost, since) in lostAt) {
+                        val isRead = landed.any { it >= since }
+                        if (!isRead) assertTrue(text(), rows().orEmpty().none { channelOf(it) == lost })
+                        if (!isRead) assertTrue(text(), all.none { channelOf(it) == lost && it !in pressed && mark(it) == true })
+                    }
+                    assertEquals(text(), rows().orEmpty().distinct(), rows().orEmpty())
+                }
+                fun receive(index: Int) {
+                    val request = server.asked[index]
+                    log += "answer $index ${request.name}"
+                    if (request.failure == null) landed += index
+                    answer(index)
+                    if ((request.failure as? retrofit2.HttpException)?.code() == 429) quietUntil = maxOf(quietUntil, test.testScheduler.currentTime + 60_000)
+                }
+                repeat(35) {
+                    server.isSlow = random.nextBoolean()
+                    val seq = all.random(random)
+                    // A list that the reader has asked for waits for the read before it, and for no pause.
+                    val kinds = if (list?.loading == true) listOf("ids") else listOf("ids", "list")
+                    val asked = kinds.map(::reads)
+                    var isPressed = false
+                    val wasQuiet = test.testScheduler.currentTime < quietUntil
+                    when (random.nextInt(18)) {
+                        0 -> { log += "open"; open(channelOf(seq)) }
+                        1 -> { log += "close"; saved.close("${channelOf(seq)}"); now() }
+                        2 -> { log += "list"; isPressed = true; openList() }
+                        3 -> { log += "older"; isPressed = true; saved.loadOlder(); now() }
+                        4 -> { log += "elsewhere $seq"; server.set(seq, random.nextBoolean()) }
+                        5, 6, 7 -> {
+                            val on = random.nextBoolean()
+                            log += "set $seq $on"
+                            server.writes.clear()
+                            when (random.nextInt(6)) {
+                                0 -> server.writes += IOException() to random.nextBoolean()
+                                1 -> server.writes += limited(60_000) to false
+                                2 -> server.writes += httpError(400) to false
+                            }
+                            pressed += seq
+                            set(seq, on, fromList = random.nextBoolean())
+                        }
+                        8, 9, 10, 11 -> out().randomOrNull(random)?.let { index -> isPressed = true; receive(index) }
+                        12 -> { log += "fails"; server.failures += listOf(IOException(), httpError(503), limited(60_000)).random(random) }
+                        13 -> if (isUp) { log += "edit $seq"; if (server.row(seq).deletedAt == null) if (random.nextInt(4) == 0) somebodyDeletes(seq) else somebodyEdits(seq, "v$it") }
+                        14 -> { log += "reconnect"; disconnect(); connect() }
+                        15 -> if (random.nextInt(3) == 0) {
+                            log += "removed ${channelOf(seq)}"
+                            remove(channelOf(seq))
+                            pressed.removeAll { channelOf(it) == channelOf(seq) }
+                            lostAt[channelOf(seq)] = server.asked.size
+                            server.readable += channelOf(seq)
+                        }
+                        16 -> { log += "waits"; isPressed = true; later(random.nextLong(1, 40) * 1_000) }
+                        17 -> { log += "recovered"; saved.recovered("team"); now() }
+                    }
+                    if (wasQuiet && !isPressed) assertEquals(text(), asked, kinds.map(::reads))
+                    check()
+                }
+                log += "end"
+                server.failures.clear()
+                server.writes.clear()
+                while (out().isNotEmpty()) {
+                    receive(out().random(random))
+                    check()
+                }
+                later(100_000)
+                answerAll()
+                open()
+                open(DM)
+                openList()
+                disconnect()
+                connect()
+                while (list!!.hasOlder) {
+                    saved.loadOlder()
+                    now()
+                }
+                assertEquals(text(), server.all(), rows())
+                assertEquals(text(), server.all().map { server.row(it) }.map { if (it.deletedAt == null) it.body else "–" }, bodies())
+                assertEquals(text(), all.map { it in server.all() }, all.map { mark(it) })
+                assertTrue(text(), list!!.entries!!.none { it.isRemoving })
+                assertFalse(text(), list!!.loading || list!!.failed)
+            }
+        }
+    }
+}
