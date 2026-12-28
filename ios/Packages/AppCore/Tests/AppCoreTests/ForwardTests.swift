@@ -606,6 +606,18 @@ struct ForwardRequestTests {
         #expect(model.hidden == .unconfirmed && model.failure == .failed)
     }
 
+    /// A refusal of the account says nothing about the source.
+    @Test func aRefusalOfTheAccountDoesNotCloseTheSource() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        let feed = try #require(world.directory.keptFeed(general))
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await world.server.answer(around: refusal(403, "auth.email_not_verified"))
+        await model.submit()
+        #expect(!feed.accessRefused)
+        #expect(model.failure == .failed)
+    }
+
     @Test func aMessageDeletedWhileInDoubtOffersNoRetry() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
@@ -1074,6 +1086,7 @@ struct ForwardedMessageTests {
     @Test(arguments: [
         (403, "channel.forbidden", ChannelDirectory.OriginalOutcome.unavailable),
         (404, "channel.not_found", .unavailable), (404, "message.not_found", .unavailable),
+        (403, "auth.email_not_verified", .unavailable),
         (500, "x", .failed), (offlineStatus, "x", .failed),
     ])
     func anOriginalThatCannotBeReadOpensNothing(
@@ -1086,7 +1099,7 @@ struct ForwardedMessageTests {
         await world.directory.openOriginal(quoted, navigation: world.navigation)
         #expect(world.navigation.showsOriginalOutcome && world.navigation.originalOutcome == outcome)
         #expect(world.navigation.channelID == nil)
-        #expect(source.accessRefused == (status < 500 && code != "message.not_found"))
+        #expect(source.accessRefused == code.hasPrefix("channel."))
     }
 
     @Test func aPageWithoutTheMessageOpensNothing() async throws {

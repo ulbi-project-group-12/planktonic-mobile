@@ -1872,7 +1872,6 @@ public final class MessageFeed: ComposerDraft {
         behind = true
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelBack() }
-        if !isConversation { Task { await loadNames() } }
         checkEnd()
     }
 

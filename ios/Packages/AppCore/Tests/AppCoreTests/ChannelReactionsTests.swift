@@ -1006,6 +1006,16 @@ struct ChannelReactionsTests {
         #expect(world.feed.reactions.notice == .failed)
     }
 
+    /// A refusal of the account is not one of the channel.
+    @Test func aRefusalOfTheAccountHidesNothing() async {
+        let world = await ReactionWorld { await $0.react(grace, "👍", on: 3) }
+        await world.server.fail(.answer(403, "auth.email_not_verified"))
+        world.tap("🎉", 3)
+        #expect(await eventually { await world.feed.reactions.notice == .failed })
+        await world.shows(3, "👍1")
+        #expect(world.feed.takesReactions)
+    }
+
     /// Every further refusal says nothing new.
     @Test func refusalsInARowReloadTheListsOnce() async {
         let world = await ReactionWorld()
