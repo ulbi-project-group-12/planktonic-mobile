@@ -44,7 +44,7 @@ data class TaskList200ResponseInnerSourceMessage (
     val authorName: kotlin.String?,
 
     @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
+    val channelId: java.util.UUID?,
 
     @SerialName(value = "channelReadable")
     val channelReadable: kotlin.Boolean,
@@ -53,7 +53,7 @@ data class TaskList200ResponseInnerSourceMessage (
     val deleted: kotlin.Boolean,
 
     @Contextual @SerialName(value = "messageId")
-    val messageId: java.util.UUID,
+    val messageId: java.util.UUID?,
 
     @SerialName(value = "preview")
     val preview: kotlin.String?

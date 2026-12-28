@@ -30,6 +30,8 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param title
+ * @param assigneeId
+ * @param clientRequestId
  * @param description
  * @param sourceMessageId
  */
@@ -39,6 +41,12 @@ data class TaskCreateRequest (
 
     @SerialName(value = "title")
     val title: kotlin.String,
+
+    @SerialName(value = "assigneeId")
+    val assigneeId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null,
+
+    @SerialName(value = "clientRequestId")
+    val clientRequestId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null,
 
     @SerialName(value = "description")
     val description: kotlin.String? = "",

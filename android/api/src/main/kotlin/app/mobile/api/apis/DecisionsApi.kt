@@ -20,11 +20,12 @@ interface DecisionsApi {
      * Save a message as a decision of the project
      * 
      * Responses:
-     *  - 201: Decision saved
+     *  - 201: Decision saved, or the one already stored for this clientRequestId
      *  - 400: Invalid decision fields, workspace slug or project key
      *  - 401: Authentication required
      *  - 403: Saving decisions or this source message is forbidden
      *  - 404: Project not found
+     *  - 409: clientRequestId was already used to save a decision with other content
      *
      * @param slug 
      * @param key 

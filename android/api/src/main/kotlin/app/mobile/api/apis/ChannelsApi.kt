@@ -11,6 +11,7 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminStats401Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
+import app.mobile.api.models.ChannelCreateGroupConversation409Response
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
 import app.mobile.api.models.ChannelCreateInvite201Response
 import app.mobile.api.models.ChannelCreateInviteRequest
@@ -74,10 +75,11 @@ interface ChannelsApi {
      * Create a group conversation
      * 
      * Responses:
-     *  - 201: Group conversation created
+     *  - 201: Group conversation created, or the one already created for this clientRequestId
      *  - 400: Invalid workspace slug or participant selection
      *  - 401: Authentication required
      *  - 404: Workspace or member not found
+     *  - 409: clientRequestId was already used: for other people, or for a group its author has left
      *
      * @param slug 
      * @param channelCreateGroupConversationRequest 

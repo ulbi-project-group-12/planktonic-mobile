@@ -490,6 +490,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "task.version_conflict")
     TASK_PERIOD_VERSION_CONFLICT("task.version_conflict"),
 
+    @SerialName(value = "task.client_request_id_reused")
+    TASK_PERIOD_CLIENT_REQUEST_ID_REUSED("task.client_request_id_reused"),
+
     @SerialName(value = "task.source_message_forbidden")
     TASK_PERIOD_SOURCE_MESSAGE_FORBIDDEN("task.source_message_forbidden"),
 
@@ -537,6 +540,9 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "decision.already_superseded")
     DECISION_PERIOD_ALREADY_SUPERSEDED("decision.already_superseded"),
+
+    @SerialName(value = "decision.client_request_id_reused")
+    DECISION_PERIOD_CLIENT_REQUEST_ID_REUSED("decision.client_request_id_reused"),
 
     @SerialName(value = "ticket.key_invalid")
     TICKET_PERIOD_KEY_INVALID("ticket.key_invalid"),
@@ -652,6 +658,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "channel.update_forbidden")
     CHANNEL_PERIOD_UPDATE_FORBIDDEN("channel.update_forbidden"),
 
+    @SerialName(value = "channel.client_request_id_reused")
+    CHANNEL_PERIOD_CLIENT_REQUEST_ID_REUSED("channel.client_request_id_reused"),
+
     @SerialName(value = "message.client_msg_id_reused")
     MESSAGE_PERIOD_CLIENT_MSG_ID_REUSED("message.client_msg_id_reused"),
 
@@ -759,6 +768,9 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "voice.channel_archived")
     VOICE_PERIOD_CHANNEL_ARCHIVED("voice.channel_archived"),
+
+    @SerialName(value = "search.timeout")
+    SEARCH_PERIOD_TIMEOUT("search.timeout"),
 
     @SerialName(value = "ai.request_not_found")
     AI_PERIOD_REQUEST_NOT_FOUND("ai.request_not_found"),
