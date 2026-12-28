@@ -30,6 +30,7 @@ import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
@@ -363,6 +364,25 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         reactionWrites += messageId
         messages.value = messages.value.map { if (it.channelId == channelId && it.id == messageId) it.copy(reactionsJson = json) else it }
     }
+
+    /** Thrown instead of writing a message's tasks: nothing of it is stored. */
+    var tasksFailure: Exception? = null
+
+    override suspend fun setTasks(channelId: String, messageId: String, json: String?) {
+        tasksFailure?.let { throw it }
+        messages.update { rows -> rows.map { if (it.channelId == channelId && it.id == messageId) it.copy(tasksJson = json) else it } }
+    }
+
+    /** How often all rows with tasks were looked through. */
+    var taskScans = 0
+
+    override suspend fun withTasks(): List<MessageEntity> = messages.value.filter { it.tasksJson != null }.also { taskScans++ }
+
+    override suspend fun findByIds(ids: List<String>): List<MessageEntity> = messages.value.filter { it.id in ids }
+
+    override suspend fun workspaceOf(channelId: String): String? = conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug
+
+    override fun observeById(id: String): Flow<MessageEntity?> = messages.map { rows -> rows.firstOrNull { it.id == id } }
 
     override suspend fun idsWithExtras(channelId: String): List<String> =
         messages.value.filter { it.channelId == channelId && (it.reactionsJson != null || it.threadReplyCount > 0) }.mapNotNull { it.id }

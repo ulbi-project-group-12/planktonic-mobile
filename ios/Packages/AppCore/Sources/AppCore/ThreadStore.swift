@@ -369,6 +369,7 @@ public final class ThreadStore {
         failure = nil
         self.root = prepared(root.replacing(heldChanges[rootID]).replacing(self.root))
         note(root.thread)
+        feed?.pins.learn([root])
         if let summary { feed?.noteThread(summary, rootID: rootID) }
 
         var byID = Dictionary(replies.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })

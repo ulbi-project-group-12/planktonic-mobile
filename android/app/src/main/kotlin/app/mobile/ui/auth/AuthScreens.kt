@@ -8,6 +8,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -75,6 +76,7 @@ import app.mobile.ui.feed.ThreadTextsViewModel
 import app.mobile.ui.feed.composerTexts
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
+import app.mobile.ui.tasks.MadeTaskNotice
 import app.mobile.ui.tasks.NewTaskSheet
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksListDetail
@@ -107,43 +109,57 @@ fun SessionRoot(
             val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
             val openedTask by tasksViewModel.openedTask.collectAsStateWithLifecycle()
             val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
-            MainScaffold(
-                chats = host.chats,
-                profile = { ProfileHome(user, viewModel, onSignOut) },
-                workspaceSwitcher = switcher,
-                online = rememberOnlinePeople(viewModel()),
-                onNewMessage = host.onNewMessage,
-                openedChannel = host.opened,
-                onOpenedHandled = host.onOpenedHandled,
-                departed = host.departed,
-                onDepartedClosed = host.onDepartedClosed,
-                conversation = { channelId, onOpenThread -> ChannelFeedRoute(channelId, onOpenThread) },
-                thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
-                pins = { channelId -> PinsRoute(channelId) },
-                notice = { NotificationPrompt() },
-                channelInfo = { channelId, title, onBack ->
-                    ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))
-                },
-                workspaceSlug = workspaces.current?.slug,
-                tasks = { backStack, adaptiveInfo, openChannel ->
-                    TasksListDetail(
-                        backStack,
-                        tasksUi,
-                        tasksNow,
-                        tasksConnection,
-                        adaptiveInfo,
-                        title = switcher,
-                        onPickProject = tasksViewModel::pickProject,
-                        onRefresh = tasksViewModel::refresh,
-                        onNewTask = tasksViewModel::startNewTask,
-                        card = { route, showBack, onBack ->
-                            TaskCardRoute(route, tasksViewModel, showBack, onBack, openChannel)
-                        },
-                    )
-                },
-                openedTask = openedTask,
-                onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
-            )
+            val taskProjects by tasksViewModel.taskProjects.collectAsStateWithLifecycle()
+            val taskProjectsFailed by tasksViewModel.taskProjectsFailed.collectAsStateWithLifecycle()
+            val madeTask by tasksViewModel.madeTask.collectAsStateWithLifecycle()
+            Box(Modifier.fillMaxSize()) {
+                MainScaffold(
+                    chats = host.chats,
+                    profile = { ProfileHome(user, viewModel, onSignOut) },
+                    workspaceSwitcher = switcher,
+                    online = rememberOnlinePeople(viewModel()),
+                    onNewMessage = host.onNewMessage,
+                    openedChannel = host.opened,
+                    onOpenedHandled = host.onOpenedHandled,
+                    departed = host.departed,
+                    onDepartedClosed = host.onDepartedClosed,
+                    conversation = { channelId, onOpenThread ->
+                        ChannelFeedRoute(
+                            channelId,
+                            onOpenThread,
+                            onMakeTask = { item -> item.id?.let { tasksViewModel.startTaskFromMessage(channelId, it, item.body) } },
+                            onOpenTask = { tasksViewModel.openTask(it.projectKey, it.key) },
+                        )
+                    },
+                    thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
+                    pins = { channelId -> PinsRoute(channelId) },
+                    notice = { NotificationPrompt() },
+                    channelInfo = { channelId, title, onBack ->
+                        ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))
+                    },
+                    workspaceSlug = workspaces.current?.slug,
+                    tasks = { backStack, adaptiveInfo, openChannel ->
+                        TasksListDetail(
+                            backStack,
+                            tasksUi,
+                            tasksNow,
+                            tasksConnection,
+                            adaptiveInfo,
+                            title = switcher,
+                            onPickProject = tasksViewModel::pickProject,
+                            onRefresh = tasksViewModel::refresh,
+                            onNewTask = tasksViewModel::startNewTask,
+                            card = { route, showBack, onBack ->
+                                TaskCardRoute(route, tasksViewModel, showBack, onBack, openChannel)
+                            },
+                        )
+                    },
+                    openedTask = openedTask,
+                    onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
+                    onLeave = tasksViewModel::leaveMessages,
+                )
+                madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
+            }
             NewMessageHost(chatsViewModel)
             NewChannelHost(newChannelViewModel)
             newTask?.let { state ->
@@ -153,6 +169,10 @@ fun SessionRoot(
                     onDetails = tasksViewModel::updateNewTaskDetails,
                     onSubmit = tasksViewModel::submitNewTask,
                     onDismiss = tasksViewModel::dismissNewTask,
+                    projects = taskProjects,
+                    onProject = { tasksViewModel.pickNewTaskProject(it) },
+                    projectsFailed = taskProjectsFailed,
+                    onReadProjects = tasksViewModel::refresh,
                 )
             }
         }

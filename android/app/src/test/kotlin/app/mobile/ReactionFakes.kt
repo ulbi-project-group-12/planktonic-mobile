@@ -21,6 +21,7 @@ import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.Reaction
 import app.mobile.data.local.reactions
+import app.mobile.tasks.TaskRepository
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
@@ -112,15 +113,17 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
     val tokens = signedInStore()
     val api = FakeMessagesApi(pageSize = 3).apply { seed(count) }
     val server = FakeReactionsApi(api)
-    val dao = FakeMessageDao()
     val conversationDao = FakeConversationDao()
-    private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
+    val dao = FakeMessageDao(conversationDao)
+    val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
     val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, tokens.signIns)
     private val access = ChannelAccess()
     val channelsApi = FakeChannelsApi()
-    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access)
+    val taskApi = FakeTasksApi()
+    val tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, test.backgroundScope, messages.plaques)
+    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access, tasks = tasks)
     val realtime = FakeRealtime(onState = messages::noteConnection)
     val reactions = ReactionRepository(messages, conversations, SessionApi(server), tokens.signIns, test.backgroundScope)
     lateinit var feed: FeedViewModel
@@ -141,6 +144,8 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
         feed.open(channel)
         feed.noteShown()
         test.backgroundScope.launch { feed.items.collect {} }
+        // As `RealtimeSync` does.
+        test.backgroundScope.launch { messages.plaques.saves.collect { messages.saveReactions() } }
         settle()
     }
 

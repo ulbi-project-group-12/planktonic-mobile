@@ -212,7 +212,7 @@ fun TaskListPane(
 }
 
 /** Not more than half of the width its row has left, so that its neighbour keeps some at any font scale. */
-private fun Modifier.atMostHalf(): Modifier = layout { measurable, constraints ->
+internal fun Modifier.atMostHalf(): Modifier = layout { measurable, constraints ->
     val half = if (constraints.hasBoundedWidth) constraints.maxWidth / 2 else constraints.maxWidth
     val placeable = measurable.measure(constraints.copy(minWidth = constraints.minWidth.coerceAtMost(half), maxWidth = half))
     layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
@@ -288,8 +288,12 @@ private fun TaskListItem(item: TaskItem, overdue: Boolean, unsaved: Boolean, sel
 }
 
 @Composable
-fun TaskStatusChip(item: TaskItem) {
-    val (container, content) = when (item.statusKind) {
+fun TaskStatusChip(item: TaskItem) = TaskStatusChip(item.statusKind, statusLabel(item))
+
+/** The colour is of the category; an unknown one is neutral. */
+@Composable
+fun TaskStatusChip(kind: TaskStatusKind, label: String) {
+    val (container, content) = when (kind) {
         TaskStatusKind.TODO -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
         TaskStatusKind.IN_PROGRESS -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         TaskStatusKind.REVIEW -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
@@ -297,7 +301,7 @@ fun TaskStatusChip(item: TaskItem) {
         TaskStatusKind.UNKNOWN -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.small) {
-        Text(statusLabel(item), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

@@ -99,6 +99,44 @@ class TaskEditingTest {
 
     // An answer
 
+    /** No read of the task answers: the plaques under messages know it from the save alone (UL-643). */
+    @Test
+    fun theAnswerToASaveTellsThePlaques() = test { tasks ->
+        val row = reactionRow().copy(id = "m", channelId = "general")
+        fun shown() = tasks.plaques.shown(row).map { it.title }
+        tasks.plaques.place("team", listOf("general"))
+        tasks.plaques.hearCreated("team", app.mobile.tasks.MessageRef("general", "m"), app.mobile.data.local.MessageTask("WEB-1", "WEB", "first", "TODO"), 3)
+        assertEquals(listOf("first"), shown())
+        val reads = CompletableDeferred<Unit>()
+        api.byKey = { _, _, _ -> reads.await(); refuse(404, "task.not_found") }
+        api.list = { _, _ -> reads.await(); emptyList() }
+        answer({ on(4, "HIGH").copy(title = "from the save") })
+        tasks.pick()
+        runCurrent()
+        assertEquals(listOf("from the save"), shown())
+        answer({ refuse(404, "task.not_found") })
+        tasks.mine.save(route, TaskFieldValue.Priority("URGENT"), tasks.item!!.base(TaskField.PRIORITY))
+        runCurrent()
+        assertEquals(emptyList<String>(), shown())
+        reads.complete(Unit)
+    }
+
+    /** Its workspace was left meanwhile: no list and no card is there to tell of the loss. */
+    @Test
+    fun theRefusalOfASaveInAWorkspaceThatWasLeftTellsThePlaques() = test { tasks ->
+        val row = reactionRow().copy(id = "m", channelId = "general")
+        tasks.plaques.place("team", listOf("general"))
+        tasks.plaques.hearCreated("team", app.mobile.tasks.MessageRef("general", "m"), app.mobile.data.local.MessageTask("WEB-1", "WEB", "t", "TODO"), 3)
+        val held = hold()
+        tasks.pick()
+        runCurrent()
+        tasks.activate(signIn, "other")
+        assertEquals(1, tasks.plaques.shown(row).size)
+        held.complete { refuse(404, "task.not_found") }
+        runCurrent()
+        assertEquals(0, tasks.plaques.shown(row).size)
+    }
+
     @Test
     fun aValueIsShownAtOnceOnCardAndRowAndTheAnswerReplacesIt() = test { tasks ->
         val held = hold()

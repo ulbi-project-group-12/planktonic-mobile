@@ -745,4 +745,19 @@
     <string name="task_due_clear">Убрать</string>
     <string name="task_due_time">Выбрать время</string>
     <string name="task_due_invalid">Такие дату и время сохранить нельзя. Проверьте их.</string>
+
+    <!-- Задача из сообщения и её плашка (UL-643). -->
+    <string name="task_from_message">Создать задачу</string>
+    <string name="task_from_message_title">Задача из сообщения</string>
+    <string name="task_from_message_pick">Выберите проект</string>
+    <string name="task_from_message_project_required">Выберите проект для задачи</string>
+    <string name="task_from_message_no_projects">В этом пространстве нет проекта, где вы можете создавать задачи.</string>
+    <string name="task_from_message_gone">Это сообщение недоступно.</string>
+    <string name="task_from_message_archived">Канал в архиве: из его сообщений задачи не создаются.</string>
+    <string name="task_from_message_hidden">Сейчас вы не можете читать его канал. Ваш текст сохранён и вернётся вместе с доступом.</string>
+    <string name="task_project_option">%1$s — %2$s</string>
+    <string name="task_made">Задача %1$s создана</string>
+    <string name="task_made_open">Открыть</string>
+    <string name="task_plaque_label">Задача %1$s, %2$s, %3$s</string>
+    <string name="task_plaque_open">открыть задачу</string>
 </resources>

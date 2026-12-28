@@ -24,14 +24,14 @@ struct DndSection: View {
         } header: {
             Text("Do not disturb")
         } footer: {
-            Text("Telegram and push wait; the notification center keeps everything.")
+            Text("A quiet period for Telegram and push; the notification center keeps everything.")
         }
     }
 
     @ViewBuilder private var loadedContent: some View {
         if let until = quietTime.activeUntil {
             Label(
-                "Paused until \(QuietTimeEndFormat.text(for: until, now: now, zone: zone))",
+                "Do not disturb until \(QuietTimeEndFormat.text(for: until, now: now, zone: zone))",
                 systemImage: "moon.zzz")
                 .foregroundStyle(.secondary)
             Button("Turn off") { turnOffDnd() }
@@ -40,7 +40,7 @@ struct DndSection: View {
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary)
         } else {
-            Text("Pause notifications")
+            Text("Choose a period")
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
@@ -163,7 +163,7 @@ struct WorkHoursSection: View {
             Text("Working hours")
         } footer: {
             Text(
-                "Outside these hours Telegram and push wait until the next working morning; the notification center keeps everything. Times are in your time zone, \(zone.identifier)."
+                "The hours when you want Telegram and push; the notification center keeps everything. Times are in your time zone, \(zone.identifier)."
             )
         }
     }
@@ -180,7 +180,7 @@ private struct WorkHoursEditor: View {
 
     var body: some View {
         Group {
-            Toggle("Limit notifications to working hours", isOn: enabledBinding)
+            Toggle("Use working hours", isOn: enabledBinding)
             VStack(alignment: .leading, spacing: 8) {
                 Text("Working days")
                     .font(.callout.weight(.semibold))
