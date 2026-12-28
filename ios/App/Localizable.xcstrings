@@ -1145,6 +1145,58 @@
         }
       }
     },
+    "Couldn't pin %lld messages.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Couldn't pin %lld message."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Couldn't pin %lld messages."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось закрепить %lld сообщение."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось закрепить %lld сообщения."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось закрепить %lld сообщений."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось закрепить %lld сообщения."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Couldn't pin the message.": {
       "localizations": {
         "ru": {
@@ -1161,6 +1213,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось сохранить сообщение на устройстве."
+          }
+        }
+      }
+    },
+    "Couldn't unpin %lld messages.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Couldn't unpin %lld message."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Couldn't unpin %lld messages."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось открепить %lld сообщение."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось открепить %lld сообщения."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось открепить %lld сообщений."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не удалось открепить %lld сообщения."
+                }
+              }
+            }
           }
         }
       }
@@ -2031,6 +2135,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Каналов пока нет."
+          }
+        }
+      }
+    },
+    "No answer from the server. Check the pinned messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не ответил. Проверьте список закреплённых сообщений."
           }
         }
       }
@@ -6669,16 +6783,6 @@
         }
       }
     },
-    "Paused until %@": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Приостановлено до %@"
-          }
-        }
-      }
-    },
     "Turn off": {
       "localizations": {
         "ru": {
@@ -6699,12 +6803,12 @@
         }
       }
     },
-    "Pause notifications": {
+    "Choose a period": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Приостановить уведомления"
+            "value": "Выберите срок"
           }
         }
       }
@@ -6749,12 +6853,12 @@
         }
       }
     },
-    "Telegram and push wait; the notification center keeps everything.": {
+    "A quiet period for Telegram and push; the notification center keeps everything.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Telegram и push подождут, в центре уведомлений всё сохранится."
+            "value": "Тихое время для Telegram и push; в центре уведомлений всё сохранится."
           }
         }
       }
@@ -6879,22 +6983,22 @@
         }
       }
     },
-    "Outside these hours Telegram and push wait until the next working morning; the notification center keeps everything. Times are in your time zone, %@.": {
+    "The hours when you want Telegram and push; the notification center keeps everything. Times are in your time zone, %@.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Вне этих часов Telegram и push ждут следующего рабочего утра, в центре уведомлений всё сохранится. Время — в вашем часовом поясе, %@."
+            "value": "Часы, когда вам нужны Telegram и push; в центре уведомлений всё сохранится. Время — в вашем часовом поясе, %@."
           }
         }
       }
     },
-    "Limit notifications to working hours": {
+    "Use working hours": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Присылать уведомления только в рабочие часы"
+            "value": "Учитывать рабочие часы"
           }
         }
       }
