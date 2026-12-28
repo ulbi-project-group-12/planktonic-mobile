@@ -275,7 +275,7 @@ private struct ReplyWorld {
     @discardableResult
     func send(_ text: String) -> String? {
         composer.draft = text
-        return directory.sendReply(of: composer, in: feed)
+        return directory.sendReply(of: composer, in: feed).id
     }
 
     /// What the thread shows, from the top on.
@@ -1170,7 +1170,7 @@ struct ThreadComposerTests {
         #expect(world.feed.composerBody == "@Grace")
         let text = "@Grace " + String(repeating: "a", count: MessageFeed.maxLength - 20)
         world.composer.draft = text
-        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == nil)
+        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == .refused)
         #expect(world.composer.draft == text)
         world.composer.draft = "@Grace"
         #expect(world.directory.sendReply(of: world.composer, in: world.feed) != nil)
@@ -1193,7 +1193,7 @@ struct ThreadComposerTests {
         world.composer.draft = "half"
         world.edit(3, to: "edited")
         // Nothing else goes out under the editor.
-        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == nil)
+        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == .refused)
         await world.server.holdWrites()
         let saving = Task { await world.save() }
         #expect(await eventually { await world.server.isHolding })

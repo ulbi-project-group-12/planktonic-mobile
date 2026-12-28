@@ -172,6 +172,7 @@ private struct ThreadContent: View {
     @State private var continuesAfter: Int?
     @State private var file: ChannelBound<DownloadPresentation>?
     @State private var downloadFailed = false
+    @State private var discardFailed = false
     /// The stored reply whose deletion waits for the confirmation.
     @State private var deleting: ChannelBound<FeedMessage>?
     @FocusState private var composing: Bool
@@ -232,7 +233,7 @@ private struct ThreadContent: View {
             changes: composer.changes, closed: feed.isClosed, deleting: $deleting.over(feed),
             authorName: { feed.authorName(for: $0, readerID: user.id) }, onDelete: delete))
         .onChange(of: thread.root == nil, initial: true) { _, hidden in
-            if hidden { (deleting, file, downloadFailed) = (nil, nil, false) }
+            if hidden { (deleting, file, downloadFailed, discardFailed) = (nil, nil, false, false) }
             noteShown()
         }
         .onChange(of: newCount) { old, new in
@@ -256,6 +257,11 @@ private struct ThreadContent: View {
         .onDisappear { onScreen = false }
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
+        }
+        .alert("Couldn't delete the message from this device.", isPresented: $discardFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
         }
         .sheet(item: $file.over(feed)) { $0.view.coversFeed(navigation) }
         .fullScreenCover(item: lightbox) { selection in
@@ -374,7 +380,8 @@ private struct ThreadContent: View {
             openImage: { attachments?.openImage($0, of: message, in: feed) }, download: download,
             menuContent: menu, canRetry: directory.composerBlock(for: feed) == nil,
             offersRetry: composer.canRetry(message.id),
-            onRetry: { directory.retry(message.id, of: feed, thread: composer) }, onDiscard: { composer.discard(message.id) },
+            onRetry: { directory.retry(message.id, of: feed, thread: composer) },
+            onDiscard: { if !composer.discard(message.id) { discardFailed = true } },
             onOpenOriginal: { original in Task { await directory.openOriginal(original, navigation: navigation) } })
     }
 

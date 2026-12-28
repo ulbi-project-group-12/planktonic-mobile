@@ -1640,15 +1640,15 @@ struct Composer: View {
     }
 
     private func send(evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil) {
-        if let thread {
-            if let id = directory.sendReply(of: thread, in: feed) { onSent(id) }
-            return
-        }
-        switch directory.sendDraft(of: feed, evenIfNotStored: reviewed) {
+        let outcome =
+            if let thread { directory.sendReply(of: thread, in: feed, evenIfNotStored: reviewed) } else {
+                directory.sendDraft(of: feed, evenIfNotStored: reviewed)
+            }
+        switch outcome {
         case .queued(let id):
             onSent(id)
         case .notStored:
-            notStoredDraft = feed.reviewedDraft
+            notStoredDraft = thread?.reviewedDraft ?? feed.reviewedDraft
             notStored = true
         case .refused: break
         }

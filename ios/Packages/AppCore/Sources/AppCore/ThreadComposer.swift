@@ -7,13 +7,14 @@ import OpenAPIRuntime
 /// the edits and deletions of stored ones. `ThreadStore` has what the server has.
 ///
 /// The outbox has it, for the sign-in: closing the thread, another channel, a refusal or another workspace
-/// loses nothing. It works through the channel's feed of the moment and has none while another workspace is
-/// open. In memory only, so it ends with the sign-in, the channel's removal and the app. The draft is also on
-/// the device (`DraftStore`).
+/// loses nothing. It works through the channel's feed of the moment and has none while the channel is not open.
+/// It ends with the sign-in and the channel's removal. The draft (`DraftStore`) and the unsent replies
+/// (`StoredMessage.rootId`, UL-1045) are also on the device; edits and deletions are in memory only.
 ///
-/// A reply keeps its `clientMsgId` for every try, so the server stores it once. Its row goes when the
-/// server's copy is known, whoever brings it first: the answer, the live event or a read. The user retries;
-/// the app does not by itself.
+/// A reply keeps its `clientMsgId` for every try, also after a restart, so the server stores it once. Its row
+/// and its record go when the server's copy is known, whoever brings it first: the answer, the live event or a
+/// read. The user retries; the app does not by itself, but for a reply that was "sending" when the app ended:
+/// that one goes once more, see `noteListed`.
 @MainActor
 @Observable
 public final class ThreadComposer: ComposerDraft {
@@ -27,6 +28,8 @@ public final class ThreadComposer: ComposerDraft {
     }
     /// Not confirmed yet, in the order written; `id` is the `clientMsgId`.
     public private(set) var unsent: [FeedMessage] = []
+    /// The same as the device keeps them, by `clientMsgId`.
+    private(set) var records: [String: StoredMessage] = [:]
     public let changes: MessageChanges
 
     private let client: Client
@@ -35,31 +38,33 @@ public final class ThreadComposer: ComposerDraft {
     private let authorID: String
     private let drafts: DraftStore
     private let place: DraftPlace
+    private weak var outbox: Outbox?
     private weak var feed: MessageFeed?
-    /// Without a feed: whether the replies already sent still go out one after another, as the channel's
-    /// messages do in another workspace. Not if the lists had lost the channel or had it archived.
+    /// Without a feed: whether replies still go out one after another, as the channel's messages do in another
+    /// workspace. Not if the lists had lost the channel or had it archived.
     @ObservationIgnored private var sendsAlone = false
     /// One at a time: the replies keep the order they were written in.
     @ObservationIgnored private(set) var sender: Task<Void, Never>?
-    /// The server said no to them, and not to those behind them.
-    @ObservationIgnored private var refused: Set<String> = []
-    /// A retry gets the same refusal.
-    private var refusedForGood: Set<String> = []
+    /// From an earlier run, "sending" since: nothing goes before a list of this run names the channel, unless the
+    /// reader presses Send or Retry.
+    @ObservationIgnored private(set) var isWaiting = false
+    /// From an earlier run, and the reader has sent nothing here since.
+    @ObservationIgnored private(set) var restored: Set<String> = []
     /// A try had no clear answer: the server may have them.
     @ObservationIgnored private var maybeStored: Set<String> = []
     /// Numbers of the replies changed here: a deletion can be tried again when the row is not loaded.
     @ObservationIgnored private var positions: [String: Int64] = [:]
     @ObservationIgnored private var retired = false
 
-    init(client: Client, rootID: String, authorID: String, feed: MessageFeed, drafts: DraftStore) {
+    init(client: Client, channelID: String, rootID: String, authorID: String, outbox: Outbox, drafts: DraftStore) {
         self.client = client
-        channelID = feed.channelID
+        self.channelID = channelID
         self.rootID = rootID
         self.authorID = authorID
+        self.outbox = outbox
         self.drafts = drafts
-        place = DraftPlace(channelID: feed.channelID, rootID: rootID)
-        self.feed = feed
-        changes = MessageChanges(inThreadOf: feed.changes)
+        place = DraftPlace(channelID: channelID, rootID: rootID)
+        changes = MessageChanges(client: client, inThreadOf: channelID, authorID: authorID)
         changes.target = self
     }
 
@@ -69,29 +74,68 @@ public final class ThreadComposer: ComposerDraft {
 
     // MARK: sending
 
-    /// Sends the draft and clears it. Returns the id of its row; nil: nothing to send, too long, an edit is
-    /// open, or no channel to send to.
-    func send() -> String? {
+    /// Sends the draft. It leaves the field, and the device, only once the reply is stored there, whose record
+    /// names it: the app can end in between. [evenIfNotStored]: as in `MessageFeed.send`. Refused: nothing to send,
+    /// too long, an edit is open, or no channel to send to.
+    func send(evenIfNotStored: Bool = false) -> MessageFeed.SendOutcome {
         let body = prepareDraftForSend().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend, changes.edit == nil, MessageFeed.fits(body) else { return nil }
-        let key = ClientMessageID.make()
-        unsent.append(
-            FeedMessage(
-                id: key, clientMsgId: key, seq: nil, authorId: authorID, body: body, createdAt: .now,
-                delivery: .sending))
-        // Before the request: the reply is in memory only, and once it may be sent its text is no draft.
+        guard canSend, changes.edit == nil, MessageFeed.fits(body), let outbox else { return .refused }
+        let added = outbox.addReply(
+            body, drafts: drafts.ids(at: place), to: rootID, in: channelID, evenIfNotStored: evenIfNotStored)
+        guard let record = added else {
+            drafts.renew(place)
+            return .notStored
+        }
+        append(record)
         drafts.clear(place)
+        outbox.noteWriting(in: channelID)
         rearm()
         startSending()
-        return key
+        return .queued(id: record.clientMsgId)
     }
 
-    public func canRetry(_ id: String) -> Bool { !refusedForGood.contains(id) }
+    /// What Send would take now, for "Send anyway".
+    public var reviewedDraft: MessageFeed.ReviewedDraft { .init(body: draftBody, files: []) }
+
+    private func append(_ record: StoredMessage) {
+        records[record.clientMsgId] = record
+        unsent.append(
+            FeedMessage(
+                id: record.clientMsgId, clientMsgId: record.clientMsgId, seq: nil, authorId: authorID,
+                body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending))
+    }
+
+    /// What an earlier run left, in the order written.
+    func restore(_ stored: [StoredMessage]) {
+        var isStopped = false
+        for var record in stored {
+            // The app ended while a failure was being stored: this one was not to overtake the failed one.
+            if isStopped, !record.failed {
+                record.failed = true
+                try? outbox?.store(record)
+            }
+            isStopped = isStopped || (record.failed && record.refused != true)
+            append(record)
+            restored.insert(record.clientMsgId)
+            maybeStored.insert(record.clientMsgId)
+        }
+        isWaiting = unsent.contains { $0.delivery == .sending }
+    }
+
+    /// False: the device could not take it. After a restart it is as it was before the change.
+    @discardableResult
+    func save(_ id: String) -> Bool {
+        guard let record = records[id], let outbox else { return true }
+        return (try? outbox.store(record)) != nil
+    }
+
+    public func canRetry(_ id: String) -> Bool { records[id]?.isFinal != true }
 
     /// Sends a failed reply again, under its own `clientMsgId`. A refused one goes only when it is asked for.
     func retry(_ id: String) {
         guard canSend, canRetry(id), unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return }
-        refused.remove(id)
+        records[id]?.refused = nil
+        outbox?.noteWriting(in: channelID)
         rearm()
         startSending()
     }
@@ -99,41 +143,108 @@ public final class ThreadComposer: ComposerDraft {
     /// Those that a failure of the sending stopped go with a Retry or a new reply, in their place: neither
     /// overtakes them, as in the channel.
     private func rearm() {
-        for index in unsent.indices where !refused.contains(unsent[index].id) { unsent[index].delivery = .sending }
+        for index in unsent.indices {
+            let id = unsent[index].id
+            guard records[id]?.refused != true else { continue }
+            restored.remove(id)
+            guard unsent[index].delivery == .failed else { continue }
+            unsent[index].delivery = .sending
+            records[id]?.failed = false
+            // Of an ended sign-in: the reader sends it in this one.
+            if let outbox { records[id]?.signIn = outbox.signIn }
+            save(id)
+        }
     }
 
-    /// Drops a failed reply. One the server may have after all is looked for.
-    public func discard(_ id: String) {
-        guard let index = unsent.firstIndex(where: { $0.id == id && $0.delivery == .failed }) else { return }
-        unsent.remove(at: index)
+    /// Drops a failed reply. One the server may have after all is looked for. False when the device could not
+    /// remove it: it stays, and the user is told.
+    @discardableResult
+    public func discard(_ id: String) -> Bool {
+        guard unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return true }
+        if let outbox, !outbox.discardReply(id) {
+            // The user asked for it not to go: only a Retry sends it now.
+            save(id)
+            return false
+        }
+        remove(id)
         if maybeStored.contains(id) { thread?.noteMissedEvents() }
+        return true
     }
+
+    func remove(_ id: String) {
+        unsent.removeAll { $0.id == id }
+        records[id] = nil
+    }
+
+    /// The device has let go of [id] already, or the server has it.
+    private func settle(_ id: String, in outbox: Outbox?) {
+        remove(id)
+        outbox?.replyStored(id, in: channelID)
+    }
+
+    /// The answer came to the sign-in before this one.
+    func noteStoredLate(_ id: String) {
+        guard records[id] != nil else { return }
+        settle(id, in: outbox)
+        thread?.noteMissedEvents()
+    }
+
+    /// A list of this run names the channel. What an earlier run left "sending" goes out now, but not into an
+    /// archive, nor while the channel is closed: `MessageFeed.reopen` tries again.
+    func noteListed(isArchived: Bool) {
+        if feed == nil { sendsAlone = !isArchived }
+        guard isWaiting else { return }
+        if isArchived { return failAll() }
+        if takesReplies { startSending() }
+    }
+
+    /// The lists have just lost the channel.
+    func noteUnlisted() { sendsAlone = false }
 
     private func startSending() {
-        feed?.unsent.noteWriting(in: channelID)
+        isWaiting = false
         guard sender == nil else { return }
-        sender = Task { await sendAll() }
+        // The outbox too: the answer can come when the sign-in is over.
+        sender = Task { [outbox] in await sendAll(in: outbox) }
     }
 
-    private static func takesReplies(_ feed: MessageFeed) -> Bool { feed.canSend && !feed.isArchived() }
+    private static func takesReplies(_ feed: MessageFeed) -> Bool {
+        feed.canSend && !feed.isClosed && !feed.isArchived()
+    }
 
-    private func sendAll() async {
+    private var takesReplies: Bool { feed.map(Self.takesReplies) ?? sendsAlone }
+
+    private func sendAll(in outbox: Outbox?) async {
+        // The reply whose own 429 has been waited out: a second one in a row stops the thread.
+        var limited: String?
         while let reply = unsent.first(where: { $0.delivery == .sending }) {
-            // The channel was lost or archived after the press.
-            guard feed.map(Self.takesReplies) ?? sendsAlone else {
+            // The channel was lost, closed or archived after the press.
+            guard takesReplies else {
                 failAll()
                 break
+            }
+            switch await outbox?.waitForLimit(in: channelID) ?? .free {
+            case .free: break
+            // Anything may have happened meanwhile.
+            case .waited: continue
+            case .tooLong:
+                failAll()
+                continue
             }
             do {
                 let answer = try await client.threadsCreate(
                     path: .init(channelId: channelID, messageId: rootID),
                     body: .json(.init(body: reply.body, clientMsgId: reply.id))
                 ).created.body.json
-                unsent.removeAll { $0.id == reply.id }
+                settle(reply.id, in: outbox)
                 // In the feed of now, which may not be the one it was sent from.
                 if !retired { feed?.showOwn(ThreadReply(answer), rootID: rootID) }
             } catch {
-                fail(reply.id, error)
+                if outbox?.noteReplyFailure(error, in: channelID) == true, limited != reply.id {
+                    limited = reply.id
+                } else {
+                    fail(reply.id, error)
+                }
             }
         }
         sender = nil
@@ -145,32 +256,40 @@ public final class ThreadComposer: ComposerDraft {
         if !retired { thread?.noteRefusedWrite(error, ofReply: false) }
         // Confirmed meanwhile, by the live event or a read: the answer says nothing about the others.
         guard let index = unsent.firstIndex(where: { $0.id == id }) else { return }
-        unsent[index].delivery = .failed
         if status.map({ $0 >= 500 }) ?? true { maybeStored.insert(id) }
-        // `message.client_msg_id_reused`, `thread.nested_reply`.
-        if status == 409 { refusedForGood.insert(id) }
         // Those behind it must not overtake it.
-        if isRefusal { refused.insert(id) } else { failAll() }
+        guard isRefusal else { return failAll() }
+        unsent[index].delivery = .failed
+        records[id]?.failed = true
+        records[id]?.refused = true
+        // `message.client_msg_id_reused`, `thread.nested_reply`.
+        if status == 409 { records[id]?.isFinal = true }
+        save(id)
     }
 
+    /// Not stored, one is sent once more after a restart.
     private func failAll() {
-        for index in unsent.indices { unsent[index].delivery = .failed }
+        isWaiting = false
+        for index in unsent.indices where unsent[index].delivery == .sending {
+            unsent[index].delivery = .failed
+            records[unsent[index].id]?.failed = true
+            save(unsent[index].id)
+        }
     }
 
     /// The server's copy of a reply, live or from a read. True: it was one of the unsent, whose row goes.
     @discardableResult
     func noteStored(_ message: FeedMessage) -> Bool {
         changes.noteConfirmed(message)
-        guard changes.isOwn(message), let index = unsent.firstIndex(where: { $0.id == message.clientMsgId })
-        else { return false }
-        unsent.remove(at: index)
+        guard changes.isOwn(message), unsent.contains(where: { $0.id == message.clientMsgId }) else { return false }
+        settle(message.clientMsgId, in: outbox)
         return true
     }
 
-    /// The channel is open again after another workspace.
+    /// The channel is open, for the first time or again after another workspace.
     func attach(to feed: MessageFeed) {
         self.feed = feed
-        changes.channel = feed.changes
+        changes.join(feed.changes)
     }
 
     func detach(from feed: MessageFeed) {
@@ -189,7 +308,7 @@ public final class ThreadComposer: ComposerDraft {
     func retire(cancelling: Bool = false) {
         retired = true
         if cancelling { sender?.cancel() }
-        unsent = []
+        (unsent, records) = ([], [:])
         changes.retire()
     }
 }

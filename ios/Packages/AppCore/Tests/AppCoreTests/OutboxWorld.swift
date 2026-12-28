@@ -19,6 +19,9 @@ enum World {
     /// In "team", Ada's with Grace, listed once the test has made it (UL-945).
     static let direct = "0190f5c4-0000-7000-8000-0000000000d1"
     static let channels = [general: "team", random: "team", side: "side"]
+    /// The messages whose threads the replies are in.
+    static let root = "0190f5c4-0000-7000-9000-00000000aaaa"
+    static let otherRoot = "0190f5c4-0000-7000-9000-00000000bbbb"
 }
 
 /// One run of the app. Once it is over, nothing of it reaches the files or the server.
@@ -234,6 +237,24 @@ actor OutboxServer {
     private(set) var rows: [Row] = []
     /// Every message request that arrived.
     private(set) var posts: [(author: String, channel: String, key: String, body: String)] = []
+    /// A reply in a thread (UL-1045). `seq` is its number there.
+    struct Reply: Sendable, Equatable {
+        let seq: Int
+        let channel: String
+        let root: String
+        let author: String
+        let key: String
+        let body: String
+    }
+    private(set) var replies: [Reply] = []
+    /// Every reply request that arrived.
+    private(set) var replyPosts: [(author: String, channel: String, root: String, key: String, body: String)] = []
+    /// Taken by the reply requests only, before anything else.
+    private var replyFaults: [Fault] = []
+    /// The same with this very answer.
+    private var replyAnswers: [(Int, String)] = []
+    /// Pages of threads asked for.
+    private(set) var threadReads = 0
     /// `attachmentIds` of every message request (UL-614), nil when it named none.
     private(set) var postedFiles: [[String]?] = []
     /// Ids given out by `upload-url`, in order.
@@ -247,6 +268,7 @@ actor OutboxServer {
     private var atOnceIn: [String: Int] = [:]
     /// Channels the user cannot read, lists do not name and nobody can write to.
     private(set) var closed: Set<String> = []
+    private var sealed: Set<String> = []
     private var faults: [Fault] = []
     /// Taken before `faults` by the requests of that channel only.
     private var channelFaults: [String: [Fault]] = [:]
@@ -320,7 +342,11 @@ actor OutboxServer {
     func fail(_ faults: Fault...) { self.faults += faults }
     func fail(_ faults: [Fault]) { self.faults += faults }
     func fail(_ faults: [Fault], in channel: String) { channelFaults[channel, default: []] += faults }
-    func heal() { faults = []; channelFaults = [:]; allowance = .max }
+    func failReplies(_ faults: [Fault]) { replyFaults += faults }
+    func answerReply(_ status: Int, _ code: String) {
+        replyAnswers.append((status, #"{"statusCode":\#(status),"code":"\#(code)","message":"no"}"#))
+    }
+    func heal() { faults = []; channelFaults = [:]; allowance = .max; replyFaults = []; replyAnswers = [] }
     /// [body]: the fields after `message`, e.g. `,"retryAfterMs":60000`.
     func limit(body: String, header: String?) { limitWait = (body, header) }
     func retryAfter(_ header: String, on status: Int) { retryAfter[status] = header }
@@ -333,6 +359,8 @@ actor OutboxServer {
     func allow(_ count: Int) { allowance = count }
     func close(_ channel: String) { closed.insert(channel) }
     func open(_ channel: String) { closed.remove(channel) }
+    /// Still in the lists, though its messages are refused.
+    func refuseMessages(_ refuse: Bool, of channel: String) { if refuse { sealed.insert(channel) } else { sealed.remove(channel) } }
     /// Message requests from now on are handled, and their answers travel until `release`.
     func hold(only channel: String? = nil, after skips: Int = 0) { (holding, holdOnly, holdSkips) = (true, channel, skips) }
     func holdLimit() { holdingLimit = true }
@@ -434,13 +462,18 @@ actor OutboxServer {
             if path.hasSuffix("?limit=1") { reads.append(channel) }
             if unreachable == channel { throw URLError(.notConnectedToInternet) }
             if path.hasSuffix("?limit=1"), let reading { return reading }
-            if closed.contains(channel) { return Self.missing }
+            if closed.contains(channel) || sealed.contains(channel) { return Self.missing }
             if path.contains("afterSeq=") {
                 searches += 1
                 if searchFails, searchFailsOnly ?? channel == channel { return Self.unavailable }
             }
             if searchFails, path.hasSuffix("?limit=1") { return Self.unavailable }
             return (200, page(channel, path))
+        case "channels" where parts.count == 6 && parts[5] == "replies":
+            if method == "POST" { return try await reply(parts[2], parts[4], author, body) }
+            threadReads += 1
+            if closed.contains(parts[2]) { return Self.missing }
+            return (200, threadPage(parts[2], parts[4], path))
         case "workspaces" where parts.last == "leave": return try leaveGroup(parts[4])
         case "workspaces" where parts.count == 5 && parts[3] == "channels":
             if detailFails { return Self.unavailable }
@@ -485,6 +518,64 @@ actor OutboxServer {
             (shown, more) = (Array(found.prefix(50)), found.count > 50)
         }
         return #"{"messages":[\#(shown.map(Self.wire).joined(separator: ","))],"hasMore":\#(more)\#(after)}"#
+    }
+
+    static func wire(_ reply: Reply) -> String {
+        let body = String(decoding: try! JSONEncoder().encode(reply.body), as: UTF8.self)
+        let id = reply.root.suffix(4) + String(format: "%08d", reply.seq)
+        return #"{"id":"0190f5c4-0000-7000-a000-\#(id)","parentId":"\#(reply.root)","threadSeq":\#(reply.seq),"channelId":"\#(reply.channel)","authorId":"\#(reply.author)","clientMsgId":"\#(reply.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false,"tasks":[]}"#
+    }
+
+    func event(_ reply: Reply) -> SocketEvent {
+        let thread = #"{"replyCount":\#(reply.seq),"lastReplyAt":"2026-12-10T11:00:00.000Z","recentReplierIds":["\#(reply.author)"]}"#
+        return SocketEvent(payload: #"["thread:reply:new",{"reply":\#(Self.wire(reply)),"thread":\#(thread)}]"#)!
+    }
+
+    func replies(to root: String) -> [Reply] { replies.filter { $0.root == root } }
+
+    /// Any id is a root here.
+    private func threadPage(_ channel: String, _ root: String, _ path: String) -> String {
+        func number(_ name: String) -> Int? {
+            path.components(separatedBy: name + "=").dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) }
+        }
+        let all = replies.filter { $0.channel == channel && $0.root == root }
+        let rest = all.filter { $0.seq > number("afterThreadSeq") ?? 0 }
+        let page = rest.prefix(number("limit") ?? 50)
+        let head = #"{"id":"\#(root)","seq":"1","channelId":"\#(channel)","authorId":"\#(World.grace)","clientMsgId":"\#(root)","body":"root","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+        return #"{"root":\#(head),"replies":[\#(page.map(Self.wire).joined(separator: ","))],"hasMore":\#(rest.count > page.count)}"#
+    }
+
+    /// As the api: a key the author has used is answered with what is stored under it, before anything else.
+    private func reply(_ channel: String, _ root: String, _ author: String, _ body: Data) async throws -> (Int, String) {
+        struct Request: Decodable { let clientMsgId: String; let body: String }
+        let request = try JSONDecoder().decode(Request.self, from: body)
+        replyPosts.append((author, channel, root, request.clientMsgId, request.body))
+        if !replyAnswers.isEmpty { return replyAnswers.removeFirst() }
+        let fault = replyFaults.isEmpty ? nil : replyFaults.removeFirst()
+        switch fault {
+        case .unavailable?: return Self.unavailable
+        case .offline?: throw URLError(.notConnectedToInternet)
+        case .cancelled?: throw CancellationError()
+        case .refused?, .invalid?, .unknownCode?:
+            return (403, #"{"statusCode":403,"code":"message.send_forbidden","message":"no"}"#)
+        case .limited?: return limited
+        case .answerLost?, .cancelledAfter?, nil: break
+        }
+        if closed.contains(channel) { return Self.missing }
+        if rows.contains(where: { $0.key == request.clientMsgId && $0.author == author }) {
+            return (409, #"{"statusCode":409,"code":"message.client_msg_id_reused","message":"no"}"#)
+        }
+        let known = replies.first { $0.key == request.clientMsgId && $0.author == author }
+        let stored = known ?? Reply(
+            seq: replies(to: root).count + 1, channel: channel, root: root, author: author, key: request.clientMsgId,
+            body: request.body)
+        if known == nil { replies.append(stored) }
+        if holding, holdOnly == nil || holdOnly == channel {
+            if holdSkips > 0 { holdSkips -= 1 } else { await wait() }
+        }
+        if fault == .answerLost { return Self.unavailable }
+        if fault == .cancelledAfter { throw CancellationError() }
+        return (201, Self.wire(stored))
     }
 
     private func create(_ channel: String, _ author: String, _ body: Data) async throws -> (Int, String) {
@@ -552,7 +643,7 @@ private struct LifeTransport: ClientTransport {
         var data = Data()
         if let body { data = try await Data(collecting: body, upTo: 1 << 20) }
         // Two steps of their own: the request leaves, the answer comes. The rest only reads.
-        let counted = operationID == Operations.MessagesCreate.id
+        let counted = [Operations.MessagesCreate.id, Operations.ThreadsCreate.id].contains(operationID)
         struct Sent: Decodable { let clientMsgId: String }
         let key = counted ? try JSONDecoder().decode(Sent.self, from: data).clientMsgId : ""
         // Counted with its step, so that once a run is over the count has all it sent and nothing else.
@@ -613,6 +704,23 @@ final class Device {
 
         func feed(_ channel: String = World.general) -> MessageFeed {
             directory.feed(for: channel, authorID: session.user?.id ?? "")!
+        }
+        /// The unsent replies to [root], opened or not.
+        func replies(_ channel: String = World.general, to root: String = World.root) -> [FeedMessage] {
+            session.outbox?.threadComposers[channel]?[root]?.unsent ?? []
+        }
+        /// The composer of the thread. Without a screen: that one's read would confirm what the server has.
+        func thread(_ channel: String = World.general, _ root: String = World.root) -> ThreadComposer {
+            let feed = feed(channel)
+            session.outbox?.openComposer(of: root, in: feed)
+            return feed.threadComposers[root]!
+        }
+        func reply(
+            _ text: String, in channel: String = World.general, to root: String = World.root, anyway: Bool = false
+        ) -> MessageFeed.SendOutcome {
+            let thread = thread(channel, root)
+            thread.draft = text
+            return directory.sendReply(of: thread, in: feed(channel), evenIfNotStored: anyway ? thread.reviewedDraft : nil)
         }
         func unsent(_ channel: String = World.general) -> [FeedMessage] { session.outbox?.messages(in: channel) ?? [] }
         /// As RootView does once the sign-in screen shows.

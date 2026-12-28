@@ -109,7 +109,7 @@ public final class MessageChanges {
     public var canModerate: Bool { channel?.canModerate ?? moderates }
     private var moderates = false
     /// In a thread: the channel's changes, which know the right. They end with each feed.
-    weak var channel: MessageChanges?
+    private(set) weak var channel: MessageChanges?
     /// Changes without an answer, by message id.
     private(set) var pending: [String: OwnChange] = [:]
 
@@ -123,10 +123,10 @@ public final class MessageChanges {
 
     @ObservationIgnored weak var target: (any ChangeTarget)?
     private let client: Client
-    private let workspaceSlug: String
+    private var workspaceSlug: String
     private let channelID: String
     private let authorID: String
-    private let isConversation: Bool
+    private var isConversation: Bool
     private var retired = false
     private var editors = 0
     @ObservationIgnored private(set) var moderationRead: Task<Void, Never>?
@@ -144,14 +144,18 @@ public final class MessageChanges {
         self.isConversation = isConversation
     }
 
-    /// For the replies of a thread in the channel of [channel].
-    init(inThreadOf channel: MessageChanges) {
-        client = channel.client
-        workspaceSlug = channel.workspaceSlug
-        channelID = channel.channelID
-        authorID = channel.authorID
-        isConversation = channel.isConversation
-        self.channel = channel
+    /// For the replies of a thread, whose channel may not be open yet: see `join`.
+    init(client: Client, inThreadOf channelID: String, authorID: String) {
+        self.client = client
+        workspaceSlug = ""
+        self.channelID = channelID
+        self.authorID = authorID
+        isConversation = false
+    }
+
+    /// The channel of the thread is open.
+    func join(_ channel: MessageChanges) {
+        (workspaceSlug, isConversation, self.channel) = (channel.workspaceSlug, channel.isConversation, channel)
     }
 
     /// The feed is over (sign-out, another workspace, the channel removed): late answers change nothing.

@@ -8,6 +8,9 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// With files (UL-614). An app of before leaves such a record alone instead of sending the text
     /// without them.
     static let versionWithFiles = 2
+    /// A reply in a thread (UL-1045). An app of before leaves such a record alone instead of sending the text into
+    /// the channel.
+    static let versionWithRoot = 3
 
     private(set) var version = Self.currentVersion
     let clientMsgId: String
@@ -20,7 +23,7 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// Also the order written: `Outbox` never gives two messages the same time.
     let createdAt: Date
     /// False: to be sent, or sent without the answer having been handled.
-    let failed: Bool
+    var failed: Bool
     /// A failed one the app sends again by itself at this time (UL-822); nil: only the user does.
     var retryAt: Date? = nil
     /// The failed attempts in a row of its channel's current run of retries; nil after a success or a
@@ -55,6 +58,20 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// Each `StoredDraft.id` that the draft this was made of may have on the device (UL-611): sent now, so it never
     /// shows in a composer again, also when the app ended before that draft was erased.
     var drafts: Set<String>? = nil
+    /// The message whose thread this is a reply in; nil for a message of the channel. Only through `asReply`. A
+    /// reply has none of the retry times, positions and files above.
+    private(set) var rootId: String? = nil
+    /// A reply that the server refused: it goes only when it is itself retried, or never if [isFinal].
+    var refused: Bool? = nil
+    /// Its key is taken by another message: a retry would get the same refusal.
+    var isFinal: Bool? = nil
+
+    func asReply(to rootID: String) -> StoredMessage {
+        var record = self
+        record.version = Self.versionWithRoot
+        record.rootId = rootID.lowercased()
+        return record
+    }
 
     /// The record of a message with [files]; unchanged without any.
     func withFiles(_ files: [FeedAttachment], refused: Bool) -> StoredMessage {
@@ -366,12 +383,14 @@ public struct OutboxFiles: OutboxStorage {
         guard file.pathExtension == "json" else { return .damaged }
         guard let data = try? Data(contentsOf: file) else { return .unknown }
         if let version = try? JSONDecoder().decode(Version.self, from: data).version,
-            version > StoredMessage.versionWithFiles
+            version > StoredMessage.versionWithRoot
         {
             return .unknown
         }
         guard let message = try? JSONDecoder().decode(StoredMessage.self, from: data),
-            [StoredMessage.currentVersion, StoredMessage.versionWithFiles].contains(message.version),
+            (StoredMessage.currentVersion...StoredMessage.versionWithRoot).contains(message.version),
+            // Anything else could send a reply into the channel.
+            (message.version == StoredMessage.versionWithRoot) == (message.rootId != nil), message.rootId != "",
             // Under another name it could never be deleted.
             message.clientMsgId == file.deletingPathExtension().lastPathComponent
         else { return .damaged }

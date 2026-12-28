@@ -84,6 +84,8 @@ public final class ChannelDirectory {
     /// The workspace whose lists have loaded at least once: until then an empty list means
     /// "loading", not "no channels".
     public private(set) var loadedSlug: String?
+    /// The sign-in those lists were asked for in.
+    @ObservationIgnored private var listsSignIn: Int?
     public private(set) var loadFailure: WorkspaceFailure?
     /// The current workspace's message search (UL-678); made with the workspace and kept across
     /// reloads, so leaving the Search tab or switching the layout does not lose it.
@@ -266,6 +268,7 @@ public final class ChannelDirectory {
             loadFailure = nil
         }
         let startedScope = scope
+        let signIn = sessionClient.signIn
         do {
             let client = self.client
             let sightings = sessionClient.sightings
@@ -457,8 +460,9 @@ public final class ChannelDirectory {
             let gone = dms.filter { !$0.peer.active }.map(\.peer.userId)
                 + groupList.flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
             presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
-            loadedSlug = slug
+            (loadedSlug, listsSignIn) = (slug, signIn)
             loadFailure = nil
+            tellLists(lost: Set(lost.map { $0.lowercased() }))
             return true
         } catch {
             guard started == generation else {
@@ -738,10 +742,12 @@ public final class ChannelDirectory {
         return feed.sendDraft(evenIfNotStored: reviewed == feed.reviewedDraft)
     }
 
-    /// Sends the draft of a thread in [feed], unless its composer is closed. Returns the id of its row;
-    /// nil: nothing was sent, and the draft stays.
-    public func sendReply(of thread: ThreadComposer, in feed: MessageFeed) -> String? {
-        composerBlock(for: feed) == nil ? thread.send() : nil
+    /// Sends the draft of a thread in [feed], unless its composer is closed. [evenIfNotStored]: as in `sendDraft`.
+    public func sendReply(
+        of thread: ThreadComposer, in feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
+    ) -> MessageFeed.SendOutcome {
+        guard composerBlock(for: feed) == nil else { return .refused }
+        return thread.send(evenIfNotStored: reviewed == thread.reviewedDraft)
     }
 
     /// Retry of a failed message of [feed], or of a [thread] in it. Not in a closed composer: the channel may
@@ -998,16 +1004,24 @@ public final class ChannelDirectory {
         var ids = outbox.notes.channels
         // Until the lists of a workspace are there, nothing is missing from them.
         if let workspaceSlug, loadedSlug == workspaceSlug {
-            // Once removed, a thread's draft is no more a reason to ask than the channel's own.
+            // Once removed, a thread's draft or edit is no more a reason to ask than the channel's own.
             ids.formUnion(
                 outbox.channels.subtracting(listedIDs).filter {
                     !removed.contains($0) || !outbox.messages(in: $0).isEmpty
+                        || !outbox.threadWork(in: $0).unsent.isEmpty
                 })
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
         } else {
             ids.formUnion(outbox.overdueChannels)
         }
         return ids.filter { !outbox.notes.isLeaving($0) }
+    }
+
+    /// The outbox may send what waited for a list of this sign-in.
+    private func tellLists(lost: Set<String> = []) {
+        guard let outbox = outbox?(), loadedSlug != nil, loadedSlug == workspaceSlug, listsSignIn == sessionClient.signIn
+        else { return }
+        outbox.noteLists(listedIDs.subtracting(removed), archived: archivedChannels, lost: lost)
     }
 
     private var listedIDs: Set<String> {
@@ -1024,6 +1038,8 @@ public final class ChannelDirectory {
             outbox.forget(channels: lostBeforeProfile)
             lostBeforeProfile = []
         }
+        // The lists may have come before the profile.
+        tellLists()
         lostChannels.askNow()
     }
 

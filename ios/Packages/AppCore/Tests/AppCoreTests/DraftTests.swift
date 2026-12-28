@@ -194,7 +194,7 @@ struct DraftTests {
         #expect(device.app.directory.sendDraft(of: device.app.feed()).id != nil)
         #expect(device.app.feed().draft.isEmpty)
         #expect(device.drafts == ["a reply", "kept"])
-        #expect(device.app.directory.sendReply(of: try composer(device), in: device.app.feed()) != nil)
+        #expect(device.app.directory.sendReply(of: try composer(device), in: device.app.feed()).id != nil)
         #expect(device.drafts == ["kept"])
     }
 

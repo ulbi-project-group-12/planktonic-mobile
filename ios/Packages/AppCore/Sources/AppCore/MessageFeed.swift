@@ -2027,6 +2027,7 @@ public final class MessageFeed: ComposerDraft {
         for thread in threads.values { thread.noteChannelBack() }
         uploads.noteChannelBack()
         checkEnd()
+        unsent.noteReopened(channelID)
     }
 
     /// The rows go from the screen: the reader reads none of them, and their place is kept.

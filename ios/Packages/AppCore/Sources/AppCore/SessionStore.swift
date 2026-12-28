@@ -603,7 +603,7 @@ public final class SessionStore {
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
                 draftStorage: draftStorage, clock: clock)
-            outbox?.onStoredLate = { [weak self] in self?.outbox?.confirm([$0], in: $1) }
+            outbox?.onStoredLate = { [weak self] in self?.outbox?.confirmLate($0, in: $1) }
             // "Sign out" was pressed before the profile came: nothing is sent or shown any more.
             if signingOut { forgetUnsent() } else { outbox?.resume() }
         }

@@ -11,6 +11,9 @@ import OpenAPIRuntime
 /// A message is on the device before its request goes out and until the server's copy has come, so
 /// the app may end at any point: the next start sends it again under the same `clientMsgId`, which
 /// the server stores once.
+///
+/// The replies in threads are on the device in the same way (UL-1045), but `ThreadComposer` holds and sends
+/// them: they are never among `entries`, whose messages go into the channel.
 @MainActor
 @Observable
 public final class Outbox {
@@ -90,6 +93,8 @@ public final class Outbox {
     /// `retryAt`. Nothing of the channel goes before it: not a Retry, not after a restart (UL-823), nor
     /// once the message that met it is gone or given up (UL-824). Stored with `limitedUntil`.
     @ObservationIgnored private var serverUntil: [String: ContinuousClock.Instant] = [:]
+    /// The channels that a list of this run names, and not as archived.
+    @ObservationIgnored private var listed: Set<String> = []
 
     /// How long messages wait for their author once the server has ended the session (UL-875).
     nonisolated static let keptFor: TimeInterval = 30 * 24 * 60 * 60
@@ -141,7 +146,12 @@ public final class Outbox {
             }
         }
         // Another person's wait for them, unseen (UL-875).
+        var replies: [DraftPlace: [StoredMessage]] = [:]
         for record in own.sorted(by: { $0.createdAt < $1.createdAt }) {
+            if let rootID = record.rootId {
+                replies[DraftPlace(channelID: record.channelId, rootID: rootID), default: []].append(restored(record))
+                continue
+            }
             var entry = Entry(
                 channelID: record.channelId,
                 message: FeedMessage(
@@ -197,6 +207,9 @@ public final class Outbox {
             }
             entries.append(entry)
         }
+        for (place, replies) in replies {
+            composer(of: place.rootID ?? "", in: place.channelID).restore(replies)
+        }
         // With what is left now: a wait does not start over at each start, passed ones go, and those of
         // the records no longer need them.
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
@@ -204,14 +217,130 @@ public final class Outbox {
         if !notes.owed.isEmpty { retryNotes() }
     }
 
+    /// The record of a reply from an earlier run, as this one goes on with it. The same rules as for a message.
+    private func restored(_ stored: StoredMessage) -> StoredMessage {
+        var record = stored
+        let isOfThisSignIn = (record.signIn ?? "") == signIn
+        let isNoted =
+            isOfThisSignIn
+            && (notes.isUnreadable || notes.messages(of: record.channelId).contains(record.clientMsgId))
+        if !isOfThisSignIn {
+            // The server ended the sign-in that wrote it: only the user sends it now.
+            if !marksUnreadable { record.signIn = signIn }
+            record.failed = true
+            let endedAt = record.endedAt ?? .now
+            record.keptSince = min(record.keptSince ?? endedAt, endedAt)
+            record.endedAt = nil
+        } else if marksUnreadable || isNoted {
+            // It may have been removed, or be of a group that was left: the user decides.
+            record.failed = true
+        }
+        if let keptSince = record.keptSince, keptSince > .now { record.keptSince = .now }
+        if record != stored, (try? store(record)) == nil, isNoted { unsaved.insert(record.clientMsgId) }
+        return record
+    }
+
     /// What the reader writes in threads (UL-988), by channel and root. For this sign-in: it outlives the feeds,
-    /// which end with their workspace. In memory only, but for the drafts.
+    /// which end with their workspace. Also of threads not opened since the start, if replies there are unsent.
     private(set) var threadComposers: [String: [String: ThreadComposer]] = [:]
 
+    private var composers: [ThreadComposer] { threadComposers.values.flatMap(\.values) }
+
+    /// Every unsent reply.
+    private var replies: [StoredMessage] { composers.flatMap(\.records.values) }
+
+    @discardableResult
+    private func composer(of rootID: String, in channelID: String) -> ThreadComposer {
+        if let composer = threadComposers[channelID]?[rootID] { return composer }
+        let composer = ThreadComposer(
+            client: client, channelID: channelID, rootID: rootID, authorID: accountID, outbox: self, drafts: drafts)
+        threadComposers[channelID, default: [:]][rootID] = composer
+        return composer
+    }
+
     func openComposer(of rootID: String, in feed: MessageFeed) {
-        guard !retired, threadComposers[feed.channelID]?[rootID] == nil else { return }
-        threadComposers[feed.channelID, default: [:]][rootID] = ThreadComposer(
-            client: client, rootID: rootID, authorID: accountID, feed: feed, drafts: drafts)
+        guard !retired else { return }
+        composer(of: rootID, in: feed.channelID).attach(to: feed)
+    }
+
+    // MARK: replies
+
+    /// Stores a reply as "sending"; its `ThreadComposer` then sends it. Nil: the device could not, and the text
+    /// has to stay where it is. [drafts]: as in `StoredMessage`.
+    func addReply(
+        _ body: String, drafts: Set<String>, to rootID: String, in channelID: String, evenIfNotStored: Bool
+    ) -> StoredMessage? {
+        var record = StoredMessage(
+            clientMsgId: ClientMessageID.make(), channelId: channelID, authorId: accountID, signIn: signIn,
+            body: body, createdAt: nextMoment, failed: false
+        ).asReply(to: rootID)
+        record.drafts = drafts
+        do { try store(record) } catch {
+            // Whatever a failed write left must not be sent later: the text is still in the composer.
+            try? storage?.delete(record.clientMsgId)
+            if !evenIfNotStored { return nil }
+        }
+        seen?.insert(record.clientMsgId)
+        return record
+    }
+
+    func store(_ reply: StoredMessage) throws { try storage?.save(reply) }
+
+    /// The server has the reply. As in `confirm`, also once the sign-in is over.
+    func replyStored(_ clientMsgId: String, in channelID: String) {
+        // The record may be all that says that its draft is sent.
+        drafts.retry()
+        storage?.drop(clientMsgId, signIn: signIn)
+        if retired { onStoredLate?(clientMsgId, channelID) }
+    }
+
+    /// Marked as never to be sent, and deleted. False when the device could do neither.
+    func discardReply(_ clientMsgId: String) -> Bool { !erase([clientMsgId]).isEmpty }
+
+    /// The answer to a message or a reply of the sign-in before this one, of the same person.
+    func confirmLate(_ clientMsgId: String, in channelID: String) {
+        confirm([clientMsgId], in: channelID)
+        for composer in (threadComposers[channelID] ?? [:]).values { composer.noteStoredLate(clientMsgId) }
+    }
+
+    enum LimitWait { case free, waited, tooLong }
+
+    /// Before each reply: the send limit is the user's, for messages and replies together. A short time of the
+    /// server is waited out, as before a message.
+    func waitForLimit(in channelID: String) async -> LimitWait {
+        guard let limit = heldUntil(channelID) else { return .free }
+        guard limit - clock.now <= Self.waitInPlace else { return .tooLong }
+        await clock.pause(until: limit)
+        return .waited
+    }
+
+    /// The server's own time holds the channel, and after a 429 everything else too. True: it was a 429 with a
+    /// time, so the reply may be sent again after that.
+    func noteReplyFailure(_ error: any Error, in channelID: String) -> Bool {
+        guard !retired, let api = error.apiError, !Self.refusals.contains(api.status), let asked = api.retryAfter
+        else { return false }
+        hold(channelID, for: asked, everyone: api.status == 429)
+        return api.status == 429
+    }
+
+    /// A list of this sign-in was answered: it names [listed], of which [archived] take nothing, and no longer
+    /// [lost]. Replies that an earlier run left "sending" go out only now. Those of another workspace wait for its
+    /// lists.
+    func noteLists(_ named: Set<String>, archived: Set<String>, lost: Set<String>) {
+        listed.subtract(lost.union(archived))
+        listed.formUnion(named.subtracting(archived))
+        for id in lost { for composer in (threadComposers[id] ?? [:]).values { composer.noteUnlisted() } }
+        for id in named {
+            for composer in (threadComposers[id] ?? [:]).values {
+                composer.noteListed(isArchived: archived.contains(id))
+            }
+        }
+    }
+
+    /// The feed of the channel is open again after a refusal.
+    func noteReopened(_ channelID: String) {
+        guard listed.contains(channelID) else { return }
+        for composer in (threadComposers[channelID] ?? [:]).values { composer.noteListed(isArchived: false) }
     }
 
     /// Also a draft whose thread has not been opened since the start.
@@ -229,8 +358,8 @@ public final class Outbox {
         }
     }
 
-    /// All of them, in every channel.
-    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
+    /// All of them, in every channel, replies too.
+    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId)) }
 
     /// The channels in a pause before their automatic retry.
     var pausedChannels: Set<String> { Set(waits.keys) }
@@ -238,6 +367,7 @@ public final class Outbox {
     /// The channels paused or sending: once none is, nothing goes out until something new happens.
     var busyChannels: Set<String> { Set(waits.keys).union(senders.keys) }
 
+    /// Without the replies.
     func messages(in channelID: String) -> [FeedMessage] {
         entries.compactMap { $0.channelID == channelID ? $0.message : nil }
     }
@@ -262,12 +392,10 @@ public final class Outbox {
     ) -> MessageFeed.SendOutcome {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
-        // The clock can stand still or go back between two messages.
-        let createdAt = entries.last.map { max(.now, $0.message.createdAt.addingTimeInterval(0.001)) } ?? .now
         var entry = Entry(
             channelID: channelID,
             message: FeedMessage(
-                id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
+                id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: nextMoment,
                 delivery: .sending, attachments: files),
             restored: false, afterSeq: knownSeq(in: channelID), drafts: drafts)
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
@@ -285,6 +413,12 @@ public final class Outbox {
         seen?.insert(key)
         writings[channelID, default: 0] += 1
         return .queued(id: key)
+    }
+
+    /// After everything unsent: the clock can stand still or go back between two messages.
+    private var nextMoment: Date {
+        let last = (replies.map(\.createdAt) + [entries.last?.message.createdAt].compactMap { $0 }).max()
+        return last.map { max(.now, $0.addingTimeInterval(0.001)) } ?? .now
     }
 
     /// The last position the channel is known to have: a message written now is stored after it.
@@ -337,7 +471,7 @@ public final class Outbox {
         return min(.milliseconds((max(0, left) * 1000).rounded(.up)), atMost)
     }
 
-    /// The user sent or retried a reply in a thread of the channel (UL-988). The reply itself is not here.
+    /// The user sent or retried a reply in a thread of the channel (UL-988).
     func noteWriting(in channelID: String) { writings[channelID, default: 0] += 1 }
 
     /// Marks a failed message of [channelID] "sending" again; false when it is not failed (already
@@ -442,13 +576,16 @@ public final class Outbox {
     func forget(channels: Set<String>) {
         drafts.forget(channels: channels)
         retryNotes()
+        listed.subtract(channels)
+        let replies = replies.filter { channels.contains($0.channelId) }
         for channelID in channels {
             endThreads(in: channelID)
             waits.removeValue(forKey: channelID)?.task.cancel()
             attempts[channelID] = nil
         }
         let gone = entries.filter { channels.contains($0.channelID) }
-        let lost = channels.reduce(into: Set(gone.map(\.message.clientMsgId))) { $0.formUnion(notes.messages(of: $1)) }
+        let unsent = Set(gone.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId))
+        let lost = channels.reduce(into: unsent) { $0.formUnion(notes.messages(of: $1)) }
         notes.lose(channels, owing: lost)
         guard !lost.isEmpty else { return }
         entries.removeAll { lost.contains($0.message.clientMsgId) }
@@ -459,6 +596,10 @@ public final class Outbox {
             // Its run of retries is over: what is written there later starts its own (UL-824).
             entry.attempts = 0
             try? save(entry)
+        }
+        for var reply in replies where !done.contains(reply.clientMsgId) {
+            reply.failed = true
+            try? store(reply)
         }
         notes.settle(done)
     }
@@ -483,6 +624,7 @@ public final class Outbox {
         unsaved = unsaved.filter { id in
             // As it is now, not to be sent.
             if let entry = entries.first(where: { $0.message.clientMsgId == id }) { return (try? save(entry)) == nil }
+            if let composer = composers.first(where: { $0.records[id] != nil }) { return !composer.save(id) }
             return erase([id]).isEmpty
         }
         if notes.isUnreadable {
@@ -492,9 +634,12 @@ public final class Outbox {
         notes.write()
         guard !notes.owed.isEmpty else { return }
         // Learned of late, a message may be in sight again. One retried since is its author's.
-        let retried = Set(entries.filter { !$0.restored }.map(\.message.clientMsgId))
+        let retried = composers.reduce(into: Set(entries.filter { !$0.restored }.map(\.message.clientMsgId))) {
+            $0.formUnion($1.records.keys.filter { [restored = $1.restored] in !restored.contains($0) })
+        }
         let owed = notes.owed.subtracting(retried)
         entries.removeAll { owed.contains($0.message.clientMsgId) }
+        for composer in composers { for id in owed { composer.remove(id) } }
         notes.settle(erase(owed).union(retried))
     }
 
@@ -511,7 +656,7 @@ public final class Outbox {
     func leaveBegan(_ channelID: String) {
         let id = channelID.lowercased()
         retryNotes()
-        notes.leaveBegan(id, unsent: Set(messages(in: id).map(\.clientMsgId)))
+        notes.leaveBegan(id, unsent: threadWork(in: id).unsent.union(messages(in: id).map(\.clientMsgId)))
     }
 
     /// The leave only found what a removal has already emptied: nothing is left to ask about.
@@ -724,7 +869,11 @@ public final class Outbox {
     /// The channels with a message kept for its author for as long as unseen ones are. If the channel is
     /// lost nobody can see it there, so the server is asked also while no list says that anything is missing.
     var overdueChannels: Set<String> {
-        Set(entries.filter { $0.keptSince.map { -$0.timeIntervalSinceNow >= Self.keptFor } ?? false }.map(\.channelID))
+        func isOverdue(_ keptSince: Date?) -> Bool {
+            keptSince.map { -$0.timeIntervalSinceNow >= Self.keptFor } ?? false
+        }
+        return Set(entries.filter { isOverdue($0.keptSince) }.map(\.channelID))
+            .union(replies.filter { isOverdue($0.keptSince) }.map(\.channelId))
     }
 
     private static func sought(_ entry: Entry) -> Bool { entry.searchUntil != nil && entry.afterSeq != nil }
