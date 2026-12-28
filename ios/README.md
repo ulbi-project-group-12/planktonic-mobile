@@ -522,6 +522,19 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
 - **Refusals.** Any other 403, or a 404 of the channel, to a tap or a page hides the reactions of the whole channel until a later read succeeds.
 - **Replies in a thread take none**: the server answers 404. The thread, pins, Saved and search show none.
 
+## Pinned messages
+
+`ChannelPins` (AppCore) holds the pins of one channel (UL-248, UL-1050): the panel's list, its count and the marks of the rows. Each `MessageFeed` has one.
+
+- **The order of asking decides** between reads, events and presses. An event changes a loaded list at once and is laid over the answer of a read that was out when it came; then the list is read again. One read counts at a time and at most one waits behind it, so a burst of events is no burst of requests.
+- **Refusals.** A 403 or 404 of the pins, of a press (unless it is about the message or the right to pin) or of the channel hides everything at once, until a read asked for later succeeds. When only the pins are refused, they are asked for up to three more times.
+- **429.** No list is asked for before the server's whole time, in any channel of the sign-in; one read follows the pause, once the feed is on screen. A press still goes out at once and is never repeated by itself. Other failures are not repeated by themselves either.
+- **The newest known copy** of a message is shown, whichever way it came: the feed, an event, a thread or an answer. A deleted message never comes back.
+- **A lost answer** to a press is settled by a list asked for after it: as wished, nothing is said; not so, "Couldn't pin the message."; no such list, the reader is told to check. An event does not settle it, since it can be somebody else's. If the message was pressed again before that list was asked for, a list that does not show the first wish leaves it unclear. Once a later press on the message has succeeded, the older one is no news. A press joins one that is still out only if that is the newest on the message, asks for the same and nothing was heard since; otherwise it is a request of its own.
+- **Notices** belong to the window of the press and are told once, when its feed or panel is visible.
+- **Bounds.** At most 1000 copies, 500 deletions and 500 events are kept. When some are forgotten while a list is out, its answer may be older than what was known: it is not shown, and the list is asked for again.
+- **The end.** A removal, a sign-out or another workspace empties the pins at once. The screen of a removed channel does not close itself: it gets a new feed, which fails to load.
+
 ## Message search
 
 `MessageSearch` (AppCore) owns the Search tab for one workspace; `ChannelDirectory` keeps it across

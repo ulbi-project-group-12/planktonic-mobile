@@ -8,6 +8,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.leaving
 import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
 import java.io.IOException
@@ -211,6 +212,8 @@ class TaskRepository @Inject constructor(
     @param:SingleShot private val singleShotApi: SessionApi<TasksApi>,
     private val signIns: SignIns,
     @param:ApplicationScope private val scope: CoroutineScope,
+    /** Every answer about a task is told to the plaques under messages (UL-643), with the moment its request went out. */
+    val plaques: TaskPlaques = TaskPlaques(),
 ) : SignOutHook {
     private val placesLock = Any()
     private val places = mutableMapOf<Place, WorkspaceTaskStore>()
@@ -309,20 +312,28 @@ class TaskRepository @Inject constructor(
         store(signIn, slug).askAnew(projectKey.uppercase())
     }
 
-    /** A read of the projects succeeded and these are all of them. */
-    fun keepProjects(slug: String, projectKeys: Set<String>) {
+    /** The moment a request for the list of projects goes out, for [keepProjects]. */
+    fun asking(): Long = plaques.asking()
+
+    /** A read of the projects that went out at [askedAt] succeeded and these are all of them. */
+    fun keepProjects(slug: String, projectKeys: Set<String>, askedAt: Long? = null) {
         val signIn = signIns.current ?: return
+        plaques.listed(slug, projectKeys.map { it.uppercase() }.toSet(), askedAt ?: asking())
         store(signIn, slug).keepProjects(projectKeys.map { it.uppercase() }.toSet())
     }
 
     /** The reader lost these channels (ids in any case), by an event or by a list that lacks them. */
     fun channelsLost(channelIds: Collection<String>, slug: String? = null) {
+        plaques.refuse(channelIds)
         val signIn = signIns.current ?: return
         val lost = channelIds.map { it.lowercase() }.toSet()
         synchronized(placesLock) {
             places.values.filter { it.place.signIn == signIn && (slug == null || it.place.slug == slug) }
         }.forEach { it.channelsLost(lost) }
     }
+
+    /** A list of the workspace [slug] has these channels. */
+    fun channelsListed(slug: String, channelIds: Collection<String>) = plaques.place(slug, channelIds)
 
     /** Whether this exact sign-in and workspace still has its store; a retired one is never made again. */
     fun isLive(signIn: Int, slug: String): Boolean = synchronized(placesLock) {
@@ -336,25 +347,41 @@ class TaskRepository @Inject constructor(
     suspend fun add(store: WorkspaceTaskStore, item: TaskItem, projectKey: String, epoch: Int): Boolean =
         signIns.boundOr(false, store.place.signIn) { write { store.add(item, projectKey.uppercase(), epoch) } }
 
-    /** One create POST through the single-shot client: it is never repeated by the network stack. */
-    suspend fun create(signIn: Int, slug: String, projectKey: String, title: String, description: String): TaskItem =
-        signIns.bound(signIn) {
-            val answer = singleShotApi {
-                taskCreate(slug, projectKey.uppercase(), TaskCreateRequest(title = title, description = description))
+    /**
+     * One create POST through the single-shot client: it is never repeated by the network stack. [mayLeave] is asked last
+     * of all, in one step with the moment the answer is judged by; a no is a [NotSentException]. The message [source]
+     * gets its plaque in one step with the answer, wherever the reader is by then.
+     */
+    suspend fun create(
+        signIn: Int,
+        slug: String,
+        projectKey: String,
+        title: String,
+        description: String,
+        source: MessageRef? = null,
+        mayLeave: suspend () -> Boolean = { true },
+    ): TaskItem = signIns.bound(signIn) {
+        var askedAt = 0L
+        val answer = leaving({ write { mayLeave().also { if (it) askedAt = asking() } } }) {
+            singleShotApi {
+                taskCreate(slug, projectKey.uppercase(), TaskCreateRequest(title = title, description = description, sourceMessageId = source?.let { UUID.fromString(it.messageId) }))
             }
-            TaskItem(answer)
         }
+        val item = TaskItem(answer)
+        write { if (source != null) plaques.made(slug, source, item, askedAt) else plaques.learn(slug, listOf(item), askedAt) }
+        item
+    }
 
     /** Asks the store itself; used by tests and by the sheet. */
     fun store(signIn: Int, slug: String): WorkspaceTaskStore = synchronized(placesLock) {
         places.getOrPut(Place(signIn, slug)) { newStore(Place(signIn, slug)) }
     }
 
-    private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope, unsavedLocked(place)) { reloads.trySend(Unit) }
+    private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope, unsavedLocked(place), plaques) { reloads.trySend(Unit) }
 
     /** Its requests are never repeated by the network stack: "never left" has to mean it. */
     private fun unsavedLocked(place: Place) = unsaved.getOrPut(place) {
-        UnsavedTasks(place, singleShotApi, signIns, scope) { kept ->
+        UnsavedTasks(place, singleShotApi, signIns, scope, plaques) { kept ->
             texts.update { if (kept.isEmpty()) it - place else it + (place to kept) }
         }
     }
@@ -377,6 +404,7 @@ class WorkspaceTaskStore internal constructor(
     private val signIns: SignIns,
     private val scope: CoroutineScope,
     private val unsaved: UnsavedTasks,
+    private val plaques: TaskPlaques,
     private val projectsReload: () -> Unit,
 ) {
     /** Shared with what is not saved, and so with the other stores of this workspace. */
@@ -649,6 +677,7 @@ class WorkspaceTaskStore internal constructor(
     private suspend fun performList(projectKey: String) {
         if (!isLive) return
         val (epoch, losses) = synchronized(lock) { (epochs[projectKey] ?: 0) to lossCount }
+        val askedAt = plaques.asking()
         try {
             val answer = signIns.bound(place.signIn) {
                 tasksApi { taskList(place.slug, projectKey) }
@@ -659,6 +688,7 @@ class WorkspaceTaskStore internal constructor(
                         if (!isSameLocked(projectKey, epoch)) {
                             false
                         } else {
+                            plaques.learn(place.slug, answer.map(::TaskItem), askedAt)
                             val (gone, there) = answer.map(::TaskItem).partition { (taskLosses[it.key] ?: 0) > losses }
                             // The answer says which tasks there are; what is known newer than it stays as it is.
                             val items = there.map(unsaved::newestLocked)
@@ -734,6 +764,7 @@ class WorkspaceTaskStore internal constructor(
         if (!isLive) return
         val epoch = epoch(route.projectKey)
         val losses = synchronized(lock) { lossCount }
+        val askedAt = plaques.asking()
         try {
             val answer = signIns.bound(place.signIn) {
                 tasksApi { taskGetByKey(place.slug, route.projectKey, route.taskKey) }
@@ -748,6 +779,7 @@ class WorkspaceTaskStore internal constructor(
                             // A save was told meanwhile that the task is gone: only a read asked later can say that it is back.
                             true
                         } else {
+                            plaques.learn(place.slug, listOf(TaskItem(answer)), askedAt)
                             // It can be older than the answer to a save that went out after it was asked.
                             val item = unsaved.newestLocked(TaskItem(answer))
                             val source = answer.sourceMessage?.let {
@@ -808,6 +840,7 @@ class WorkspaceTaskStore internal constructor(
     private fun taskGoneLocked(route: TaskRoute) {
         lossCount += 1
         taskLosses[route.taskKey] = lossCount
+        plaques.lose(place.slug, route.taskKey)
         val value = mutableState.value
         val list = value.lists[route.projectKey]
         mutableState.value = value.copy(
@@ -834,6 +867,7 @@ class WorkspaceTaskStore internal constructor(
     /** Under [lock]. [current] is the snapshot being modified, or the live one. */
     private fun dropLocked(projectKey: String, failure: TaskFailure?, current: WorkspaceTasks = mutableState.value) {
         epochs[projectKey] = (epochs[projectKey] ?: 0) + 1
+        plaques.lose(place.slug, projectKey)
         var value = current.copy(columns = current.columns - projectKey, people = current.people - projectKey)
         if (value.lists.containsKey(projectKey)) {
             value = value.copy(lists = value.lists + (projectKey to ProjectTasks(failure = failure)))

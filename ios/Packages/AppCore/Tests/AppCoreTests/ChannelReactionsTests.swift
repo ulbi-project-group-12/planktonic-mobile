@@ -1101,7 +1101,7 @@ struct ChannelReactionsTests {
         let world = await ReactionWorld(messages: 9, pageSize: 3) { await $0.react(ada, "👍", on: 4) }
         await world.feed.loadOlder()
         await world.server.fail(.answer(404, "channel.not_found"))
-        await world.server.hold { $0.hasPrefix("GET") }
+        await world.server.hold { $0.contains("/messages") && $0.hasPrefix("GET") }
         world.tap("🎉", 9)
         await world.waits()
         await world.hear(world.server.react(grace, "👍", on: 4))

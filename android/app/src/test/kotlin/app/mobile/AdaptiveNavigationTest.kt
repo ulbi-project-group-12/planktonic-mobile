@@ -94,6 +94,40 @@ class AdaptiveNavigationTest {
         compose.onNodeWithText("general").assertIsDisplayed()
     }
 
+    /** Each way out of a conversation is told of, once, and nothing else: not the first screen, and not the same one after a rotation. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun leavingAScreenIsToldOf() {
+        var left = 0
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            AppTheme {
+                MainScaffold(
+                    chats = chats,
+                    profile = { Text("me") },
+                    onLeave = { left += 1 },
+                    conversation = { _, onOpenThread -> TextButton(onClick = { onOpenThread("m1") }) { Text("open") } },
+                    thread = { _, _, _, onClose -> TextButton(onClick = onClose) { Text("close") } },
+                )
+            }
+        }
+        fun after(what: String, times: Int, act: () -> Unit) {
+            left = 0
+            act()
+            compose.waitForIdle()
+            assertEquals(what, times, left)
+        }
+        after("nothing", 0) {}
+        after("a conversation", 1) { compose.onNodeWithText("mobile").performClick() }
+        after("rotation", 0) { restoration.emulateSavedInstanceStateRestore() }
+        after("a thread", 1) { compose.onNodeWithText("open").performClick() }
+        after("back from it", 1) { compose.onNodeWithText("close").performClick() }
+        after("another tab", 1) { compose.onNodeWithText("Profile").performClick() }
+        after("the same tab", 0) { compose.onNodeWithText("Profile").performClick() }
+        after("the first tab", 1) { compose.onNodeWithText("Chats").performClick() }
+        after("back", 1) { compose.onNodeWithContentDescription("Back").performClick() }
+    }
+
     /** A phone on its side: a bottom bar, and the chat beside the list. The button stays, over the list. */
     @Test
     @Config(qualifiers = "w891dp-h411dp")

@@ -190,6 +190,9 @@ class ConversationRepository @Inject constructor(
     fun observeListed(channelId: String): Flow<Listed?> =
         dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread, it.archived, peerLeft = it.kind == ConversationKind.DIRECT && !it.active) } }.distinctUntilChanged()
 
+    /** The project of a listed channel; null for a direct message or a group. */
+    suspend fun projectOf(channelId: String): String? = dao.channelRows(channelId).firstOrNull()?.projectKey
+
     /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
     fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
 
@@ -328,11 +331,12 @@ class ConversationRepository @Inject constructor(
 
     /** The workspace's projects, stored at once for the Tasks tab (UL-635): the chats read after them may still fail. */
     private suspend fun SignedIn.readProjects(slug: String, request: Long, asked: Long): List<ProjectList200ResponseInner> {
+        val tasksAskedAt = tasks?.asking()
         val rows = outcome { hearing(slug, asked) { workspaceApi { projectList(slug) } } }
         if (projects != null) {
             write {
                 rows.onFailure { projects.noteFailure(signIn, slug, request) }.onSuccess { list ->
-                    if (projects.replace(signIn, slug, request, list)) tasks?.keepProjects(slug, list.mapTo(mutableSetOf()) { it.key })
+                    if (projects.replace(signIn, slug, request, list)) tasks?.keepProjects(slug, list.mapTo(mutableSetOf()) { it.key }, tasksAskedAt)
                 }
             }
         }
@@ -372,6 +376,7 @@ class ConversationRepository @Inject constructor(
         dao.replaceWorkspace(slug, list + kept)
         // Without those removed since the list was asked for, see above.
         ids.forEach { access.noteRead(it) }
+        tasks?.channelsListed(slug, ids)
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request

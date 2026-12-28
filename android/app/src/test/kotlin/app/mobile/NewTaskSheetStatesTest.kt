@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
@@ -56,6 +57,8 @@ class TasksProcess(
     val savedTexts: SavedTexts = SavedTexts(),
     val taskApi: FakeTasksApi = FakeTasksApi(),
     clock: Clock = Clock { 0L },
+    val conversationDao: FakeConversationDao = FakeConversationDao(),
+    val messageDao: FakeMessageDao = FakeMessageDao(conversationDao),
 ) {
     val workspaceApi = FakeWorkspaceApi()
     val channelsApi = FakeChannelsApi()
@@ -66,10 +69,13 @@ class TasksProcess(
     val tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, appScope)
     val projects = ProjectRepository()
     val conversations = ConversationRepository(
-        FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(),
+        conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(),
         SessionApi(FakeReadStateApi()), tokens.signIns, projects = projects, tasks = tasks,
     )
-    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, FakeRealtime(), saved, savedTexts, clock)
+    val messagesApi = FakeMessagesApi()
+    val messages = MessageRepository(messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), clock, tokens.signIns, plaques = tasks.plaques)
+    val realtime = FakeRealtime()
+    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, savedTexts, clock, messages)
 
     val sheet get() = viewModel.newTask.value
     val signIn get() = tokens.current.signIn
@@ -96,7 +102,7 @@ class TasksProcess(
     }
 
     /** The process ended; the account, the chosen workspace and the saved state are still on the device. */
-    fun reborn() = TasksProcess(scheduler, tokens, savedNow(), currentWorkspace)
+    fun reborn() = TasksProcess(scheduler, tokens, savedNow(), currentWorkspace, conversationDao = conversationDao, messageDao = messageDao)
 }
 
 private object NewTaskProbe {
@@ -1131,5 +1137,15 @@ class NewTaskSheetStatesTest {
         assertEquals(0, process.taskApi.createCalls.size)
         assertEquals(reads, process.taskApi.listCalls.size)
         assertNotNull(process.sheet)
+    }
+
+    /** A field of a later version, UL-993 for one, takes no text away. */
+    @Test
+    fun aDraftOfALaterVersionIsRead() {
+        val key = NewTaskKey("account-1", "team", "WEB")
+        val saved = SavedStateHandle()
+        NewTaskDrafts(saved, SavedTexts()).put(key, NewTaskState("typed"), open = true)
+        saved[NewTaskDrafts.SAVED] = checkNotNull(saved.get<String>(NewTaskDrafts.SAVED)).replace("{", """{"later":["x"],""")
+        assertEquals("typed", NewTaskDrafts(saved, SavedTexts()).find(key)?.title)
     }
 }

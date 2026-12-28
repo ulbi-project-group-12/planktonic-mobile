@@ -502,6 +502,68 @@
     <string name="linked_accounts_error_offline">Check your internet connection and try again.</string>
     <string name="linked_accounts_error_general">The request failed. Try again a little later.</string>
 
+    <!-- Notification settings (UL-675). -->
+    <string name="quiet_title">Notifications</string>
+    <string name="quiet_row_active">Do not disturb until %1$s</string>
+    <string name="quiet_dnd_title">Do not disturb</string>
+    <string name="quiet_dnd_until">Do not disturb until %1$s</string>
+    <string name="quiet_dnd_off">Turn off</string>
+    <string name="quiet_dnd_change">Change the period</string>
+    <string name="quiet_dnd_pause">Choose a period</string>
+    <string name="quiet_dnd_half_hour">For 30 minutes</string>
+    <string name="quiet_dnd_hour">For 1 hour</string>
+    <string name="quiet_dnd_morning">Until morning (9:00)</string>
+    <string name="quiet_dnd_custom">Until a time…</string>
+    <string name="quiet_dnd_hint">A quiet period for Telegram and push; the notification center keeps everything.</string>
+    <string name="quiet_dnd_load_failed">Could not load notifications.</string>
+    <string name="quiet_dnd_loading">Loading do not disturb</string>
+    <string name="quiet_dnd_changing">Changing do not disturb</string>
+    <string name="quiet_dnd_custom_title">Do not disturb until</string>
+    <string name="quiet_dnd_choose_time">Choose time</string>
+    <string name="quiet_dnd_zone">In your time zone, %1$s. At most 7 days ahead.</string>
+    <string name="quiet_dnd_turn_on">Turn on</string>
+    <string name="quiet_dnd_now_on">Do not disturb is on</string>
+    <string name="quiet_dnd_now_off">Do not disturb is off</string>
+    <string name="quiet_dnd_error_past">The end must be in the future.</string>
+    <string name="quiet_dnd_error_far">Choose a time at most 7 days ahead.</string>
+    <string name="quiet_dnd_error">Couldn’t change “Do not disturb”. Try again.</string>
+    <string name="quiet_dnd_error_unconfirmed">No clear answer: “Do not disturb” may have been changed. Try again.</string>
+    <string name="quiet_hours_title">Working hours</string>
+    <string name="quiet_hours_hint">The hours when you want Telegram and push; the notification center keeps everything. Times are in your time zone, %1$s.</string>
+    <string name="quiet_hours_limit">Use working hours</string>
+    <string name="quiet_hours_days">Working days</string>
+    <string name="quiet_day_mon_short">Mon</string>
+    <string name="quiet_day_tue_short">Tue</string>
+    <string name="quiet_day_wed_short">Wed</string>
+    <string name="quiet_day_thu_short">Thu</string>
+    <string name="quiet_day_fri_short">Fri</string>
+    <string name="quiet_day_sat_short">Sat</string>
+    <string name="quiet_day_sun_short">Sun</string>
+    <string name="quiet_day_mon">Monday</string>
+    <string name="quiet_day_tue">Tuesday</string>
+    <string name="quiet_day_wed">Wednesday</string>
+    <string name="quiet_day_thu">Thursday</string>
+    <string name="quiet_day_fri">Friday</string>
+    <string name="quiet_day_sat">Saturday</string>
+    <string name="quiet_day_sun">Sunday</string>
+    <string name="quiet_hours_start">Start: %1$s</string>
+    <string name="quiet_hours_end">End: %1$s</string>
+    <string name="quiet_hours_start_title">Start</string>
+    <string name="quiet_hours_end_title">End</string>
+    <string name="quiet_hours_choose">Done</string>
+    <string name="quiet_hours_load_failed">Couldn’t load working hours</string>
+    <string name="quiet_hours_loading">Loading working hours</string>
+    <string name="quiet_hours_saving">Saving working hours</string>
+    <string name="quiet_hours_saved">Working hours saved</string>
+    <string name="quiet_hours_changed_elsewhere">Working hours were changed elsewhere. Saving will replace them.</string>
+    <string name="quiet_hours_error_days">Choose at least one day</string>
+    <string name="quiet_hours_error_end">The end must be after the start.</string>
+    <string name="quiet_hours_error_repeated">Each day can be chosen once.</string>
+    <string name="quiet_hours_error">Couldn’t save working hours</string>
+    <string name="quiet_hours_error_unconfirmed">No clear answer: the working hours may have been saved. Try again.</string>
+    <string name="quiet_error_offline">Check your internet connection and try again.</string>
+    <string name="quiet_error_unavailable">The server cannot do this right now. Try again later.</string>
+
     <!-- Files attached in the composer (UL-615); the texts are the web's. -->
     <string name="upload_attach">Attach a file</string>
     <string name="upload_from_gallery">Photos and videos</string>
@@ -636,4 +698,19 @@
     <string name="task_due_clear">Remove</string>
     <string name="task_due_time">Choose the time</string>
     <string name="task_due_invalid">This date and time can’t be saved. Check it and try again.</string>
+
+    <!-- A task from a message and its plaque (UL-643). -->
+    <string name="task_from_message">Create task</string>
+    <string name="task_from_message_title">Task from message</string>
+    <string name="task_from_message_pick">Select a project</string>
+    <string name="task_from_message_project_required">Select a project for the task</string>
+    <string name="task_from_message_no_projects">There is no project in this workspace where you can create tasks.</string>
+    <string name="task_from_message_gone">This message is not available.</string>
+    <string name="task_from_message_archived">This channel is archived: no tasks are created from its messages.</string>
+    <string name="task_from_message_hidden">You can’t read its channel now. Your text is kept until you can.</string>
+    <string name="task_project_option">%1$s — %2$s</string>
+    <string name="task_made">Task %1$s created</string>
+    <string name="task_made_open">Open</string>
+    <string name="task_plaque_label">Task %1$s, %2$s, %3$s</string>
+    <string name="task_plaque_open">open the task</string>
 </resources>

@@ -96,7 +96,6 @@ private struct FeedContent: View {
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
     @State private var pinsOpen: ChannelBound<Bool>?
-    @State private var pinAlert: PinActionAlert?
     @State private var saveFailed = false
     /// A failed message the device could neither delete nor mark as never to send (UL-822).
     @State private var discardFailed = false
@@ -153,11 +152,8 @@ private struct FeedContent: View {
         } message: {
             Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
         }
-        .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
-            Button("OK", role: .cancel) { pinAlert = nil }
-        } message: { alert in
-            if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
-        }
+        .modifier(PinNotices(
+            pins: feed.pins, window: navigation.windowID, shows: onScreen && !navigation.feedIsCovered))
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
         }
@@ -360,7 +356,7 @@ private struct FeedContent: View {
         }
         .sheet(isPresented: Binding(get: { pinsOpen?.shown == true }, set: { if !$0 { pinsOpen = nil } })) {
             PinnedMessagesSheet(
-                pins: feed.pins, canChange: !archived, authorName: authorName(for:),
+                pins: feed.pins, window: navigation.windowID, canChange: !archived, authorName: authorName(for:),
                 preview: { body in
                     MessageMarkdown.plainPreview(
                         body, names: mentionNames, currentUserID: userID,
@@ -655,12 +651,6 @@ private struct FeedContent: View {
         #endif
     }
 
-    private var pinAlertPresented: Binding<Bool> {
-        Binding(
-            get: { pinAlert != nil },
-            set: { shown in if !shown { pinAlert = nil } })
-    }
-
     private func authorName(for userId: String) -> String {
         feed.authorName(for: userId, readerID: userID)
     }
@@ -764,23 +754,11 @@ private struct FeedContent: View {
     }
 
     private func pin(_ message: FeedMessage) {
-        Task {
-            do {
-                try await feed.pins.pin(messageID: message.id)
-            } catch {
-                pinAlert = PinActionAlert(pinning: true, forbidden: error.apiError?.status == 403)
-            }
-        }
+        Task { await feed.pins.pin(messageID: message.id, in: navigation.windowID) }
     }
 
     private func unpin(_ message: FeedMessage) {
-        Task {
-            do {
-                try await feed.pins.unpin(messageID: message.id)
-            } catch {
-                pinAlert = PinActionAlert(pinning: false, forbidden: error.apiError?.status == 403)
-            }
-        }
+        Task { await feed.pins.unpin(messageID: message.id, in: navigation.windowID) }
     }
 
     /// Follows a new newest row, or counts it while the reader is up in the history. An own message
@@ -924,28 +902,17 @@ struct MessageChangeDialogs: ViewModifier {
     }
 }
 
-/// A pin action failure as the alert shows it: the action's title, plus the api's 403 explanation.
-private struct PinActionAlert: Identifiable {
-    let id = UUID()
-    let pinning: Bool
-    let forbidden: Bool
-
-    var title: LocalizedStringKey {
-        pinning ? "Couldn't pin the message." : "Couldn't unpin the message."
-    }
-}
-
 /// The channel's pins (UL-248), newest first. Choosing one closes the sheet and opens that part
 /// of the history; opening the sheet refetches the shared list.
 private struct PinnedMessagesSheet: View {
     let pins: ChannelPins
+    let window: UUID
     let canChange: Bool
     let authorName: (String) -> String
     /// The body as one line of plain text, mentions resolved as in the feed.
     let preview: (String) -> String
     let onJump: (Int64) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var unpinAlert: PinActionAlert?
 
     var body: some View {
         NavigationStack {
@@ -961,17 +928,7 @@ private struct PinnedMessagesSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await pins.load() }
-        .alert(unpinAlert?.title ?? "", isPresented: alertPresented, presenting: unpinAlert) { _ in
-            Button("OK", role: .cancel) { unpinAlert = nil }
-        } message: { alert in
-            if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
-        }
-    }
-
-    private var alertPresented: Binding<Bool> {
-        Binding(
-            get: { unpinAlert != nil },
-            set: { shown in if !shown { unpinAlert = nil } })
+        .modifier(PinNotices(pins: pins, window: window, shows: true))
     }
 
     @ViewBuilder private var content: some View {
@@ -992,7 +949,7 @@ private struct PinnedMessagesSheet: View {
                 }
                 loadedList(list)
             }
-        } else if pins.loadFailure != nil {
+        } else if pins.loadFailure != nil, !pins.loading {
             VStack(spacing: 12) {
                 Text("Couldn't load the pinned messages.")
                     .font(.callout)
@@ -1060,13 +1017,7 @@ private struct PinnedMessagesSheet: View {
     }
 
     private func unpin(_ pin: ChannelPin) {
-        Task {
-            do {
-                try await pins.unpin(messageID: pin.messageID)
-            } catch {
-                unpinAlert = PinActionAlert(pinning: false, forbidden: error.apiError?.status == 403)
-            }
-        }
+        Task { await pins.unpin(messageID: pin.messageID, in: window) }
     }
 }
 

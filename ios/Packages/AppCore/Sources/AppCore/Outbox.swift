@@ -68,6 +68,8 @@ public final class Outbox {
     /// No question whether a channel is lost goes out before this: the server's time after a 429, for
     /// whoever asks. The limit is the user's.
     @ObservationIgnored private(set) var questionsHeldUntil: ContinuousClock.Instant?
+    /// The same for the lists of pins, of every channel.
+    let pinsPause = PinsPause()
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
@@ -549,8 +551,7 @@ public final class Outbox {
         } catch {
             guard let api = error.apiError else { return error.isOffline ? .offline : .unclear }
             if api.status == 429 {
-                let wait = api.retryAfter.map { Duration.seconds(min(max($0, 0), 1e9)) } ?? LostChannels.firstPause
-                questionsHeldUntil = max(clock.now + wait, questionsHeldUntil ?? clock.now)
+                questionsHeldUntil = max(clock.now + api.limitedFor, questionsHeldUntil ?? clock.now)
                 return .limited
             }
             let isLost =

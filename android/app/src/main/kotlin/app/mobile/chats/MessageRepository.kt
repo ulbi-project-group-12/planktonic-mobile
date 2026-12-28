@@ -39,6 +39,7 @@ import app.mobile.data.local.withNewestThread
 import app.mobile.files.MESSAGE_ATTACHMENTS_MAX
 import app.mobile.files.UploadApiException
 import app.mobile.realtime.ConnectionState
+import app.mobile.tasks.TaskPlaques
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -317,7 +318,13 @@ class MessageRepository @Inject constructor(
     private val signIns: SignIns,
     private val departed: DepartedChats = DepartedChats(),
     private val pendingRemovals: PendingRemovals = PendingRemovals(),
+    /** The same as [reactions] for the tasks made from the rows (UL-643). */
+    val plaques: TaskPlaques = TaskPlaques(),
 ) : SignOutHook {
+    init {
+        plaques.onDoubt = ::doubt
+    }
+
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
 
     /** What is known of reactions beside the rows; it lies over every row a screen gets. */
@@ -326,8 +333,8 @@ class MessageRepository @Inject constructor(
     /** The same for the threads under the rows. */
     val threads = ThreadSummaries(isHidden = reactions::isHidden)
 
-    /** [row] with the last word on what no `version` tells: its chips and its thread. */
-    private fun lastWordOn(row: MessageEntity): MessageEntity = threads.over(reactions.over(row))
+    /** [row] with the last word on what no `version` tells: its chips, its thread and its tasks. */
+    private fun lastWordOn(row: MessageEntity): MessageEntity = plaques.over(threads.over(reactions.over(row)))
 
     /** Written in this process and never asked to be sent: the server cannot have them yet, also after a sign-out. */
     private val neverSent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -441,7 +448,7 @@ class MessageRepository @Inject constructor(
         doubtsFlow.tryEmit(channelId)
     }
 
-    private val doubtsFlow = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val doubtsFlow = MutableSharedFlow<String>(extraBufferCapacity = 1_024, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** Channels whose rows have just become doubtful on a connection that stays up: no drop tells their feed. */
     val doubts: SharedFlow<String> = doubtsFlow
@@ -750,9 +757,10 @@ class MessageRepository @Inject constructor(
     /** An answered request for a channel's history. Only such rows have reactions, the thread and tasks. */
     private class History(val rows: List<MessageEntity>, val hasMore: Boolean, val hasMoreAfter: Boolean?)
 
-    /** The only way to read a channel's messages: [reactions] hears when it was asked for, and what came of it. */
-    private suspend fun SignedIn.history(channelId: String, request: suspend MessagesApi.() -> MessagesList200Response): History {
+    /** The only way to read a channel's messages: [reactions] and [plaques] hear when it was asked for, and what came of it. */
+    private suspend fun SignedIn.history(channelId: String, isSingle: Boolean = false, request: suspend MessagesApi.() -> MessagesList200Response): History {
         val askedAt = reactions.asking()
+        val tasksAskedAt = plaques.asking(isPage = true)
         try {
             val page = try {
                 messagesApi(request)
@@ -764,17 +772,35 @@ class MessageRepository @Inject constructor(
             val rows = page.messages.map(::entityFromWire).map { row -> if (row.deleted) row else row.copy(reactionsJson = row.reactionsJson ?: NO_REACTIONS) }
             reactions.take(channelId.lowercase(), rows, askedAt)
             threads.read(rows.mapNotNull { it.id }, askedAt)
+            placeTasks(channelId)
+            plaques.takePage(channelId, rows, tasksAskedAt, isSingle)
             // A page asked for later may have been answered before.
             return History(rows.map(::lastWordOn), page.hasMore, page.hasMoreAfter)
         } finally {
             reactions.answered(askedAt)
+            plaques.answered(tasksAskedAt)
+        }
+    }
+
+    /** Task keys are unique per workspace only, and a page does not say whose it is. */
+    private suspend fun placeTasks(channelId: String) {
+        if (plaques.knowsPlace(channelId)) return
+        try {
+            dao.workspaceOf(channelId)?.let { plaques.place(it, listOf(channelId)) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The next page asks again.
         }
     }
 
     /** See [ReactionLedger.refuse]. The rows on screen are read again, which ends it once the server allows that. */
     private suspend fun SignedIn.hideReactions(channelId: String, askedAt: Long): Boolean {
         val isNews = reactions.refuse(channelId.lowercase(), askedAt)
-        if (isNews) doubt(channelId)
+        if (isNews) {
+            plaques.refuse(listOf(channelId))
+            doubt(channelId)
+        }
         // While Room fails they are hidden all the same, and this or the next write tries again.
         saveReactions()
         return isNews
@@ -789,14 +815,15 @@ class MessageRepository @Inject constructor(
         saveReactions()
     }
 
-    /** The rows in Room get what [reactions] has. When Room fails they get it the next time: the screens have it already. */
+    /** The rows in Room get what [reactions] and [plaques] have. When Room fails they get it the next time: the screens have it already. */
     suspend fun saveReactions() = signIns.boundOr(Unit) {
-        if (reactions.unsaved().isNotEmpty() || reactions.uncleared().isNotEmpty()) write { runMutex.withLock { storeReactions() } }
+        if (reactions.unsaved().isNotEmpty() || reactions.uncleared().isNotEmpty() || plaques.unsaved() != null) write { runMutex.withLock { storeReactions() } }
         reactions.forgetSurplus()
     }
 
     /** Under [runMutex]. Looked up here, so that a newer row or a later change wins. */
     private suspend fun storeReactions() {
+        storeTasks()
         try {
             for ((channelId, at) in reactions.uncleared()) {
                 reactions.hidden(channelId, dao.idsWithExtras(channelId)).chunked(CLEAR_CHUNK).forEach { dao.clearExtras(it) }
@@ -813,6 +840,30 @@ class MessageRepository @Inject constructor(
             // What the server said stands.
         }
     }
+
+    /**
+     * Under [runMutex]. Whatever was told, one look compares all rows that may have a task, and those that differ are
+     * written. A row that loses a task nobody has read again in this process is read again.
+     */
+    private suspend fun storeTasks() {
+        val change = plaques.unsaved() ?: return
+        try {
+            val stored = dao.withTasks()
+            val ids = stored.mapNotNullTo(mutableSetOf()) { it.id?.lowercase() }
+            val rows = stored + (plaques.told() - ids).chunked(CLEAR_CHUNK).flatMap { dao.findByIds(it) }
+            val differing = rows.map { it to plaques.over(it) }.filter { (row, over) -> row != over }
+            for ((row, over) in differing) dao.setTasks(row.channelId, row.id ?: continue, over.tasksJson)
+            plaques.saved(change)
+            differing.map { (row) -> row }.filter(plaques::isWithheld).map { it.channelId }.distinct().forEach(::doubt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // As below.
+        }
+    }
+
+    /** The stored copy of a message as it changes; null while Room has none. */
+    fun observeMessage(id: String): Flow<MessageEntity?> = dao.observeById(id).distinctUntilChanged()
 
     /**
      * The thread under the message [rootId], from `thread:reply:new` or from a read of the thread asked for at [askedAt]
@@ -908,7 +959,7 @@ class MessageRepository @Inject constructor(
     /** One message as it is now, also in an open window. When no page has it, its [ReactionDoubt] is over as well. */
     suspend fun readAgain(channelId: String, doubt: ReactionDoubt) = signIns.bound {
         val removals = removals(channelId)
-        val page = history(channelId) { messagesList(UUID.fromString(channelId), afterSeq = (doubt.seq - 1).toString(), limit = "1") }
+        val page = history(channelId, isSingle = true) { messagesList(UUID.fromString(channelId), afterSeq = (doubt.seq - 1).toString(), limit = "1") }
         val row = page.rows.firstOrNull { it.id == doubt.messageId } ?: return@bound reactions.forgetDoubt(doubt.messageId)
         rereadsFlow.emit(row)
         try {
@@ -1059,11 +1110,11 @@ class MessageRepository @Inject constructor(
 
     /** The server's newest confirmed seq, without touching Room (the unread bar's end lookup). */
     suspend fun readNewestSeq(channelId: String): Long? =
-        readPage(channelId) { messagesList(UUID.fromString(channelId), limit = "1") }.rows.mapNotNull { it.seq }.maxOrNull()
+        readPage(channelId, isSingle = true) { messagesList(UUID.fromString(channelId), limit = "1") }.rows.mapNotNull { it.seq }.maxOrNull()
 
     /** A page that only its caller keeps. */
-    private suspend fun readPage(channelId: String, request: suspend MessagesApi.() -> MessagesList200Response): History =
-        signIns.bound { history(channelId, request).also { saveReactions() } }
+    private suspend fun readPage(channelId: String, isSingle: Boolean = false, request: suspend MessagesApi.() -> MessagesList200Response): History =
+        signIns.bound { history(channelId, isSingle, request).also { saveReactions() } }
 
     /** The window's first page around [seq], without touching Room. */
     suspend fun readWindowAround(channelId: String, seq: Long, limit: Int): WindowPage {
@@ -1131,10 +1182,13 @@ class MessageRepository @Inject constructor(
         true
     }
 
-    /** Converts a wire copy, whatever brought it: every tombstone is told to [reactions] here. */
+    /** Converts a wire copy, whatever brought it: every tombstone is told to [reactions] and [plaques] here. */
     fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity {
         val row = withRememberedSettlements(message.toEntity())
-        if (row.deleted && row.id != null) reactions.noteDeleted(row.channelId, row.id)
+        if (row.deleted && row.id != null) {
+            reactions.noteDeleted(row.channelId, row.id)
+            plaques.noteDeleted(row.id)
+        }
         return row
     }
 
@@ -1488,7 +1542,7 @@ class MessageRepository @Inject constructor(
     suspend fun readMessage(known: MessageEntity): MessageEntity? {
         return try {
             val seq = known.seq ?: storedCopy(known)?.seq ?: return null
-            readWindowAfter(known.channelId, seq - 1, 1).messages.firstOrNull { it.id == known.id }?.also(answersFlow::tryEmit)
+            readPage(known.channelId, isSingle = true) { messagesList(UUID.fromString(known.channelId), afterSeq = (seq - 1).toString(), limit = "1") }.rows.firstOrNull { it.id == known.id }?.also(answersFlow::tryEmit)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1771,7 +1825,7 @@ class MessageRepository @Inject constructor(
     /** What the server says now of the user's access to the channel, by a read of it. */
     suspend fun askAccess(channelId: String): ChannelAnswer = signIns.bound {
         try {
-            history(channelId) { messagesList(UUID.fromString(channelId), limit = "1") }
+            history(channelId, isSingle = true) { messagesList(UUID.fromString(channelId), limit = "1") }
             ChannelAnswer.Readable
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1827,6 +1881,7 @@ class MessageRepository @Inject constructor(
         verified.forget(ids)
         reactions.forget(ids)
         threads.forget(ids)
+        plaques.refuse(ids)
         liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
         for (state in listOf(behindState, failingState, refusedState)) state.update { it.without(ids) }
         synchronized(connections) { caughtUpState.update { it - (it.keys - it.keys.without(ids)) } }
@@ -1954,6 +2009,7 @@ class MessageRepository @Inject constructor(
                 verified.clear()
                 reactions.clear()
                 threads.clear()
+                plaques.clear()
                 stored()
                 newestLive.clear()
                 failedCatchUps.clear()

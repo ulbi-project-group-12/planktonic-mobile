@@ -73,7 +73,7 @@ data class MessageEntity(
     /** The thread as the api sent it (UL-600), see `thread`; the one with more replies is the newer one, whatever the `version`. */
     val threadJson: String? = null,
     @ColumnInfo(defaultValue = "0") val threadReplyCount: Int = 0,
-    /** The forwarded message, see `previewBody`, and the tasks as the api sent them (UL-602); no screen reads the tasks yet. */
+    /** The forwarded message, see `previewBody`, and the tasks made from this one as the api sends them, see `tasks` and `TaskPlaques` (UL-643). */
     val forwardedJson: String? = null,
     val tasksJson: String? = null,
 ) {
@@ -156,6 +156,23 @@ abstract class MessageDao {
     /** The server refused their channel: neither shows again before each message is read. */
     @Query("UPDATE messages SET reactionsJson = NULL, threadJson = NULL, threadReplyCount = 0 WHERE id IN (:messageIds)")
     abstract suspend fun clearExtras(messageIds: List<String>)
+
+    /** Only the tasks: they change no `version`. */
+    @Query("UPDATE messages SET tasksJson = :json WHERE channelId = :channelId AND id = :messageId")
+    abstract suspend fun setTasks(channelId: String, messageId: String, json: String?)
+
+    /** Of all channels. */
+    @Query("SELECT * FROM messages WHERE tasksJson IS NOT NULL")
+    abstract suspend fun withTasks(): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE id IN (:ids)")
+    abstract suspend fun findByIds(ids: List<String>): List<MessageEntity>
+
+    @Query("SELECT workspaceSlug FROM conversations WHERE id = :channelId LIMIT 1")
+    abstract suspend fun workspaceOf(channelId: String): String?
+
+    @Query("SELECT * FROM messages WHERE id = :id")
+    abstract fun observeById(id: String): Flow<MessageEntity?>
 
     /** Only the thread, and never fewer replies than the row has. */
     @Query("UPDATE messages SET threadJson = :json, threadReplyCount = :count WHERE id = :messageId AND threadReplyCount <= :count")

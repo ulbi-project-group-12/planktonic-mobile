@@ -22,8 +22,10 @@ import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.of
+import app.mobile.data.local.MessageTask
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
+import app.mobile.tasks.MessageRef
 import app.mobile.tasks.TaskRepository
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
@@ -162,6 +164,7 @@ class RealtimeSync @Inject constructor(
         }
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
         scope.launch { tasks?.projectListReloads?.collect { askForList() } }
+        scope.launch { keepCollecting { messages.plaques.saves.collect { messages.saveReactions() } } }
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
         scope.launch { missed.collectLatest { if (it != null) noteRecovery(it) } }
@@ -440,17 +443,25 @@ class RealtimeSync @Inject constructor(
                 // A status of a newer server does not say "online".
                 presence?.apply(userId, isOnline = (text(data, "status") ?: return) == ONLINE)
             }
-            TASK_UPDATED -> {
-                val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
+            TASK_CREATED, TASK_UPDATED -> {
+                val slug = text(data, "workspaceSlug") ?: return
                 val task = data["task"] as? JsonObject ?: return
                 val key = text(task, "key") ?: return
                 val projectKey = text(task, "projectKey") ?: return
+                val plaque = plaque(task)
+                val version = number(data, "version")
+                val source = if (name == TASK_CREATED) MessageRef(uuid(data, "channelId") ?: return, uuid(data, "messageId") ?: return) else null
+                // Of any workspace: the rows of all of them count as current while the connection is up.
+                if (plaque != null && version != null) {
+                    write { if (source != null) messages.plaques.hearCreated(slug, source, plaque, version) else messages.plaques.hearUpdated(slug, plaque, version) }
+                }
                 // The account may have changed while the workspace was asked for.
                 if (slug == currentSlug()) write { tasks?.taskUpdated(slug, projectKey, key) }
             }
             PROJECT_ADDED, PROJECT_REMOVED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
                 val projectKey = (data["projectKey"] as? JsonPrimitive)?.contentOrNull ?: return
+                write { messages.plaques.run { if (name == PROJECT_ADDED) regain(slug) else lose(slug, projectKey.uppercase()) } }
                 if (slug == currentSlug()) {
                     askForList()
                     write { if (name == PROJECT_ADDED) tasks?.projectAdded(slug, projectKey) else tasks?.projectRemoved(slug, projectKey) }
@@ -888,6 +899,7 @@ class RealtimeSync @Inject constructor(
         const val REACTION_CHANGED = "reaction:changed"
         const val PROJECT_ADDED = "project:added"
         const val PROJECT_REMOVED = "project:removed"
+        const val TASK_CREATED = "task:created"
         const val TASK_UPDATED = "task:updated"
         const val PRESENCE_CHANGED = "presence:changed"
         private const val ONLINE = "online"
@@ -924,6 +936,13 @@ class RealtimeSync @Inject constructor(
                 null
             }
         }
+
+        private fun plaque(task: JsonObject): MessageTask? = MessageTask(
+            key = text(task, "key")?.uppercase() ?: return null,
+            projectKey = text(task, "projectKey")?.uppercase() ?: return null,
+            title = text(task, "title") ?: return null,
+            status = text(task, "status") ?: return null,
+        )
 
         /** Null when anything of it is missing: half of a change would show wrong chips. */
         private fun reactionChange(data: JsonObject): ReactionChange? {

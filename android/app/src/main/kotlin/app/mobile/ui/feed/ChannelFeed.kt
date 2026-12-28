@@ -93,6 +93,8 @@ import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
 import app.mobile.chats.unreadBarLimit
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.MessageTask
+import app.mobile.ui.tasks.MessageTasks
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentLinkState
 import app.mobile.files.UploadItem
@@ -165,6 +167,9 @@ data class MessageActions(
     val onStartThread: ((FeedItem) -> Unit)? = null,
     /** Pins a message, or takes the pin away (UL-604); null where there are no pins. */
     val onPin: ((FeedItem, Boolean) -> Unit)? = null,
+    /** "Create task" from a message, and opening one that was made from it (UL-643); null where there are no tasks. */
+    val onMakeTask: ((FeedItem) -> Unit)? = null,
+    val onOpenTask: ((MessageTask) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -183,7 +188,12 @@ data class MessageActions(
 
 /** The feed of [channelId] wired to its [FeedViewModel]. [onOpenThread] shows the thread under a message. */
 @Composable
-fun ChannelFeedRoute(channelId: String, onOpenThread: ((rootId: String) -> Unit)? = null) {
+fun ChannelFeedRoute(
+    channelId: String,
+    onOpenThread: ((rootId: String) -> Unit)? = null,
+    onMakeTask: ((FeedItem) -> Unit)? = null,
+    onOpenTask: ((MessageTask) -> Unit)? = null,
+) {
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
     // Restored across rotation, new when this destination is entered again.
     val visitId = rememberSaveable(channelId) { UUID.randomUUID().toString() }
@@ -263,6 +273,8 @@ fun ChannelFeedRoute(channelId: String, onOpenThread: ((rootId: String) -> Unit)
             onOpenThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onStartThread = onOpenThread?.let { open -> { item -> item.id?.let(open) } },
             onPin = viewModel::setPinned,
+            onMakeTask = onMakeTask,
+            onOpenTask = onOpenTask,
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
             onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
@@ -391,6 +403,8 @@ fun ChannelFeed(
                         onOpenThread = actions.onOpenThread,
                         onStartThread = actions.onStartThread,
                         onPin = actions.onPin,
+                        onMakeTask = actions.onMakeTask,
+                        onOpenTask = actions.onOpenTask,
                         attachmentActions = attachmentActions,
                         onOpenImage = { item, fileId ->
                             openedImageMessageKey = item.key
@@ -618,6 +632,8 @@ private fun MessageList(
     onOpenThread: ((FeedItem) -> Unit)?,
     onStartThread: ((FeedItem) -> Unit)?,
     onPin: ((FeedItem, Boolean) -> Unit)?,
+    onMakeTask: ((FeedItem) -> Unit)?,
+    onOpenTask: ((MessageTask) -> Unit)?,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -878,6 +894,8 @@ private fun MessageList(
                         onAddReaction,
                         onStartThread?.takeIf { item.canStartThread },
                         onPin?.takeIf { item.canPin },
+                        onMakeTask?.takeIf { item.canMakeTask },
+                        onOpenTask,
                         state.attachmentLinks,
                         state.attachmentDownloads,
                         attachmentActions,
@@ -1065,6 +1083,9 @@ internal fun MessageView(
     onStartThread: ((FeedItem) -> Unit)? = null,
     /** Null where nothing can be pinned, as in a thread. */
     onPin: ((FeedItem, Boolean) -> Unit)? = null,
+    /** Null where no task can be made of it, as in a thread. */
+    onMakeTask: ((FeedItem) -> Unit)? = null,
+    onOpenTask: ((MessageTask) -> Unit)? = null,
     attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
@@ -1076,12 +1097,13 @@ internal fun MessageView(
     // One edit at a time, and its message stays while its text is not saved.
     val canEdit = item.canEdit && editing == null
     val canDelete = item.canDelete && editing?.key != item.key
-    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null
+    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null || onMakeTask != null
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
     val reactLabel = stringResource(R.string.feed_add_reaction)
     val threadLabel = stringResource(R.string.thread_reply_in)
+    val taskLabel = stringResource(R.string.task_from_message)
     val pinLabel = stringResource(if (item.pinned) R.string.pins_unpin else R.string.pins_pin)
     Box {
         Column(
@@ -1102,6 +1124,7 @@ internal fun MessageView(
                         if (item.canReact) add(CustomAccessibilityAction(reactLabel) { onAddReaction(item); true })
                         if (onStartThread != null) add(CustomAccessibilityAction(threadLabel) { onStartThread(item); true })
                         if (onPin != null) add(CustomAccessibilityAction(pinLabel) { onPin(item, !item.pinned); true })
+                        if (onMakeTask != null) add(CustomAccessibilityAction(taskLabel) { onMakeTask(item); true })
                         if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
                         if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
                     }
@@ -1132,6 +1155,7 @@ internal fun MessageView(
                 )
                 MessageStatus.SENT -> Unit
             }
+            MessageTasks(item.tasks, onOpenTask)
             ReactionChips(item, onReact = { onReact(item, it) }, onAdd = { onAddReaction(item) })
         }
         // The right to moderate may go while the menu is open: no empty one stays, or comes back with the right.
@@ -1159,6 +1183,12 @@ internal fun MessageView(
                 DropdownMenuItem(text = { Text(pinLabel) }, onClick = {
                     menu = false
                     onPin(item, !item.pinned)
+                })
+            }
+            if (onMakeTask != null) {
+                DropdownMenuItem(text = { Text(taskLabel) }, onClick = {
+                    menu = false
+                    onMakeTask(item)
                 })
             }
             if (canEdit) {

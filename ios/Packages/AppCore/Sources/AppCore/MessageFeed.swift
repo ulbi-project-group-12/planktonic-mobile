@@ -350,6 +350,7 @@ public final class MessageFeed: ComposerDraft {
     private var endLoads = 0
     /// Screens showing this feed. Two overlap for a moment when the layout switches.
     private var visits = 0
+    var isOnScreen: Bool { visits > 0 }
     /// The screens of the open visits, and with false those that went while the channel stayed open.
     @ObservationIgnored private var visitors: [ReadingScreen: Bool] = [:]
     /// What came while no screen showed the feed, for a return that opens nothing anew: the channel was
@@ -406,7 +407,7 @@ public final class MessageFeed: ComposerDraft {
         self.workspaceSlug = workspaceSlug
         self.channelID = channelID
         self.authorID = authorID
-        pins = ChannelPins(client: client, channelID: channelID)
+        pins = ChannelPins(client: client, channelID: channelID, clock: clock)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         reactions = ChannelReactions(client: client, channelID: channelID, readerID: authorID)
         self.tasks = ChannelTasks(ledger: tasks ?? TaskLedger())
@@ -436,6 +437,7 @@ public final class MessageFeed: ComposerDraft {
         self.onDoubt = onDoubt
         self.onChanged = onChanged
         readTracker = makeReadTracker()
+        pins.attach(to: self, pause: unsent.pinsPause)
         unsent.attach(self)
         changes.target = self
         reactions.feed = self
@@ -1587,6 +1589,7 @@ public final class MessageFeed: ComposerDraft {
         unseen = (false, false)
         if missed.lists, canSend { changes.refreshModeration() }
         if missed.resumed { catchUpAfterResume() }
+        pins.noteShown()
         // Rows whose check waited for a visit.
         checkEnd()
         return true
@@ -1746,6 +1749,7 @@ public final class MessageFeed: ComposerDraft {
         }
         for composer in threadComposers.values { composer.detach(from: self) }
         retired = true
+        pins.retire()
         for thread in threads.values { thread.retire() }
         threads = [:]
         shownThreads = [:]
@@ -1969,6 +1973,7 @@ public final class MessageFeed: ComposerDraft {
     func noteGranted(askedAt moment: [Int]) {
         guard moment[0] > refusedAt else { return }
         grantedAt = max(grantedAt, moment[0])
+        pins.noteChannelGranted()
         // The channel may have another feed by now, with an answer of its own.
         guard accessRefused, !retired else { return }
         accessRefused = false
@@ -2015,6 +2020,7 @@ public final class MessageFeed: ComposerDraft {
     private func lose() {
         guard !retired else { return }
         close()
+        pins.noteChannelRefused()
         // A press under way ends here: its answers bring no bar back.
         presses += 1
         markAllLeftSome = false
@@ -2036,7 +2042,16 @@ public final class MessageFeed: ComposerDraft {
     func noteRefused(askedAt moment: [Int]) -> Bool {
         guard decides(moment) else { return false }
         refusedAt = max(refusedAt, moment[0])
-        if !accessRefused { lose() }
+        if accessRefused { pins.noteChannelRefused() } else { lose() }
+        return true
+    }
+
+    /// The pins were refused. That hides nothing here: the feed's own read tells whether the channel is closed.
+    /// False when the answer is an old one.
+    func noteRefusedPins(askedAt moment: [Int]) -> Bool {
+        guard decides(moment) else { return false }
+        if accessRefused { return noteRefused(askedAt: moment) }
+        rereadAccess()
         return true
     }
 
@@ -2766,6 +2781,7 @@ public final class MessageFeed: ComposerDraft {
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
         let own = incoming.filter { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
         unsent.confirm(Set(own.map(\.clientMsgId)), in: channelID)
+        pins.learn(incoming)
         scheduleAttachmentSettling()
     }
 

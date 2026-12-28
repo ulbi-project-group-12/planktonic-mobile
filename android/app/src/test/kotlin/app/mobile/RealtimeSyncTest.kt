@@ -16,10 +16,12 @@ import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageTask
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import app.mobile.data.local.attachments
 import app.mobile.data.local.reactions
+import app.mobile.data.local.tasks
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.tasks.TaskRepository
@@ -41,6 +43,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -53,7 +56,8 @@ import java.time.OffsetDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealtimeSyncTest {
-    private val messageDao = FakeMessageDao()
+    private val conversationDao = FakeConversationDao()
+    private val messageDao = FakeMessageDao(conversationDao)
     private val api = FakeMessagesApi(pageSize = 3)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     /** Test hook when the workspaces are read; it may throw as Room does. */
@@ -79,7 +83,6 @@ class RealtimeSyncTest {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
     private val messages = MessageRepository(messageDao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns)
-    private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
     private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
     private val channel = CHANNEL.toString()
@@ -93,7 +96,7 @@ class RealtimeSyncTest {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
         taskApi = FakeTasksApi()
-        tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, scope)
+        tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, scope, messages.plaques)
         threads = ThreadRepository(messages, conversations, SessionApi(threadsApi), tokens.signIns, scope)
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, tasks = tasks, threads = threads)
         // An event comes on a live connection only.
@@ -192,6 +195,49 @@ class RealtimeSyncTest {
     private fun projectEvent(name: String, slug: String = "team", projectKey: String = "WEB") = buildJsonObject {
         put("workspaceSlug", slug)
         put("projectKey", projectKey)
+    }
+
+    private fun createdEvent(slug: String = "team", key: String = "WEB-1", message: Long = 1) = buildJsonObject {
+        taskEvent(slug, key.substringBefore('-'), key).forEach { (name, value) -> put(name, value) }
+        put("channelId", channel)
+        put("messageId", idOf("message:$message").toString())
+        put("version", 1)
+    }
+
+    private fun plaques(message: Long = 1) = messageDao.messages.value.first { it.seq == message }.let { messages.plaques.shown(it) to it.tasks() }
+
+    /** The rows of every workspace count as current while the connection is up (UL-643). */
+    @Test
+    fun aTaskEventOfAnyWorkspaceReachesTheMessagesAndRoom() = runSyncTest { sync ->
+        val collecting = backgroundScope.launch { messages.plaques.saves.collect { messages.saveReactions() } }
+        workspaces.refresh()
+        loaded(1)
+        for (slug in listOf("team", "other")) {
+            messages.plaques.clear()
+            conversationDao.rows.value = listOf(ConversationEntity(slug, channel, ConversationKind.CHANNEL, "general", false, true, null, null, 0, null, null, null))
+            sync.onEvent("task:created", createdEvent(slug))
+            runCurrent()
+            assertEquals(slug, listOf("WEB-1") to listOf("WEB-1"), plaques().let { (shown, stored) -> shown.map { it.key } to stored.map { it.key } })
+            sync.onEvent("project:removed", projectEvent("project:removed", slug))
+            runCurrent()
+            assertEquals(slug, emptyList<MessageTask>() to emptyList<MessageTask>(), plaques())
+        }
+        // Only the open workspace has a list to read.
+        assertTrue(taskApi.listCalls.all { it.first == "team" })
+        collecting.cancel()
+    }
+
+    @Test
+    fun halfATaskEventMakesNoPlaque() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(1)
+        for (name in listOf("channelId", "messageId")) sync.onEvent("task:created", JsonObject(createdEvent() - name))
+        for (name in listOf("title", "status")) {
+            val event = createdEvent()
+            sync.onEvent("task:created", JsonObject(event + ("task" to JsonObject((event["task"] as JsonObject) - name))))
+        }
+        runCurrent()
+        assertEquals(emptyList<MessageTask>() to emptyList<MessageTask>(), plaques())
     }
 
     @Test
