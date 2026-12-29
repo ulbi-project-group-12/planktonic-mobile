@@ -171,7 +171,6 @@ src/main/kotlin/app/mobile/api/models/AuthPasskeyRegisterRequestCredentialRespon
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptions200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptions429Response.kt
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptions429ResponseAnyOf.kt
-src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptions429ResponseAnyOf1.kt
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptionsRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthReauth200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthReauthRequest.kt
@@ -192,6 +191,9 @@ src/main/kotlin/app/mobile/api/models/AuthStartGithubLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthStartGithubNativeLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthStartGithubNativeLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorDisableRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorLogin429Response.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorLogin429ResponseAnyOf.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorLogin429ResponseAnyOf1.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorLoginRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryCancel200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryCancel400Response.kt
@@ -209,6 +211,7 @@ src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf1.kt
 src/main/kotlin/app/mobile/api/models/BoardGet200Response.kt
 src/main/kotlin/app/mobile/api/models/BoardGet200ResponseColumnsInner.kt
 src/main/kotlin/app/mobile/api/models/BoardGet200ResponseColumnsInnerTasksInner.kt
+src/main/kotlin/app/mobile/api/models/ChannelCreateGroupConversation409Response.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateGroupConversationRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateInvite201Response.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateInviteRequest.kt
@@ -362,6 +365,7 @@ src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskChecklistAddRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskChecklistUpdateRequest.kt
+src/main/kotlin/app/mobile/api/models/TaskCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskFilesAttachRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskLinkedMessagesList200ResponseInner.kt

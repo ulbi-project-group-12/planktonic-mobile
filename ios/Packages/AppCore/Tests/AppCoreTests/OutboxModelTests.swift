@@ -20,12 +20,13 @@ struct OutboxModelTests {
 
 @MainActor
 private final class Model {
-    struct Written { let key, author, channel, body: String; let signIn: Int }
+    struct Written { let key, author, channel, body: String; let signIn: Int; var root: String? = nil }
 
     let seed: UInt64
     let device: Device
     var random: SeededRandom
     var written: [Written] = []
+    var typed = 0
     var signIn = 0
     var workspace = "team"
     /// Removed by the user, by the loss of the channel or by the sign-out: never seen again.
@@ -48,13 +49,24 @@ private final class Model {
     var app: Device.Run { device.app }
     func chance(_ percent: Int) -> Bool { Int.random(in: 0..<100, using: &random) < percent }
     var channels: [String] { World.channels.filter { $0.value == workspace }.keys.sorted() }
-    func allUnsent() -> [(channel: String, message: FeedMessage)] {
-        World.channels.keys.sorted().flatMap { channel in app.unsent(channel).map { (channel, $0) } }
+    func allUnsent() -> [(channel: String, root: String?, message: FeedMessage)] {
+        World.channels.keys.sorted().flatMap { channel in app.everything(channel).map { (channel, $0.root, $0.message) } }
     }
-    /// A failed message on a screen of the open workspace.
-    func failedRow() -> (feed: MessageFeed, id: String)? {
+    struct Row {
+        let feed: MessageFeed
+        let thread: ThreadComposer?
+        let id: String
+        @MainActor func retry() { if let thread { thread.retry(id) } else { feed.retry(id) } }
+        /// False: it is still there.
+        @MainActor func discard() -> Bool { thread?.discard(id) ?? feed.discard(id) }
+    }
+    private func thread(of root: String?, in channel: String) -> ThreadComposer? { root.map { app.thread(channel, $0) } }
+    /// A failed message or reply on a screen of the open workspace.
+    func failedRow() -> Row? {
         allUnsent().filter { $0.message.delivery == .failed && channels.contains($0.channel) }
-            .randomElement(using: &random).map { (app.feed($0.channel), $0.message.clientMsgId) }
+            .randomElement(using: &random).map {
+                Row(feed: app.feed($0.channel), thread: thread(of: $0.root, in: $0.channel), id: $0.message.clientMsgId)
+            }
     }
 
     func step() async {
@@ -83,7 +95,21 @@ private final class Model {
         log.append("\(action)")
         switch action {
         case 0...6:
-            let body = "message \(written.count) <@\(World.grace)>"
+            typed += 1
+            let body = "message \(typed) <@\(World.grace)>"
+            if chance(40) {
+                let root = World.roots.randomElement(using: &random)!
+                // What failed there goes first, in its place.
+                noteFailed()
+                if let key = app.reply(body, in: channel, to: root, anyway: chance(30)).id {
+                    written.append(
+                        Written(
+                            key: key, author: app.session.user!.id, channel: channel, body: body, signIn: signIn,
+                            root: root))
+                    if !device.files.contains(where: { $0.clientMsgId == key }) { unstored.insert(key) }
+                }
+                return
+            }
             if let key = app.feed(channel).send(body, evenIfNotStored: chance(30)).id {
                 written.append(
                     Written(key: key, author: app.session.user!.id, channel: channel, body: body, signIn: signIn))
@@ -92,17 +118,21 @@ private final class Model {
         case 7, 8:
             // It can have failed since the last check.
             noteFailed()
-            if let row = failedRow() { row.feed.retry(row.id) }
+            if let row = failedRow() { row.retry() }
         case 9:
             guard let row = failedRow() else { return }
-            row.feed.discard(row.id)
-            if !row.feed.outbox.contains(where: { $0.clientMsgId == row.id }) { gone.insert(row.id) }
-        case 10, 11: await device.server.fail([OutboxServer.Fault.allCases.randomElement(using: &random)!])
+            if row.discard() { gone.insert(row.id) }
+        case 10, 11: 
+            let fault = OutboxServer.Fault.allCases.randomElement(using: &random)!
+            if chance(50) { await device.server.fail([fault]) } else { await device.server.failReplies([fault]) }
         case 12: await device.server.hold()
         case 13: await device.server.release()
         case 14:
             if let row = await device.server.rows.randomElement(using: &random) {
                 await app.realtime.handle(device.server.event(row))
+            }
+            if let reply = await device.server.replies.randomElement(using: &random) {
+                await app.realtime.handle(device.server.event(reply))
             }
         case 15: await app.feed(channel).loadLatest()
         case 16:
@@ -162,13 +192,17 @@ private final class Model {
         await device.server.close(channel)
         let byEvent = chance(50)
         let reads = await device.server.reads.count { $0 == channel }
-        let there = Set(app.unsent(channel).map(\.clientMsgId))
+        let there = Set(app.everything(channel).map(\.message.clientMsgId))
         // One per channel may be on its way to the device's network: its sender is at work, and no request is out.
         let queue = app.session.outbox
         let isSending = queue?.busyChannels.contains(channel) == true && queue?.pausedChannels.contains(channel) == false
-        let next = isSending ? app.unsent(channel).first { $0.delivery == .sending }?.clientMsgId : nil
+        var next = Set((isSending ? app.unsent(channel).first { $0.delivery == .sending }?.clientMsgId : nil).map { [$0] } ?? [])
+        // And one per thread.
+        for root in World.roots {
+            if let first = app.replies(channel, to: root).first(where: { $0.delivery == .sending }) { next.insert(first.clientMsgId) }
+        }
         let before = device.server.sends.withLock { $0 }
-        let starting = next.flatMap { before.open[$0, default: 0] == 0 ? $0 : nil }
+        let starting = next.filter { before.open[$0, default: 0] == 0 }
         if byEvent {
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
         } else {
@@ -186,7 +220,7 @@ private final class Model {
                 gone.formUnion(there)
                 for key in there {
                     let left = left(key)
-                    mostPosts[key] = left + (key == starting && left == before.left[key, default: 0] ? 1 : 0)
+                    mostPosts[key] = left + (starting.contains(key) && left == before.left[key, default: 0] ? 1 : 0)
                 }
             }
         }
@@ -198,7 +232,7 @@ private final class Model {
 
     /// The send requests that left the device; `posts` are those that came to the server.
     private func left(_ key: String) -> Int { device.server.sends.withLock { $0.left[key, default: 0] } }
-    private func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
+    private func posts(_ key: String) async -> Int { await device.server.allPosts.count { $0.key == key } }
 
     /// The app ends: nothing more of it leaves the device.
     private func restart() async {
@@ -216,21 +250,23 @@ private final class Model {
         let context = Comment(rawValue: "seed \(seed): \(log.joined(separator: " "))")
         let unsent = allUnsent()
         let inSight = Set(unsent.map(\.message.clientMsgId))
-        let rows = await device.server.rows
-        let stored = Set(rows.map(\.key))
+        let rows = await device.server.storedKeys
+        let stored = Set(rows)
         let byKey = Dictionary(uniqueKeysWithValues: written.map { ($0.key, $0) })
         // Once, as its author, in its channel, with its text.
         #expect(stored.count == rows.count, context)
-        for post in await device.server.posts {
+        for post in await device.server.allPosts {
             let message = byKey[post.key]
-            #expect(message?.author == post.author && message?.channel == post.channel && message?.body == post.body, context)
+            #expect(message?.author == post.author && message?.channel == post.channel && message?.root == post.root
+                && message?.body == post.body, context)
         }
         for (key, most) in mostPosts { #expect(await posts(key) <= most, "sent after the loss, \(context)") }
         // In sight once, where it was written, and only by its author.
         #expect(inSight.count == unsent.count, context)
-        for (channel, message) in unsent {
+        for (channel, root, message) in unsent {
             let known = byKey[message.clientMsgId]
-            #expect(known?.author == app.session.user?.id && known?.channel == channel && known?.body == message.body, context)
+            #expect(known?.author == app.session.user?.id && known?.channel == channel && known?.root == root
+                && known?.body == message.body, context)
         }
         #expect(inSight.isDisjoint(with: gone), context)
         if app.session.user != nil {
@@ -248,12 +284,17 @@ private final class Model {
             #expect(waiting.allSatisfy { stored.contains($0) || files.contains($0) }, context)
             #expect(expected.allSatisfy { stored.contains($0) || inSight.contains($0) }, context)
         }
+        // What became a reply is no draft any more.
+        for (channel, root) in World.channels.keys.flatMap({ id in World.roots.map { (id, $0) } }) {
+            let draft = app.session.outbox?.drafts.body(at: DraftPlace(channelID: channel, rootID: root))
+            #expect(!written.contains { $0.body == draft }, context)
+        }
         // In the order written, unless the user was told that it had failed.
-        for channel in World.channels.keys {
+        for (channel, root) in World.channels.keys.flatMap({ id in ([nil] + World.roots).map { (id, $0) } }) {
             for number in 0...signIn {
-                let order = written.filter { $0.channel == channel && $0.signIn == number }.map(\.key)
+                let order = written.filter { $0.channel == channel && $0.root == root && $0.signIn == number }.map(\.key)
                     .filter { !failed.contains($0) && !unsure.contains($0) }
-                #expect(rows.map(\.key).filter(Set(order).contains) == order.filter(stored.contains), context)
+                #expect(rows.filter(Set(order).contains) == order.filter(stored.contains), context)
             }
         }
     }
@@ -283,8 +324,12 @@ private final class Model {
             await app.directory.load(workspace: workspace)
             // Also one refused just before its session ended, seen as failed only by this sign-in.
             noteFailed()
-            while let row = failedRow() { row.feed.retry(row.id) }
             await device.settle()
+            // Each answer frees the next: a refused reply goes only by its own Retry.
+            while let row = failedRow() {
+                row.retry()
+                await device.settle()
+            }
         }
         await check()
         let author = app.session.user?.id

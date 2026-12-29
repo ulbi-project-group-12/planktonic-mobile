@@ -328,6 +328,30 @@ struct TaskEditingTests {
 
     // MARK: 409
 
+    /// The answers to a save carry the source as a read does: without ids when its channel cannot be read.
+    @Test func anAnswerWhoseSourceIsHiddenIsReadLikeAnyOther() async throws {
+        let hidden =
+            #","sourceMessage":{"messageId":null,"channelId":null,"channelReadable":false,"deleted":false,"authorName":null,"preview":null}"#
+        let world = try await EditWorld()
+        let theirs = ServerTask(version: 5, priority: "URGENT", source: hidden)
+        let saved = ServerTask(version: 6, priority: "HIGH", source: hidden)
+        await world.server.update {
+            $0.patches = [theirs.conflict, saved.ok]
+            $0.card = theirs.ok
+        }
+        try world.save(.priority("HIGH"))
+        await world.settled()
+        #expect(world.store.edit(of: .priority, web)?.trouble == .conflict)
+        #expect(world.shown?.priority == "URGENT")
+        await world.server.update { $0.card = saved.ok }
+        try world.retry(.priority)
+        await world.settled()
+        #expect(world.store.edit(of: .priority, web) == nil)
+        #expect(world.shown?.version == 6)
+        #expect(world.store.source(web) != nil)
+        #expect(world.store.source(web)?.place == nil)
+    }
+
     @Test(arguments: EditCase.all)
     func aConflictOfAnotherFieldIsSentAgainAtTheNewerVersion(edit: EditCase) async throws {
         let world = try await EditWorld()

@@ -24,7 +24,7 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.AuthPasskeyRegistrationOptions429ResponseAnyOf
-import app.mobile.api.models.AuthPasskeyRegistrationOptions429ResponseAnyOf1
+import app.mobile.api.models.AuthTwoFactorLogin429ResponseAnyOf1
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -58,7 +58,7 @@ sealed interface AuthPasskeyRegistrationOptions429Response {
     value class AuthPasskeyRegistrationOptions429ResponseAnyOfValue(val value: AuthPasskeyRegistrationOptions429ResponseAnyOf) : AuthPasskeyRegistrationOptions429Response
 
     @JvmInline
-    value class AuthPasskeyRegistrationOptions429ResponseAnyOf1Value(val value: AuthPasskeyRegistrationOptions429ResponseAnyOf1) : AuthPasskeyRegistrationOptions429Response
+    value class AuthTwoFactorLogin429ResponseAnyOf1Value(val value: AuthTwoFactorLogin429ResponseAnyOf1) : AuthPasskeyRegistrationOptions429Response
 
 }
 
@@ -71,7 +71,7 @@ object AuthPasskeyRegistrationOptions429ResponseSerializer : KSerializer<AuthPas
         when (value) {
             is AuthPasskeyRegistrationOptions429Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
             is AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOfValue -> jsonEncoder.encodeSerializableValue(AuthPasskeyRegistrationOptions429ResponseAnyOf.serializer(), value.value)
-            is AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthPasskeyRegistrationOptions429ResponseAnyOf1.serializer(), value.value)
+            is AuthPasskeyRegistrationOptions429Response.AuthTwoFactorLogin429ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthTwoFactorLogin429ResponseAnyOf1.serializer(), value.value)
         }
     }
 
@@ -91,10 +91,10 @@ object AuthPasskeyRegistrationOptions429ResponseSerializer : KSerializer<AuthPas
         }
         if (jsonElement !is JsonPrimitive) {
             try {
-                val instance = jsonDecoder.json.decodeFromJsonElement<AuthPasskeyRegistrationOptions429ResponseAnyOf1>(jsonElement)
-                return AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOf1Value(instance)
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthTwoFactorLogin429ResponseAnyOf1>(jsonElement)
+                return AuthPasskeyRegistrationOptions429Response.AuthTwoFactorLogin429ResponseAnyOf1Value(instance)
             } catch (e: Exception) {
-                errorMessages.add("Failed to deserialize as AuthPasskeyRegistrationOptions429ResponseAnyOf1: ${e.message}")
+                errorMessages.add("Failed to deserialize as AuthTwoFactorLogin429ResponseAnyOf1: ${e.message}")
             }
         }
 

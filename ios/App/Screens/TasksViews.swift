@@ -453,9 +453,7 @@ struct TaskCardView: View {
 
     private func sourceMessage(_ source: TaskSource) -> some View {
         Section("Source message") {
-            if !source.readable || directory.hidesName(source.channelID) {
-                Text("You can\u{2019}t read the channel of this message.").foregroundStyle(.secondary)
-            } else {
+            if let place = source.place, !directory.hidesName(place.channelID) {
                 if source.deleted {
                     Text("The message was deleted.").foregroundStyle(.secondary)
                 } else {
@@ -470,12 +468,14 @@ struct TaskCardView: View {
                     .accessibilityElement(children: .combine)
                 }
                 Button("Open in channel") {
-                    if let seq = directory.loadedSeq(of: source.messageID, in: source.channelID) {
-                        navigation.open(channel: source.channelID, message: source.messageID, seq: seq)
+                    if let seq = directory.loadedSeq(of: place.messageID, in: place.channelID) {
+                        navigation.open(channel: place.channelID, message: place.messageID, seq: seq)
                     } else {
-                        navigation.open(channel: source.channelID)
+                        navigation.open(channel: place.channelID)
                     }
                 }
+            } else {
+                Text("You can\u{2019}t read the channel of this message.").foregroundStyle(.secondary)
             }
         }
     }

@@ -164,7 +164,8 @@ Versions without a path in their filter leave its links to the browser.
   task: it switches to Tasks and puts `TaskKey(projectKey, taskKey)` on that tab's own Navigation 3 back
   stack, which a workspace switch resets to its root. The card shows the head, the plain
   selectable description and the source message, whose "Open in channel" opens the channel (there is no
-  route by message id). New task takes a title (80 UTF-16 units) and description (1000); the
+  route by message id); in a channel the reader cannot read it is a line of text without the link, with or without ids.
+  New task takes a title (80 UTF-16 units) and description (1000); the
   POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
   without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
   new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request

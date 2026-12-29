@@ -11,6 +11,7 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesUpdateRequest
+import app.mobile.api.models.RateLimitedResponse
 import app.mobile.api.models.ThreadsList200Response
 import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 
@@ -80,6 +81,7 @@ interface ThreadsApi {
      *  - 403: Editing this reply is forbidden
      *  - 404: No such channel, root or reply
      *  - 409: The reply has been edited by someone else
+     *  - 429: Over the per-user edit limit; `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param channelId 
      * @param messageId 

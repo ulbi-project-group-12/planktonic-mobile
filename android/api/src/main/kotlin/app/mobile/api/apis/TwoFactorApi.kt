@@ -11,8 +11,8 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminEnterMode429Response
-import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthTwoFactorDisableRequest
+import app.mobile.api.models.AuthTwoFactorLogin429Response
 import app.mobile.api.models.AuthTwoFactorLoginRequest
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel200Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
@@ -52,7 +52,7 @@ interface TwoFactorApi {
      *  - 200: Access token issued
      *  - 400: Invalid ticket or code fields
      *  - 401: Invalid sign-in ticket or authentication code
-     *  - 429: Too many login attempts
+     *  - 429: Too many login attempts, or too many wrong authenticator codes today
      *
      * @param authTwoFactorLoginRequest 
      * @return [TokenPair]

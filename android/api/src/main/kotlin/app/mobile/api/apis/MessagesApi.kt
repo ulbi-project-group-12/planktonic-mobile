@@ -103,6 +103,7 @@ interface MessagesApi {
      *  - 403: Editing this message is forbidden
      *  - 404: No such channel or message
      *  - 409: The message has been edited by someone else
+     *  - 429: Over the per-user edit limit; `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param channelId 
      * @param messageId 

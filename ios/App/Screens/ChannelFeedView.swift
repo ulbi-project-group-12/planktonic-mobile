@@ -101,6 +101,8 @@ private struct FeedContent: View {
     @State private var saveFailed = false
     /// A failed message the device could neither delete nor mark as never to send (UL-822).
     @State private var discardFailed = false
+    /// Nor could the device note that it is not to be sent.
+    @State private var deletedMayGo = false
     /// The stored message whose deletion waits for the confirmation (UL-507).
     @State private var deleting: ChannelBound<FeedMessage>?
     /// The message a reaction is chosen for (UL-601).
@@ -152,7 +154,11 @@ private struct FeedContent: View {
         .alert("Couldn't delete the message from this device.", isPresented: $discardFailed) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
+            if deletedMayGo {
+                Text("It stays here, but may be sent after the app restarts. Free up some storage and delete it again.")
+            } else {
+                Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
+            }
         }
         .modifier(PinNotices(
             pins: feed.pins, window: navigation.windowID, shows: onScreen && !navigation.feedIsCovered && !feed.isClosed))
@@ -446,7 +452,10 @@ private struct FeedContent: View {
                 menuContent: AnyView(messageMenuItems(for: message, forwardSource: forwardSource)),
                 canRetry: directory.composerBlock(for: feed) == nil,
                 onRetry: { directory.retry(message.clientMsgId, of: feed) },
-                onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } },
+                onDiscard: {
+                    guard !feed.discard(message.clientMsgId) else { return }
+                    (discardFailed, deletedMayGo) = (true, feed.mayStillGo(message.clientMsgId))
+                },
                 onOpenOriginal: { original in
                     Task { await directory.openOriginal(original, navigation: navigation) }
                 })
@@ -1640,15 +1649,15 @@ struct Composer: View {
     }
 
     private func send(evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil) {
-        if let thread {
-            if let id = directory.sendReply(of: thread, in: feed) { onSent(id) }
-            return
-        }
-        switch directory.sendDraft(of: feed, evenIfNotStored: reviewed) {
+        let outcome =
+            if let thread { directory.sendReply(of: thread, in: feed, evenIfNotStored: reviewed) } else {
+                directory.sendDraft(of: feed, evenIfNotStored: reviewed)
+            }
+        switch outcome {
         case .queued(let id):
             onSent(id)
         case .notStored:
-            notStoredDraft = feed.reviewedDraft
+            notStoredDraft = thread?.reviewedDraft ?? feed.reviewedDraft
             notStored = true
         case .refused: break
         }

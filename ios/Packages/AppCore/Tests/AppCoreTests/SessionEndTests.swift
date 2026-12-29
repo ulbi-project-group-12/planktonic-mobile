@@ -707,7 +707,7 @@ struct SessionEndTests {
         let device = await Device.started()
         let id = try #require(device.app.feed().enqueue("stays"))
         let locked = try copy(id, on: device, locked: true)
-        let newer = try copy(id, on: device, version: 3)
+        let newer = try copy(id, on: device, version: 4)
         func url(_ name: String) -> URL { device.directory.appending(path: name) }
         let all = Set([id, locked, newer].map { "\($0).json" })
         try Data("{".utf8).write(to: url("cut.json"))

@@ -72,6 +72,16 @@ fun taskSource(channel: String = "general", message: String = "message", preview
         preview = preview,
     )
 
+/** Of a message whose channel the reader cannot read. */
+fun hiddenTaskSource() = TaskList200ResponseInnerSourceMessage(
+    authorName = null,
+    channelId = null,
+    channelReadable = false,
+    deleted = false,
+    messageId = null,
+    preview = null,
+)
+
 class FakeTasksApi : TasksApi {
     var list: suspend (slug: String, key: String) -> List<TaskList200ResponseInner> = { _, _ -> emptyList() }
     val listCalls = mutableListOf<Pair<String, String>>()

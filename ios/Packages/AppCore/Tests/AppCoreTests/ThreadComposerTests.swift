@@ -275,7 +275,7 @@ private struct ReplyWorld {
     @discardableResult
     func send(_ text: String) -> String? {
         composer.draft = text
-        return directory.sendReply(of: composer, in: feed)
+        return directory.sendReply(of: composer, in: feed).id
     }
 
     /// What the thread shows, from the top on.
@@ -421,7 +421,8 @@ struct ThreadComposerTests {
         #expect(await world.settles { world.shown == ["re", "re", "one", "two"] })
     }
 
-    @Test(arguments: [(429, "request.rate_limited"), (500, "server.internal")])
+    /// A 429 is waited out first: `StoredRepliesTests`.
+    @Test(arguments: [(503, "server.unavailable"), (500, "server.internal")])
     func afterAFailureThoseBehindDoNotOvertake(status: Int, code: String) async {
         let world = await ReplyWorld()
         await world.server.next(.refused(status, code))
@@ -911,20 +912,26 @@ struct ThreadComposerTests {
         }
         await world.server.release()
         let composer = world.signIn.outbox!.threadComposers[channel]![rootID]!
+        if outcome == .limited {
+            // The limit is waited out, in another workspace too.
+            #expect(await eventually { world.clock.waiting > 0 })
+            world.clock.advance(by: .seconds(10))
+            #expect(await world.settles { composer.unsent.isEmpty })
+        }
         #expect(await world.settles { composer.unsent.allSatisfy { $0.delivery == .failed } })
         await quiet()
         if !back { await world.comeBack() }
 
-        let stops = [.serverError, .limited].contains(outcome) || (!back && [.lostAnswer, .garbled].contains(outcome))
+        let stops = outcome == .serverError || (!back && [.lostAnswer, .garbled].contains(outcome))
         let shown =
             switch outcome {
-            case .stored: ["re", "re", "one", "two"]
+            case .stored, .limited: ["re", "re", "one", "two"]
             case .refused: ["re", "re", "two", "one failed"]
             case .lostAnswer, .garbled: ["re", "re", "one", stops ? "two failed" : "two"]
-            case .serverError, .limited: ["re", "re", "one failed", "two failed"]
+            case .serverError: ["re", "re", "one failed", "two failed"]
             }
         #expect(await world.settles { world.shown == shown })
-        #expect(await world.server.posts.map(\.clientMsgId) == (stops ? [one] : [one, two]))
+        #expect(await world.server.posts.map(\.clientMsgId) == (stops ? [one] : outcome == .limited ? [one, one, two] : [one, two]))
         #expect(world.feed.messages[0].thread?.replyCount == world.thread.replies.count)
 
         // What is left goes out under its own key.
@@ -1170,7 +1177,7 @@ struct ThreadComposerTests {
         #expect(world.feed.composerBody == "@Grace")
         let text = "@Grace " + String(repeating: "a", count: MessageFeed.maxLength - 20)
         world.composer.draft = text
-        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == nil)
+        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == .refused)
         #expect(world.composer.draft == text)
         world.composer.draft = "@Grace"
         #expect(world.directory.sendReply(of: world.composer, in: world.feed) != nil)
@@ -1193,7 +1200,7 @@ struct ThreadComposerTests {
         world.composer.draft = "half"
         world.edit(3, to: "edited")
         // Nothing else goes out under the editor.
-        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == nil)
+        #expect(world.directory.sendReply(of: world.composer, in: world.feed) == .refused)
         await world.server.holdWrites()
         let saving = Task { await world.save() }
         #expect(await eventually { await world.server.isHolding })
