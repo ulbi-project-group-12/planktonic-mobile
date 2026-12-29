@@ -985,6 +985,28 @@ struct ChannelAboutTests {
         #expect(await world.server.count("POST \(leavePath)") == 0)
     }
 
+    /// The leave is what the members are refused for, and it says so itself.
+    @Test func aRefusalDuringALeaveIsTheLeaves() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await about.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", (204, ""))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        #expect(feed.closings == 0)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.left)
+    }
+
     @Test func nothingIsReadWhileALeaveIsOut() async throws {
         let world = ChannelWorld()
         let about = try await world.about()

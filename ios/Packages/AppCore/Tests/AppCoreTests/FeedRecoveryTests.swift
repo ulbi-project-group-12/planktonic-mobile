@@ -3477,6 +3477,30 @@ struct RefusedAskerTests {
         #expect(await until { feed.isClosed })
     }
 
+    /// A feed that ends sends the read mark it still owes.
+    @Test func theLastReadMarkClosesTheNextFeed() async {
+        let world = await RecoveryWorld()
+        let old = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.post()
+        await world.arrive(4)
+        old.noteVisible(seq: 4, on: world.screen)
+        await world.server.fail("/read$", .unavailable, times: 1)
+        let asked = await world.server.asked.count { $0.hasSuffix("/read") }
+        #expect(await world.pass(upTo: 10) { await world.server.asked.count { $0.hasSuffix("/read") } > asked })
+        await world.server.fail("/read$", .missing, times: 1)
+        let mark = await world.server.hold("/read$")
+        await world.directory.load(workspace: "other")
+        #expect(await until { await mark.reached.raised == 1 })
+        await world.directory.load(workspace: "team")
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        #expect(feed !== old && !feed.isClosed)
+        await world.server.fail("/messages", .unavailable)
+        await mark.release.raise()
+        #expect(await until { feed.isClosed })
+    }
+
     @Test func aRefusalOfAnEarlierSignInCountsForNothing() async {
         let world = await RecoveryWorld()
         let old = await world.open()

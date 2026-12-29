@@ -424,6 +424,25 @@ struct SessionEndTests {
         #expect(await device.server.posts.count == 1)
     }
 
+    /// The search is a request about the channel like any other: its refusal closes the channel on screen.
+    @Test func aRefusedSearchClosesTheChannel() async throws {
+        let device = await Device.started()
+        await device.server.fail(.answerLost)
+        _ = try #require(device.app.feed().send("stored").id)
+        await device.settle(until: .failed)
+        await device.app.forceOut()
+        await device.server.failSearch(true)
+        await signIn("ada", on: device)
+        #expect(await until { await device.server.searches == 1 })
+        await quiet()
+        let feed = device.app.feed()
+        #expect(feed.closings == 0)
+        await device.server.failSearch(false)
+        await device.server.close(World.general)
+        await device.app.session.refreshProfile()
+        #expect(await until { feed.closings > 0 })
+    }
+
     /// What was written long after the session cannot be it: the search ends there.
     @Test func theSearchEndsADayAfterTheSession() async throws {
         let device = await Device.started()
