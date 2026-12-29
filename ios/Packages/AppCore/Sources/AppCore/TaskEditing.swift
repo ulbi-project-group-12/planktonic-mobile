@@ -137,7 +137,6 @@ final class UnsavedTasks {
         drafts = [:]
         sightings = [:]
         ledger.clear()
-        for creation in creations.values { creation.clear() }
         creations = [:]
     }
 }

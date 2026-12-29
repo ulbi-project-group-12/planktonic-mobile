@@ -673,11 +673,6 @@ final class TaskCreation {
     let attempt = CreateAttempt<NewTaskContent>()
     /// What the next form starts with: sent or kept by one that went, and not known to be made.
     var draft: NewTaskContent?
-
-    func clear() {
-        attempt.clear()
-        draft = nil
-    }
 }
 
 /// The "New task" sheet of one project.

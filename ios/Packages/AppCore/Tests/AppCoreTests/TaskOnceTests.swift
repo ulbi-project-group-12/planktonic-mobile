@@ -636,6 +636,9 @@ struct TaskOnceTests {
         await world.signIn("a2")
         await world.server.releasePosts()
         _ = await press.value
+        // The old form, a moment before it goes.
+        #expect(await !world.pressLater(form))
+        #expect(await world.keys.count == 1)
         form.close()
         let next = world.form()
         #expect(next.title.isEmpty && next.notice == nil && next.canSubmit)
@@ -643,6 +646,63 @@ struct TaskOnceTests {
         #expect(await world.press(next))
         #expect(Set(await world.keys).count == 2)
         #expect(world.navigation.tasksPath == [TaskRoute(projectKey: "WEB", taskKey: "WEB-2")])
+    }
+
+    @Test func theEndOfASignInDropsWhatIsKept() {
+        let unsaved = UnsavedTasks(signIn: 1)
+        let kept = unsaved.creation("list")
+        kept.draft = NewTaskContent(projectKey: "WEB", title: "Fix", details: "")
+        #expect(unsaved.creation("list") === kept)
+        unsaved.clear()
+        #expect(unsaved.creation("list") !== kept && unsaved.creation("list").draft == nil)
+    }
+
+    /// The same text once more, and the task cannot be read by then: nobody was told, so the text is there.
+    @Test func aHiddenTaskFoundAfterASwitchKeepsTheText() async throws {
+        let world = await OnceWorld()
+        let form = world.form("Fix")
+        await world.server.next(.answerLost())
+        await world.press(form)
+        await world.server.hide("WEB-1")
+        await world.server.holdPosts()
+        let press = Task { await world.pressLater(form) }
+        #expect(await until { await world.keys.count == 2 })
+        await world.go("other", from: form)
+        await world.server.releasePosts()
+        _ = await press.value
+        await world.go("team")
+        let next = world.form()
+        #expect(next.title == "Fix" && next.notice == .earlierHidden)
+    }
+
+    /// Without any workspace the window has gone to no other one, and nobody is told all the same.
+    @Test func anAnswerWithoutAWorkspaceIsForTheNextForm() async throws {
+        let world = await OnceWorld()
+        let form = world.form("Fix")
+        await world.server.next(.answerLost())
+        await world.press(form)
+        form.title = "Later"
+        await world.server.holdPosts()
+        let press = Task { await world.pressLater(form) }
+        #expect(await until { await world.keys.count == 2 })
+        world.navigation.shows(workspace: nil)
+        world.directory.leaveWorkspace()
+        await world.server.releasePosts()
+        _ = await press.value
+        form.close()
+        await world.go("team")
+        let next = world.form()
+        #expect(next.title == "Later" && next.notice == .earlierExists("WEB-1"))
+    }
+
+    /// A list that nobody has opened is not read for it.
+    @Test func aLostAnswerReadsOnlyAHeldList() async throws {
+        let world = await OnceWorld()
+        let form = try await world.messageForm()
+        form.pick("OPS")
+        await world.server.next(.answerLost())
+        await world.press(form)
+        #expect(form.notice == .mayHaveBeenCreated && world.store.lists["OPS"] == nil)
     }
 
     // MARK: two windows, two forms
@@ -832,6 +892,33 @@ struct TaskOnceTests {
         #expect(await form.openEarlier(in: world.navigation))
         form.close()
         #expect(world.form().title.isEmpty)
+    }
+
+    /// The words of the message are there again.
+    @Test func anEmptiedFormLeavesTheMessagesWords() async throws {
+        let world = await OnceWorld()
+        let form = try await world.messageForm()
+        await world.server.next(.answerLost())
+        await world.press(form)
+        await world.store.readList("WEB").value
+        form.title = "Later"
+        await world.pressLater(form)
+        (form.title, form.details) = ("", " ")
+        #expect(await form.openEarlier(in: world.navigation))
+        form.close()
+        #expect(try await world.messageForm().title == "Fix")
+    }
+
+    /// Another window's lost answer comes while the sheet goes: the text of this one stays the one to come back.
+    @Test func theTextAfterOpenOutlivesAnotherWindowsDoubt() async throws {
+        let world = await OnceWorld()
+        let (form, other) = (await found(world, isListed: true), world.form("Other"))
+        form.title = "Third"
+        #expect(await form.openEarlier(in: world.navigation))
+        await world.server.next(.answerLost())
+        await world.pressLater(other)
+        form.close()
+        #expect(world.form().title == "Third")
     }
 
     /// The refusal kept here is older than the server's word.
