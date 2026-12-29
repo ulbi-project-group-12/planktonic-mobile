@@ -21,11 +21,14 @@ import app.mobile.chats.SendScheduler
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.data.local.ChannelHistoryEntity
+import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.DraftOwner
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MemberEntity
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.SentDraft
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -315,10 +318,12 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     /** A transaction commits as a whole even when its caller is cancelled meanwhile, and nothing of it stays when a write fails. */
     private suspend fun asAWhole(write: suspend () -> Unit) = withContext(NonCancellable) {
         val before = messages.value
+        val draftsBefore = drafts.value
         try {
             write()
         } catch (error: Throwable) {
             messages.value = before
+            drafts.value = draftsBefore
             throw error
         }
     }
@@ -580,6 +585,61 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     override suspend fun insertMissing(messages: List<MessageEntity>) {
         this.messages.value += messages.filter { new -> this.messages.value.none { it.isKey(new.authorId, new.clientMsgId) } }
     }
+
+    val drafts = MutableStateFlow<List<DraftEntity>>(emptyList())
+
+    /** Thrown instead of reading or writing a draft. */
+    var draftFailure: Exception? = null
+
+    /** How often a draft was written or deleted. */
+    var draftWrites = 0
+
+    /** Test hook before each write, also one that fails. */
+    var onDraftWrite: () -> Unit = {}
+
+    private fun writeDrafts(change: (List<DraftEntity>) -> List<DraftEntity>) {
+        onDraftWrite()
+        draftFailure?.let { throw it }
+        drafts.value = change(drafts.value)
+    }
+
+    override suspend fun drafts(authorId: String): List<DraftEntity> {
+        draftFailure?.let { throw it }
+        return drafts.value.filter { it.authorId == authorId }
+    }
+
+    override suspend fun draftIds(channelId: String, signIn: String) = drafts.value.filter { it.channelId == channelId && it.signInId == signIn }.map { it.id }
+
+    override suspend fun draftOwners() = drafts.value.map { DraftOwner(it.authorId, it.signInId) }.distinct()
+
+    override suspend fun upsertDraft(draft: DraftEntity) = writeDrafts { all ->
+        draftWrites += 1
+        all.filterNot { it.authorId == draft.authorId && it.channelId == draft.channelId && it.slot == draft.slot } + draft
+    }
+
+    override suspend fun deleteDrafts(ids: List<String>) = if (ids.isEmpty()) Unit else writeDrafts { all -> all.filterNot { it.id in ids } }
+
+    override suspend fun deleteDraft(authorId: String, channelId: String, slot: String) = writeDrafts { all ->
+        draftWrites += 1
+        all.filterNot { it.authorId == authorId && it.channelId == channelId && it.slot == slot }
+    }
+
+    override suspend fun deleteDraftsOf(authorId: String, signInId: String) =
+        writeDrafts { all -> all.filterNot { it.authorId == authorId && it.signInId == signInId } }
+
+    override suspend fun keepDrafts(now: Long, except: String?) {
+        drafts.update { all -> all.map { if (it.keptAt == null && it.signInId != except) it.copy(keptAt = now) else it } }
+    }
+
+    override suspend fun claimDrafts(authorId: String, signIn: String) {
+        drafts.update { all -> all.map { if (it.authorId == authorId) it.copy(signInId = signIn, keptAt = null) else it } }
+    }
+
+    override suspend fun deleteDraftsKeptUntil(time: Long) {
+        drafts.update { all -> all.filterNot { (it.keptAt ?: Long.MAX_VALUE) <= time } }
+    }
+
+    override suspend fun upsertSent(message: MessageEntity, draft: SentDraft?) = asAWhole { super.upsertSent(message, draft) }
 }
 
 

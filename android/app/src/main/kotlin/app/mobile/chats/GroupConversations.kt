@@ -130,8 +130,8 @@ data class Participant(val userId: String, val name: String, val active: Boolean
 data class Unsent(
     val messages: Int,
     val files: Boolean,
-    /** A draft or an open edit in a thread (UL-989). */
-    val threadTexts: Boolean = false,
+    /** A draft, here or in a thread and also of an earlier process (UL-612), or an open edit in a thread (UL-989). */
+    val texts: Boolean = false,
     /** Each of them by a name of its own: a question about some says nothing of one that came later. */
     val names: Set<String> = emptySet(),
 )
@@ -180,14 +180,17 @@ class GroupMembership(
      * [MessageStatus.SENT]; another person's are not read at all.
      */
     fun observeUnsent(channelId: String): Flow<Unsent> =
-        combine(messages.observeConfirmed(channelId), files, threads) { rows, files, threads ->
+        combine(messages.observeConfirmed(channelId), files, threads, messages.drafts.names) { rows, files, threads, drafts ->
+            // It is known which are there only once they were read; until then the question may be asked again.
+            if (drafts.readFailed) throw IOException("The drafts cannot be read")
+            val typed = drafts.byChannel[channelId.lowercase()].orEmpty()
             val unsent = rows.filter { it.status != MessageStatus.SENT }.map { it.clientMsgId }
             val attached = files[channelId.lowercase()].orEmpty().map { it.id }
             val written = threads[channelId.lowercase()] ?: ThreadItems()
             Unsent(
                 unsent.size + written.unsent.size, attached.isNotEmpty(),
-                threadTexts = written.drafts.isNotEmpty() || written.edits.isNotEmpty(),
-                names = unsent.toSet() + attached + written.names,
+                texts = typed.isNotEmpty() || written.drafts.isNotEmpty() || written.edits.isNotEmpty(),
+                names = unsent.toSet() + attached + written.names + typed,
             )
         }.distinctUntilChanged()
 

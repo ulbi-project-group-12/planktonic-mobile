@@ -4,9 +4,12 @@ import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.SecretFile
 import app.mobile.chats.ThreadRemovals
 import app.mobile.ui.feed.ComposerText
+import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.SavedTexts
+import app.mobile.ui.feed.ThreadComposer
 import app.mobile.ui.feed.ThreadComposers
 import app.mobile.ui.feed.ThreadTextsViewModel
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -24,14 +27,24 @@ class ThreadTextsTest {
     /** What the next process gets. */
     private fun copy() = SavedStateHandle(saved.keys().associateWith { saved.get<String>(it) })
 
+    private fun ThreadWorld.ownReply(): FeedItem {
+        api.put(serverReply(4, author = ME, body = "old"))
+        return shown().ui.value.replies.last()
+    }
+
+    private fun ThreadWorld.edit(composer: ThreadComposer, text: String, reply: FeedItem? = null) {
+        if (composer.editing.value == null) composer.editor.start(base.channel, reply ?: ownReply(), 4)
+        composer.editor.setText(ComposerText(text))
+        now()
+    }
+
     @Test
-    fun draftsAndEditsComeBackToTheSignInThatWroteThem() = threadWorld {
+    fun editsComeBackToTheSignInThatWroteThem() = threadWorld {
         ThreadTextsViewModel(composers, SavedTexts(), saved)
         api.put(serverReply(4, author = ME, body = "old"))
         val model = shown()
         model.startEdit(model.ui.value.replies.last())
         model.setEditText(ComposerText("newer"))
-        model.composer.value!!.draft.set(ComposerText("draft"))
         now()
         val names = composers.items.value
         val state = copy()
@@ -46,7 +59,6 @@ class ThreadTextsTest {
         now()
         assertEquals(1, state.keys().size)
         val again = shown()
-        assertEquals("draft", again.composer.value!!.draft.draft.text)
         assertEquals("newer", again.ui.value.editing?.text)
 
         val other = SavedStateHandle(state.keys().associateWith { state.get<String>(it) })
@@ -59,16 +71,64 @@ class ThreadTextsTest {
         assertTrue(composers.items.value.isEmpty() && other.keys().isEmpty())
     }
 
+    /** The reply is in memory only: its draft goes first, or it would be back over a reply that the server has (UL-612). */
+    @Test
+    fun theDraftOfAReplyGoesBeforeItsRequest() = threadWorld {
+        val composer = shown().composer.value!!
+        composer.draft.set(ComposerText("hello"))
+        settle()
+        assertEquals(listOf(rootId to "hello"), base.dao.drafts.value.map { it.slot to it.text })
+        val names = composers.items.value.getValue(base.channel).drafts
+        assertEquals("one name for the leave and for the disk", base.dao.drafts.value.map { it.id }.toSet(), names)
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        assertTrue(composer.send(composer.draft.take()))
+        now()
+        assertEquals(1, api.created.size)
+        assertTrue(base.dao.drafts.value.isEmpty())
+        gate.complete(Unit)
+        settle()
+    }
+
+    /** A session that the server ends keeps the draft for its author; a sign-out does not. */
+    @Test
+    fun theDraftOfAThreadOutlivesASessionThatEnded() = threadWorld {
+        composers.open(base.channel, rootId)!!.draft.set(ComposerText("hello"))
+        settle()
+        base.tokens.signIns.change {
+            base.tokens.save(null)
+            composers.onSignOut()
+            base.messages.onSignOut()
+        }
+        settle()
+        assertEquals(listOf("hello"), base.dao.drafts.value.map { it.text })
+        assertTrue(composers.items.value.isEmpty())
+        base.tokens.save(app.mobile.auth.Tokens("access 2", "refresh 2"))
+        base.tokens.noteUser("$ME")
+        settle()
+        val composer = composers.open(base.channel, rootId)!!
+        assertEquals("hello", composer.draft.draft.text)
+        composers.removeChannel(base.channel, base.dao.drafts.value.mapTo(mutableSetOf()) { it.id })
+        assertEquals("a loss that names it takes it, though nobody typed since", "", composer.draft.draft.text)
+        composer.draft.set(ComposerText("again"))
+        settle()
+        assertEquals(listOf("again"), base.dao.drafts.value.map { it.text })
+        base.tokens.noteSignOut()
+        base.messages.onSignOutAsked()
+        composers.onSignOutAsked()
+        settle()
+        assertTrue(base.dao.drafts.value.isEmpty())
+    }
+
     @Test
     fun whatIsWrittenSinceStays() = threadWorld {
         ThreadTextsViewModel(composers, SavedTexts(), saved)
         val composer = composers.open(base.channel, rootId)!!
-        composer.draft.set(ComposerText("before"))
-        now()
+        edit(composer, "before")
         val state = copy()
-        composer.draft.set(ComposerText("since"))
+        edit(composer, "since")
         ThreadTextsViewModel(composers, SavedTexts(), state)
-        assertEquals("since", composer.draft.draft.text)
+        assertEquals("since", composer.editing.value?.text)
     }
 
     /** The next process, with what is on the disk. */
@@ -76,9 +136,9 @@ class ThreadTextsTest {
         ThreadComposers(threads, base.messages, base.conversations, base.tokens.signIns, { 1L }, base.scope, ThreadRemovals(disk))
 
     /** What the shell of this process restores of [state]. */
-    private fun ThreadComposers.restored(state: SavedStateHandle): Pair<String?, String?>? {
+    private fun ThreadComposers.restored(state: SavedStateHandle): String? {
         ThreadTextsViewModel(this, SavedTexts(), state)
-        return texts.value.values.singleOrNull()?.let { it.draft?.text to it.edit?.text }
+        return texts.value.values.singleOrNull()?.edit?.text
     }
 
     /**
@@ -92,15 +152,13 @@ class ThreadTextsTest {
             val first = next(disk)
             ThreadTextsViewModel(first, SavedTexts(), saved)
             val composer = first.open(base.channel, rootId)!!
-            composer.draft.set(ComposerText("before"))
-            now()
+            edit(composer, "before")
             val state = copy()
             if (isEnded) first.removeChannel(base.channel) else next(disk).removeChannel(base.channel)
             assertNull("ended $isEnded", next(disk).restored(state))
             if (!isEnded) return@threadWorld
-            composer.draft.set(ComposerText("after"))
-            now()
-            assertEquals("after" to null, next(disk).restored(copy()))
+            edit(composer, "after")
+            assertEquals("after", next(disk).restored(copy()))
         }
     }
 
@@ -110,24 +168,18 @@ class ThreadTextsTest {
         val disk = MemorySecretFile()
         val first = next(disk)
         ThreadTextsViewModel(first, SavedTexts(), saved)
-        api.put(serverReply(4, author = ME, body = "old"))
         val composer = first.open(base.channel, rootId)!!
         composer.draft.set(ComposerText("draft"))
-        composer.editor.start(base.channel, shown().ui.value.replies.last(), 4)
-        composer.editor.setText(ComposerText("edit"))
-        now()
+        edit(composer, "edit")
         val names = first.items.value.getValue(base.channel)
-        next(disk).removeChannel(base.channel, emptySet())
-        assertEquals("draft" to "edit", next(disk).restored(copy()))
-        next(disk).removeChannel(base.channel, names.edits)
-        assertEquals("draft" to null, next(disk).restored(copy()))
-        next(disk).removeChannel(base.channel.uppercase(), names.drafts)
+        next(disk).removeChannel(base.channel, names.drafts)
+        assertEquals("edit", next(disk).restored(copy()))
+        next(disk).removeChannel(base.channel.uppercase(), names.edits)
         assertNull(next(disk).restored(copy()))
         // The write of this removal fails: the copy counts one more than the disk.
         first.removeChannel(base.channel)
-        composer.draft.set(ComposerText("on a full disk"))
-        now()
-        assertEquals("on a full disk" to null, next(MemorySecretFile()).restored(copy()))
+        edit(composer, "on a full disk")
+        assertEquals("on a full disk", next(MemorySecretFile()).restored(copy()))
     }
 
     @Test
@@ -174,8 +226,7 @@ class ThreadTextsTest {
     fun aRemovalBeforeTheShellIsThereTakesTheSavedTexts() {
         for (isBack in listOf(false, true)) threadWorld {
             ThreadTextsViewModel(composers, SavedTexts(), saved)
-            composers.open(base.channel, rootId)!!.draft.set(ComposerText("before"))
-            now()
+            edit(composers.open(base.channel, rootId)!!, "before")
             val state = copy()
             // The next process: its shell waits behind another screen.
             val next = ThreadComposers(threads, base.messages, base.conversations, base.tokens.signIns, { 1L }, base.scope)
@@ -194,17 +245,17 @@ class ThreadTextsTest {
     /** The shell is made anew in the same process. */
     @Test
     fun aTextWrittenAfterTheReturnStays() = threadWorld {
+        val reply = ownReply()
         base.messages.removeChannels(listOf(base.channel))
         composers.removeChannel(base.channel)
         base.comeBack()
         ThreadTextsViewModel(composers, SavedTexts(), saved)
         val composer = composers.open(base.channel, rootId)!!
-        composer.draft.set(ComposerText("after"))
-        now()
+        edit(composer, "after", reply)
         val state = copy()
-        composer.draft.set(ComposerText())
+        composer.editor.close()
         ThreadTextsViewModel(composers, SavedTexts(), state)
-        assertEquals("after", composer.draft.draft.text)
+        assertEquals("after", composer.editing.value?.text)
     }
 
     /** Unsent replies do not outlive the process, and the text of an edit does: it stays saved until the server has the new reply. */
@@ -257,16 +308,14 @@ class ThreadTextsTest {
     }
 
     @Test
-    fun theyShareTheRoomOfAllDrafts() = threadWorld {
+    fun theyShareTheRoomOfAllTexts() = threadWorld {
         ThreadTextsViewModel(composers, SavedTexts(), saved)
         val composer = composers.open(base.channel, rootId)!!
-        composer.draft.set(ComposerText("x".repeat(SavedTexts.MAX_LENGTH)))
-        now()
+        edit(composer, "x".repeat(SavedTexts.MAX_LENGTH))
         assertTrue("in memory only", saved.keys().isEmpty())
-        composer.draft.set(ComposerText("short"))
-        now()
+        edit(composer, "short")
         assertEquals(1, saved.keys().size)
-        composer.draft.set(ComposerText(" "))
+        composer.editor.close()
         now()
         assertTrue(saved.keys().isEmpty())
     }

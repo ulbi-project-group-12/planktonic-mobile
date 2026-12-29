@@ -438,7 +438,7 @@ class GroupConversationUiTest {
     @Test
     fun aDraftInAThreadIsNamed() {
         compose.setContent {
-            ChannelInfoScreen(ChannelInfoState("g", slug = "team", participants = emptyList(), unsent = Unsent(0, false, threadTexts = true)), onBack = {}, onRetry = {}, onLeave = {})
+            ChannelInfoScreen(ChannelInfoState("g", slug = "team", participants = emptyList(), unsent = Unsent(0, false, texts = true)), onBack = {}, onRetry = {}, onLeave = {})
         }
         compose.onNodeWithText("Leave group").performClick()
         compose.onNodeWithText("Your unsent draft in this group will be deleted. $access").assertExists()

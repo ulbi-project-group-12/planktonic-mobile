@@ -16,6 +16,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import app.mobile.profile.ProfileLanguageSync
 import app.mobile.push.PushRegistrar
 import app.mobile.realtime.RealtimeService
+import app.mobile.ui.feed.Drafts
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -47,6 +48,9 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
     lateinit var accountCleanup: AccountCleanup
 
     @Inject
+    lateinit var drafts: Drafts
+
+    @Inject
     lateinit var attachmentCleanup: AttachmentSessionCleanup
 
     override val workManagerConfiguration: Configuration
@@ -75,6 +79,9 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) = push.onForeground()
+
+                // The system may end the app from here on without a word.
+                override fun onStop(owner: LifecycleOwner) = drafts.flush()
             },
         )
     }

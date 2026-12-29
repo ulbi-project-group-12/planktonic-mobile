@@ -84,14 +84,12 @@ data class ThreadWritten(
     val notice: FeedNotice? = null,
 )
 
-/** The texts of one thread, for the saved state. The names are those of [ThreadItems]. */
+/** The open edit of one thread, for the saved state. The names are those of [ThreadItems]. */
 @Serializable
 internal data class ThreadTexts(
     val signIn: String,
     val channelId: String,
     val rootId: String,
-    val draft: SavedText? = null,
-    val draftName: String? = null,
     val edit: MessageEdit? = null,
     val editName: String? = null,
     /** See [ThreadRemovals.count]. */
@@ -115,6 +113,7 @@ class ThreadComposer internal constructor(
     private val conversations: ConversationRepository,
     private val signIns: SignIns,
     private val clock: Clock,
+    private val drafts: Drafts,
     scope: CoroutineScope,
     /** Something changed that [items], [texts] or [isIdle] tell. */
     private val onChange: () -> Unit,
@@ -145,7 +144,7 @@ class ThreadComposer internal constructor(
     private val writtenState = MutableStateFlow(ThreadWritten())
     val written: StateFlow<ThreadWritten> = writtenState.asStateFlow()
 
-    val draft = ComposerState(onChange = ::noteTyped)
+    val draft = drafts.field(channelId, rootId)
     private var draftName: String? = null
     private var editName: String? = null
 
@@ -161,8 +160,14 @@ class ThreadComposer internal constructor(
     internal val editor = MessageEditor(work, clock, names = { names() }, target = this, onChange = { noteTyped() }, notify = ::notify)
     val editing: StateFlow<MessageEdit?> get() = editor.state
 
+    init {
+        draft.listener = ::noteTyped
+        if (draft.draft.text.isNotBlank()) draftName = drafts.idOf(channelId, rootId)
+    }
+
     private fun noteTyped() {
-        draftName = if (draft.draft.text.isBlank()) null else draftName ?: UUID.randomUUID().toString()
+        // One that went with the channel keeps its name for as long as it shows.
+        draftName = if (draft.draft.text.isBlank()) null else drafts.idOf(channelId, rootId) ?: draftName
         editName = if (editor.state.value == null) null else editName ?: UUID.randomUUID().toString()
         onChange()
     }
@@ -241,6 +246,8 @@ class ThreadComposer internal constructor(
     private suspend fun sendOne(reply: UnsentReply) {
         val place = place()
         outgoing = reply.clientMsgId
+        // Before the request: the draft of a reply that the server has must not come back. The reply is in memory only.
+        drafts.writeNow()
         try {
             val copy = asking({ it.clientMsgId == reply.clientMsgId && it.authorId.equals(reply.authorId, ignoreCase = true) }) { asked ->
                 try {
@@ -510,15 +517,10 @@ class ThreadComposer internal constructor(
     internal fun texts(signInId: String, removals: Int): ThreadTexts? {
         // With its key: sent again after the end of the process, it is the same reply.
         val edit = editing.value ?: sentAsNew?.takeIf { sent -> writtenState.value.unsent.any { it.clientMsgId == sent.newMessage?.clientMsgId } }
-        if (draftName == null && edit == null) return null
-        return ThreadTexts(
-            signInId, channelId, rootId, SavedText(draft.draft).takeIf { draftName != null }, draftName, edit, editName, removals,
-        )
+        return ThreadTexts(signInId, channelId, rootId, edit ?: return null, editName, removals)
     }
 
     internal fun restore(texts: ThreadTexts) {
-        draftName = texts.draftName
-        texts.draft?.restored()?.let(draft::set)
         editName = texts.editName
         texts.edit?.let(editor::restore)
         // A name without its text goes.
@@ -577,6 +579,7 @@ class ThreadComposers @Inject constructor(
     private val clock: Clock,
     @ApplicationScope private val scope: CoroutineScope,
     private val removals: ThreadRemovals = ThreadRemovals(),
+    private val drafts: Drafts = Drafts(messages, signIns, clock, scope),
 ) : ThreadWork, SignOutHook {
     /** By the root's id in lower case. */
     private val composers = ConcurrentHashMap<String, ThreadComposer>()
@@ -610,22 +613,18 @@ class ThreadComposers @Inject constructor(
     private fun of(channelId: String, rootId: String): ThreadComposer? {
         val signIn = signIns.current ?: return null
         composers[rootId.lowercase()]?.takeIf { it.signIn == signIn }?.let { return it }
-        return ThreadComposer(channelId.lowercase(), rootId.lowercase(), signIn, threads, messages, conversations, signIns, clock, scope, ::refresh)
+        return ThreadComposer(channelId.lowercase(), rootId.lowercase(), signIn, threads, messages, conversations, signIns, clock, drafts, scope, ::refresh)
             .also { composers[it.rootId] = it }
     }
 
     /** What an ended process had. What is written since stays, and what a removal took does not come back, also when the user does. */
     internal fun restore(saved: ThreadTexts) {
         fun isGone(name: String?) = removals.took(saved.channelId, saved.removals, name)
-        val isDraftGone = isGone(saved.draftName)
         // An edit sent as a new reply goes by the name of that.
         val isEditGone = isGone(saved.editName) || isGone(saved.edit?.newMessage?.clientMsgId)
-        val texts = saved.copy(
-            draft = saved.draft.takeUnless { isDraftGone }, draftName = saved.draftName.takeUnless { isDraftGone },
-            edit = saved.edit.takeUnless { isEditGone }, editName = saved.editName.takeUnless { isEditGone },
-        )
-        if (texts.signIn != signIns.currentId || composers[texts.rootId]?.items?.names?.isNotEmpty() == true) return
-        of(texts.channelId, texts.rootId)?.restore(texts)
+        val isWrittenIn = composers[saved.rootId]?.items?.let { it.unsent.isNotEmpty() || it.edits.isNotEmpty() } == true
+        if (isEditGone || saved.signIn != signIns.currentId || isWrittenIn) return
+        of(saved.channelId, saved.rootId)?.restore(saved)
     }
 
     private fun refresh() {

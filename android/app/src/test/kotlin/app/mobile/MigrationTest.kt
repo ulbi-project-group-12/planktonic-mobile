@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -60,7 +61,7 @@ class MigrationTest {
 
     private fun migrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11)
             .allowMainThreadQueries()
             .build()
 
@@ -193,6 +194,45 @@ class MigrationTest {
         }
     }
 
+    /** Only a table more (UL-612). */
+    @Test
+    fun from10To11AddsTheDraftsAndKeepsTheRest() = runBlocking {
+        create(10) {
+            execSQL(insertMessage("sent1", "SENT", withServerId = true))
+            execSQL(insertMessage("pending1", "PENDING", withServerId = false))
+        }
+        val draft = DraftEntity("ada", "general", "", "d1", "in1", "typed", null)
+        val room = migrated()
+        try {
+            val dao = room.messageDao()
+            assertEquals(2, dao.observe("general").first().size)
+            dao.upsertDraft(draft)
+            assertEquals(listOf(draft), dao.drafts("ada"))
+        } finally {
+            room.close()
+        }
+    }
+
+    /** As after `adb install -d` of an older app: it does not start its database, and what is in the file waits for the newer one. */
+    @Test
+    fun aFileOfANewerVersionIsNotWiped() {
+        migrated().run {
+            runBlocking { messageDao().upsertDraft(DraftEntity("ada", "general", "", "d1", "in1", "typed", null)) }
+            close()
+        }
+        val path = context.getDatabasePath(DB_NAME).path
+        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use { it.version += 1 }
+        val room = migrated()
+        assertThrows(IllegalStateException::class.java) { runBlocking { room.messageDao().drafts("ada") } }
+        room.close()
+        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT text FROM drafts", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals("typed", it.getString(0))
+            }
+        }
+    }
+
     /** A migration that fails throws, and leaves the file as it was: a wipe is only for versions from before the first test build. */
     @Test
     fun aFailedMigrationWipesNothing() {
@@ -202,7 +242,7 @@ class MigrationTest {
             execSQL("ALTER TABLE kept_messages ADD COLUMN reactionsJson TEXT")
         }
         val room = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_9_10)
+            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11)
             .fallbackToDestructiveMigrationFrom(true, *AppDatabase.PRE_RELEASE_VERSIONS)
             .allowMainThreadQueries()
             .build()

@@ -4,14 +4,17 @@ import android.app.Application
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
+import app.mobile.data.local.SentDraft
 import app.mobile.data.local.encodeTasks
 import app.mobile.data.local.tasks
 import kotlinx.coroutines.flow.first
@@ -159,5 +162,57 @@ class MessageDaoTransactionTest {
         sql.execSQL("DROP TRIGGER refuse")
         runBlocking { dao.deleteChannelAndRow("general", "now", 5) }
         assertEquals(Triple(emptyList<Long>(), emptyList<String>(), emptyList<String>()), runBlocking { left() })
+    }
+
+    // Drafts (UL-612).
+
+    private fun draft(id: String, author: String = "ada", channel: String = "general", slot: String = "", signIn: String = "now") =
+        DraftEntity(author, channel, slot, id, signIn, "text of $id")
+
+    private fun draftIds() = runBlocking { listOf("ada", "bob").flatMap { dao.drafts(it) }.map { it.id }.sorted() }
+
+    /** One of the two is there at any moment. */
+    @Test
+    fun aMessageIsStoredAndItsDraftGoesTogether() = runBlocking {
+        listOf(draft("a"), draft("reply", slot = "m1"), draft("far", channel = "far"), draft("b", author = "bob")).forEach { dao.upsertDraft(it) }
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON drafts BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        val sent = SentDraft("general", "", setOf("a"))
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.upsertSent(row(1), sent) } }
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.upsertKeptSent(KeptMessageEntity(row(1)), sent) } }
+        assertEquals(0, dao.observe("general").first().size + dao.allKept().size)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER refuse")
+        dao.upsertSent(row(1), sent)
+        assertEquals(listOf("b", "far", "reply"), draftIds())
+        dao.upsertKeptSent(KeptMessageEntity(row(1)), SentDraft("far", "", ids = null))
+        assertEquals("whatever the field has", listOf("b", "reply"), draftIds())
+    }
+
+    @Test
+    fun aDeletedChannelTakesTheDraftsOfItsSignIn() = runBlocking {
+        val all = listOf(draft("a"), draft("reply", slot = "m1"), draft("far", channel = "far"), draft("b", author = "bob", signIn = "before"))
+        all.forEach { dao.upsertDraft(it) }
+        dao.deleteChannel("General", "now", 5, only = setOf("reply", "b"))
+        assertEquals("only what is named", listOf("a", "b", "far"), draftIds())
+        dao.deleteChannelAndRow("general", "now", 5)
+        assertEquals(listOf("b", "far"), draftIds())
+    }
+
+    @Test
+    fun draftsFollowTheSignInsAsUnsentMessagesDo() = runBlocking {
+        val note = SignOutNote("now", "ada")
+        dao.upsertDraft(draft("a"))
+        dao.upsertDraft(draft("b", author = "bob", signIn = "before"))
+        dao.keepUnsent(now = 5, notes = emptySet())
+        assertEquals(listOf(5L, 5L), dao.drafts("ada").map { it.keptAt } + dao.drafts("bob").map { it.keptAt })
+        val back = dao.restoreDrafts("ada", "later", emptySet()).single()
+        assertEquals("later" to null, back.signInId to back.keptAt)
+        dao.putAsideOthers("third", now = 9)
+        assertEquals(listOf(9L, 5L), dao.drafts("ada").map { it.keptAt } + dao.drafts("bob").map { it.keptAt })
+        dao.deleteDraftsKeptUntil(5)
+        assertEquals(listOf("a"), draftIds())
+        dao.upsertDraft(draft("a"))
+        dao.upsertDraft(draft("b", author = "bob", signIn = "before"))
+        assertEquals("nothing of whoever signs out", emptyList<DraftEntity>(), dao.restoreDrafts("ada", "again", setOf(note)))
+        assertEquals(listOf("b"), draftIds())
     }
 }

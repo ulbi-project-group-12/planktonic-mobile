@@ -20,7 +20,6 @@ import app.mobile.chats.offsetInBody
 import app.mobile.chats.offsetInText
 import app.mobile.ui.markdown.MarkdownFormat
 import app.mobile.ui.markdown.applyMarkdownFormat
-import kotlinx.serialization.Serializable
 
 /** What a field holds (UL-596): the text with names, the caret, and which of the names were picked. */
 @Immutable
@@ -56,39 +55,52 @@ data class ComposerText(val value: TextFieldValue = TextFieldValue(), val picks:
     }
 }
 
-/** A [ComposerText] in the saved state. */
-@Serializable
-internal data class SavedText(val text: String, val picks: List<MentionPick>, val start: Int, val end: Int) {
-    constructor(from: ComposerText) : this(from.text, from.picks, from.value.selection.start, from.value.selection.end)
-
-    fun restored() = ComposerText(TextFieldValue(text, TextRange(start.coerceIn(0, text.length), end.coerceIn(0, text.length))), picks)
-}
-
-/** The drafts by channel, written in the sign-in with the id [signIn]. */
-@Serializable
-internal data class SavedDrafts(val signIn: String, val drafts: Map<String, SavedText>)
-
 /**
- * The draft of one channel (UL-596). [FeedViewModel] holds it, so it outlives the screen; an open edit is
+ * The draft of one channel or thread (UL-596). [Drafts] holds it, so it outlives the screen; an open edit is
  * [MessageEdit]'s and never touches it. Compose state and not a flow: the field must not lag behind the keyboard.
  * On the main thread only.
  */
 @Stable
-class ComposerState(draft: ComposerText = ComposerText(), private val onChange: () -> Unit = {}) {
+class ComposerState(
+    draft: ComposerText = ComposerText(),
+    /** Another text, or the same with other picks: a caret that moved is neither. */
+    private val onChange: (ComposerText) -> Unit = {},
+    private val onTake: () -> Unit = {},
+) {
     var draft: ComposerText by mutableStateOf(draft)
         private set
 
     /** How much of the start of the draft was given back and is as it was: what comes back next goes after it. */
     private var givenBack = 0
 
+    /** After every change of what is written, also by [show]. */
+    internal var listener: () -> Unit = {}
+
     fun set(next: ComposerText) {
+        val isChange = next.text != draft.text || next.picks != draft.picks
         if (next.text != draft.text) givenBack = 0
         draft = next
-        onChange()
+        if (isChange) noteChange()
+    }
+
+    private fun noteChange() {
+        onChange(draft)
+        listener()
+    }
+
+    /** What the disk has for this field, or nothing for the next user: not a change that is to be written. */
+    internal fun show(stored: ComposerText) {
+        givenBack = 0
+        draft = stored
+        listener()
     }
 
     /** Empties the field for a send, before it: a refusal may give the text back at once. */
-    fun take(): ComposerText = draft.also { set(ComposerText()) }
+    fun take(): ComposerText = draft.also {
+        if (it.text.isEmpty()) return@also
+        onTake()
+        show(ComposerText())
+    }
 
     /**
      * A message that could not be stored: before what was typed since, with whose text the caret stays. What the server
@@ -121,7 +133,7 @@ class ComposerState(draft: ComposerText = ComposerText(), private val onChange: 
         val caret = if (isTyping) TextRange(moved(now.value.selection.start), moved(now.value.selection.end)) else TextRange(text.length)
         draft = ComposerText(TextFieldValue(text, caret), picks)
         givenBack = head
-        onChange()
+        noteChange()
     }
 
     /** The keyboard that composes a word goes with the screen; the next one must not go on with it. */

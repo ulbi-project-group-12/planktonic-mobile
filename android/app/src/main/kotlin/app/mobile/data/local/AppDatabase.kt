@@ -14,8 +14,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class, KeptMessageEntity::class,
+        DraftEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -89,6 +90,17 @@ abstract class AppDatabase : RoomDatabase() {
                 }
                 db.execSQL("DELETE FROM messages WHERE status = 'SENT'")
                 db.execSQL("DELETE FROM channel_history")
+            }
+        }
+
+        /** Version 11 adds the drafts (UL-612). */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS drafts (authorId TEXT NOT NULL, channelId TEXT NOT NULL, slot TEXT NOT NULL DEFAULT ''," +
+                        " id TEXT NOT NULL, signInId TEXT NOT NULL, text TEXT NOT NULL, picksJson TEXT, keptAt INTEGER," +
+                        " PRIMARY KEY(authorId, channelId, slot))",
+                )
             }
         }
     }

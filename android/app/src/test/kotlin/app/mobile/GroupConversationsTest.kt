@@ -2140,13 +2140,13 @@ class GroupConversationsTest {
         viewModel.watchUnsent(groupId)
         runCurrent()
         val row = messageDao.messages.value.single().clientMsgId
-        assertEquals(Unsent(3, true, threadTexts = false, names = setOf(row, "f", "r1", "r2")), viewModel.state.value.unsent)
+        assertEquals(Unsent(3, true, texts = false, names = setOf(row, "f", "r1", "r2")), viewModel.state.value.unsent)
         threads.value = mapOf(groupId to ThreadItems(drafts = setOf("d")))
         runCurrent()
-        assertEquals(Unsent(1, true, threadTexts = true, names = setOf(row, "f", "d")), viewModel.state.value.unsent)
+        assertEquals(Unsent(1, true, texts = true, names = setOf(row, "f", "d")), viewModel.state.value.unsent)
         threads.value = mapOf(groupId to ThreadItems(edits = setOf("e")))
         runCurrent()
-        assertEquals(true, viewModel.state.value.unsent?.threadTexts)
+        assertEquals(true, viewModel.state.value.unsent?.texts)
     }
 
     private fun file(state: UploadState = UploadState.Preparing) = UploadItem("f", "a.txt", null, state)
