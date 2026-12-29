@@ -399,7 +399,7 @@ class ChatsViewModel @Inject constructor(
 
     /** Whatever its answer will be, nobody is told: the group may exist, and the next press finds it. */
     private fun Form.giveUp() {
-        sending?.let { attempt.failed(CreateFailure.Lost, it, isShown = false) }
+        sending?.let { attempt.failed(CreateFailure.Lost, it) }
         sending = null
     }
 
@@ -466,7 +466,7 @@ class ChatsViewModel @Inject constructor(
             is CreateGroupResult.Failed -> {
                 val failure = result.failure
                 form.sending = null
-                form.attempt.failed(failure, sending, isShown = true)
+                form.attempt.failed(failure, sending)
                 if (failure == CreateFailure.Refused) {
                     notOpened(if (result.neverLeft) OpenResult.Offline else OpenResult.GroupRefused, ready, asked)
                 } else {

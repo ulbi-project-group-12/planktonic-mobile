@@ -1,7 +1,9 @@
 package app.mobile.ui.tasks
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -20,6 +22,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,12 +43,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.mobile.R
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.NewTaskNotice
 import app.mobile.tasks.NewTaskState
 import app.mobile.tasks.Project
 import app.mobile.tasks.TaskSourceState
+import app.mobile.ui.BodyWithNotices
+import app.mobile.ui.Notice
+import app.mobile.ui.ScrollingNotices
 
 /**
  * "New task": title and description only; assignee, priority and due date are UL-995. Also "Task from message" (UL-643),
@@ -63,71 +71,137 @@ fun NewTaskSheet(
     onProject: (String) -> Unit = {},
     projectsFailed: Boolean = false,
     onReadProjects: () -> Unit = {},
+    onOpenEarlier: () -> Unit = {},
 ) {
     val locked by rememberUpdatedState(state.submitting)
-    val sheet = rememberBottomSheetState(SheetValue.Hidden, confirmValueChange = { !(locked && it == SheetValue.Hidden) })
+    // Never half open: the button would be below the screen, or move down there with each text above it.
+    val sheet = rememberBottomSheetState(
+        SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        confirmValueChange = { !(locked && it == SheetValue.Hidden) },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
         sheetGesturesEnabled = !locked,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !locked, shouldDismissOnClickOutside = !locked),
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                stringResource(if (state.source == null) R.string.task_create_title else R.string.task_from_message_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
-            )
-            if (state.isSourceGone) Message(stringResource(if (state.source == TaskSourceState.ARCHIVED) R.string.task_from_message_archived else R.string.task_from_message_gone))
-            state.failure?.takeUnless { state.isSourceGone && it == NewTaskFailure.SOURCE_GONE }?.let { Message(stringResource(newTaskFailureText(it), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)) }
-            // Another failure does not take back that an earlier press may have made the task.
-            if (state.mayExist && state.failure != NewTaskFailure.MAY_HAVE_BEEN_CREATED) Message(stringResource(R.string.task_create_unknown))
-            state.lookalike?.let { Message(stringResource(R.string.task_create_lookalike, it)) }
-            if (state.cut) Message(stringResource(R.string.task_create_text_cut))
-            if (!state.keptInFull) Message(stringResource(R.string.task_create_text_not_kept))
-            if (state.source == TaskSourceState.UNKNOWN) {
-                val loading = stringResource(R.string.task_view_loading)
-                CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).semantics { contentDescription = loading })
-                return@Column
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            // Weighted, so that the button is measured first: it has its full height in a window of any height.
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                Text(
+                    stringResource(if (state.source == null) R.string.task_create_title else R.string.task_from_message_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
+                )
+                BodyWithNotices(
+                    hasNotices = state.hasNotices,
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    // One field.
+                    rowHeight = 64.dp,
+                    rowPadding = 40.dp,
+                    rowText = 24.sp,
+                    body = {
+                        Column(
+                            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) { Fields(state, onTitle, onDetails, projects, onProject, projectsFailed, onReadProjects) }
+                    },
+                    // Above the button, which stands at the bottom of the sheet: it does not move under the finger.
+                    notices = { if (state.hasNotices) Notices(state, onOpenEarlier) },
+                )
             }
-            if (state.isHidden) {
-                Text(stringResource(R.string.task_from_message_hidden), style = MaterialTheme.typography.bodyMedium)
-                return@Column
-            }
-            if (state.source != null && projectsFailed) {
-                Message(stringResource(R.string.task_projects_load_failed))
-                TextButton(onClick = onReadProjects) { Text(stringResource(R.string.action_retry)) }
-            }
-            if (state.source != null) ProjectField(state.projectKey, projects, enabled = !state.isLocked, onProject)
-            OutlinedTextField(
-                value = state.title,
-                onValueChange = onTitle,
-                enabled = !state.isLocked,
-                label = { Text(stringResource(R.string.task_form_title)) },
-                placeholder = { Text(stringResource(R.string.task_create_title_placeholder)) },
-                singleLine = true,
-                supportingText = { Counter(state.title.length, NewTaskController.TITLE_MAX) },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = state.details,
-                onValueChange = onDetails,
-                enabled = !state.isLocked,
-                label = { Text(stringResource(R.string.task_form_description)) },
-                placeholder = { Text(stringResource(R.string.task_create_description_placeholder)) },
-                supportingText = { Counter(state.details.length, NewTaskController.DESCRIPTION_MAX) },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
-            )
-            val busy = state.submitting || state.waiting
-            Button(onClick = onSubmit, enabled = !busy && !state.isSourceGone, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(if (busy) R.string.task_create_submitting else R.string.task_create_submit))
+            if (!state.isHidden) {
+                Button(onClick = onSubmit, enabled = state.canSubmit, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                    Text(stringResource(if (state.isCreating) R.string.task_create_submitting else R.string.task_create_submit))
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ColumnScope.Fields(
+    state: NewTaskState,
+    onTitle: (String) -> Unit,
+    onDetails: (String) -> Unit,
+    projects: List<Project>?,
+    onProject: (String) -> Unit,
+    projectsFailed: Boolean,
+    onReadProjects: () -> Unit,
+) {
+    if (state.source == TaskSourceState.UNKNOWN) {
+        val loading = stringResource(R.string.task_view_loading)
+        CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).semantics { contentDescription = loading })
+        return
+    }
+    if (state.isHidden) {
+        Text(stringResource(R.string.task_from_message_hidden), style = MaterialTheme.typography.bodyMedium)
+        return
+    }
+    if (state.source != null && projectsFailed) {
+        Message(stringResource(R.string.task_projects_load_failed))
+        TextButton(onClick = onReadProjects) { Text(stringResource(R.string.action_retry)) }
+    }
+    if (state.source != null) ProjectField(state.projectKey, projects, enabled = !state.isLocked, onProject)
+    OutlinedTextField(
+        value = state.title,
+        onValueChange = onTitle,
+        enabled = !state.isLocked,
+        label = { Text(stringResource(R.string.task_form_title)) },
+        placeholder = { Text(stringResource(R.string.task_create_title_placeholder)) },
+        singleLine = true,
+        supportingText = { Counter(state.title.length, NewTaskController.TITLE_MAX) },
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = state.details,
+        onValueChange = onDetails,
+        enabled = !state.isLocked,
+        label = { Text(stringResource(R.string.task_form_description)) },
+        placeholder = { Text(stringResource(R.string.task_create_description_placeholder)) },
+        supportingText = { Counter(state.details.length, NewTaskController.DESCRIPTION_MAX) },
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+    )
+}
+
+/** The message takes no first press, and says so itself. */
+private val NewTaskState.saysSourceGone: Boolean get() = isSourceGone && isBlocked
+
+private val NewTaskState.shownFailure: NewTaskFailure? get() = failure.takeUnless { saysSourceGone && it == NewTaskFailure.SOURCE_GONE }
+
+private val NewTaskState.hasNotices: Boolean
+    get() = saysSourceGone || shownFailure != null || mayExist || cut || !keptInFull || (!isHidden && (hasDoubt || notice != null))
+
+/** What went wrong now, what is known of the tasks asked for before, and what became of the text. */
+@Composable
+private fun Notices(state: NewTaskState, onOpenEarlier: () -> Unit) {
+    val notice = state.notice.takeUnless { state.isHidden }
+    ScrollingNotices(notice, state.failure, state.saysSourceGone) {
+        if (state.saysSourceGone) Message(stringResource(if (state.source == TaskSourceState.ARCHIVED) R.string.task_from_message_archived else R.string.task_from_message_gone))
+        state.shownFailure?.let { Message(stringResource(newTaskFailureText(it), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)) }
+        if (state.hasDoubt && !state.isHidden) {
+            // Both take their room, seen or not: the fields above stay where they are while somebody types.
+            Box {
+                Notice(stringResource(R.string.task_create_may_exist), isShown = notice == NewTaskNotice.MayExist)
+                Notice(stringResource(R.string.task_create_earlier_may_exist), isShown = notice == NewTaskNotice.EarlierMayExist)
+            }
+        }
+        when (notice) {
+            is NewTaskNotice.EarlierExists -> Notice(stringResource(R.string.task_create_earlier_exists, notice.taskKey), isShown = true)
+            is NewTaskNotice.SameExists -> Notice(stringResource(R.string.task_create_same_exists, notice.taskKey), isShown = true)
+            NewTaskNotice.EarlierHidden -> Notice(stringResource(R.string.task_create_earlier_hidden), isShown = true)
+            NewTaskNotice.MayExist, NewTaskNotice.EarlierMayExist, null -> Unit
+        }
+        if (notice != null) state.earlierKey?.let {
+            OutlinedButton(onClick = onOpenEarlier, enabled = !state.isBusy) { Text(stringResource(R.string.task_create_open_earlier, it)) }
+        }
+        // Another failure does not take back that a press before the app closed may have made the task.
+        if (state.mayExist) Message(stringResource(R.string.task_create_unknown))
+        if (state.cut) Message(stringResource(R.string.task_create_text_cut))
+        if (!state.keptInFull) Message(stringResource(R.string.task_create_text_not_kept))
     }
 }
 
@@ -194,5 +268,6 @@ private fun newTaskFailureText(failure: NewTaskFailure): Int = when (failure) {
     NewTaskFailure.PROJECT_GONE -> R.string.task_project_not_found
     NewTaskFailure.REFUSED -> R.string.task_create_failed
     NewTaskFailure.OFFLINE -> R.string.error_offline
-    NewTaskFailure.MAY_HAVE_BEEN_CREATED -> R.string.task_create_unknown
+    NewTaskFailure.NOT_OPENED -> R.string.task_create_not_opened
+    NewTaskFailure.NOT_OPENED_OFFLINE -> R.string.task_create_not_opened_offline
 }

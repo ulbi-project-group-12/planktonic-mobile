@@ -56,7 +56,7 @@ import app.mobile.ui.chats.ChannelSection
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.GroupNotice
-import app.mobile.ui.chats.MORE_BELOW
+import app.mobile.ui.MORE_BELOW
 import app.mobile.ui.chats.NewMessageContent
 import app.mobile.ui.chats.NewMessageSheet
 import app.mobile.ui.chats.NewMessageState

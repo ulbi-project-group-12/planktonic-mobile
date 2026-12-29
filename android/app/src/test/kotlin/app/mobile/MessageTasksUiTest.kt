@@ -205,7 +205,7 @@ class MessageTasksUiTest {
         // Said once.
         compose.onNodeWithText("This message is not available.").assertIsDisplayed()
         compose.onNodeWithText("typed").assertExists()
-        compose.onNodeWithText("Create task").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Create task").assertIsNotEnabled()
         sheet = sheet.copy(source = TaskSourceState.ARCHIVED)
         compose.onNodeWithText("This channel is archived: no tasks are created from its messages.").assertExists()
         compose.onNodeWithText("This message is not available.").assertDoesNotExist()

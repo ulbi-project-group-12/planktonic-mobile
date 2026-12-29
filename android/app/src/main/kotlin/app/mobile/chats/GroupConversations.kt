@@ -11,6 +11,7 @@ import app.mobile.auth.SignedIn
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.data.CreateAttempt
+import app.mobile.data.CreateAttempts
 import app.mobile.data.CreateFailure
 import app.mobile.data.local.MessageStatus
 import app.mobile.di.SingleShot
@@ -42,22 +43,13 @@ import kotlin.coroutines.CoroutineContext
  * ticked. Kept here and not in a view model: a closed app window or another workspace does not end the doubt.
  */
 @Singleton
-class GroupAttempts(private val now: () -> Long) : SignOutHook {
+class GroupAttempts(now: () -> Long) : CreateAttempts<Pair<Int, String>, Set<String>>(now), SignOutHook {
     @Inject
-    constructor() : this({ System.nanoTime() / 1_000_000 })
+    constructor() : this(::monotonicMs)
 
-    private val attempts = mutableMapOf<Pair<Int, String>, CreateAttempt<Set<String>>>()
-
-    @Synchronized
-    fun of(signIn: Int, slug: String): CreateAttempt<Set<String>> = attempts.getOrPut(signIn to slug) { CreateAttempt(now) }
+    fun of(signIn: Int, slug: String): CreateAttempt<Set<String>> = of(signIn to slug)
 
     override suspend fun onSignOut() = clear()
-
-    @Synchronized
-    private fun clear() {
-        attempts.values.forEach { it.clear() }
-        attempts.clear()
-    }
 }
 
 sealed interface CreateGroupResult {

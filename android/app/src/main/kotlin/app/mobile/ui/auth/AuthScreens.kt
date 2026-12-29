@@ -193,6 +193,7 @@ fun SessionRoot(
                     onProject = { tasksViewModel.pickNewTaskProject(it) },
                     projectsFailed = taskProjectsFailed,
                     onReadProjects = tasksViewModel::refresh,
+                    onOpenEarlier = tasksViewModel::openEarlierTask,
                 )
             }
         }

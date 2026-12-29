@@ -7,6 +7,7 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.tasks.MessageRef
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.NewTaskNotice
 import app.mobile.tasks.NewTaskState
 import app.mobile.tasks.TaskSourceState
 import app.mobile.ui.tasks.TasksViewModel
@@ -165,7 +166,7 @@ class TaskFromMessageTest {
         process.viewModel.updateNewTaskTitle("Fix it!")
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(listOf("Fix it!", true), process.sheet?.run { listOf(title, mayExist) })
+        assertEquals(listOf("Fix it!", NewTaskNotice.EarlierExists("WEB-1")), process.sheet?.run { listOf(title, notice) })
         assertEquals(listOf("WEB-1"), process.plaques())
         assertNull(process.viewModel.madeTask.value)
     }
@@ -368,7 +369,7 @@ class TaskFromMessageTest {
             process.taskApi.create = { _, _, _ -> throw error }
             press(process)
             advanceUntilIdle()
-            assertEquals("$failure", listOf("Fix it", failure, false), process.sheet?.run { listOf(title, this.failure, mayExist) })
+            assertEquals("$failure", listOf("Fix it", failure, false), process.sheet?.run { listOf(title, this.failure, mayExist || hasDoubt || notice != null) })
             assertEquals(1, process.taskApi.createCalls.size)
             assertNull(process.viewModel.madeTask.value)
             assertTrue(process.messagesApi.listArgs.size >= reads)
@@ -377,7 +378,7 @@ class TaskFromMessageTest {
     }
 
     @Test
-    fun withoutAnAnswerTheTaskIsOnlyNamedAndItsPlaqueShows() = runTest {
+    fun withoutAnAnswerTheSheetStaysInDoubtAndThePlaqueShows() = runTest {
         for (error in listOf(IOException("reset"), httpError(503), null)) {
             val process = opened(process())
             process.taskApi.create = { _, key, request ->
@@ -390,7 +391,7 @@ class TaskFromMessageTest {
             process.tasks.plaques.hearCreated("team", source, app.mobile.data.local.MessageTask("WEB-4", "WEB", "Fix it", "TODO"), 1)
             advanceTimeBy(31_000)
             runCurrent()
-            assertEquals("$error", listOf("Fix it", NewTaskFailure.MAY_HAVE_BEEN_CREATED, "WEB-4", false), process.sheet?.run { listOf(title, failure, lookalike, submitting) })
+            assertEquals("$error", listOf("Fix it", null, NewTaskNotice.MayExist, false), process.sheet?.run { listOf(title, failure, notice, submitting) })
             assertEquals(1, process.taskApi.createCalls.size)
             assertEquals(listOf("WEB-4"), process.plaques())
             assertNull(process.viewModel.madeTask.value)
@@ -414,7 +415,8 @@ class TaskFromMessageTest {
         process.currentWorkspace.set("team")
         advanceUntilIdle()
         assertNull(process.viewModel.madeTask.value)
-        assertEquals("the text is in the task", "", process.savedText())
+        // Nobody was told: the text waits with its message, and the next press finds the task.
+        assertEquals(listOf("Fix it", NewTaskNotice.MayExist), opened(process).sheet?.run { listOf(title, notice) })
     }
 
     @Test
@@ -456,12 +458,13 @@ class TaskFromMessageTest {
         val gate = CompletableDeferred<Unit>()
         process.taskApi.create = { _, key, _ -> gate.await(); task(project = key) }
         val told = mutableListOf<String>()
-        val controller = NewTaskController(process.tasks, process.signIn, "team", null, initialState = NewTaskState("title", projectKey = "WEB", source = TaskSourceState.HERE), source = source) { null }
-        val pressed = async { controller.submit { told += it.taskKey } }
+        val controller = NewTaskController(process.tasks, process.signIn, "team", null, initialState = NewTaskState("title", projectKey = "WEB", source = TaskSourceState.HERE), source = source)
+        val pressed = async { controller.submit { route, _ -> told += route.taskKey } }
         runCurrent()
         process.tasks.projectRemoved("team", "WEB")
         gate.complete(Unit)
-        assertTrue("the sheet closes", pressed.await())
+        assertFalse("the sheet stays, in doubt", pressed.await())
+        assertEquals(NewTaskNotice.MayExist, controller.state.value.notice)
         assertEquals(emptyList<String>(), told)
     }
 
@@ -476,7 +479,7 @@ class TaskFromMessageTest {
         process.tasks.projectRemoved("team", "WEB")
         gate.complete(Unit)
         advanceUntilIdle()
-        assertNull(process.sheet)
+        assertEquals(listOf("Fix it", true), process.sheet?.run { listOf(title, hasDoubt) })
         assertNull(process.viewModel.madeTask.value)
         assertEquals(emptyList<String>(), process.plaques())
     }

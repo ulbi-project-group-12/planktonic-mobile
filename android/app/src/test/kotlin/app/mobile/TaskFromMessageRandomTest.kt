@@ -58,6 +58,10 @@ class TaskFromMessageRandomTest {
             var typed = 0
             var accounts = 0
             val sent = mutableListOf<String>()
+            /** What each key made; the next process knows none, and says so. */
+            val keys = mutableMapOf<UUID, Made>()
+            val asked = mutableSetOf<UUID>()
+            val unsure = mutableSetOf<String>()
             /** The last text of each message's sheet. */
             val texts = mutableMapOf<UUID, String>()
             val former = mutableSetOf<String>()
@@ -75,18 +79,21 @@ class TaskFromMessageRandomTest {
                 process.taskApi.create = { slug, key, request ->
                     assertEquals("team", slug)
                     val source = checkNotNull(request.sourceMessageId)
-                    assertFalse(why("sent for a message that is known to be gone"), process.tasks.plaques.isDeleted("$source") || process.tasks.plaques.isRefused("$CHANNEL"))
+                    val id = checkNotNull(request.clientRequestId?.value)
+                    if (asked.add(id)) assertFalse(why("sent for a message that is known to be gone"), process.tasks.plaques.isDeleted("$source") || process.tasks.plaques.isRefused("$CHANNEL"))
                     sent += request.title
                     val arrival = server.async {
                         delay(random.nextLong(0, 40))
+                        keys[id]?.let { return@async if (it.title == request.title && it.message == source && it.key.startsWith("$key-")) it.key else "409 ${it.key}" }
                         if (source in deleted || !inChannel) return@async null
                         if (random.nextInt(6) == 0) return@async ""
                         val name = "$key-${rows.count { it.key.startsWith(key) } + 1}"
-                        rows += Made(source, name, request.title)
+                        rows += Made(source, name, request.title).also { keys[id] = it }
                         name
                     }
                     val name = arrival.await() ?: throw httpError(403, """{"code":"task.source_message_forbidden"}""")
                     delay(if (random.nextInt(5) == 0) 40_000 else random.nextLong(0, 40))
+                    if (name.startsWith("409")) throw httpError(409, """{"code":"task.client_request_id_reused","taskKey":"${name.substringAfter(' ')}"}""")
                     if (name.isEmpty() || random.nextInt(4) == 0) throw if (random.nextBoolean()) IOException("reset") else httpError(502)
                     task(project = key, number = name.substringAfter('-').toInt(), title = request.title, description = "")
                 }
@@ -107,7 +114,7 @@ class TaskFromMessageRandomTest {
 
             fun verify() {
                 assertTrue(why("sent ${sent.size} times with $presses presses"), sent.size <= presses)
-                assertEquals(why("one request a press"), sent.distinct().size, sent.size)
+                rows.map { it.title }.filter { it !in unsure }.let { assertEquals(why("made twice"), it.distinct(), it) }
                 if (process.viewModel.madeTask.value != null) {
                     told++
                     assertEquals(why("told elsewhere"), "team", process.currentWorkspace.slug.value)
@@ -119,7 +126,7 @@ class TaskFromMessageRandomTest {
                 }
                 assertFalse(why("text of another account"), sheet.title in former)
                 if (rows.any { it.title == sheet.title } && !sheet.submitting) {
-                    assertTrue(why("${sheet.title} exists and nothing says so"), sheet.mayExist)
+                    assertTrue(why("${sheet.title} exists and nothing says so"), sheet.mayExist || sheet.hasDoubt || sheet.notice != null)
                     warned++
                 }
             }
@@ -129,7 +136,7 @@ class TaskFromMessageRandomTest {
                 on = message
                 val expected = texts[message] ?: return
                 if (sheet.title != expected) {
-                    assertTrue(why("$expected is lost"), rows.any { it.title == expected && it.message == message })
+                    assertTrue(why("$expected is lost"), rows.any { it.title == expected && it.message == message } || (sheet.hasDoubt && sheet.title in sent))
                     made++
                     texts -= message
                 }
@@ -152,8 +159,8 @@ class TaskFromMessageRandomTest {
                         on?.let { texts[it] = title }
                     }
                     7, 8, 9, 10, 11 -> process.sheet?.let { sheet ->
-                        // A title is not sent twice on purpose here.
-                        if (sheet.title.startsWith("text") && sheet.title !in sent) {
+                        if (sheet.title.startsWith("text")) {
+                            if (sheet.mayExist) unsure += sheet.title
                             presses++
                             process.viewModel.submitNewTask()
                             if (random.nextInt(3) == 0) process.viewModel.submitNewTask()
@@ -180,7 +187,7 @@ class TaskFromMessageRandomTest {
                         }
                     }
                     17 -> if (random.nextInt(3) == 0) {
-                        former += texts.values
+                        former += texts.values + sent
                         texts.clear()
                         on = null
                         process.tokens.save(null)

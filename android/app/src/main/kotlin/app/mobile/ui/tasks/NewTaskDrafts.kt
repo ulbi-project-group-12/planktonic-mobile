@@ -2,7 +2,6 @@ package app.mobile.ui.tasks
 
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.tasks.MessageRef
-import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.NewTaskState
 import app.mobile.ui.feed.SavedTexts
 import kotlinx.serialization.Serializable
@@ -29,6 +28,8 @@ private data class SavedNewTask(
     val messageId: String? = null,
     val picked: String? = null,
     val seeksProject: Boolean = false,
+    /** The process that still knows what [mayExist] is about, while it lives. */
+    val process: String? = null,
 ) {
     fun source(): MessageRef? = if (channelId != null && messageId != null) MessageRef(channelId, messageId) else null
 }
@@ -39,11 +40,13 @@ private data class SavedNewTask(
  * The saved state shares the bounded room of [SavedTexts], and together with the unsaved edits of cards ([TaskTextRoom])
  * they take [MAX_TOTAL] characters of it at most, so that parked tasks do not push unsent messages out. The beginning of
  * every text is saved, and counted before anything else; what is left goes to the rest of the texts changed last. A text that is saved only by its
- * beginning has a mark, so what could not be kept is told and never just missing. On the main thread only.
+ * beginning has a mark, so what could not be kept is told and never just missing. That a task may exist is saved with the text:
+ * the next process does not have the key of its request, see [NewTaskState.mayExist]. On the main thread only.
  */
 class NewTaskDrafts(
     private val savedState: SavedStateHandle,
     private val room: TaskTextRoom,
+    private val process: String = "",
     /** Whether all of a text is saved: it changes also with the other texts in [room]. */
     private val onFits: (NewTaskKey, Boolean) -> Unit = { _, _ -> },
 ) {
@@ -68,10 +71,9 @@ class NewTaskDrafts(
         saved().forEach { put(NewTaskKey(it.owner, it.slug, it.projectKey, it.source()), restored(it), it.open) }
     }
 
-    /** What a sheet opened again starts with. Whether an unanswered request made a task is not known. */
+    /** What a sheet opened again starts with. */
     fun find(key: NewTaskKey): NewTaskState? = drafts[key]?.state?.let {
-        val mayExist = it.mayExist || it.submitting
-        NewTaskState(it.title, it.details, failure = if (mayExist) NewTaskFailure.MAY_HAVE_BEEN_CREATED else null, mayExist = mayExist, cut = it.cut, projectKey = it.projectKey, seeksProject = it.seeksProject)
+        NewTaskState(it.title, it.details, mayExist = it.mayExist, cut = it.cut, projectKey = it.projectKey, seeksProject = it.seeksProject)
     }
 
     /** The sheet that was on screen in this workspace when the process ended. */
@@ -81,7 +83,7 @@ class NewTaskDrafts(
     /** Keeps [state]; false when the saved state has no room for all of it. */
     fun put(key: NewTaskKey, state: NewTaskState, open: Boolean): Boolean {
         if (released) return true
-        if (!open && state.title.isBlank() && state.details.isBlank() && !state.mayExist && !state.submitting) {
+        if (!open && state.title.isBlank() && state.details.isBlank() && !state.isDoubtful) {
             remove(key)
             return true
         }
@@ -129,13 +131,14 @@ class NewTaskDrafts(
                 key.owner, key.slug, key.projectKey,
                 title = if (draft.fits) state.title else draft.title,
                 details = if (draft.fits) state.details else draft.details,
-                mayExist = state.mayExist || state.submitting,
+                mayExist = state.isDoubtful,
                 open = draft.open,
                 cut = state.cut || !draft.fits,
                 channelId = key.source?.channelId,
                 messageId = key.source?.messageId,
                 picked = state.projectKey.takeIf { key.source != null },
                 seeksProject = state.seeksProject,
+                process = process.takeUnless { state.mayExist },
             )
         }
         savedState[SAVED] = Json.encodeToString(ListSerializer(SavedNewTask.serializer()), rows)
@@ -149,7 +152,9 @@ class NewTaskDrafts(
         }
     }.orEmpty()
 
-    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist, cut = saved.cut, projectKey = saved.picked, seeksProject = saved.seeksProject)
+    private val NewTaskState.isDoubtful: Boolean get() = mayExist || hasDoubt || submitting
+
+    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist && (saved.process == null || saved.process != process), cut = saved.cut, projectKey = saved.picked, seeksProject = saved.seeksProject)
 
     companion object {
         const val SAVED = "tasks.newTask"
