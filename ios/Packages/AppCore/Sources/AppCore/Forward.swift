@@ -170,7 +170,6 @@ extension ChannelDirectory {
         guard let ticket = requestTicket() else { return }
         let moves = navigation.moves
         let lookup = navigation.beginOriginalLookup()
-        let feed = keptFeed(original.channelID)
         let askedAt = SavedOrder.next()
         var seq: Int64?
         var outcome: OriginalOutcome = .unavailable
@@ -184,8 +183,8 @@ extension ChannelDirectory {
             let status = error.apiError?.status
             if status != 403, status != 404 {
                 outcome = .failed
-            } else if MessageFeed.closesChannel(error), isCurrent(ticket) {
-                feed?.noteRefused(askedAt: askedAt)
+            } else if MessageFeed.closesChannel(error), isSameSignIn(ticket) {
+                noteRefused(original.channelID, askedAt: askedAt)
             }
         }
         guard isCurrent(ticket), navigation.moves == moves, navigation.originalLookup == lookup else { return }
@@ -420,6 +419,7 @@ public final class ForwardMessage: Identifiable {
         lastFailure = nil
         // One for the POST and the read that may follow it: the sheet cannot be closed meanwhile.
         let deadline = clock.now + Self.deadline
+        let askedAt = SavedOrder.next()
         do {
             let copy = try await post(note, to: target.id, key: id, by: deadline)
             guard isLive else { return }
@@ -427,7 +427,7 @@ public final class ForwardMessage: Identifiable {
             self.copy = copy
         } catch {
             guard isLive else { return }
-            await failed(error, of: press, by: deadline)
+            await failed(error, of: press, askedAt: askedAt, by: deadline)
         }
     }
 
@@ -467,7 +467,9 @@ public final class ForwardMessage: Identifiable {
         throw URLError(.timedOut)
     }
 
-    private func failed(_ error: any Error, of press: Press, by deadline: ContinuousClock.Instant) async {
+    private func failed(
+        _ error: any Error, of press: Press, askedAt: Int, by deadline: ContinuousClock.Instant
+    ) async {
         let status = error.apiError?.status
         let code = error.apiError?.code
         guard let status, status != 408, (400..<500).contains(status) else {
@@ -488,7 +490,7 @@ public final class ForwardMessage: Identifiable {
         if status == 429 { return lastFailure = .rateLimited }
         switch (status, code) {
         case (404, "message.not_found"): originalGone = true
-        case (404, "channel.not_found"): await findWhichIsGone(target: press.target, by: deadline)
+        case (404, "channel.not_found"): await findWhichIsGone(target: press.target, refusedAt: askedAt, by: deadline)
         case (403, "message.send_forbidden"), (403, "message.forward_forbidden"):
             lastFailure = code == "message.send_forbidden" ? .sendForbidden : .forwardForbidden
             // The server answers these only after it has read the source and found the message.
@@ -503,7 +505,8 @@ public final class ForwardMessage: Identifiable {
     }
 
     /// The source or the target is not readable, and the answer does not say which: the source is asked.
-    private func findWhichIsGone(target: String, by deadline: ContinuousClock.Instant) async {
+    /// [refusedAt]: when the copy was asked for.
+    private func findWhichIsGone(target: String, refusedAt: Int, by deadline: ContinuousClock.Instant) async {
         sourceInDoubt = true
         let (client, channelID, messageID) = (ticket.client, feed.channelID, message.id)
         let askedAt = SavedOrder.next()
@@ -520,11 +523,12 @@ public final class ForwardMessage: Identifiable {
                 feed.replace(copy)
                 sourceInDoubt = false
             }
+            directory.noteRefused(target, askedAt: refusedAt)
             refused[target] = directory.listsAsked
             lastFailure = .targetGone
         } catch {
             // Also without the sheet: the feed is still there.
-            let isClosed = directory.isCurrent(ticket) && MessageFeed.closesChannel(error)
+            let isClosed = directory.isSameSignIn(ticket) && MessageFeed.closesChannel(error)
             if isClosed { feed.noteRefused(askedAt: askedAt) }
             guard isLive else { return }
             if error.apiError?.code == "message.not_found" {

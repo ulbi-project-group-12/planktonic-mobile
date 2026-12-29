@@ -36,6 +36,8 @@ public final class ChannelLeave {
     /// The reader is out: the screen closes.
     public private(set) var left = false
 
+    /// The last answer refused the group: when it was asked for.
+    @ObservationIgnored private var refusedAt: Int?
     private let directory: ChannelDirectory
     private let ticket: ChannelDirectory.RequestTicket
 
@@ -99,6 +101,7 @@ public final class ChannelLeave {
         unsentSince = nil
         let queue = directory.leaveBegan(channelID, ticket)
         var asked = directory.membership(of: channelID)
+        refusedAt = nil
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup
         // A 204, and no sign of a return since.
@@ -120,6 +123,7 @@ public final class ChannelLeave {
         // From the last answer to the deletion nothing is awaited.
         let isOut = inGroup == false && directory.membership(of: channelID) == asked
         guard isOut || (inGroup != true && isPlainLeave) else {
+            if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             leaveFailed = true
             directory.lostChannels.askLater(about: channelID.lowercased())
             return
@@ -138,11 +142,15 @@ public final class ChannelLeave {
 
     /// Sends the leave; `inGroup` is nil without a clear answer, `accepted` says that it was a 204.
     private func isInGroupAfterLeave() async -> (accepted: Bool, inGroup: Bool?) {
+        let askedAt = SavedOrder.next()
         do {
             _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
             return (true, false)
         } catch {
-            if Self.isChannelNotFound(error) { return (false, false) }
+            if MessageFeed.saysChannelNotFound(error) {
+                refusedAt = askedAt
+                return (false, false)
+            }
             // 408 is a proxy giving up on the answer, not a refusal.
             guard let status = error.apiError?.status, (400..<500).contains(status), ![404, 408].contains(status)
             else { return (false, nil) }
@@ -152,16 +160,15 @@ public final class ChannelLeave {
 
     /// What the server says of the group itself; nil without a clear answer.
     private func isInGroup() async -> Bool? {
+        let askedAt = SavedOrder.next()
         do {
             _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            refusedAt = nil
             return true
         } catch {
-            return Self.isChannelNotFound(error) ? false : nil
+            guard MessageFeed.saysChannelNotFound(error) else { return nil }
+            refusedAt = askedAt
+            return false
         }
-    }
-
-    private static func isChannelNotFound(_ error: any Error) -> Bool {
-        let api = error.apiError
-        return api?.status == 404 && api?.code == "channel.not_found"
     }
 }

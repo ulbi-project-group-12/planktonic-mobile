@@ -654,9 +654,11 @@ public final class AttachmentStore {
 
     /// After a reconnect: asks whether the message of the open viewer was deleted meanwhile. A history
     /// window is not read again then, and the message may have left the feed. Its tombstone or lost
-    /// access closes the viewer; an answer without the message proves nothing. False: ask again later.
-    public func checkViewer() async -> Bool {
+    /// access closes the viewer; an answer without the message proves nothing. False: ask again later. [onRefused] hears
+    /// that the server refused the channel, and when that was asked for.
+    public func checkViewer(onRefused: (_ channelID: String, _ askedAt: Int) -> Void = { _, _ in }) async -> Bool {
         guard active, let selection = viewer else { return true }
+        let askedAt = SavedOrder.next()
         do {
             let page = try await client.messagesList(
                 path: .init(channelId: selection.channelID),
@@ -668,6 +670,7 @@ public final class AttachmentStore {
             if deleted, viewer?.id == selection.id { viewer = nil }
             return true
         } catch {
+            if active, MessageFeed.closesChannel(error) { onRefused(selection.channelID, askedAt) }
             guard let api = error.apiError else { return false }
             // The lists may have failed to say it. A channel the reader may not see answers 404 with
             // this code; any other 404 is not about the channel.

@@ -785,6 +785,7 @@ public final class Outbox {
                 }
                 continue
             }
+            let askedAt = SavedOrder.next()
             do {
                 let files = entry.message.attachments.map(\.fileId)
                 let stored = try await client.messagesCreate(
@@ -812,6 +813,7 @@ public final class Outbox {
                 }
             } catch {
                 guard !retired else { return }
+                feeds[channelID]?.feed?.noteRefusal(error, askedAt: askedAt)
                 let status = error.apiError?.status
                 let refused = status.map(Self.refusals.contains) ?? false
                 // The server's own wait, whatever became of this message meanwhile, as long as the sign-in
@@ -894,6 +896,7 @@ public final class Outbox {
             let open = entries.filter { $0.channelID == channelID && Self.sought($0) }
             guard let from = open.compactMap(\.afterSeq).min(), let until = open.compactMap(\.searchUntil).max()
             else { return true }
+            let askedAt = SavedOrder.next()
             do {
                 let page = try await client.messagesList(
                     path: .init(channelId: channelID),
@@ -914,6 +917,7 @@ public final class Outbox {
                 }
                 if over { return true }
             } catch {
+                if !retired { feeds[channelID]?.feed?.noteRefusal(error, askedAt: askedAt) }
                 // A refusal or a server error in this channel says nothing about the others.
                 return !retired && error.apiError?.status != nil
             }

@@ -369,6 +369,8 @@ public final class ThreadStore {
         }
         let (missesAtRequest, knownAtRequest, askedAt) = (misses, newestKnown, SavedOrder.next())
         let refusalsAtRequest = refusals
+        // Kept until the answer: it may be over by then while the channel has another one.
+        let feed = feed
         do {
             let page = try await client.threadsList(
                 path: .init(channelId: channelID, messageId: rootID),

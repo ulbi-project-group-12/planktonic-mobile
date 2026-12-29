@@ -18,7 +18,7 @@ private func event(_ name: String, _ argument: String) -> SocketEvent {
 /// A channel of three messages. Every request about it is answered twice over: what the answer says is fixed at one moment
 /// (`serve`), and it comes back at another (`send back`), both in any order.
 private actor RefusalServer: ClientTransport {
-    enum Kind { case page, mark, thread, pins, pin, reaction }
+    enum Kind { case page, mark, thread, pins, pin, reaction, marks, save, members, right }
     struct Request {
         let kind: Kind
         let line: String
@@ -35,6 +35,7 @@ private actor RefusalServer: ClientTransport {
     private var faults: [Int] = []
     private var pinned: Set<Int> = [2]
     private(set) var hasReacted = false
+    private(set) var hasSaved = false
 
     func hold() { isHolding = true }
     func set(readable: Bool) { isReadable = readable }
@@ -96,6 +97,13 @@ private actor RefusalServer: ClientTransport {
             }
             let rows = (1...3).filter { $0 > number("afterSeq") ?? 0 && $0 < number("beforeSeq") ?? .max }
             return (200, #"{"messages":[\#(rows.prefix(number("limit") ?? 50).map { message($0, extras: true) }.joined(separator: ","))],"hasMore":false}"#)
+        case .marks:
+            return (200, #"{"messageIds":["\#(messageID(2))"\#(hasSaved ? #","\#(messageID(3))""# : "")]}"#)
+        case .save:
+            hasSaved = line.hasPrefix("PUT")
+            return (204, "")
+        case .members: return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        case .right: return (503, "")
         case .mark:
             return (200, #"{"channelId":"\#(channel)","lastReadSeq":"3","unreadCount":0,"mentionCount":0}"#)
         case .thread:
@@ -123,13 +131,15 @@ private actor RefusalServer: ClientTransport {
         if path.hasSuffix("/projects/BE/channels") {
             return #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"3","unreadCount":0,"mentionCount":0}]"#
         }
-        if path.hasSuffix("/saved-messages") { return #"{"messageIds":[]}"# }
-        if path.hasSuffix("/members") { return #"{"canInvite":false,"inviteCandidates":[],"members":[]}"# }
         return "[]"
     }
 
     private func kind(_ path: String) -> Kind? {
         if path.contains("/reactions/") { return .reaction }
+        if path.hasSuffix("/channels/\(channel)/saved-messages") { return .marks }
+        if path.hasSuffix("/saved") { return .save }
+        if path.hasSuffix("/channels/\(channel)/members") { return .members }
+        if path.hasSuffix("/channels/\(channel)") { return .right }
         if path.contains("/replies") { return .thread }
         if path.hasSuffix("/pins") { return .pins }
         if path.contains("/pins/") { return .pin }
@@ -145,7 +155,8 @@ private actor RefusalServer: ClientTransport {
         if let kind = kind(path) {
             let index = asked.count
             asked.append(Request(kind: kind, line: "\(request.method.rawValue) \(path)"))
-            if isHolding { await withCheckedContinuation { gates[index] = $0 } } else { sendBack(index) }
+            // The names are asked for once, unless they are refused: that answer is out from the start.
+            if isHolding || kind == .members { await withCheckedContinuation { gates[index] = $0 } } else { sendBack(index) }
             answer = asked[index].answer!
         } else {
             answer.text = other(path)
@@ -171,9 +182,9 @@ private final class RefusalChaos {
     private var feed: MessageFeed!
     private var log: [String] = []
     private var isHere = true
-    /// Requests from these numbers on were made after the last refusal of the channel, or of the pins, was heard.
-    private var (channelFrom, pinsFrom) = (0, 0)
-    /// Whether a refusal of a page, a mark, a thread or a reaction has been heard with nothing let in since.
+    /// Requests from this number on were made after the last refusal was heard.
+    private var from = 0
+    /// Whether a refusal has been heard, whoever asked, with no page or read mark let in since.
     private var isRefused = false
     /// The newest request of each kind that was let in and came.
     private var landed: [RefusalServer.Kind: Int] = [:]
@@ -196,11 +207,14 @@ private final class RefusalChaos {
     func run() async {
         await directory.load(workspace: "team")
         feed = directory.feed(for: channel, authorID: ada)!
-        await store.connect()
-        await visit()
+        // Both wait for the names, which are answered later.
+        Task { await store.connect() }
+        await quiet()
+        Task { await visit() }
         directory.showThread(ThreadTarget(channelID: channel, rootID: messageID(1)), in: screen.window)
         feed.draft = "typed"
         #expect(await until { self.isWhole }, "\(text) \(state)")
+        feed.noteVisible(seq: 3, on: screen)
         for (index, request) in await server.asked.enumerated() where request.isLetIn { landed[request.kind] = index }
         await server.hold()
         for _ in 0..<40 {
@@ -218,13 +232,17 @@ private final class RefusalChaos {
         }
         #expect(isBack, "it does not come back: \(text) \(state)")
         _ = await goOn(seconds: 130, step: 10) { false }
+        // The marks do not ask again after a lost answer, but with the next visit.
+        feed.saved.refetch()
+        _ = await goOn(seconds: 20, step: 10) { false }
         let count = await server.asked.count
         _ = await goOn(seconds: 130, step: 10) { false }
-        let (pins, hasReacted) = await (server.pins, server.hasReacted)
+        let (pins, hasReacted, hasSaved) = await (server.pins, server.hasReacted, server.hasSaved)
+        #expect(feed.saved.isSaved(messageID(2)) && feed.saved.mark(of: messageID(3)) == hasSaved, text)
         #expect(isWhole && feed.draft == "typed" && feed.reactions.shown(messageID(1)).has("🎉") == hasReacted, text)
         #expect(Set(feed.pins.pinnedIDs) == Set(pins.map(messageID)), text)
         #expect(await server.asked.count == count, "it goes on asking: \(text)")
-        #expect(count < 400, "\(count) requests: \(text)")
+        #expect(count < 500, "\(count) requests: \(text)")
     }
 
     private var state: String {
@@ -266,21 +284,17 @@ private final class RefusalChaos {
 
     /// The answer comes, and what may show from now on is worked out from it.
     private func answer(_ index: Int) async {
-        let from = await server.asked.count
+        let next = await server.asked.count
         await server.sendBack(index)
         let request = await server.asked[index]
         log.append("\(index) \(request.kind) \(request.answer!.status)")
         if request.kind == .reaction, request.isLetIn { await store.handle(await server.reactionEvent(index)) }
-        let isOfPins = request.kind == .pins || request.kind == .pin
-        if isOfPins, request.answer?.status == 429 { pinsHeldUntil = clock.now + .seconds(40) }
+        if [.pins, .pin].contains(request.kind), request.answer?.status == 429 { pinsHeldUntil = clock.now + .seconds(40) }
         if request.isRefused {
-            // Of the pins alone it hides the pins, and closes nothing that is open.
-            if isRefused || !isOfPins { channelFrom = from }
-            pinsFrom = from
-            if !isOfPins { isRefused = true }
+            (from, isRefused) = (next, true)
         } else if request.isLetIn {
             landed[request.kind] = max(landed[request.kind] ?? -1, index)
-            if index >= channelFrom, request.kind == .page || request.kind == .mark { isRefused = false }
+            if index >= from, request.kind == .page || request.kind == .mark { isRefused = false }
         }
         let isClosed = isRefused
         if isClosed { #expect(await until { self.feed.isClosed }, "a refusal was not heard: \(text)") }
@@ -294,16 +308,17 @@ private final class RefusalChaos {
             #expect(feed.isClosed && directory.isClosed(channel), "open after a refusal: \(text)")
             #expect(feed.timeline.isEmpty && thread?.root == nil && chips.isEmpty && !feed.takesReactions, "\(text) \(state)")
         }
-        if landed[.pins] ?? -1 < pinsFrom { #expect(feed.pins.pins == nil, "old pins: \(text)") }
-        if thread?.root != nil { #expect(landed[.thread] ?? -1 >= channelFrom, "an old thread: \(text)") }
-        if !chips.isEmpty { #expect(max(landed[.page] ?? -1, landed[.reaction] ?? -1) >= channelFrom, "old chips: \(text)") }
+        if landed[.pins] ?? -1 < from { #expect(feed.pins.pins == nil, "old pins: \(text)") }
+        if feed.saved.mark(of: messageID(2)) == true { #expect(landed[.marks] ?? -1 >= from, "old marks: \(text)") }
+        if thread?.root != nil { #expect(landed[.thread] ?? -1 >= from, "an old thread: \(text)") }
+        if !chips.isEmpty { #expect(max(landed[.page] ?? -1, landed[.reaction] ?? -1) >= from, "old chips: \(text)") }
         #expect(feed.draft == "typed", text)
     }
 
     private func step() async {
         let lists = await server.asked.count { $0.kind == .pins }
         let mayAsk = pinsHeldUntil.map { clock.now >= $0 } ?? true
-        switch pick(22) {
+        switch pick(24) {
         case 0...5:
             if let index = await server.out.randomElement(using: &random) { await answer(index) }
         case 6...8:
@@ -342,9 +357,16 @@ private final class RefusalChaos {
             let pins = feed.pins
             Task { if on { await pins.pin(messageID: messageID(3), in: screen.window) } else { await pins.unpin(messageID: messageID(3), in: screen.window) } }
         case 19:
+            let on = pick(2) == 0
+            log.append(on ? "saves" : "forgets")
+            Task { try? await feed.saved.setSaved(on, messageID: messageID(3)) }
+        case 20:
+            log.append("reads the marks")
+            feed.saved.refetch()
+        case 21:
             log.append("lists")
             Task { await directory.load(workspace: "team") }
-        case 20:
+        case 22:
             log.append(isHere ? "leaves" : "comes")
             if isHere {
                 isHere = false

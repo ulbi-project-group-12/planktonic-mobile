@@ -550,9 +550,16 @@ public final class ChannelDirectory {
             // A list that was asked for later has named the channel: one more tells what holds now.
             if namedAt[id] ?? 0 > refusal.asked { settleCounts() }
         }
+        let signIn = sessionClient.signIn
+        feed.onRefusedLate = { [weak self] moment in
+            // Another person may be signed in by now, or the same one again.
+            guard let self, sessionClient.signIn == signIn else { return }
+            noteRefused(id, askedAt: moment)
+        }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
+        feed.uploads.onRefused = { [weak feed] moment in feed?.noteRefused(askedAt: moment) }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
@@ -706,6 +713,13 @@ public final class ChannelDirectory {
     /// The feed of [channelID] even while the lists miss its channel: an edit or a deletion that
     /// still comes must reach the rows it keeps.
     public func keptFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
+
+    /// The server refused the channel to a request of this sign-in that was asked for at [moment], from a screen or from a
+    /// feed that is over: the feed there is now closes, until its own read.
+    public func noteRefused(_ channelID: String, askedAt moment: Int) {
+        let id = channelID.lowercased()
+        if let feed = feeds[id] { feed.noteRefused(askedAt: moment) } else { savedStores[id]?.noteChannelRefused(askedAt: moment) }
+    }
 
     /// The channel's saved-mark store, made once for the workspace and shared by the feed and
     /// the "Saved" screen. Its own queue therefore survives the feed being closed or recreated.
@@ -1105,7 +1119,10 @@ public final class ChannelDirectory {
             return isSameNote ? .readable : .unclear
         case .lost:
             let isSameMembership = membership(of: id) == asked && sightings.notices(in: id) == notices
-            guard isSameMembership, isSameNote else { return .unclear }
+            guard isSameMembership, isSameNote else {
+                noteRefused(id, askedAt: askedAt)
+                return .unclear
+            }
             let isListed = listedIDs.contains(id)
             savedMessagesList?.forget(channels: [id])
             forget(channels: [id])

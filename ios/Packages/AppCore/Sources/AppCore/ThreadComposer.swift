@@ -236,6 +236,7 @@ public final class ThreadComposer: ComposerDraft {
                 failAll()
                 continue
             }
+            let (asker, askedAt) = (feed, SavedOrder.next())
             do {
                 let answer = try await client.threadsCreate(
                     path: .init(channelId: channelID, messageId: rootID),
@@ -248,17 +249,27 @@ public final class ThreadComposer: ComposerDraft {
                 if outbox?.noteReplyFailure(error, in: channelID) == true, limited != reply.id {
                     limited = reply.id
                 } else {
-                    fail(reply.id, error)
+                    fail(reply.id, error, askedAt: askedAt, toldTo: asker)
                 }
             }
         }
         sender = nil
     }
 
-    private func fail(_ id: String, _ error: any Error) {
+    /// The whole channel closes with a refusal of it, in the feed of now or, without one, by the feed it was asked in. Any
+    /// other is about the thread.
+    private func noteRefusal(_ error: any Error, askedAt: Int, toldTo asker: MessageFeed?, ofReply: Bool) {
+        if MessageFeed.closesChannel(error) {
+            (feed ?? asker)?.noteRefused(askedAt: askedAt)
+        } else if !retired {
+            thread?.noteRefusedWrite(error, ofReply: ofReply)
+        }
+    }
+
+    private func fail(_ id: String, _ error: any Error, askedAt: Int, toldTo asker: MessageFeed?) {
         let status = error.apiError?.status
         let isRefusal = status.map(Outbox.refusals.contains) ?? false
-        if !retired { thread?.noteRefusedWrite(error, ofReply: false) }
+        noteRefusal(error, askedAt: askedAt, toldTo: asker, ofReply: false)
         // Confirmed meanwhile, by the live event or a read: the answer says nothing about the others.
         guard let index = unsent.firstIndex(where: { $0.id == id }) else { return }
         if status.map({ $0 >= 500 }) ?? true { maybeStored.insert(id) }
@@ -391,11 +402,14 @@ extension ThreadComposer: ChangeTarget {
     }
 
     private func noting<Answer>(_ request: () async throws -> Answer) async throws -> Answer {
+        let (asker, askedAt) = (feed, SavedOrder.next())
         do { return try await request() } catch {
-            if !retired { thread?.noteRefusedWrite(error, ofReply: true) }
+            noteRefusal(error, askedAt: askedAt, toldTo: asker, ofReply: true)
             throw error
         }
     }
+
+    func noteRefusal(_ error: any Error, askedAt moment: Int) { feed?.noteRefusal(error, askedAt: moment) }
 }
 
 /// The fields every answer with a reply has: the generator makes a type for each operation.

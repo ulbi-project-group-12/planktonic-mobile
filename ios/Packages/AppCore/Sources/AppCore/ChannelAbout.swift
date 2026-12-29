@@ -193,6 +193,7 @@ public final class ChannelAbout: Identifiable {
         var asked = changes
         // After a refusal the members wait for the invitations: those can be refused with the channel again.
         var waiting: (() -> Void)?
+        var askedAt = SavedOrder.next()
         do {
             let roster = try await ticket.client.channelListMembers(
                 path: .init(slug: path.slug, channelId: path.channel)
@@ -209,6 +210,7 @@ public final class ChannelAbout: Identifiable {
             }
             if isRefused, roster.canInvite { waiting = show } else { show() }
         } catch {
+            if MessageFeed.closesChannel(error) { tellFeed(askedAt: askedAt) }
             guard isUpToDate(asked) else { return false }
             if [403, 404].contains(error.apiError?.status) { refuse() } else { loadFailed = true }
             return false
@@ -217,7 +219,7 @@ public final class ChannelAbout: Identifiable {
             (invitations, created, invitationsFailed) = (nil, nil, false)
             return false
         }
-        asked = changes
+        (asked, askedAt) = (changes, SavedOrder.next())
         do {
             let list = try await ticket.client.channelListInvites(
                 path: .init(slug: path.slug, channelId: path.channel)
@@ -233,6 +235,7 @@ public final class ChannelAbout: Identifiable {
             // Accepted, or revoked elsewhere: its link is no use.
             if let made = created, !list.contains(where: { $0.id == made.id }) { created = nil }
         } catch {
+            if MessageFeed.saysChannelNotFound(error) { tellFeed(askedAt: askedAt) }
             guard isUpToDate(asked) else { return false }
             if error.apiError?.status != 404 { waiting?() }
             switch error.apiError?.status {
@@ -258,6 +261,12 @@ public final class ChannelAbout: Identifiable {
             member.canRemove = false
             return member
         }
+    }
+
+    /// The server refused the channel to a request that was asked for at [askedAt]. A leave that is out ends with an answer of
+    /// its own.
+    private func tellFeed(askedAt: Int) {
+        if directory.isSameSignIn(ticket), exit?.leaving != true { directory.noteRefused(channelID, askedAt: askedAt) }
     }
 
     /// The channel is not the reader's. What is unsent there stays until the server has said so of the
@@ -315,12 +324,14 @@ public final class ChannelAbout: Identifiable {
         working = work
         defer { working = nil }
         (failure, created, joinedMeanwhile, doubt) = (nil, nil, [], nil)
+        let askedAt = SavedOrder.next()
         do {
             try await request()
             guard isLive else { return }
             done(work)
             await readAfterChange()
         } catch {
+            if MessageFeed.saysChannelNotFound(error) { tellFeed(askedAt: askedAt) }
             guard isLive else { return }
             await failed(error, work, of: invitation)
         }

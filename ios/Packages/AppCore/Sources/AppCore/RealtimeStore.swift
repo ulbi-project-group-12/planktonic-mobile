@@ -513,8 +513,7 @@ public final class RealtimeStore {
         await retryAttachments()
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
-            feed.pins.refetch()
-            feed.saved.refetch()
+            feed.refetchLists()
         }
         // Not awaited either: socket events, such as a lost channel, wait for this function. Its
         // failure shows on the Saved screen with its own retry.

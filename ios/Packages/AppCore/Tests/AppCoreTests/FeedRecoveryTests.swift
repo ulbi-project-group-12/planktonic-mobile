@@ -102,6 +102,7 @@ private actor Server: ClientTransport {
     }
     /// The next request whose path contains [part] is answered from the state of now, and the answer
     /// travels until it is released.
+    /// [part] as in `fail`.
     func hold(_ part: String) -> (reached: Flag, release: Flag) {
         let flags = (reached: Flag(), release: Flag())
         holds.append((part, flags.reached, flags.release))
@@ -224,14 +225,16 @@ private actor Server: ClientTransport {
             (status, answer) = (fault.status, #"{"statusCode":\#(fault.status),"code":"\#(fault.code)","message":"no"}"#)
             headers[.retryAfter] = fault.retryAfter.map(String.init)
         }
-        if let index = holds.firstIndex(where: { path.contains($0.part) }) {
+        if let index = holds.firstIndex(where: { $0.part.hasSuffix("$") ? path.hasSuffix($0.part.dropLast()) : path.contains($0.part) }) {
             let hold = holds.remove(at: index)
             travelling.append(hold.release)
             await hold.reached.raise()
             await hold.release.untilRaised()
         }
-        if path.contains("/messages") || path.hasSuffix("/read") {
-            if status == 200, !path.contains("/replies") { told.append((number, true, asked.count)) }
+        if path.contains(channel) {
+            if status == 200, path.contains("/messages") || path.hasSuffix("/read"), !path.contains("/replies") {
+                told.append((number, true, asked.count))
+            }
             // The question whether the channel is lost can be refused without the feed hearing of it.
             if [403, 404].contains(status), answer.contains(#""channel."#), !path.hasSuffix("/messages?limit=1") { told.append((number, false, asked.count)) }
         }
@@ -252,11 +255,11 @@ private final class RecoveryWorld {
     let outbox: Outbox
     let directory: ChannelDirectory
     let store: RealtimeStore
+    let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
 
     init(_ count: Int = 3, direct: Bool = false) async {
         server = Server(direct: direct)
-        let api: SessionClient = client(
-            server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let api: SessionClient = client(server, tokens)
         let outbox = Outbox(client: api.current, accountID: ada, clock: clock)
         self.outbox = outbox
         directory = ChannelDirectory(
@@ -609,8 +612,8 @@ struct FeedRecoveryTests {
         await world.server.fail("/messages$", .limited, times: 1)
         await feed.loadLatest()
         let pages = await world.server.pages
-        // Refused pins make the feed read its rows again.
-        feed.noteRefusedList(askedAt: SavedOrder.next())
+        // Pins refused to the account make the feed read its rows again.
+        feed.rereadAccess()
         await world.pass(seconds: 38)
         #expect(await world.server.pages == pages)
         #expect(await world.pass(upTo: 5) { await world.server.pages > pages })
@@ -893,15 +896,34 @@ struct FeedRecoveryTests {
         #expect(world.directory.composerBlock(for: feed) == nil)
     }
 
-    /// The refusal of a list beside the feed is about that list.
-    @Test(arguments: [Fault.forbidden, .missing], ["/pins", "/members", "/saved"])
-    fileprivate func aRefusedSideReadHidesNothing(fault: Fault, part: String) async {
+    /// A server that refuses one read beside the feed for good, while the pages succeed. Each refusal closes the channel
+    /// for a moment, and with the tries of that read it ends, until a visit.
+    @Test(arguments: [Fault.forbidden, .missing], ["/pins", "/members", "/saved-messages", "/channels/\(channel)$"])
+    fileprivate func aPartRefusedForGoodIsNoFlickerWithoutEnd(fault: Fault, part: String) async {
         let world = await RecoveryWorld()
-        await world.server.fail(part, fault)
         let feed = await world.open()
-        feed.pins.refetch()
         await world.pass(seconds: 5)
-        #expect(!feed.isClosed && world.seqs() == [1, 2, 3])
+        await world.server.fail(part, fault)
+        for _ in 0..<2 {
+            let closings = feed.closings
+            feed.endVisit(on: world.screen)
+            await world.open()
+            // The clock stands while an answer is on its way.
+            func pass(_ seconds: Int) async {
+                for _ in 0..<seconds {
+                    await world.pass(seconds: 1)
+                    #expect(await until { await world.server.out == 0 })
+                }
+            }
+            await pass(200)
+            // The names are known from the first visit.
+            let most = part == "/members" ? 0 : 4
+            #expect((min(most, 1)...most).contains(feed.closings - closings))
+            #expect(!feed.isClosed && world.seqs() == [1, 2, 3])
+            let (count, ended) = (await world.server.asked.count, feed.closings)
+            await pass(300)
+            #expect(await world.server.asked.count == count && feed.closings == ended)
+        }
     }
 
     /// The read mark and a thread tell of the channel as well as a page does.
@@ -938,7 +960,7 @@ struct FeedRecoveryTests {
         #expect(await until { !feed.isClosed })
         await quiet()
         let page = await world.server.hold("/messages?afterSeq")
-        feed.noteRefusedList(askedAt: SavedOrder.next())
+        feed.rereadAccess()
         #expect(await until { await page.reached.raised == 1 })
         feed.noteRefused()
         let count = await world.server.asked.count { $0.contains("/messages?afterSeq") }
@@ -1562,10 +1584,15 @@ struct ClosedChannelScreensTests {
         await world.server.set(readable: true)
         await about.retry()
         #expect(!about.isUnavailable && !world.feed.isClosed && about.members?.count == 2)
-        // Its own read alone hides its own names, and nothing of the feed.
+        // Its own read closes the feed too.
+        await world.server.fail("/messages", .unavailable)
         await world.server.fail("/members", .missing, times: 1)
         await about.load()
-        #expect(about.isUnavailable && !world.feed.isClosed)
+        #expect(about.isUnavailable && world.feed.isClosed)
+        await world.server.heal()
+        #expect(await world.pass(upTo: 61) { !world.feed.isClosed })
+        await about.load()
+        #expect(!about.isUnavailable)
     }
 
     /// A list drew its rows before the channel had a feed. It has to hear of the refusal too.
@@ -1586,17 +1613,16 @@ struct ClosedChannelScreensTests {
         #expect(!world.directory.isClosed(channel) && !world.directory.hidesName(channel))
     }
 
-    /// A read of the feed before a workspace switch answers after it.
-    @Test func anOldFeedDecidesNothing() async {
+    /// A read of the feed before a workspace switch answers after it. Its refusal counts, its success does not.
+    @Test func anOldFeedOpensNothing() async {
         let world = await RecoveryWorld()
         let old = await world.open()
         await close(world)
         await world.directory.load(workspace: "other")
         await world.directory.load(workspace: "team")
         #expect(world.feed !== old)
-        old.noteRefused()
         #expect(!world.directory.isClosed(channel))
-        world.feed.noteRefused()
+        old.noteRefused()
         old.noteGranted(askedAt: .max)
         #expect(world.directory.isClosed(channel) && world.feed.isClosed)
     }
@@ -2760,7 +2786,7 @@ struct ClosedChannelScreensTests {
         if answered == "before" { await world.directory.load(workspace: "team") }
         // What the feed and its pins ask then would be a further refusal: it does not come through.
         await world.server.fail("/messages?", .unavailable)
-        await world.server.fail("/pins", .unavailable)
+        for part in ["/pins", "/saved-messages", "/channels/\(channel)$"] { await world.server.fail(part, .unavailable) }
         await page.release.raise()
         _ = await refused.value
         await list?.release.raise()
@@ -2966,24 +2992,32 @@ struct ClosedChannelScreensTests {
         #expect(await world.pass(upTo: 5) { !feed.isClosed && world.seqs() == [1, 2, 3] })
     }
 
-    /// So does one of the pins, also from before a reconnect, when the channel is closed already.
+    /// So does one of the pins, also from before a reconnect. An open channel closes with it.
     @Test func aRefusalOfThePinsKeepsAClosedChannelClosed() async {
         let world = await RecoveryWorld()
         let feed = await world.open()
         await world.server.fail("/messages?", .unavailable)
         await world.server.fail("/pins", .unavailable)
-        let refusal = APIError(status: 404, code: "channel.not_found")
         await close(world)
-        let (late, page) = (SavedOrder.next(), SavedOrder.next())
+        await world.server.heal()
+        await world.server.set(readable: true)
+        await world.server.fail("/messages?", .unavailable)
+        let late = await world.server.hold("/pins")
+        await world.server.fail("/pins", .missing, times: 1)
+        feed.pins.refetch()
+        #expect(await until { await late.reached.raised == 1 })
+        let page = SavedOrder.next()
         feed.noteReconnected()
-        feed.noteStillRefused(refusal, askedAt: late)
+        await late.release.raise()
+        await feed.pins.idle()
         feed.noteGranted(askedAt: page)
         #expect(feed.isClosed)
         feed.noteGranted(askedAt: SavedOrder.next())
         #expect(!feed.isClosed)
-        // In an open channel they close nothing.
-        feed.noteStillRefused(refusal, askedAt: SavedOrder.next())
-        #expect(!feed.isClosed)
+        await world.server.fail("/pins", .missing, times: 1)
+        feed.pins.refetch()
+        await feed.pins.idle()
+        #expect(feed.isClosed && world.directory.hidesName(channel))
     }
 
     /// The channels of a project are asked for after the projects: a refusal from between the two is older news.
@@ -3030,8 +3064,9 @@ struct ClosedChannelScreensTests {
         await feed.pins.idle()
         #expect(feed.isClosed && feed.pins.pins != nil)
         await world.server.fail("/pins", .unavailable)
-        feed.noteRefusedList(askedAt: SavedOrder.next())
-        #expect(feed.isClosed && feed.pins.pins == nil)
+        await world.server.fail("/saved-messages", .missing)
+        feed.saved.refetch()
+        #expect(await until { feed.pins.pins == nil } && feed.isClosed)
     }
 
     /// Off screen nothing reads by itself. A list leads to a read, which is answered before the access was lost and
@@ -3125,26 +3160,18 @@ struct ClosedChannelScreensTests {
         #expect(saved.mark(of: messageID(2)) == nil && list.items == [])
     }
 
-    /// The marks alone are refused: the feed reads by itself, and stays open.
-    @Test func aRefusalOfTheSavedMarksIsCheckedByTheFeed() async throws {
+    /// The marks alone are refused: the channel closes until the feed's own read.
+    @Test func aRefusalOfTheSavedMarksClosesUntilTheNextPage() async throws {
         let world = await RecoveryWorld()
         await world.server.save(more: false)
         let feed = await world.open()
         try await savedEventually { feed.saved.isSaved(messageID(2)) }
-        let pages = await world.server.pages
+        let closings = feed.closings
         await world.server.fail("\(channel)/saved-messages", .missing, times: 1)
         feed.saved.refetch()
-        try await savedEventually { await world.server.pages > pages }
+        try await savedEventually { feed.closings == closings + 1 }
         try await savedEventually { feed.saved.isSaved(messageID(2)) }
         #expect(!feed.isClosed)
-        // Refused again and again: the feed hears of it once.
-        await quiet(rounds: 4)
-        let before = await world.server.pages
-        await world.server.fail("\(channel)/saved-messages", .missing)
-        feed.saved.refetch()
-        await quiet()
-        #expect(await world.server.pages == before + 1)
-        #expect(!feed.isClosed && feed.saved.mark(of: messageID(2)) == nil)
     }
 
     /// A request of the feed is refused after a later page was let in. The rows and the marks go until the next page.
@@ -3276,5 +3303,273 @@ struct ClosedChannelScreensTests {
         #expect(await until { feed.uploads.items.first?.state.failure?.reason == (fault == .missing ? .forbidden : .failed) })
         await quiet()
         #expect(await asked() == (fault == .missing ? 2 : 1))
+    }
+}
+
+/// Everything that asks the server about one channel (UL-1076). A refusal of the channel counts the same, whoever asked.
+private enum Asker: String, CaseIterable, Sendable {
+    case page, mark, pins, pin, marks, save, members, right, edit, deletion, reaction, thread, reply, replyEdit, send, upload
+    case about, original, viewer
+
+    /// What only its request has.
+    var part: String {
+        switch self {
+        case .page, .send: "/channels/\(channel)/messages$"
+        case .mark: "/read$"
+        case .pins: "/pins$"
+        case .pin: "/pins/"
+        case .marks: "/channels/\(channel)/saved-messages$"
+        case .save: "/saved$"
+        case .members, .about: "/channels/\(channel)/members$"
+        case .right: "/team/channels/\(channel)$"
+        case .edit, .deletion: "/messages/\(messageID(1))$"
+        case .reaction: "/reactions/"
+        case .thread, .reply: "/replies"
+        case .replyEdit: "/replies/\(messageID(9))$"
+        case .upload: "/upload-url$"
+        case .original: "aroundMessageId"
+        case .viewer: "aroundSeq"
+        }
+    }
+
+    /// Its request goes with the first page.
+    var asksAtOpening: Bool { self == .members }
+
+    @MainActor func ask(_ world: RecoveryWorld, _ feed: MessageFeed) {
+        let (screen, directory) = (world.screen, world.directory)
+        switch self {
+        case .page: Task { await feed.loadLatest() }
+        case .mark: Task { try? await feed.postReadMark(3) }
+        case .pins: feed.pins.refetch()
+        case .pin: Task { await feed.pins.pin(messageID: messageID(1), in: screen.window) }
+        case .marks: feed.saved.refetch()
+        case .save: Task { try? await feed.saved.setSaved(true, messageID: messageID(3)) }
+        case .members: break
+        case .right: feed.changes.refreshModeration()
+        case .edit: Task { _ = try? await feed.update(messageID(1), body: "new", version: 1) }
+        case .deletion: Task { _ = try? await feed.delete(messageID(1)) }
+        case .reaction: feed.reactions.toggle("🎉", on: messageID(1))
+        case .thread: directory.showThread(ThreadTarget(channelID: channel, rootID: messageID(1)), in: screen.window)
+        case .reply, .replyEdit:
+            guard let composer = feed.threadComposers[messageID(1)] else {
+                Issue.record("no thread")
+                return
+            }
+            if self == .replyEdit {
+                Task { _ = try? await composer.update(messageID(9), body: "new", version: 1) }
+            } else {
+                composer.draft = "a reply"
+                _ = composer.send()
+            }
+        case .send: _ = feed.send("hello")
+        case .upload: feed.uploads.attach([.bytes("a.txt")])
+        case .about:
+            let about = ChannelAbout(directory: directory, channelID: channel, site: URL(string: "http://localhost")!)
+            Task { await about?.load() }
+        case .original:
+            let original = ForwardedOriginal(messageID: messageID(2), channelID: channel, body: "", createdAt: .now)
+            Task { await directory.openOriginal(original, navigation: AppNavigation()) }
+        case .viewer:
+            let store = AttachmentStore(
+                client: client(world.server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
+                accountID: ada, cacheRoot: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+            let image = FeedAttachment(fileId: "one", name: "a.png", mime: "image/png", size: 5, status: .ready)
+            let message = FeedMessage(
+                id: messageID(2), clientMsgId: "key-2", seq: 2, authorId: grace, body: "", createdAt: .now,
+                attachments: [image])
+            store.openImage(image, of: message, in: feed)
+            Task { await store.checkViewer { directory.noteRefused($0, askedAt: $1) } }
+        }
+    }
+}
+
+@MainActor
+struct RefusedAskerTests {
+    /// A channel on screen with one request on its way, which is refused.
+    private func ask(_ asker: Asker, _ world: RecoveryWorld) async -> Flag {
+        func arm() async -> (reached: Flag, release: Flag) {
+            await world.server.fail(asker.part, .missing, times: 1)
+            return await world.server.hold(asker.part)
+        }
+        var held = asker.asksAtOpening ? await arm() : nil
+        let feed = world.feed
+        // The opening waits for the names too.
+        if asker.asksAtOpening { Task { await world.open() } } else { await world.open() }
+        await world.pass(seconds: 3)
+        if [.reply, .replyEdit].contains(asker) {
+            world.directory.showThread(ThreadTarget(channelID: channel, rootID: messageID(1)), in: world.screen.window)
+            await world.pass(seconds: 3)
+        }
+        if held == nil { held = await arm() }
+        asker.ask(world, feed)
+        #expect(await until { await held!.reached.raised == 1 })
+        return held!.release
+    }
+
+    /// The channel closes at once and stays closed for as long as its own page does not come.
+    @Test(arguments: Asker.allCases, [Fault.unavailable, .offline, .limited])
+    fileprivate func theChannelClosesWhoeverAsked(asker: Asker, fault: Fault) async {
+        let world = await RecoveryWorld()
+        let release = await ask(asker, world)
+        let feed = world.feed
+        feed.draft = "typed"
+        #expect(!feed.isClosed && feed.pins.pins != nil)
+        for part in ["/messages", "/BE/channels", "/saved-messages"] { await world.server.fail(part, fault) }
+        await release.raise()
+        #expect(await until { feed.isClosed })
+        #expect(world.shown == [] && feed.pins.pins == nil && feed.saved.mark(of: messageID(2)) == nil)
+        for _ in 0..<45 {
+            await world.pass(seconds: 1)
+            #expect(feed.isClosed && world.inside == [])
+        }
+        await world.server.heal()
+        #expect(await world.pass(upTo: 130) { !feed.isClosed && feed.pins.pins != nil && feed.saved.mark(of: messageID(2)) != nil })
+        #expect(feed.draft == "typed" && world.directory.title(for: channel) != nil)
+    }
+
+    /// Off screen too. A list that names it leads to one read.
+    @Test(arguments: [Asker.pins, .pin, .marks, .save, .right, .send])
+    fileprivate func anIdleChannelClosesAndComesBack(asker: Asker) async {
+        let world = await RecoveryWorld()
+        let release = await ask(asker, world)
+        let feed = world.feed
+        feed.readingEnded(on: world.screen)
+        feed.endVisit(on: world.screen)
+        let page = await world.server.hold("/messages")
+        await release.raise()
+        #expect(await until { feed.isClosed })
+        #expect(world.inside == [])
+        await page.release.raise()
+        #expect(await world.pass(upTo: 130) { !feed.isClosed && !world.directory.hidesName(channel) })
+    }
+
+    /// The reader was removed and is back: another feed, which the old one tells although nobody holds that any more. What
+    /// a feed cancels when it ends is not here.
+    @Test(arguments: Asker.allCases.filter { ![.upload, .thread, .right].contains($0) })
+    fileprivate func aLateRefusalClosesTheNextFeed(asker: Asker) async {
+        let world = await RecoveryWorld()
+        let release = await ask(asker, world)
+        let old = ObjectIdentifier(world.feed)
+        await world.removed()
+        await world.directory.load(workspace: "team")
+        let feed = await world.open()
+        #expect(ObjectIdentifier(feed) != old)
+        await world.pass(seconds: 3)
+        #expect(!feed.isClosed && feed.closings == 0)
+        await world.server.fail("/messages", .unavailable)
+        await release.raise()
+        #expect(await until { feed.isClosed })
+        #expect(world.inside == [])
+        await world.server.heal()
+        #expect(await world.pass(upTo: 130) { !feed.isClosed })
+    }
+
+    /// The same after another workspace, whose return makes new stores of the saved marks too.
+    @Test(arguments: [Asker.page, .pins, .marks, .save]) fileprivate func aRefusalOfAWorkspaceThatWasLeftCounts(asker: Asker) async {
+        let world = await RecoveryWorld()
+        let release = await ask(asker, world)
+        await world.directory.load(workspace: "other")
+        await world.directory.load(workspace: "team")
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail("/messages", .unavailable)
+        await release.raise()
+        #expect(await until { feed.isClosed })
+    }
+
+    @Test func aRefusalOfAnEarlierSignInCountsForNothing() async {
+        let world = await RecoveryWorld()
+        let old = await world.open()
+        world.tokens.save(SessionTokens(accessToken: "a2", refreshToken: "r2"))
+        world.directory.reset()
+        await world.directory.load(workspace: "team")
+        let feed = await world.open()
+        #expect(feed !== old)
+        old.noteRefused()
+        #expect(!feed.isClosed && !world.directory.isClosed(channel))
+    }
+
+    /// The channel was removed, and no feed has it yet: the saved marks are kept by themselves.
+    @Test func withoutAFeedTheMarksHearIt() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let old = await world.open()
+        #expect(await until { old.saved.isSaved(messageID(2)) })
+        await world.removed()
+        await world.directory.load(workspace: "team")
+        old.saved.refetch()
+        #expect(await until { old.saved.isSaved(messageID(2)) })
+        await world.server.fail("/saved-messages", .unavailable)
+        old.noteRefused()
+        #expect(old.saved.mark(of: messageID(2)) == nil)
+    }
+
+    /// The limit of the tries is for asking: a refusal after it closes the channel like the first one.
+    @Test(arguments: [Asker.pins, .pin, .marks, .save]) fileprivate func aRefusalAfterTheTriesClosesToo(asker: Asker) async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        for part in ["/pins$", "/\(channel)/saved-messages$"] { await world.server.fail(part, .missing) }
+        feed.refetchLists()
+        for _ in 0..<200 {
+            await world.pass(seconds: 1)
+            #expect(await until { await world.server.out == 0 })
+        }
+        #expect(!feed.isClosed && feed.pins.pins == nil)
+        await world.server.fail("/messages", .unavailable)
+        await world.server.fail(asker.part, .missing)
+        // An event is the news that asks for the pins again.
+        if asker == .pins { feed.pins.applyPinRemoved(messageID: messageID(1)) } else { asker.ask(world, feed) }
+        #expect(await until { feed.isClosed })
+    }
+
+    /// The pins landed in the closed channel, and the marks are refused when no more of them are asked for.
+    @Test func theMarksTakeThePinsWithThem() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        for part in ["/messages$", "/messages?"] { await world.server.fail(part, .unavailable) }
+        feed.noteRefused()
+        for _ in 0..<5 {
+            feed.pins.refetch()
+            await feed.pins.idle()
+            #expect(feed.isClosed && feed.pins.pins != nil)
+            await world.server.fail("/\(channel)/messages/\(messageID(3))/saved$", .missing, times: 1)
+            try? await feed.saved.setSaved(true, messageID: messageID(3))
+            #expect(feed.pins.pins == nil)
+        }
+    }
+
+    /// The right to one action, a file and an account say nothing of the channel.
+    @Test(arguments: [
+        (Asker.upload, Fault(status: 403, code: "file.upload_forbidden")), (.edit, Fault(status: 403, code: "message.edit_forbidden")),
+        (.deletion, Fault(status: 404, code: "message.not_found")), (.pin, Fault(status: 403, code: "pin.forbidden")),
+        (.send, Fault(status: 403, code: "message.send_forbidden")), (.pins, Fault(status: 403, code: "auth.email_unverified")),
+        (.marks, Fault(status: 403, code: "impersonation.read_only")), (.members, Fault(status: 403, code: "platform.two_factor_required")),
+        (.right, Fault(status: 403, code: "platform.two_factor_required")), (.save, Fault(status: 404, code: "message.not_found"))
+    ]) fileprivate func otherRefusalsCloseNothing(asker: Asker, fault: Fault) async {
+        let world = await RecoveryWorld()
+        if asker == .members { await world.server.fail(asker.part, fault) }
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail(asker.part, fault)
+        asker.ask(world, feed)
+        await world.pass(seconds: 10)
+        #expect(feed.closings == 0 && !feed.isClosed && world.seqs() == [1, 2, 3])
+    }
+
+    /// Each return of the channel tries the file again, but a file that is refused each time closes it only so often.
+    @Test func aFileRefusedForGoodIsNoFlicker() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail(Asker.upload.part, .missing)
+        Asker.upload.ask(world, feed)
+        for _ in 0..<300 {
+            await world.pass(seconds: 1)
+            #expect(await until { await world.server.out == 0 })
+        }
+        #expect(feed.closings == 3 && !feed.isClosed)
+        #expect(feed.uploads.items.first?.state.failure?.reason == .forbidden)
     }
 }

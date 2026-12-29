@@ -78,7 +78,8 @@ private func unreadServer() -> ScriptedTransport {
         case unreadMessagesPath: return (200, #"{"messages":[],"hasMore":false}"#)
         case "/api/workspaces/team/channels/\(unreadChannel)/members":
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
-        default: return (404, #"{"statusCode":404,"message":"Not found"}"#)
+        // Pins, saved marks, the right to moderate: a 404 would be the channel's.
+        default: return (503, "")
         }
     }
 }
@@ -93,7 +94,8 @@ private func readEchoServer(messages: String = #"{"messages":[],"hasMore":false}
         case unreadMessagesPath: return (200, messages)
         case "/api/workspaces/team/channels/\(unreadChannel)/members":
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
-        default: return (404, #"{"statusCode":404,"message":"Not found"}"#)
+        // Pins, saved marks, the right to moderate: a 404 would be the channel's.
+        default: return (503, "")
         }
     }
 }

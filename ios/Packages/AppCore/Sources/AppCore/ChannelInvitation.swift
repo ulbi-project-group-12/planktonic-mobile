@@ -193,13 +193,16 @@ public final class ChannelInvitation {
     }
 
     private func place(_ client: Client) async -> Place {
+        let (askedAt, signIn) = (SavedOrder.next(), workspaces.sessionClient.signIn)
         do {
             let channel = try await client.channelGetById(
                 path: .init(slug: invite.workspaceSlug, channelId: invite.channelID)
             ).ok.body.json
             return channel._type == "PRIVATE" ? .inside : .notPrivate
         } catch {
-            return error.apiError?.code == "channel.not_found" ? .outside : .unclear
+            guard error.apiError?.code == "channel.not_found" else { return .unclear }
+            if workspaces.sessionClient.signIn == signIn { directory.noteRefused(invite.channelID, askedAt: askedAt) }
+            return .outside
         }
     }
 }

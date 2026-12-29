@@ -62,6 +62,8 @@ protocol ChangeTarget: AnyObject {
     /// A copy the server gave goes where the live event goes: that one may not come, or come later,
     /// and is then the same version again. An older copy than the known one changes nothing.
     func take(_ message: FeedMessage)
+    /// The server's refusal of a request about the channel, asked for at [moment].
+    func noteRefusal(_ error: any Error, askedAt moment: Int)
 }
 
 /// Edits and deletions of stored messages (UL-507), owned by the `MessageFeed`, or of the replies of one
@@ -133,6 +135,10 @@ public final class MessageChanges {
     private var moderationWanted = false
     /// Bumped by a refusal: an answer asked for before it no longer counts.
     private var refusals = 0
+    /// Times the channel was refused to `readModeration` since a visit or a reconnect: with each the feed closes, and
+    /// the lists that are read then ask again.
+    private var refusedReads = 0
+    private static let refusedReadsLimit = 3
 
     init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String, isConversation: Bool
@@ -434,7 +440,7 @@ public final class MessageChanges {
     /// Reads again whether the user moderates here. One request at a time; a failure keeps what is
     /// known, and the next visit or list load asks again.
     func refreshModeration() {
-        guard !retired else { return }
+        guard !retired, refusedReads < Self.refusedReadsLimit else { return }
         moderationWanted = true
         guard moderationRead == nil else { return }
         moderationRead = Task {
@@ -445,6 +451,9 @@ public final class MessageChanges {
             moderationRead = nil
         }
     }
+
+    /// A visit, a reconnect or a return.
+    func allowReads() { refusedReads = 0 }
 
     private func readModeration() async {
         let refusalsAtRequest = refusals
@@ -459,9 +468,15 @@ public final class MessageChanges {
     }
 
     private func managesChannel() async throws -> Bool {
-        let channel = try await client.channelGetById(
-            path: .init(slug: workspaceSlug, channelId: channelID)
-        ).ok.body.json
+        let (askedAt, target) = (SavedOrder.next(), target)
+        let channel: Operations.ChannelGetById.Output.Ok.Body.JsonPayload
+        do {
+            channel = try await client.channelGetById(path: .init(slug: workspaceSlug, channelId: channelID)).ok.body.json
+        } catch {
+            if MessageFeed.closesChannel(error) { refusedReads += 1 }
+            target?.noteRefusal(error, askedAt: askedAt)
+            throw error
+        }
         // Opened before the lists said what it is.
         if ["DM", "GROUP"].contains(channel._type) { return try await isWorkspaceAdmin() }
         return channel.canManageChannel

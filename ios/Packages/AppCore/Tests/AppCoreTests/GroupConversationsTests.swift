@@ -120,7 +120,8 @@ private actor GroupServer {
                     201,
                     #"{"id":"0190f5c4-0000-7000-9000-000000000002","seq":"2","channelId":"\#(oldGroup)","authorId":"\#(me)","clientMsgId":"\#(key)","body":"stored","createdAt":"2026-12-10T10:00:01.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
                 ) : refusal(404)
-        default: answer = refusal(404)
+        // The saved marks and the pins: a 404 would be the channel's.
+        default: answer = refusal(503)
         }
         if let gate = held.removeValue(forKey: key) {
             await gate.arrived.raise()
@@ -922,8 +923,8 @@ struct GroupAboutTests {
         #expect(GroupAbout(directory: world.directory, channelID: oldGroup) == nil)
     }
 
-    /// The answer is from before a change of the workspace and back: the channel has another feed by then.
-    @Test func aRefusalCountsOnlyForTheFeedItWasAskedFor() async throws {
+    /// The answer is from before a removal and a return: the feed that the channel has by then hears it.
+    @Test func aRefusalCountsAlsoForALaterFeed() async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let old = try #require(world.directory.feed(for: oldGroup, authorID: me))
@@ -937,9 +938,7 @@ struct GroupAboutTests {
         #expect(new !== old)
         await gate.release.raise()
         await load.value
-        #expect(!new.isClosed && !world.directory.isClosed(oldGroup))
-        await about.load()
-        #expect(new.isClosed)
+        #expect(new.isClosed && world.directory.isClosed(oldGroup))
     }
 
     @Test func participantsThatFailCanBeReadAgain() async throws {
