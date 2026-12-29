@@ -119,7 +119,7 @@ private fun statusLabel(task: MessageTask): String = when (task.statusKind) {
 
 /** "Task WEB-12 created", over the screen the reader is on; it goes by itself, later for who needs more time. */
 @Composable
-internal fun MadeTaskNotice(route: TaskRoute, onOpen: () -> Unit, onClose: () -> Unit, onShown: () -> Unit = {}) {
+internal fun MadeTaskNotice(route: TaskRoute, onOpen: () -> Unit, onClose: () -> Unit, onShown: () -> Unit) {
     LaunchedEffect(route) { onShown() }
     MadeNotice(route, stringResource(R.string.task_made, route.taskKey), onOpen, onClose)
 }
