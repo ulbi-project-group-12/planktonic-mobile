@@ -22,6 +22,7 @@ import app.mobile.chats.of
 import app.mobile.data.Clock
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
@@ -1855,6 +1856,33 @@ class LostChannelsTest {
                 assertEquals("$way: asked about later only when its end is not known", open, app.removals.of(lost) != null)
             }
         }
+    }
+
+    /** After a session that the server ended nothing else of the channel is on the device (UL-612). */
+    @Test
+    fun aChannelWithNothingButADraftIsAskedAbout() = runLostTest {
+        val channels = (1..5).map { idOf("lost $it").toString() }
+        fun drafts() = messageDao.drafts.value.map { it.channelId }
+        messageDao.drafts.value = channels.map { DraftEntity("$ME", it, "", "d $it", "before", "typed") } +
+            DraftEntity("$ADA", lost, "", "theirs", "before", "typed")
+        listing(channels[4])
+        val answers = mutableMapOf<String, HttpException?>(channels[1] to refusal(404, "channel.not_found"), channels[2] to refusal(429, "rate_limited"))
+        messagesApi.accessAnswer = { answers[it] }
+        val app = process()
+        app.start()
+        runCurrent()
+        assertEquals("the lists come first", emptyList<String>(), questions)
+        app.connect()
+        runCurrent()
+        assertEquals("one at a time, and none after a limit", channels.take(3), questions)
+        assertEquals("one that is only in no list keeps it", channels - channels[1] + lost, drafts())
+        answers.clear()
+        advanceTimeBy(300_000)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals("nor again soon; never one that is listed, or another person's", channels.take(4), questions.distinct())
+        assertEquals("one that can be read waits", 1, questions.count { it == channels[0] })
+        assertEquals(channels - channels[1] + lost, drafts())
     }
 
     @Test

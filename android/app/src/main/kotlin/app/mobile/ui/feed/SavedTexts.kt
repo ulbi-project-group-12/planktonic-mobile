@@ -4,11 +4,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * The room that unsent texts have in the saved state (UL-596), shared by the feeds of all channels: the system ends an
- * app whose saved state is too large (about 1 MB for everything), and one paste may be of any length. The texts changed
- * last come first; the others stay in memory only, and are saved again when there is room. The texts of a former
- * process count from when their channel is opened: until then the system keeps them beside, so each process that ends
- * can add [MAX_LENGTH] at most of channels that are not opened after it. On the main thread only.
+ * The room that unsent texts have in the saved state (UL-596), shared by the open edits, the texts of tasks and the forms for
+ * a new channel, a new task and a forward; the drafts of messages are in Room ([Drafts], UL-612). The system ends an app whose
+ * saved state is too large (about 1 MB for everything), and one paste may be of any length. The texts changed last come first;
+ * the others stay in memory only, and are saved again when there is room. The texts of a former process count from when their
+ * screen is opened: until then the system keeps them beside, so each process that ends can add [MAX_LENGTH] at most of
+ * screens that are not opened after it. On the main thread only.
  */
 @Singleton
 class SavedTexts @Inject constructor() {

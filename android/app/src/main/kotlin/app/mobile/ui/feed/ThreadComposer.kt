@@ -2,6 +2,7 @@ package app.mobile.ui.feed
 
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DraftKey
 import app.mobile.chats.LostText
 import app.mobile.chats.LostTexts
 import app.mobile.chats.MessageRepository
@@ -10,12 +11,14 @@ import app.mobile.chats.ThreadRemovals
 import app.mobile.chats.ThreadReply
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
-import app.mobile.chats.Uuid7
+import app.mobile.chats.draftKey
 import app.mobile.chats.isChannelRefusal
+import app.mobile.auth.LastSignIn
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.data.Clock
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.di.ApplicationScope
@@ -84,14 +87,12 @@ data class ThreadWritten(
     val notice: FeedNotice? = null,
 )
 
-/** The texts of one thread, for the saved state. The names are those of [ThreadItems]. */
+/** The open edit of one thread, for the saved state. The names are those of [ThreadItems]. */
 @Serializable
 internal data class ThreadTexts(
     val signIn: String,
     val channelId: String,
     val rootId: String,
-    val draft: SavedText? = null,
-    val draftName: String? = null,
     val edit: MessageEdit? = null,
     val editName: String? = null,
     /** See [ThreadRemovals.count]. */
@@ -115,6 +116,7 @@ class ThreadComposer internal constructor(
     private val conversations: ConversationRepository,
     private val signIns: SignIns,
     private val clock: Clock,
+    private val drafts: Drafts,
     scope: CoroutineScope,
     /** Something changed that [items], [texts] or [isIdle] tell. */
     private val onChange: () -> Unit,
@@ -133,6 +135,9 @@ class ThreadComposer internal constructor(
     /** The reply whose request is out. */
     private var outgoing: String? = null
 
+    /** The unsent replies that came from the disk and that nobody has pressed since. */
+    private val fromDisk = mutableSetOf<String>()
+
     /** Grows when everything here goes: a late answer is not for what is written since. */
     private var ends = 0
 
@@ -145,7 +150,7 @@ class ThreadComposer internal constructor(
     private val writtenState = MutableStateFlow(ThreadWritten())
     val written: StateFlow<ThreadWritten> = writtenState.asStateFlow()
 
-    val draft = ComposerState(onChange = ::noteTyped)
+    val draft = drafts.field(channelId, rootId)
     private var draftName: String? = null
     private var editName: String? = null
 
@@ -161,8 +166,14 @@ class ThreadComposer internal constructor(
     internal val editor = MessageEditor(work, clock, names = { names() }, target = this, onChange = { noteTyped() }, notify = ::notify)
     val editing: StateFlow<MessageEdit?> get() = editor.state
 
+    init {
+        draft.listener = ::noteTyped
+        if (draft.draft.text.isNotBlank()) draftName = drafts.idOf(channelId, rootId)
+    }
+
     private fun noteTyped() {
-        draftName = if (draft.draft.text.isBlank()) null else draftName ?: UUID.randomUUID().toString()
+        // One that went with the channel keeps its name for as long as it shows.
+        draftName = if (draft.draft.text.isBlank()) null else drafts.idOf(channelId, rootId) ?: draftName
         editName = if (editor.state.value == null) null else editName ?: UUID.randomUUID().toString()
         onChange()
     }
@@ -189,12 +200,14 @@ class ThreadComposer internal constructor(
     fun send(field: ComposerText): Boolean {
         val body = field.body
         if (editing.value != null || !FeedViewModel.canSend(body)) return false
-        return add(Uuid7.generate(clock.now()).toString(), body)
+        return add(body) { drafts.reply(it, channelId, rootId, body) }
     }
 
-    private fun add(clientMsgId: String, body: String): Boolean {
-        val author = signIns.last?.takeIf { it.signIn == signIn && signIns.current == signIn }?.userId ?: return false
+    private fun add(body: String, key: (LastSignIn) -> String): Boolean {
+        val by = signIns.last?.takeIf { it.signIn == signIn && signIns.current == signIn } ?: return false
+        val author = by.userId ?: return false
         if (hasLeft()) return false
+        val clientMsgId = key(by)
         messages.noteWriting(channelId)
         messages.lostTexts.press(clientMsgId)
         writeUnsent { it + UnsentReply(clientMsgId, author, body, clock.now()) }
@@ -207,6 +220,7 @@ class ThreadComposer internal constructor(
         if (writtenState.value.unsent.none { it.clientMsgId == clientMsgId && it.status == MessageStatus.FAILED && !it.isFinal }) return
         messages.noteWriting(channelId)
         messages.lostTexts.press(clientMsgId)
+        fromDisk -= clientMsgId
         writeUnsent { all -> all.map { if (it.clientMsgId == clientMsgId) it.copy(refused = false) else it } }
         sendWaiting()
     }
@@ -219,7 +233,29 @@ class ThreadComposer internal constructor(
         if (reply.maybeStored) threads.noteMissed(rootId)
     }
 
-    private fun drop(clientMsgId: String) = writeUnsent { all -> all.filterNot { it.clientMsgId == clientMsgId } }
+    private fun drop(clientMsgId: String) {
+        drafts.replyIsOver(channelId, rootId, clientMsgId)
+        writeUnsent { all -> all.filterNot { it.clientMsgId == clientMsgId } }
+    }
+
+    /**
+     * From the disk: nobody knows whether the server has it, so it says "not sent" until a copy comes. As one that was refused,
+     * it goes again only on its own press.
+     */
+    internal fun restore(row: DraftEntity) {
+        if (writtenState.value.unsent.any { it.clientMsgId == row.id }) return
+        fromDisk += row.id
+        writeUnsent { listOf(UnsentReply(row.id, row.authorId, row.text, row.sentAt ?: 0, MessageStatus.FAILED, refused = true, maybeStored = true)) + it }
+        // Last: with neither of the two it would be given up as empty.
+        if (editing.value?.isReply(row.id) == true) editor.close()
+    }
+
+    /** [clientMsgId] is the reply that this edit became, with the text it has now. */
+    private fun MessageEdit.isReply(clientMsgId: String) = newMessage?.let { it.clientMsgId == clientMsgId && it.text == body } == true
+
+    /** Whether [saved], an open edit of an ended process, comes too late: for what the user did here since, or since it is a reply here. */
+    internal fun isWrittenIn(saved: MessageEdit): Boolean =
+        editing.value != null || writtenState.value.unsent.any { it.clientMsgId !in fromDisk || saved.isReply(it.clientMsgId) }
 
     /** Those that a failure of the sending stopped go too: neither a retry nor a new reply overtakes them. */
     private fun sendWaiting() {
@@ -241,6 +277,8 @@ class ThreadComposer internal constructor(
     private suspend fun sendOne(reply: UnsentReply) {
         val place = place()
         outgoing = reply.clientMsgId
+        // Before the request, so that the disk has it as a reply. When it refuses, the draft there still has the reply's key.
+        drafts.writeNow()
         try {
             val copy = asking({ it.clientMsgId == reply.clientMsgId && it.authorId.equals(reply.authorId, ignoreCase = true) }) { asked ->
                 try {
@@ -473,7 +511,8 @@ class ThreadComposer internal constructor(
 
     override fun sendNew(edit: MessageEdit, new: NewMessage, done: (stored: Boolean) -> Boolean) {
         val asNew = editing.value
-        val isAdded = add(new.clientMsgId, new.text)
+        // The saved edit has its text and key, see [texts].
+        val isAdded = add(new.text) { new.clientMsgId }
         if (isAdded) sentAsNew = asNew
         done(isAdded)
     }
@@ -495,6 +534,8 @@ class ThreadComposer internal constructor(
             threads.showOwn(rootId, reply)
             drop(reply.clientMsgId)
         }
+        // Its mark could not be written before the process ended, and nobody has changed the text since.
+        if (drafts.idOf(channelId, rootId) == reply.clientMsgId) draft.set(ComposerText())
         editor.hear(reply.toEntity())
     }
 
@@ -510,15 +551,10 @@ class ThreadComposer internal constructor(
     internal fun texts(signInId: String, removals: Int): ThreadTexts? {
         // With its key: sent again after the end of the process, it is the same reply.
         val edit = editing.value ?: sentAsNew?.takeIf { sent -> writtenState.value.unsent.any { it.clientMsgId == sent.newMessage?.clientMsgId } }
-        if (draftName == null && edit == null) return null
-        return ThreadTexts(
-            signInId, channelId, rootId, SavedText(draft.draft).takeIf { draftName != null }, draftName, edit, editName, removals,
-        )
+        return ThreadTexts(signInId, channelId, rootId, edit = edit ?: return null, editName = editName, removals = removals)
     }
 
     internal fun restore(texts: ThreadTexts) {
-        draftName = texts.draftName
-        texts.draft?.restored()?.let(draft::set)
         editName = texts.editName
         texts.edit?.let(editor::restore)
         // A name without its text goes.
@@ -564,8 +600,8 @@ class ThreadComposer internal constructor(
 }
 
 /**
- * What the user writes in the threads (UL-989), one [ThreadComposer] for each, for the sign-in: in memory, except the
- * texts that [ThreadTextsViewModel] saves. A thread with nothing written is not kept. On the main thread only, except
+ * What the user writes in the threads (UL-989), one [ThreadComposer] for each, for the sign-in. The drafts and the
+ * replies that are not confirmed are in Room too ([Drafts]), and [ThreadTextsViewModel] saves the open edits. A thread with nothing written is not kept. On the main thread only, except
  * where it says so.
  */
 @Singleton
@@ -577,6 +613,7 @@ class ThreadComposers @Inject constructor(
     private val clock: Clock,
     @ApplicationScope private val scope: CoroutineScope,
     private val removals: ThreadRemovals = ThreadRemovals(),
+    private val drafts: Drafts = Drafts(messages, signIns, clock, scope),
 ) : ThreadWork, SignOutHook {
     /** By the root's id in lower case. */
     private val composers = ConcurrentHashMap<String, ThreadComposer>()
@@ -584,17 +621,40 @@ class ThreadComposers @Inject constructor(
     private val itemsState = MutableStateFlow<Map<String, ThreadItems>>(emptyMap())
     override val items: StateFlow<Map<String, ThreadItems>> = itemsState.asStateFlow()
 
+    /** Whose replies are back from the disk. */
+    private var restoredFor: Int? = null
+
+    /** The user's replies that the server has shown before that, by `clientMsgId`, the deleted ones too: none of them is unsent. */
+    private val heard = mutableMapOf<String, DraftKey>()
+
     private val textsState = MutableStateFlow<Map<String, ThreadTexts>>(emptyMap())
 
     /** By the root's id. */
     internal val texts: StateFlow<Map<String, ThreadTexts>> = textsState.asStateFlow()
 
     init {
-        threads.onStored = { _, rootId, replies ->
+        threads.onStored = { channelId, rootId, replies ->
             replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body, it.version) }
-            composers[rootId.lowercase()]?.let { composer ->
-                replies.forEach(composer::hear)
-                scope.launch(Dispatchers.Main.immediate) { replies.forEach(composer::noteStored) }
+            composers[rootId.lowercase()]?.let { replies.forEach(it::hear) }
+            val signIn = signIns.current
+            scope.launch(Dispatchers.Main.immediate) {
+                if (signIn != signIns.current) return@launch
+                val user = signIns.user.value
+                if (restoredFor != signIn) replies.filter { user == null || it.authorId.equals(user, ignoreCase = true) }.forEach { heard[it.clientMsgId] = draftKey(channelId, rootId) }
+                composers[rootId.lowercase()]?.let { replies.forEach(it::noteStored) }
+            }
+        }
+        scope.launch(Dispatchers.Main.immediate) {
+            drafts.restoredReplies.collect { restored ->
+                restoredFor = restored?.signIn
+                if (restored == null || restored.signIn != signIns.current) return@collect
+                // Its mark could not be written, as in [ThreadComposer.noteStored].
+                heard.forEach { (id, key) -> if (drafts.idOf(key.channelId, key.slot) == id) drafts.forget(key) }
+                // The oldest first at last: each goes to the front.
+                restored.rows.asReversed().forEach { row ->
+                    if (row.id in heard) drafts.replyIsOver(row.channelId, row.slot, row.id) else of(row.channelId, row.slot)?.restore(row)
+                }
+                heard.clear()
             }
         }
     }
@@ -604,28 +664,25 @@ class ThreadComposers @Inject constructor(
 
     fun close(composer: ThreadComposer) {
         composer.screens -= 1
+        if (composer.screens <= 0) drafts.flush()
         refresh()
     }
 
     private fun of(channelId: String, rootId: String): ThreadComposer? {
         val signIn = signIns.current ?: return null
         composers[rootId.lowercase()]?.takeIf { it.signIn == signIn }?.let { return it }
-        return ThreadComposer(channelId.lowercase(), rootId.lowercase(), signIn, threads, messages, conversations, signIns, clock, scope, ::refresh)
+        return ThreadComposer(channelId.lowercase(), rootId.lowercase(), signIn, threads, messages, conversations, signIns, clock, drafts, scope, ::refresh)
             .also { composers[it.rootId] = it }
     }
 
     /** What an ended process had. What is written since stays, and what a removal took does not come back, also when the user does. */
     internal fun restore(saved: ThreadTexts) {
         fun isGone(name: String?) = removals.took(saved.channelId, saved.removals, name)
-        val isDraftGone = isGone(saved.draftName)
+        if (saved.signIn != signIns.currentId) return
         // An edit sent as a new reply goes by the name of that.
         val isEditGone = isGone(saved.editName) || isGone(saved.edit?.newMessage?.clientMsgId)
-        val texts = saved.copy(
-            draft = saved.draft.takeUnless { isDraftGone }, draftName = saved.draftName.takeUnless { isDraftGone },
-            edit = saved.edit.takeUnless { isEditGone }, editName = saved.editName.takeUnless { isEditGone },
-        )
-        if (texts.signIn != signIns.currentId || composers[texts.rootId]?.items?.names?.isNotEmpty() == true) return
-        of(texts.channelId, texts.rootId)?.restore(texts)
+        if (saved.edit == null || isEditGone || composers[saved.rootId]?.isWrittenIn(saved.edit) == true) return
+        of(saved.channelId, saved.rootId)?.restore(saved)
     }
 
     private fun refresh() {
@@ -644,6 +701,7 @@ class ThreadComposers @Inject constructor(
             val gone = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
             val lost = gone.flatMap { it.justSent(only) }
             gone.forEach { it.remove(only) }
+            drafts.removeThreads(channelId, only, others = gone.mapTo(mutableSetOf()) { it.rootId })
             messages.tellLost(lost)
         }
     }
@@ -659,6 +717,7 @@ class ThreadComposers @Inject constructor(
     private suspend fun end(givesUp: Boolean) = withContext(Dispatchers.Main.immediate) {
         val all = composers.values.toList()
         composers.clear()
+        heard.clear()
         all.forEach { it.end(givesUp) }
         refresh()
     }

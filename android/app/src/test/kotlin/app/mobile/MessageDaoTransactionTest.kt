@@ -4,14 +4,17 @@ import android.app.Application
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
+import app.mobile.data.local.SentDraft
 import app.mobile.data.local.encodeTasks
 import app.mobile.data.local.tasks
 import kotlinx.coroutines.flow.first
@@ -98,7 +101,7 @@ class MessageDaoTransactionTest {
 
         assertEquals(setOf("general", "empty", "mine", "old", "theirs"), dao.storedChannels().toSet())
         assertEquals(listOf("theirs"), dao.channelsWithUnsentOfOthers("now"))
-        dao.deleteChannelAndRow("kept", "now", 5)
+        dao.deleteChannelAndRow("kept", "now", null, 5)
         assertEquals(1, dao.allKept().size)
     }
 
@@ -113,11 +116,11 @@ class MessageDaoTransactionTest {
         val sql = db.openHelper.writableDatabase
         sql.execSQL("CREATE TRIGGER refuse BEFORE INSERT ON kept_messages BEGIN SELECT RAISE(ABORT, 'refused'); END")
 
-        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannel("general", "now", 5) } }
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannel("general", "now", null, 5) } }
         assertEquals(4 to listOf(1L, 2L), runBlocking { dao.unsent().size to dao.seqs("general") })
 
         sql.execSQL("DROP TRIGGER refuse")
-        runBlocking { dao.deleteChannel("general", "now", 5) }
+        runBlocking { dao.deleteChannel("general", "now", null, 5) }
         assertEquals(listOf(theirs.copy(status = MessageStatus.FAILED, keptAt = 5)), runBlocking { dao.allKept() }.map { it.message })
         assertEquals(listOf(elsewhere), runBlocking { dao.unsent() })
         assertEquals(emptyList<Long>(), runBlocking { dao.seqs("general") })
@@ -133,7 +136,7 @@ class MessageDaoTransactionTest {
             listOf(row(1), unsent("named", "now"), since, unsent("theirs", "before")), ChannelHistoryEntity("general", hasMoreBefore = true),
         )
 
-        dao.deleteChannelAndRow("general", "now", 5, only = setOf("named", "a file"))
+        dao.deleteChannelAndRow("general", "now", null, 5, only = setOf("named", "a file"))
 
         assertEquals(listOf(since), dao.observe("general").first())
         assertEquals(emptyList<String>(), dao.loadedChannels())
@@ -153,11 +156,97 @@ class MessageDaoTransactionTest {
         val sql = db.openHelper.writableDatabase
         sql.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'refused'); END")
 
-        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general", "now", 5) } }
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general", "now", null, 5) } }
         assertEquals(everything, runBlocking { left() })
 
         sql.execSQL("DROP TRIGGER refuse")
-        runBlocking { dao.deleteChannelAndRow("general", "now", 5) }
+        runBlocking { dao.deleteChannelAndRow("general", "now", null, 5) }
         assertEquals(Triple(emptyList<Long>(), emptyList<String>(), emptyList<String>()), runBlocking { left() })
+    }
+
+    // Drafts (UL-612).
+
+    private fun draft(id: String, author: String = "ada", channel: String = "general", slot: String = "", signIn: String = "now") =
+        DraftEntity(author, channel, slot, id, signIn, "text of $id")
+
+    private fun draftIds() = runBlocking { listOf("ada", "bob").flatMap { dao.drafts(it) }.map { it.id }.sorted() }
+
+    /** One of the two is there at any moment. */
+    @Test
+    fun aMessageIsStoredAndItsDraftGoesTogether() = runBlocking {
+        listOf(draft("a"), draft("reply", slot = "m1"), draft("far", channel = "far"), draft("b", author = "bob")).forEach { dao.upsertDraft(it) }
+        db.openHelper.writableDatabase.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON drafts BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        val sent = SentDraft("general", "", "a", setOf("a"))
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.upsertSent(row(1), sent) } }
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.upsertKeptSent(KeptMessageEntity(row(1)), sent) } }
+        assertEquals(0, dao.observe("general").first().size + dao.allKept().size)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER refuse")
+        dao.upsertSent(row(1), sent)
+        assertEquals(listOf("b", "far", "reply"), draftIds())
+        dao.upsertKeptSent(KeptMessageEntity(row(1)), SentDraft("far", "", "far", ids = null))
+        assertEquals("whatever the field has", listOf("b", "reply"), draftIds())
+    }
+
+    /** The read may come before the clean-up of a start. */
+    @Test
+    fun draftsKeptForTooLongAreNotGivenBack() = runBlocking {
+        dao.upsertDraft(draft("old").copy(keptAt = 5))
+        dao.upsertDraft(draft("new", slot = "m1").copy(keptAt = 6))
+        assertEquals(listOf("new"), dao.restoreDrafts("ada", "later", emptySet(), 5).map { it.id })
+        assertEquals(listOf("new"), draftIds())
+    }
+
+    @Test
+    fun aReplyTakesThePlaceOfItsDraftAndStaysBesideTheNextOne() = runBlocking {
+        dao.upsertDraft(draft("a", slot = "m1"))
+        dao.upsertDraft(draft("a", slot = "m1").copy(sentAt = 5))
+        assertEquals(5L, dao.drafts("ada").single().sentAt)
+        dao.upsertDraft(draft("b1", slot = "m1"))
+        dao.upsertDraft(draft("b2", slot = "m1"))
+        assertEquals(listOf("a", "b2"), draftIds())
+        dao.deleteDraft("ada", "general", "m1")
+        assertEquals(listOf("a"), draftIds())
+    }
+
+    /** Room may have failed to read them so far: they would be back after the loss. */
+    @Test
+    fun aDeletedChannelTakesTheDraftsOfAnEarlierSignInOfTheUser() = runBlocking {
+        listOf(draft("d1", signIn = "before"), draft("d2", slot = "m1", signIn = "before"), draft("d3", author = "bob", signIn = "before")).forEach { dao.upsertDraft(it) }
+        assertEquals(setOf("d1", "d2"), dao.draftIds("general", "now", "ada").toSet())
+        assertEquals(listOf("general"), dao.draftChannels("ada"))
+        assertEquals(emptyList<String>(), dao.draftChannels("eve"))
+        dao.deleteChannel("general", "now", "ada", 5, only = setOf("d1", "d3"))
+        assertEquals("only what is named", listOf("d2", "d3"), draftIds())
+        dao.deleteChannel("general", "now", "ada", 5)
+        assertEquals("another person's stay", listOf("d3"), draftIds())
+    }
+
+    @Test
+    fun aDeletedChannelTakesTheDraftsOfItsSignIn() = runBlocking {
+        val all = listOf(draft("a"), draft("reply", slot = "m1"), draft("far", channel = "far"), draft("b", author = "bob", signIn = "before"))
+        all.forEach { dao.upsertDraft(it) }
+        dao.deleteChannel("General", "now", null, 5, only = setOf("reply", "b"))
+        assertEquals("only what is named", listOf("a", "b", "far"), draftIds())
+        dao.deleteChannelAndRow("general", "now", null, 5)
+        assertEquals(listOf("b", "far"), draftIds())
+    }
+
+    @Test
+    fun draftsFollowTheSignInsAsUnsentMessagesDo() = runBlocking {
+        val note = SignOutNote("now", "ada")
+        dao.upsertDraft(draft("a"))
+        dao.upsertDraft(draft("b", author = "bob", signIn = "before"))
+        dao.keepUnsent(now = 5, notes = emptySet())
+        assertEquals(listOf(5L, 5L), dao.drafts("ada").map { it.keptAt } + dao.drafts("bob").map { it.keptAt })
+        val back = dao.restoreDrafts("ada", "later", emptySet(), 4).single()
+        assertEquals("later" to null, back.signInId to back.keptAt)
+        dao.putAsideOthers("third", now = 9)
+        assertEquals(listOf(9L, 5L), dao.drafts("ada").map { it.keptAt } + dao.drafts("bob").map { it.keptAt })
+        dao.deleteDraftsKeptUntil(5)
+        assertEquals(listOf("a"), draftIds())
+        dao.upsertDraft(draft("a"))
+        dao.upsertDraft(draft("b", author = "bob", signIn = "before"))
+        assertEquals("nothing of whoever signs out", emptyList<DraftEntity>(), dao.restoreDrafts("ada", "again", setOf(note), 0))
+        assertEquals(listOf("b"), draftIds())
     }
 }

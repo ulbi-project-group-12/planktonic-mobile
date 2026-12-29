@@ -122,7 +122,6 @@ class ChannelInfoViewModel @Inject constructor(
         unsentJob?.cancel()
         unsentJob = viewModelScope.launch {
             membership.observeUnsent(channelId)
-                .map<Unsent, Unsent?> { it }
                 .retryWhen { failure, attempt ->
                     if (failure !is Exception || failure is CancellationException) return@retryWhen false
                     emit(null)

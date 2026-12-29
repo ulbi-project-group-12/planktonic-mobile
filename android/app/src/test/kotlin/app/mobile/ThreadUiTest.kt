@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -357,6 +358,17 @@ class ThreadUiTest {
         described("Send").performClick()
         assertEquals("", composer.draft.text)
         assertEquals(listOf("send hello", "send hello"), done)
+    }
+
+    /** In the dark theme too. */
+    @Test
+    fun aReplyIsFormattedByTheSameBar() {
+        ui = ThreadUi(root = item(1))
+        writingPane(dark = true)
+        field().performTextInput("one")
+        described("List").performClick()
+        field().assertIsFocused()
+        assertEquals("- one", composer.draft.text)
     }
 
     @Test

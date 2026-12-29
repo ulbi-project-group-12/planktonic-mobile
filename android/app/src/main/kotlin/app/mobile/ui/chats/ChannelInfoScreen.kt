@@ -343,7 +343,7 @@ private fun LazyListScope.participants(state: ChannelInfoState, onRetry: () -> U
 @Composable
 private fun lostByLeaving(unsent: Unsent?, failed: Boolean, draft: Boolean, isGroup: Boolean): String? {
     if (failed) return stringResource(if (isGroup) R.string.group_leave_lost_unknown else R.string.channel_leave_lost_unknown)
-    val hasDraft = draft || unsent?.files == true || unsent?.threadTexts == true
+    val hasDraft = draft || unsent?.files == true || unsent?.texts == true
     val count = unsent?.messages ?: 0
     return when {
         count == 0 -> if (hasDraft) stringResource(if (isGroup) R.string.group_leave_lost_draft else R.string.channel_leave_lost_draft) else null

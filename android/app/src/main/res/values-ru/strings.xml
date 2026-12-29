@@ -306,6 +306,12 @@
     <string name="feed_failed">Не отправлено. Нажмите, чтобы отправить ещё раз.</string>
     <string name="feed_failed_archived">Не отправлено.</string>
     <string name="feed_composer_hint">Сообщение</string>
+    <!-- The formatting bar; the texts are the web's. -->
+    <string name="format_bar">Форматирование</string>
+    <string name="format_bold">Жирный</string>
+    <string name="format_list">Список</string>
+    <string name="format_link">Ссылка</string>
+    <string name="format_code">Код</string>
     <string name="mention_list_opened">Кого упомянуть: %1$d</string>
     <string name="mention_here_hint">Все в этом канале</string>
     <string name="feed_send">Отправить</string>

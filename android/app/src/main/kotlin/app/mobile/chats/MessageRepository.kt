@@ -28,6 +28,7 @@ import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.Reaction
+import app.mobile.data.local.SentDraft
 import app.mobile.data.local.attachments
 import app.mobile.data.local.encodeAttachments
 import app.mobile.data.local.encodeReactions
@@ -331,6 +332,7 @@ class MessageRepository @Inject constructor(
     /** Of which channels nothing shows (UL-1055): [reactions] decides it. */
     val closedChannels: ClosedChannels = ClosedChannels(),
     val lostTexts: LostTexts = LostTexts(),
+    val drafts: DraftLedger = DraftLedger(),
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
@@ -1302,7 +1304,7 @@ class MessageRepository @Inject constructor(
      * [attachments] are uploaded files, in the order to show; with one the text may be empty. [pressed] is
      * [press] when Send was pressed: a channel removed since then gets no new message, and a session that
      * ended since then loses none. With a [clientMsgId] of the caller's the same message is stored once,
-     * however often it is asked for.
+     * however often it is asked for. [draft] goes from the disk in the transaction that stores the message.
      */
     suspend fun send(
         channelId: String,
@@ -1310,6 +1312,7 @@ class MessageRepository @Inject constructor(
         attachments: List<MessageAttachment> = emptyList(),
         pressed: SendPress = press(channelId),
         clientMsgId: String? = null,
+        draft: SentDraft? = null,
     ): SendResult {
         if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
@@ -1345,7 +1348,7 @@ class MessageRepository @Inject constructor(
                 val unsent = message.copy(status = MessageStatus.FAILED)
                 val back = current != null && current != ended && signIns.user.value == author
                 withContext(NonCancellable) {
-                    if (back) dao.upsert(listOf(unsent.copy(signInId = current))) else dao.upsertKept(listOf(KeptMessageEntity(unsent.copy(keptAt = now))))
+                    if (back) dao.upsertSent(unsent.copy(signInId = current), draft) else dao.upsertKeptSent(KeptMessageEntity(unsent.copy(keptAt = now)), draft)
                 }
                 return SendResult.Queued
             }
@@ -1354,7 +1357,7 @@ class MessageRepository @Inject constructor(
             withContext(NonCancellable) {
                 neverSent += message.clientMsgId
                 lostTexts.press(message.clientMsgId)
-                dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
+                dao.upsertSent(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT), draft)
                 reactions.noteStored(channelId)
                 try {
                     scheduler.schedule(channelId)
@@ -1363,6 +1366,41 @@ class MessageRepository @Inject constructor(
                 }
             }
             SendResult.Queued
+        }
+    }
+
+    // Drafts (UL-612). Their writes are under [runMutex], as the sends, the removals and the sign-outs that delete them.
+
+    /** [drafts] into Room. Nothing of whoever is signing out is written. Throws when Room fails: the rest is still to do. */
+    suspend fun storeDrafts() = runMutex.withLock {
+        withContext(NonCancellable) {
+            storeFormerDrafts()
+            drafts.due().forEach { store(it) }
+        }
+    }
+
+    private suspend fun storeFormerDrafts() = drafts.former.value.forEach { store(it) }
+
+    private suspend fun store(write: DraftWrite) {
+        if (!signIns.isSignedOut(write.authorId, write.signInId)) {
+            when {
+                write.row != null -> dao.upsertDraft(write.row)
+                write.replyId != null -> dao.deleteDrafts(listOf(write.replyId))
+                else -> dao.deleteDraft(write.authorId, write.key.channelId, write.key.slot)
+            }
+        }
+        drafts.noteWritten(write)
+    }
+
+    /** Reads those of the user into [drafts], once for a sign-in. Nothing while the user is not known. */
+    suspend fun readDrafts() = runMutex.withLock {
+        val by = signIns.last?.takeIf { it.signIn == signIns.current } ?: return@withLock
+        val author = by.userId ?: return@withLock
+        if (drafts.isRead(by)) return@withLock
+        withContext(NonCancellable) {
+            storeFormerDrafts()
+            val now = clock.now()
+            drafts.noteRead(by, dao.restoreDrafts(author, by.id, signIns.signedOut, now - KEPT_FOR_MS), now)
         }
     }
 
@@ -1897,12 +1935,14 @@ class MessageRepository @Inject constructor(
         runMutex.withLock {
             withContext(NonCancellable) {
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
+                val typed = drafts.idsIn(channelId, signIns.user.value) + signIns.currentId?.let { dao.draftIds(channelId.lowercase(), it, signIns.user.value) }.orEmpty()
                 var lost = emptyList<LostText>()
                 var keepsRows = false
-                val isRemoved = removeRow(unsent) { only ->
+                val isRemoved = removeRow(unsent + typed) { only ->
                     keepsRows = only != null && !only.containsAll(unsent)
                     lost = justSent(channelId, only)
-                    dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only)
+                    dao.deleteChannelAndRow(channelId, signIns.currentId, signIns.user.value, clock.now(), only)
+                    drafts.noteRemoved(channelId, signIns.user.value, only)
                 }
                 if (!isRemoved) return@withContext false
                 tellLost(lost)
@@ -1968,12 +2008,13 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * The channels with anything of them on the device, those with [attached] files too. Without those where a message
+     * The channels with anything of them on the device, the user's drafts and those with [attached] files too. Without those where a message
      * of another sign-in waits to be put aside, since Room failed at that ([onStart]): they can wait for it (UL-876).
      */
     suspend fun storedChannels(attached: Set<String> = emptySet()): Set<String> {
         val signIn = signIns.currentId ?: return emptySet()
-        return (dao.storedChannels() + attached).toSet().without(dao.channelsWithUnsentOfOthers(signIn))
+        val typed = signIns.user.value?.let { dao.draftChannels(it) }.orEmpty()
+        return (dao.storedChannels() + attached + typed).toSet().without(dao.channelsWithUnsentOfOthers(signIn))
     }
 
     /** Whether any message of the channel is on the device, sent or not. */
@@ -1986,7 +2027,8 @@ class MessageRepository @Inject constructor(
             var isDeleted = false
             try {
                 val lost = justSent(id, only = null)
-                dao.deleteChannel(id, signIns.currentId, clock.now())
+                dao.deleteChannel(id, signIns.currentId, signIns.user.value, clock.now())
+                drafts.noteRemoved(id, signIns.user.value, only = null)
                 isDeleted = true
                 tellLost(lost)
             } finally {
@@ -2087,10 +2129,13 @@ class MessageRepository @Inject constructor(
         val now = clock.now()
         val last = signIns.last
         ended = last?.id
+        drafts.end(now)
         dao.keepUnsent(now, signIns.signedOut, last?.id)
         // Nothing of the account is left to remove. When Room fails they stay, and no other sign-in acts on them.
         pendingRemovals.clear()
-        dao.deleteKeptUntil(now - KEPT_FOR_MS)
+        deleteKeptBefore(now)
+        // Typed in the last second. They are marked as kept already, and one that a sign-out covers is not written.
+        storeFormerDrafts()
     }
 
     override suspend fun onSignOutAsked() = runMutex.withLock {
@@ -2103,7 +2148,7 @@ class MessageRepository @Inject constructor(
             val now = clock.now()
             dao.eraseSignedOut(signIns.signedOut)
             signIns.currentId?.let { dao.putAsideOthers(it, now) }
-            dao.deleteKeptUntil(now - KEPT_FOR_MS)
+            deleteKeptBefore(now)
             signIns.forgetEarlierSignOuts()
         }
     }
@@ -2116,7 +2161,7 @@ class MessageRepository @Inject constructor(
                 val now = clock.now()
                 // Again: this may come before [onStart], or Room failed there.
                 dao.putAsideOthers(signIn, now)
-                dao.deleteKeptUntil(now - KEPT_FOR_MS)
+                deleteKeptBefore(now)
                 dao.restoreKept(userId, signIn, signIns.signedOut)
             }
         }
@@ -2124,6 +2169,11 @@ class MessageRepository @Inject constructor(
             // A feed that was opened first has had its look already.
             restored.map { it.channelId }.distinct().filter { dao.history(it) != null }.forEach { schedulePendingAttachmentsRepair(it) }
         }
+    }
+
+    private suspend fun deleteKeptBefore(now: Long) {
+        dao.deleteKeptUntil(now - KEPT_FOR_MS)
+        dao.deleteDraftsKeptUntil(now - KEPT_FOR_MS)
     }
 
     private suspend fun endSession(stored: suspend () -> Unit) {

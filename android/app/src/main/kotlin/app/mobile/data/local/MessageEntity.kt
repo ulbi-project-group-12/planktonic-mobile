@@ -245,15 +245,18 @@ abstract class MessageDao {
     /**
      * A channel the user of [signIn] lost access to: nothing of it stays on the device. That says nothing about another
      * sign-in, whose unsent messages may still be here when [putAsideOthers] failed: they are put aside now, or
-     * nothing is deleted (UL-889). Of this one's unsent messages only those in [only] (`clientMsgId`) go, null: all.
+     * nothing is deleted (UL-889). Of this one's unsent messages and drafts only those in [only] (`clientMsgId`, the draft's id) go, null: all.
+     * [author] is its user, null while not known: the drafts that an earlier sign-in of theirs left go too, since Room may
+     * have failed to read them so far, and they would be back after the loss (UL-612). Its unsent messages wait on (UL-876).
      */
     @Transaction
-    open suspend fun deleteChannel(channelId: String, signIn: String?, now: Long, only: Set<String>? = null) {
+    open suspend fun deleteChannel(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>? = null) {
         val (others, own) = unsent().filter { it.channelId == channelId }.partition { it.signInId != null && it.signInId != signIn }
         upsertKept(others.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
         clearChannelMessages(channelId)
         if (only != null) upsert(own.filterNot { it.clientMsgId in only })
         clearChannelHistory(channelId)
+        if (signIn != null) deleteDrafts(draftIds(channelId.lowercase(), signIn, author).filter { only == null || it in only })
     }
 
     @Query("DELETE FROM conversations WHERE id = :channelId")
@@ -261,8 +264,8 @@ abstract class MessageDao {
 
     /** [deleteChannel] and its row in the lists, all or nothing: a leave that fails keeps the unsent messages (UL-938). */
     @Transaction
-    open suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long, only: Set<String>? = null) {
-        deleteChannel(channelId, signIn, now, only)
+    open suspend fun deleteChannelAndRow(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>? = null) {
+        deleteChannel(channelId, signIn, author, now, only)
         clearConversationRow(channelId)
     }
 
@@ -361,6 +364,7 @@ abstract class MessageDao {
         fun covered(row: MessageEntity) = notes.any { it.covers(row.authorId, row.signInId) }
         unsent().filter(::covered).forEach { deleteUnsent(it.authorId, it.clientMsgId) }
         allKept().map { it.message }.filter(::covered).forEach { deleteKept(it.authorId, it.clientMsgId) }
+        draftOwners().filter { owner -> notes.any { it.covers(owner.authorId, owner.signInId) } }.forEach { deleteDraftsOf(it.authorId, it.signInId) }
     }
 
     /**
@@ -373,6 +377,7 @@ abstract class MessageDao {
         val others = unsent().filter { it.signInId != signIn }
         upsertKept(others.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
         deleteUnsentOfOthers(signIn)
+        keepDrafts(now, except = signIn)
     }
 
     /**
@@ -387,6 +392,7 @@ abstract class MessageDao {
             eraseSignedOut(notes)
         }
         upsertKept(unsent().map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
+        keepDrafts(now, except = null)
         clear()
     }
 
@@ -400,5 +406,79 @@ abstract class MessageDao {
         insertMissing(kept)
         deleteKeptOf(authorId)
         return kept
+    }
+
+    // Drafts (UL-612).
+
+    @Query("SELECT * FROM drafts WHERE authorId = :authorId")
+    abstract suspend fun drafts(authorId: String): List<DraftEntity>
+
+    /** Of [channelId] in the sign-in [signIn] and in the earlier ones of its user [author]: those of another person are none of its business. */
+    @Query("SELECT id FROM drafts WHERE channelId = :channelId AND (signInId = :signIn OR authorId = :author)")
+    abstract suspend fun draftIds(channelId: String, signIn: String, author: String?): List<String>
+
+    /** The channels with a draft or an unconfirmed reply of [author], in lower case. */
+    @Query("SELECT DISTINCT channelId FROM drafts WHERE authorId = :author")
+    abstract suspend fun draftChannels(author: String): List<String>
+
+    @Query("SELECT DISTINCT authorId, signInId FROM drafts")
+    abstract suspend fun draftOwners(): List<DraftOwner>
+
+    @Upsert
+    abstract suspend fun putDraft(draft: DraftEntity)
+
+    /** In place of what the field had on the disk; [draft] may also be that, now sent as a reply. */
+    @Transaction
+    open suspend fun upsertDraft(draft: DraftEntity) {
+        deleteDraft(draft.authorId, draft.channelId, draft.slot)
+        putDraft(draft)
+    }
+
+    @Query("DELETE FROM drafts WHERE id IN (:ids)")
+    abstract suspend fun deleteDrafts(ids: List<String>)
+
+    /** What the field has. Its replies stay. */
+    @Query("DELETE FROM drafts WHERE authorId = :authorId AND channelId = :channelId AND slot = :slot AND sentAt IS NULL")
+    abstract suspend fun deleteDraft(authorId: String, channelId: String, slot: String)
+
+    @Query("DELETE FROM drafts WHERE authorId = :authorId AND signInId = :signInId")
+    abstract suspend fun deleteDraftsOf(authorId: String, signInId: String)
+
+    /** Their session is over, but for those of [except]. */
+    @Query("UPDATE drafts SET keptAt = :now WHERE keptAt IS NULL AND (:except IS NULL OR signInId != :except)")
+    abstract suspend fun keepDrafts(now: Long, except: String?)
+
+    @Query("UPDATE drafts SET signInId = :signIn, keptAt = NULL WHERE authorId = :authorId")
+    abstract suspend fun claimDrafts(authorId: String, signIn: String)
+
+    @Query("DELETE FROM drafts WHERE keptAt <= :time")
+    abstract suspend fun deleteDraftsKeptUntil(time: Long)
+
+    /** The author is signed in, in [signIn]: their drafts, without those that a sign-out covers or that were kept since [keptUntil] or longer. */
+    @Transaction
+    open suspend fun restoreDrafts(authorId: String, signIn: String, notes: Set<SignOutNote>, keptUntil: Long): List<DraftEntity> {
+        eraseSignedOut(notes)
+        deleteDraftsKeptUntil(keptUntil)
+        claimDrafts(authorId, signIn)
+        return drafts(authorId)
+    }
+
+    /** The message in and its draft out, in one step: a process that ends leaves one of the two, never both or none. */
+    @Transaction
+    open suspend fun upsertSent(message: MessageEntity, draft: SentDraft?) {
+        upsert(listOf(message))
+        eraseSent(message.authorId, draft)
+    }
+
+    /** [upsertSent] of a message that waits for its author. */
+    @Transaction
+    open suspend fun upsertKeptSent(message: KeptMessageEntity, draft: SentDraft?) {
+        upsertKept(listOf(message))
+        eraseSent(message.message.authorId, draft)
+    }
+
+    private suspend fun eraseSent(authorId: String, draft: SentDraft?) {
+        if (draft == null) return
+        if (draft.ids == null) deleteDraft(authorId, draft.channelId, draft.slot) else deleteDrafts(draft.ids.toList())
     }
 }

@@ -330,12 +330,12 @@ Versions without a path in their filter leave its links to the browser.
   late answer changes nothing.
 - **Unsent messages and the leave** (UL-939): the question names what a leave deletes, before the usual text. Unsent
   messages are the rows of the channel that are not `SENT` (queued, failed, being sent), as `MessageRepository` lets the
-  signed-in user read them (`GroupMembership.observeUnsent`). The draft is the text in the composer, an open edit or a
-  chosen file. It is followed only while "About channel" is shown, and a failed read is tried again after a growing
-  pause. Until the first answer the usual text shows. The draft is the feed model's (see Mentions), so it is known while
+  signed-in user read them (`GroupMembership.observeUnsent`). The draft is the text in the composer or in a thread
+  of the channel, an open edit or a chosen file; a stored one counts too, also of a thread not opened since the start. It is followed only while "About channel" is shown, and a failed read is tried again after a growing
+  pause. Until the first answer the usual text shows. The draft is known (see Drafts) while
   another screen or tab is shown. The shell notes in its saved state only that an edit was open (`ui/feed/ComposerDrafts.kt`):
   after the process ended the edit counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
-  cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
+  or the drafts cannot be read, or are not read yet, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
   Groups and private channels can be left; a public channel is everybody's in the project.
 - **People of a project channel** (UL-621): "About channel" of a channel shows its people and, for whom the server says
   `canInvite`, the pending invitations with their links, "Invite someone" and "Remove" (`canRemove`). These rights are
@@ -361,7 +361,7 @@ Versions without a path in their filter leave its links to the browser.
   its note is held: no read or list drops it, since the server may not have come to the leave yet.
 - **Channels lost without the event** (UL-889): the user can be removed while the phone is offline or the app closed, and
   `channel:removed` never comes. `LostChannels` asks the server about every channel that has something on the device
-  (messages, a loaded feed, attached files) and is in no stored list, or whose feed the server refuses, which on a
+  (messages, a loaded feed, the user's drafts, attached files) and is in no stored list, or whose feed the server refuses, which on a
   connect also finds those of a workspace that is not open. These are only reasons to ask: the answer to a read of the
   channel itself (its messages, `limit=1`) decides, and only a 404 `channel.not_found` or a 403 with a `channel.` code
   is a loss. Nothing is asked because of a list that failed or that an earlier process stored, nor before the first list
@@ -557,8 +557,8 @@ Versions without a path in their filter leave its links to the browser.
   its sent copy, unless its author, a removed channel or the 30 days ask for it. One first sent before the
   history of its chat was loaded has no such place and is not searched for: it can stay "not sent" until its
   page is loaded or Retry is pressed, which stores it only once. Its files live on the server for 7 days
-  without a message; after that Retry is refused and the message can only be deleted. An open edit, the draft,
-  files still in the composer and unsent read marks end with the session. No stored data leaves the device in
+  without a message; after that Retry is refused and the message can only be deleted. An open edit,
+  files still in the composer and unsent read marks end with the session; drafts are kept as the unsent messages are (see Drafts). No stored data leaves the device in
   a backup or a transfer to a new phone (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
@@ -725,9 +725,9 @@ Versions without a path in their filter leave its links to the browser.
     also one that an event brought while the thread was closed.
   - A leave counts what is written in threads (`chats/ThreadWork.kt`): each thing has a name, a deletion that names what it takes
     names these too, and the question of the leave shows again when something new was written after it opened.
-  - After the end of the process drafts and open edits come back (`ThreadTextsViewModel`, in the room of `SavedTexts`), without what
-    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies do not: they are in memory only until
-    UL-1046 (a Room table with a migration and the worker of the send queue). The text of a deleted reply that was sent as a new
+  - After the end of the process drafts come back (see Drafts), and so do open edits (`ThreadTextsViewModel`, in the room of `SavedTexts`), without what
+    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies come back as "not sent"
+    (see Drafts); the worker of the send queue takes them over in UL-1046. The text of a deleted reply that was sent as a new
     one stays saved as that edit, with the key of the new reply, until the server has it or the user deletes it.
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
@@ -743,6 +743,11 @@ Versions without a path in their filter leave its links to the browser.
   sent as a new one. After a lost answer the same text again is no conflict; another one
   waits for a press. The edit lives in the channel's view model and, for a process that ends, in the saved
   state, for the same sign-in only (the stored token pair carries its id).
+- **The formatting bar** (UL-612, `ui/feed/FormattingBar.kt`): Bold, List, Link and Code under the field of a channel, a thread
+  and an open edit, while that field has the focus. `ui/markdown/MarkdownFormat.kt` is a port of the web's `markdown-format.ts` with
+  its test table, so both write the same Markdown. A second press takes Bold and inline Code away again; a list, a link and
+  a fence stay. The keyboard's word is ended first, and a press takes no focus. A hardware keyboard has the web's keys: Ctrl+B,
+  Ctrl+Shift+8, Ctrl+K, Ctrl+E.
 - **Mentions** (UL-596, `chats/MentionInput.kt`, a port of the web's `mention-input.ts`): a body has `<@userId>` and
   `<!here>`; the composer shows `@Name` and remembers which names were picked from the list, and only those become
   tokens on send. A name typed by hand and a name in code stay text. An edit opens with names and gives the stored
@@ -752,10 +757,27 @@ Versions without a path in their filter leave its links to the browser.
   is typed, at most once a minute (`ConversationRepository.mentionable`); while that is not known, or refused, there
   is no list. A loss of the channel (it leaves the list, `channel:removed`, or a 403/404 to any request of the
   channel, `ChannelAccess.observeLosses`) empties it until a new read succeeds. In the feed the names are those of now, and a mention of the reader and `@here` stand out more.
-  The draft with its picks and caret (`ui/feed/ComposerState.kt`) lives in the channel's view model and, for a process
-  that ends, in the saved state, for the same sign-in only. All channels share a bounded room there
-  (`ui/feed/SavedTexts.kt`): the texts changed last are saved, the others stay in memory only. It outlives the screen and other tabs, stays in a channel
-  that was archived or lost, and goes with a sign-out or when the chat is left.
+  Open edits and the texts of forms are in the saved state for a process that ends, for the same sign-in only, in one bounded room
+  (`ui/feed/SavedTexts.kt`): the texts changed last are saved, the others stay in memory only.
+- **Drafts** (UL-612): the text of each channel's field and of each thread's, with its picks, is a row of the Room table `drafts`
+  (`data/local/DraftEntity.kt`), by person, channel and thread. `ui/feed/Drafts.kt` holds the fields for the whole process,
+  `chats/DraftLedger.kt` knows what the disk lacks, and `MessageRepository` writes under its lock.
+  - A change is written within a second, and at once when the last screen of its channel or thread closes or the app goes to the
+    background. A refused write
+    is repeated after 2 s, doubled up to a minute, also after a session that the server ended. A text of more than 200 000 characters stays in memory only.
+  - The message goes into Room and its draft out of it in one transaction, so a process that ends at any point leaves one of the two.
+    A refused message gives its text back, also when the chat is closed. 
+  - A reply goes out with the id of its draft as `clientMsgId`, and its row stays, marked with `sentAt`, until the server has the reply or the
+    user deletes it. The next process shows it as "not sent": Retry sends it with the same key, a read that has the copy removes it, also one from before the disk was read, and it
+    never goes by itself. When the disk refused the mark, the text is back in the field and still has the key; once
+    changed, it is another reply.
+  - What is typed before the disk was read wins over the stored text; a field nobody touched erases nothing. After a restart the caret is at the end.
+  - A sign-out erases the drafts with the unsent messages; when Room fails, before anything is read at the next start. A session that the
+    server ended keeps them 30 days for the same person. Nobody else sees or erases them.
+  - A leave or a removal deletes those of the channel and its threads in the transaction of its messages, with those
+    that an earlier sign-in of the same person left and that were not read back yet. A channel that is archived, closed or only
+    missing from a list keeps them. The fields of threads that are not open are emptied too.
+  - Open edits and chosen files are not in the table.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:
   `firebaseApiKey`, `firebaseProjectId`, `firebaseSenderId` and one Android app id per package,
