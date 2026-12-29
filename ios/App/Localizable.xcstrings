@@ -2925,12 +2925,72 @@
         }
       }
     },
-    "The conversation may have been created. Check the list before trying again.": {
+    "The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Возможно, переписка уже создана. Прежде чем пробовать снова, проверьте список."
+            "value": "Возможно, переписка уже создана. «Создать группу» повторит тот же запрос: должна открыться она, а не появиться ещё одна."
+          }
+        }
+      }
+    },
+    "A conversation with the people you chose before may already be created. If it is, this one may not be created, and you will see that here.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возможно, переписка с выбранными раньше людьми уже создана. Тогда эта может не создаться, и вы увидите это здесь."
+          }
+        }
+      }
+    },
+    "A conversation with your earlier choice already exists: %@. A new one will be a separate conversation.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переписка с прежним выбором уже есть: %@. Новая переписка будет отдельной."
+          }
+        }
+      }
+    },
+    "A conversation with your earlier choice already exists. A new one will be a separate conversation.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переписка с прежним выбором уже есть. Новая переписка будет отдельной."
+          }
+        }
+      }
+    },
+    "The conversation was already created, and you are no longer in it. If you create it now, it will be a new conversation.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переписка уже была создана, и вы больше в ней не состоите. Если создать сейчас, появится новая переписка."
+          }
+        }
+      }
+    },
+    "This conversation has just been created in another window. A new one will be a separate conversation.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта переписка только что создана в другом окне. Новая переписка будет отдельной."
+          }
+        }
+      }
+    },
+    "Open conversation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть переписку"
           }
         }
       }

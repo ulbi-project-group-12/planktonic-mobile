@@ -98,18 +98,31 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   with a search. One person ticked opens the direct message (`POST …/direct-messages`, which finds or
   creates it), two to 49 make a new group (`POST …/group-conversations`). `NewConversation` (AppCore)
   owns the sheet.
-- That group route makes a new group on every call and takes no idempotency key, so the POST is sent
-  once. Without a clear answer (a time-out, a 5xx, an unreadable one) the list is read and the sheet
-  says that the group may exist; the sheet is free for another press meanwhile. While it is out the sheet cannot be closed, as on the web, so that
-  nobody makes the group twice; after 30 seconds without an answer it counts as unclear. Once the group
-  is made the sheet closes, then the list is read and the group opens, unless the reader went elsewhere.
-- A workspace switch takes the sheet away, not the request. `ChannelDirectory` keeps, per sign-in and
-  workspace, that a group is being created or may exist: the next sheet makes no second group meanwhile
-  and repeats the warning, until a group of the same people is made or the list has a new one: one that
-  was known before, also if a list left it out, is not new. Each set of people has its own warning, shown only while exactly those people are ticked. A
-  restart of the app forgets it. The warning stays beside a later error and stops nobody: the request
-  may never have arrived, so another press makes a group on purpose. A group is asked for only once the
-  workspace's lists have loaded, or a new group could not be told from the old ones.
+- **A group is created once, also after a lost answer** (UL-1060; the api and the web: UL-1038). The POST carries
+  a `clientRequestId`. `CreateAttempt` (AppCore) keeps it, one for each sign-in and workspace, longer than the
+  sheet, until it is known what was made: a repeat with the same key and people opens the group of the first
+  try. The key stays when the people change, the sheet is closed or another workspace is shown. It is in memory
+  only: a sign-out drops it, and a restart of the app forgets it, so a "Create" after that can make a second group.
+- What frees the key: a 201 the reader was shown; `409 channel.client_request_id_reused`; and a refusal (4xx but
+  for 408, or a request that never left the device) while no earlier try is in doubt. A time-out, 408, 5xx, an
+  unreadable answer, a cancelled request, 30 seconds without an answer and a 201 whose sheet was gone keep it. A
+  426 keeps it too, unlike on the web: it reaches the store without its status, and the app is blocked then anyway.
+- That 409 means that a group of the people chosen earlier exists, and this one was not made. The sheet says so and
+  offers "Open conversation", or says that the reader has left it (`channelId: null`). Only another press, with a
+  new key, makes a separate group; one within 500 ms of the answer is taken for a double tap. Nothing is ever
+  sent without a press. If the sheet was gone, the next one says it.
+- "Open conversation" opens a listed group at once. One that no list names, or that is closed here, is asked for
+  itself (`GET …/channels/:id`) and opens with the people of the answer. Only its refusal, or a `channel:removed`
+  heard meanwhile, says that the reader is out; a list that lacks the group does not. After any other failure
+  the button stays.
+- After a lost answer the sheet says that the group may exist, with other words once other people are ticked. An
+  api from before UL-1038 ignores the key and makes a second group; the app cannot tell, so the words promise
+  no more than "should" and "may".
+- While the POST is out the sheet cannot be closed: nothing else would tell the reader what came of it (the web
+  has a toast). Once the group is made the sheet closes and makes nothing more, then the list is read and the
+  group opens, unless the reader went elsewhere. A workspace switch takes the sheet away, not the request.
+- Two windows share the attempt: while one creates a group the other's button waits. Afterwards a sheet with
+  the same people ticked says that the group was just created in another window, and offers to open it.
 - **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
   "Leave group", asked for confirmation. The question names the unsent messages and the draft (text,
   files, an open edit) that go with the group, as they are when it opens (UL-939). If anything it did not name is unsent
