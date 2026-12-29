@@ -360,7 +360,7 @@ struct SessionStoreTests {
             return (200, meBody)
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(store.state == .signedOut)
 
         #expect(await store.signIn(email: " ada@example.com ", password: "correct horse") == nil)
@@ -382,13 +382,13 @@ struct SessionStoreTests {
         for (status, body, expected) in answers {
             let transport = ScriptedTransport { _, _, _ in (status, body) }
             let tokens = InMemoryTokenStore()
-            let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+            let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
             #expect(await store.signIn(email: "ada@example.com", password: "pw") == expected)
             #expect(tokens.tokens == nil)
             #expect(store.state == .signedOut)
         }
         let tokens = InMemoryTokenStore()
-        let offline = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, clock: ManualClock())
+        let offline = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(await offline.signIn(email: "ada@example.com", password: "pw") == .offline)
     }
 
@@ -402,7 +402,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         #expect(
             await store.register(
@@ -414,7 +414,7 @@ struct SessionStoreTests {
     @Test func aTakenAddressStopsRegistration() async {
         let transport = ScriptedTransport { _, _, _ in (409, #"{"statusCode":409,"code":"auth.email_taken"}"#) }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         #expect(
             await store.register(
@@ -435,13 +435,27 @@ struct SessionStoreTests {
             return (200, meBody)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let defaults = InMemoryDefaults()
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: defaults, clock: ManualClock())
 
         #expect(await store.updateProfile(name: "Grace", tz: "Europe/Berlin", locale: "ru") == nil)
 
         #expect(store.user?.name == "Grace")
         #expect(store.user?.tz == "Europe/Berlin")
         #expect(store.user?.locale == "ru")
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
+    }
+
+    @Test func theSavedLanguageOfTheProfileBecomesTheApps() async {
+        let russian = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":"ru""#)
+        let transport = ScriptedTransport { _, _, _ in (200, russian) }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let defaults = InMemoryDefaults()
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: defaults, clock: ManualClock())
+
+        await store.refreshProfile()
+
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
     }
 
     @Test func aProfileWithoutALanguageTakesTheAppsLanguageOnce() async {
@@ -457,12 +471,14 @@ struct SessionStoreTests {
             return (200, withoutLanguage)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let defaults = InMemoryDefaults()
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: defaults, clock: ManualClock())
 
         await store.refreshProfile()
 
         #expect(await transport.count("/api/users/me") == 1)
         #expect(store.user?.locale == appLanguage.rawValue)
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == [appLanguage.rawValue])
     }
 
 
@@ -474,7 +490,7 @@ struct SessionStoreTests {
             return (200, german)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         await store.refreshProfile()
 
@@ -497,7 +513,7 @@ struct SessionStoreTests {
             return (200, withoutLanguage)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         await store.refreshProfile()
         #expect(store.user?.locale == nil)
 
@@ -507,9 +523,7 @@ struct SessionStoreTests {
     }
 
     @Test func profileLanguageWritesTheAppsLanguageList() throws {
-        let suite = "ProfileLanguageTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
 
         ProfileLanguage.apply(.ru, defaults: defaults)
 
@@ -532,7 +546,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         await store.refreshProfile()
         let first = try #require(store.deviceSessions)
@@ -581,7 +595,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         await store.refreshProfile()
         let first = try #require(store.quietTime)
@@ -608,7 +622,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         await store.refreshProfile()
         let first = try #require(store.quietTime)
 
@@ -631,7 +645,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         await store.refreshProfile()
         let first = try #require(store.quietTime)
 
@@ -666,7 +680,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         await store.refreshProfile()
         let first = try #require(store.quietTime)
 
@@ -699,7 +713,7 @@ struct SessionStoreTests {
         }
         try leaveFile()
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, attachmentsRoot: root, clock: ManualClock())
+        let store = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, attachmentsRoot: root, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(store.attachments == nil)
         #expect(FileManager.default.fileExists(atPath: root.path))
 
@@ -707,7 +721,7 @@ struct SessionStoreTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
 
         try leaveFile()
-        _ = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, attachmentsRoot: root, clock: ManualClock())
+        _ = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, attachmentsRoot: root, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
@@ -730,7 +744,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         let stale = Task { await store.refreshProfile() }
         while !(await gate.isHolding) { await Task.yield() }
@@ -749,7 +763,7 @@ struct SessionStoreTests {
     @Test func signOutRevokesTheSessionAndForgetsThePair() async {
         let transport = ScriptedTransport { _, _, _ in (200, "{}") }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(store.state == .signedIn(nil))
 
         await store.signOut()
@@ -772,7 +786,7 @@ struct SessionStoreTests {
             }
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         await store.refreshProfile()
         let first = try #require(store.deviceSessions)
 
@@ -796,7 +810,7 @@ struct SessionStoreTests {
 
     @Test func signOutOfflineStillEndsTheLocalSession() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         await store.signOut()
 
@@ -807,7 +821,7 @@ struct SessionStoreTests {
     @Test func signOutWaitsTenSecondsForTheServer() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         let clock = ManualClock()
-        let store = SessionStore(client: client(SilentTransport(), tokens), tokens: tokens, clock: clock)
+        let store = SessionStore(client: client(SilentTransport(), tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: clock)
 
         let signingOut = Task { await store.signOut() }
         for _ in 0..<2_000 where clock.waiting == 0 { try? await Task.sleep(for: .milliseconds(5)) }
@@ -856,7 +870,7 @@ struct SessionStoreTests {
             return (200, meBody.replacingOccurrences(of: #""emailVerified":false"#, with: #""emailVerified":true"#))
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         #expect(await store.confirmEmail("https://app.example.com/verify-email#abc") == nil)
         #expect(store.user?.emailVerified == true)
@@ -898,7 +912,7 @@ struct TwoFactorSignInTests {
             }
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         let first = await store.signIn(email: "ada@example.com", password: "correct horse")
         #expect(first == .twoFactorRequired(ticket: "ticket-0123456789abcdef0123456789abcdef"))
@@ -922,7 +936,7 @@ struct TwoFactorSignInTests {
         for (status, body, expected) in answers {
             let transport = ScriptedTransport { _, _, _ in (status, body) }
             let tokens = InMemoryTokenStore()
-            let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+            let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
             #expect(await store.completeTwoFactor(ticket: "ticket-0123456789abcdef0123456789abcdef", code: "123456") == expected)
             #expect(tokens.tokens == nil)
             #expect(store.state == .signedOut)
@@ -947,7 +961,7 @@ struct EmailLinkSignInTests {
             }
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
 
         #expect(store.open(URL(string: "https://app.example.com/login/link#\(linkToken)")!, host: "app.example.com"))
         #expect(store.incomingLinkToken == linkToken)
@@ -963,13 +977,13 @@ struct EmailLinkSignInTests {
 
     @Test func aLinkWhileSignedInOrToAnotherHostIsIgnored() {
         let tokens = InMemoryTokenStore()
-        let signedOut = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, clock: ManualClock())
+        let signedOut = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(!signedOut.open(URL(string: "https://evil.example.com/login/link#\(linkToken)")!, host: "app.example.com"))
         #expect(signedOut.incomingLinkToken == nil)
 
         let held = InMemoryTokenStore()
         held.save(SessionTokens(accessToken: "a0", refreshToken: "r0"))
-        let signedIn = SessionStore(client: client(OfflineTransport(), held), tokens: held, clock: ManualClock())
+        let signedIn = SessionStore(client: client(OfflineTransport(), held), tokens: held, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(!signedIn.open(URL(string: "https://app.example.com/login/link#\(linkToken)")!, host: "app.example.com"))
         #expect(signedIn.incomingLinkToken == nil)
         #expect(held.tokens == SessionTokens(accessToken: "a0", refreshToken: "r0"))
@@ -990,7 +1004,7 @@ struct EmailLinkSignInTests {
             }
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(await store.requestEmailLink(email: " ada@example.com ") == nil)
         #expect(await store.signInWithEmailCode(email: "ada@example.com", code: "042 917") == nil)
         #expect(tokens.tokens == SessionTokens(accessToken: "a1", refreshToken: "r1"))
@@ -1006,7 +1020,7 @@ struct EmailLinkSignInTests {
         for (status, body, expected) in answers {
             let transport = ScriptedTransport { _, _, _ in (status, body) }
             let tokens = InMemoryTokenStore()
-            let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+            let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
             #expect(await store.signInWithEmailLink(token: linkToken) == expected)
             #expect(tokens.tokens == nil)
             #expect(store.state == .signedOut)
@@ -1021,7 +1035,7 @@ struct EmailLinkSignInTests {
                 : (200, meBody)
         }
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(await store.completeTwoFactor(ticket: "ticket-0123456789abcdef0123456789abcdef", code: "123456") == nil)
         #expect(store.destination == .workspace(slug: "team"))
     }

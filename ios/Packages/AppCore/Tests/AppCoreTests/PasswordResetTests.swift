@@ -37,7 +37,7 @@ private final class App {
                 await ended.raise()
                 await reference.session?.sessionEnded()
             }, onUpdateRequired: { [gate] in await gate.require($0) })
-        session = SessionStore(client: authenticated, tokens: tokens, outboxStorage: storage, clock: ManualClock())
+        session = SessionStore(client: authenticated, tokens: tokens, outboxStorage: storage, defaults: InMemoryDefaults(), clock: ManualClock())
         reference.session = session
     }
 

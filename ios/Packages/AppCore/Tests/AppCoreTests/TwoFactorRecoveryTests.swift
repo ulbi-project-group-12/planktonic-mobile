@@ -54,7 +54,7 @@ struct TwoFactorRecoveryTests {
         @MainActor init(_ pair: SessionTokens? = nil, _ handler: @escaping ScriptedTransport.Handler) {
             transport = ScriptedTransport(handler)
             tokens = InMemoryTokenStore(pair)
-            store = SessionStore(client: client(transport, tokens, ended: ended), tokens: tokens, clock: clock)
+            store = SessionStore(client: client(transport, tokens, ended: ended), tokens: tokens, defaults: InMemoryDefaults(), clock: clock)
         }
 
         /// A sign-in that waits for its code, with the recovery open.
@@ -360,7 +360,7 @@ struct TwoFactorRecoveryTests {
     ])
     func aLostAnswerIsNotTakenForARequestThatNeverLeft(_ code: URLError.Code, _ expected: AuthFailure) async {
         let tokens = InMemoryTokenStore()
-        let store = SessionStore(client: client(BrokenTransport(code: code), tokens), tokens: tokens, clock: ManualClock())
+        let store = SessionStore(client: client(BrokenTransport(code: code), tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         #expect(await store.requestTwoFactorRecovery(ticket: "t1") == .failure(expected))
     }
 
