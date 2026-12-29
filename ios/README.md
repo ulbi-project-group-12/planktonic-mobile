@@ -147,6 +147,35 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
   workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
 
+### Creating a channel
+
+- **New channel** (UL-618; Android: UL-619) is the "+" beside the name of a project in the channel list, shown where
+  the server says `canCreateChannel`. The sheet has a name (1 to 80), a description (up to 1000), counted as the server
+  counts, and "Private channel". `NewChannel` (AppCore) is one stay of the sheet in a window; `ChannelCreation` is
+  the new channel of one project, with its text, and outlives the sheet for the sign-in, in memory only. Every window
+  that opens the sheet of a project shows the same one.
+- The route (`POST …/projects/:key/channels`) takes **no idempotency key**, so `CreateAttempt` does not fit. A press
+  sends one request and the app never repeats it. While it is out the sheet is locked, at most 30 seconds, also when
+  it is opened again after a workspace switch.
+- A 201 lists the channel and opens it at once; the lists are read behind it. If the reader wanted something else
+  since the press (another channel, tab, sheet, link or workspace; `AppNavigation.place`), it is not opened: a
+  banner says "Channel … created" and offers it, once no sheet covers the window and while a list has the channel. With
+  another workspace on screen nothing is said. A `channel:removed`, a list that lacks the channel again or a lost
+  project heard after the press is newer than the 201: then it is neither listed nor opened.
+- **After a lost answer** (a time-out, 408, 5xx, an unreadable answer) nobody can know what was made. The sheet says that
+  the channel may exist, the lists are read once, and an open channel of this project with a name that was sent, which
+  the project did not have before the press, is named with "Open it". It is never opened by itself. This stays true
+  through later failures and typing. For it the project's channels must be read before a press, and the button waits.
+- A name is one in the whole workspace, whatever the case, archived channels and ones the reader cannot see included. So a
+  409 is said at the name, and only after a lost answer the lists are read too. The issues of a 400 go to their field.
+- A 403 takes the "+" away and a 404 the whole project, until lists asked for later say otherwise. Only the chats, the
+  search and the names go by it (`ChannelDirectory.chatProjects`): it is no list of projects, so tasks keep theirs.
+- The wait of a 429 holds for every project and for a sheet opened later. Of two waits the later end counts.
+- "Cancel" drops the text, unless it may have made a channel: the reader closes the sheet to look at the list then. A
+  sheet that is swiped away or goes with its workspace leaves its text to the next one, and so does "Open it" if the
+  text on the sheet is not the one that was sent for that channel. A sign-out drops everything.
+- No event tells of a new channel: other devices see it with their next list.
+
 ### Members and invitations of a channel
 
 - **About channel** of a project's channel (UL-620; the same button, `ChannelAbout`) shows its members. A public
