@@ -343,6 +343,12 @@ public final class TaskStore {
         return start(.card(route))
     }
 
+    /// Reads a task that the server has just named to the reader: an earlier refusal says nothing now.
+    func readNamed(_ route: TaskRoute) -> Task<Void, Never> {
+        if isLive, cards[route.taskKey]?.failure?.isLoss == true { cards[route.taskKey] = nil }
+        return readCard(route)
+    }
+
     /// A card opens: the task, and what its pickers offer.
     public func open(_ route: TaskRoute) {
         readCard(route)
@@ -477,6 +483,14 @@ public final class TaskStore {
     private func isSame(_ projectKey: String, _ epoch: Int) -> Bool { isLive && self.epoch(of: projectKey) == epoch }
 
     func epoch(of projectKey: String) -> Int { epochs[projectKey] ?? 0 }
+
+    /// What was lost so far, to tell later whether an answer is older than a loss.
+    func losses(of projectKey: String) -> (epoch: Int, count: Int) { (epoch(of: projectKey), lossCount) }
+
+    /// Whether the task or its project was lost after [losses].
+    func isLost(_ route: TaskRoute, since losses: (epoch: Int, count: Int)) -> Bool {
+        epoch(of: route.projectKey) != losses.epoch || taskLosses[route.taskKey, default: 0] > losses.count
+    }
 
     private func performList(_ projectKey: String) async {
         guard isLive else { return }
@@ -630,26 +644,48 @@ public final class TaskStore {
     }
 
     /// A task the server has just made, put into its list, which is by number. [asked]: the ledger's moment when
-    /// the POST went out.
+    /// the POST went out. The answer to a repeat can bring one that is here already.
     func add(_ made: TaskItem, to projectKey: String, asked: Int) {
         // It can be edited before any read of it, and a read can have been faster than this answer.
         let item = unsaved.newest(made, asked: asked)
-        cards[item.key] = Card(item: item)
+        if cards[item.key]?.item == nil { cards[item.key] = Card(item: item) }
         if let items = lists[projectKey]?.items, !items.contains(where: { $0.id == item.id }) {
             // Two windows can make tasks, and their answers can come in either order.
             let index = items.firstIndex { $0.number > item.number } ?? items.endIndex
             lists[projectKey]?.items?.insert(item, at: index)
         }
+        put(item, in: projectKey)
         // A read that is out may have been asked before the task existed.
         if reading[.list(projectKey)] != nil { readList(projectKey) }
     }
 }
 
+/// What a task is made of, as it is sent: trimmed.
+struct NewTaskContent: Equatable, Sendable {
+    let projectKey: String
+    let title: String
+    let details: String
+}
+
+/// The new task of one form (UL-1062), kept by `UnsavedTasks`: longer than the form, for the sign-in only.
+@MainActor
+final class TaskCreation {
+    let attempt = CreateAttempt<NewTaskContent>()
+    /// What the next form starts with: sent or kept by one that went, and not known to be made.
+    var draft: NewTaskContent?
+
+    func clear() {
+        attempt.clear()
+        draft = nil
+    }
+}
+
 /// The "New task" sheet of one project.
 ///
-/// The POST has no idempotency key, so it is sent once per press. Without a clear answer the sheet says that the
-/// task may exist, and keeps its text. The list is read once and searched for a task that looks like it, but
-/// nothing there says which request made a task (the same one can come from another device), so it is only named.
+/// A task is created once also after a lost answer (UL-1062): `CreateAttempt` keeps the key of the request until it
+/// is known what was made. As on the web there is one for each project's list and one for each message, whatever
+/// project is picked for it. The form can be typed in while the request is out, so it is always compared with
+/// what was sent.
 ///
 /// Made from a message (UL-642) it goes the same way. Then the project can be picked, nothing is sent once the
 /// message or its channel is gone, and the reader stays with the messages.
@@ -660,7 +696,7 @@ public final class NewTask: Identifiable {
     /// UTF-16 units.
     public nonisolated static let titleMax = 80
     public nonisolated static let descriptionMax = 1000
-    /// The longest the sheet is held by the POST, and the longest a list is waited for.
+    /// The longest the sheet is held by a request.
     private static let deadline: Duration = .seconds(30)
 
     public enum Failure: Equatable, Sendable {
@@ -672,7 +708,8 @@ public final class NewTask: Identifiable {
         case projectGone
         case refused
         case offline
-        case mayHaveBeenCreated
+        /// The earlier task could not be read now.
+        case notOpened
         /// `task.source_message_forbidden`: the reader cannot read the message, or it is deleted.
         case sourceGone
         /// The message's channel was archived: as the menu there, nothing is made from it any more.
@@ -682,11 +719,26 @@ public final class NewTask: Identifiable {
         fileprivate var isOfProject: Bool {
             switch self {
             case .projectRequired, .forbidden, .projectGone, .refused: true
-            case .titleRequired, .titleTooLong, .descriptionTooLong, .offline, .mayHaveBeenCreated, .sourceGone,
+            case .titleRequired, .titleTooLong, .descriptionTooLong, .offline, .notOpened, .sourceGone,
                 .channelArchived:
                 false
             }
         }
+    }
+
+    /// What is known of the tasks asked for earlier. An api from before the key ignores it, and nothing in its
+    /// answers says so: the words for a lost answer promise no more than "should" and "may".
+    public enum Notice: Hashable, Sendable {
+        /// No clear answer to the POST of what the form holds.
+        case mayHaveBeenCreated
+        /// The same for something else: if that exists, this one is not made yet.
+        case earlierMayExist
+        /// The task with this key was made of something else.
+        case earlierExists(String)
+        /// The task with this key was made of what the form holds, here or in another window.
+        case sameExists(String)
+        /// A task was made, and the reader cannot read it now.
+        case earlierHidden
     }
 
     /// The message the task is made from.
@@ -709,46 +761,64 @@ public final class NewTask: Identifiable {
     public var title = ""
     public var details = ""
     public private(set) var submitting = false
-    /// "Create" was pressed before the project's list was here; nothing was sent yet.
-    public private(set) var waiting = false
     public private(set) var failure: Failure?
     private var picked: String?
 
     private let source: Source?
     private let store: TaskStore
-    private let currentUserID: () -> String?
     private let clock: any PauseClock
     private var closed = false
-    /// The last press without a clear answer, and the highest number there was before it.
-    private var unclear: (projectKey: String, title: String, details: String, highest: Int)?
-    /// An earlier press has no say once there is a later one.
-    private var presses = 0
+    /// Its task was made or opened, and it is going: it makes no other one.
+    private var isDone = false
+    /// The POST of this form is out.
+    private var isPosting = false
+    /// An answer came when the reader could not see it here any more.
+    private var isUntold = false
+    /// What this form sent last, or the one before it.
+    private var sent: NewTaskContent?
+    private let creation: TaskCreation
+    /// This stay of the form on screen, for `attempt`.
+    private let opening: Int
+    private var attempt: CreateAttempt<NewTaskContent> { creation.attempt }
 
     public init(
-        store: TaskStore, projectKey: String, currentUserID: @escaping () -> String?,
-        clock: any PauseClock = SystemPauseClock()
+        store: TaskStore, projectKey: String, clock: any PauseClock = SystemPauseClock()
     ) {
         self.clock = clock
         self.store = store
         picked = projectKey.uppercased()
         source = nil
-        self.currentUserID = currentUserID
+        creation = store.unsaved.creation("project:\(projectKey.uppercased())")
+        opening = creation.attempt.open()
+        takeDraft()
     }
 
     /// "Create task" of a message. Nil when it offers none.
     public init?(
-        directory: ChannelDirectory, feed: MessageFeed, message: FeedMessage, currentUserID: @escaping () -> String?,
+        directory: ChannelDirectory, feed: MessageFeed, message: FeedMessage,
         clock: any PauseClock = SystemPauseClock()
     ) {
         guard let store = directory.tasks, directory.offersTask(from: message, in: feed) else { return nil }
         self.clock = clock
         self.store = store
-        self.currentUserID = currentUserID
+        creation = store.unsaved.creation("message:\(message.id.lowercased())")
+        opening = creation.attempt.open()
         let draft = taskDraft(fromMessage: message.body)
         source = Source(directory: directory, feed: feed, message: message, draft: draft)
         feed.hold(message)
         picked = directory.forwardPlace(of: feed.channelID)?.projectKey
         (title, details) = draft
+        takeDraft()
+    }
+
+    /// The form starts with what an earlier one left. It is trimmed: words that are here already stay as they are.
+    private func takeDraft() {
+        guard let draft = creation.draft else { return }
+        creation.draft = nil
+        sent = draft
+        if source != nil { picked = draft.projectKey.isEmpty ? nil : draft.projectKey }
+        if title.trimmedAsOnServer != draft.title { title = draft.title }
+        if details.trimmedAsOnServer != draft.details { details = draft.details }
     }
 
     /// Where the task goes. Nil: the person has to pick one, or the picked one is not offered any more.
@@ -773,113 +843,174 @@ public final class NewTask: Identifiable {
     public var isFromMessage: Bool { source != nil }
 
     /// The message cannot be read any more, or its channel was archived: nothing is sent, and what is typed
-    /// stays. It ends with its reason.
-    public var block: Failure? { source?.block }
+    /// stays. It ends with its reason. Not while a task may exist: the server looks for it before it looks at the
+    /// message, so a repeat finds it all the same.
+    public var block: Failure? { attempt.unanswered.isEmpty ? source?.block : nil }
 
     /// The channel is closed, and the text is still the message's. What the reader has written stays.
     public var hidesTitle: Bool { source.map { $0.feed.isClosed && title == $0.draft.title } ?? false }
     public var hidesDetails: Bool { source.map { $0.feed.isClosed && details == $0.draft.details } ?? false }
 
     /// A press is under way: the project and the texts of a message's task stay as they are.
-    public var isLocked: Bool { source != nil && (submitting || waiting) }
+    public var isLocked: Bool { source != nil && submitting }
 
-    /// The sheet went away: a late answer opens nothing.
-    public func close() { closed = true }
+    /// The reader cannot close the sheet while its POST is out: nothing else would tell them what came of it.
+    /// The screens can still take it away: another workspace, the end of the sign-in.
+    public var canClose: Bool { !isPosting }
 
-    /// The key of the one new task of the person with the text of an unclear press, while the form holds that
-    /// text: it may be the task of that press. The list can bring it later than its first read.
-    public var lookalike: String? {
-        guard let unclear, unclear.projectKey == projectKey, holds(title: unclear.title, details: unclear.details)
-        else { return nil }
-        let me = currentUserID()?.lowercased()
-        let found = (store.lists[unclear.projectKey]?.items ?? []).filter {
-            $0.number > unclear.highest && $0.authorID.lowercased() == me && $0.title == unclear.title
-                && $0.description == unclear.details
+    /// A task of this form is being created, here, in another window, or by an earlier sheet that went with a
+    /// workspace switch.
+    public var isCreating: Bool { attempt.isSending }
+
+    public var canSubmit: Bool { !submitting && !isCreating && !isDone && block == nil }
+
+    /// What the form holds, as it would be sent.
+    private var content: NewTaskContent {
+        NewTaskContent(
+            projectKey: projectKey ?? "", title: title.trimmedAsOnServer, details: details.trimmedAsOnServer)
+    }
+
+    private var earlier: CreateAttempt<NewTaskContent>.Earlier? {
+        isDone ? nil : attempt.earlier(in: opening, holding: content)
+    }
+
+    /// It forbids nothing.
+    public var notice: Notice? {
+        let content = content
+        if let earlier {
+            guard let key = earlier.id else { return .earlierHidden }
+            return earlier.content == content ? .sameExists(key) : .earlierExists(key)
         }
-        return found.count == 1 ? found[0].key : nil
+        guard !isDone, !isCreating, !attempt.unanswered.isEmpty else { return nil }
+        return attempt.unanswered.allSatisfy { $0 == content } ? .mayHaveBeenCreated : .earlierMayExist
+    }
+
+    /// The key of the task that `notice` says exists, to be opened with `openEarlier`.
+    public var earlierKey: String? { earlier?.id }
+
+    /// The sheet went away: a late answer opens nothing. What may exist, or was not told, is for the next one.
+    public func close() {
+        closed = true
+        if !isDone, let sent, isPosting || isUntold || !attempt.unanswered.isEmpty { creation.draft = sent }
+        if !isUntold { attempt.close(opening) }
+    }
+
+    /// On screen, in the workspace it was opened in.
+    private func isShown(in navigation: AppNavigation) -> Bool {
+        !closed && store.isLive && !navigation.hasLeft(workspace: store.workspaceSlug)
     }
 
     /// True when the sheet has nothing left to do: the task exists, was opened, and the form holds
     /// nothing else.
+    ///
+    /// A press sends one request, and nothing is sent without one. It repeats the key while an earlier answer is
+    /// missing: the server then answers with the task it has made.
     public func submit(opening navigation: AppNavigation) async -> Bool {
-        guard store.isLive, !submitting, !waiting, block == nil else { return false }
-        presses += 1
-        let press = presses
-        unclear = nil
+        guard isShown(in: navigation), canSubmit else { return false }
         failure = invalid
-        guard failure == nil, let projectKey else { return false }
+        let content = content
+        guard failure == nil, let sending = attempt.begin(content, in: opening, now: clock.now) else { return false }
+        let projectKey = content.projectKey
         let moves = navigation.moves
-        // Without the list a task made by this press cannot be told from an older one.
-        if store.lists[projectKey]?.items == nil {
-            guard await waitForList(of: projectKey) else { return false }
-            // The form stayed open for typing meanwhile. Whether the message is gone is asked at the departure.
-            failure = invalid
-            guard failure == nil, self.projectKey == projectKey else { return false }
-        }
-        let (title, details) = (title.trimmedAsOnServer, details.trimmedAsOnServer)
-        let highest = store.lists[projectKey]?.items?.map(\.number).max() ?? 0
-        let epoch = store.epoch(of: projectKey)
+        let losses = store.losses(of: projectKey)
         let asked = store.unsaved.ledger.tick()
-        submitting = true
-        // Once let go, `submitting` may be of the next press.
-        defer { if press == presses { submitting = false } }
-        let made: TaskItem
+        sent = content
+        (submitting, isPosting, isUntold) = (true, true, false)
+        defer { (submitting, isPosting) = (false, false) }
+        let route: TaskRoute
         do {
-            made = try await create(title: title, details: details, in: projectKey)
-            guard store.isLive else { return false }
-            // The project was lost meanwhile: nothing of it is stored or opened.
-            guard store.epoch(of: projectKey) == epoch else { return holdsOnly(title: title, details: details) }
-            store.add(made, to: projectKey, asked: asked)
-            if let source { source.feed.noteTask(made.key, madeFrom: source.message.id, asked: asked) }
-            store.unsaved.ledger.settle()
+            let made = try await create(content, key: sending.key)
+            route = TaskRoute(projectKey: projectKey, taskKey: made.key)
+            // Lost meanwhile: nothing of it is stored or opened. What the server says now is for the next press.
+            let isKept = store.isLive && !store.isLost(route, since: losses)
+            if isKept {
+                store.add(made, to: projectKey, asked: asked)
+                if let source { source.feed.noteTask(made.key, madeFrom: source.message.id, asked: asked) }
+                store.unsaved.ledger.settle()
+            }
+            isUntold = !isShown(in: navigation)
+            let isTold = isKept && !isUntold
+            // What was typed since is not in that task: the form stays with it.
+            let stays = self.content != content
+            isDone = isTold && !stays
+            if isTold, creation.draft == content { creation.draft = nil }
+            attempt.made(
+                made.key, by: sending, isShown: isTold, keeper: stays ? opening : nil, now: clock.now)
+            guard isDone else { return false }
         } catch {
+            let outcome = CreateFailure(error, keyUsed: "task.client_request_id_reused", naming: "taskKey")
+            // That one exists, and somebody is told: no form starts with it again.
+            if case .keyUsed = outcome, let draft = creation.draft, draft != content, attempt.unanswered.contains(draft) {
+                creation.draft = nil
+            }
+            isUntold = !isShown(in: navigation)
+            attempt.failed(outcome, sending, isShown: !isUntold, now: clock.now)
             guard store.isLive else { return false }
-            if error.isHeldBack {
-                // The first sending was refused for its token, so no task exists. `block` says why there was no
-                // other one, unless that is over already.
-                failure = block == nil ? .refused : nil
-                return false
+            switch outcome {
+            case .keyUsed: break
+            // The task may be there. Nobody waits for it.
+            case .lost: if store.lists[projectKey] != nil { store.readList(projectKey) }
+            case .refused: refused(error, in: projectKey)
             }
-            if error.apiError?.code == "task.source_message_forbidden" {
-                failure = .sourceGone
-                return false
-            }
-            if let status = error.apiError?.status, status != 408, (400..<500).contains(status) {
-                failure = status == 403 ? .forbidden : status == 404 ? .projectGone : .refused
-                if status == 404 { store.readList(projectKey) }
-                return false
-            }
-            if error.neverLeft {
-                failure = .offline
-                return false
-            }
-            // The POST is over: the list's read holds nobody.
-            failure = .mayHaveBeenCreated
-            unclear = (projectKey, title, details, highest)
-            submitting = false
-            await readList(of: projectKey)
             return false
         }
-        guard holdsOnly(title: title, details: details) else { return false }
-        let route = TaskRoute(projectKey: projectKey, taskKey: made.key)
         if source != nil {
-            if !closed { navigation.madeTask = route }
-        } else if !closed, navigation.moves == moves {
+            navigation.madeTask = route
+        } else if navigation.moves == moves {
             navigation.open(task: route)
         }
         return true
     }
 
-    /// The form can be typed in while a task is made and looked for. What was typed since is not in that
-    /// task: the sheet stays with it, says that a task may exist, and nothing is opened.
-    private func holdsOnly(title sentTitle: String, details sentDetails: String) -> Bool {
-        if closed || holds(title: sentTitle, details: sentDetails) { return true }
-        failure = .mayHaveBeenCreated
-        return false
+    /// This request made nothing.
+    private func refused(_ error: any Error, in projectKey: String) {
+        if error.isHeldBack {
+            // The first sending was refused for its token. `block` says why there was no other one, unless that is
+            // over already.
+            failure = block == nil ? .refused : nil
+        } else if error.apiError?.code == "task.source_message_forbidden" {
+            failure = .sourceGone
+        } else if let status = error.apiError?.status {
+            failure = status == 403 ? .forbidden : status == 404 ? .projectGone : .refused
+            if status == 404 { store.readList(projectKey) }
+        } else {
+            failure = .offline
+        }
     }
 
-    private func holds(title sentTitle: String, details sentDetails: String) -> Bool {
-        title.trimmedAsOnServer == sentTitle && details.trimmedAsOnServer == sentDetails
+    /// The button of a notice that a task exists already. True when it opened: the sheet has nothing left to do.
+    ///
+    /// A task that is here opens at once. Another one is asked for itself: only its refusal says that the reader
+    /// cannot read it. What the form holds is not in that task: the next form starts with it.
+    public func openEarlier(in navigation: AppNavigation) async -> Bool {
+        guard isShown(in: navigation), !submitting, let earlier, let key = earlier.id else { return false }
+        submitting = true
+        defer { submitting = false }
+        failure = nil
+        let route = TaskRoute(projectKey: String(key.prefix { $0 != "-" }), taskKey: key)
+        if store.server(route) == nil {
+            let moves = navigation.moves
+            let returns = store.unsaved.ledger.returns
+            let read = store.readNamed(route)
+            _ = try? await inTime(Task { await read.value })
+            guard isShown(in: navigation), earlierKey == key, navigation.moves == moves else { return false }
+            guard store.server(route) != nil else {
+                let refusal = store.cards[route.taskKey]?.failure
+                // Let into a project since the question: the refusal may be the older news.
+                if refusal?.isLoss == true, store.unsaved.ledger.returns == returns {
+                    attempt.earlierIsGone()
+                } else {
+                    failure = refusal == .offline ? .offline : .notOpened
+                }
+                return false
+            }
+        }
+        let content = content
+        if content != earlier.content, !content.title.isEmpty || !content.details.isEmpty { creation.draft = content }
+        // As after a creation: a tap on the sheet while it goes makes nothing.
+        isDone = true
+        navigation.open(task: route)
+        return true
     }
 
     private var invalid: Failure? {
@@ -889,35 +1020,10 @@ public final class NewTask: Identifiable {
         return details.trimmedAsOnServer.utf16.count > Self.descriptionMax ? .descriptionTooLong : nil
     }
 
-    /// The project was lost while the sheet was open, say, and is asked again. False when nothing may be sent;
-    /// `failure` says why.
-    private func waitForList(of projectKey: String) async -> Bool {
-        waiting = true
-        defer { waiting = false }
-        await readList(of: projectKey)
-        guard !closed, store.isLive else { return false }
-        let list = store.lists[projectKey]
-        if list?.items != nil { return true }
-        failure =
-            switch list?.failure {
-            case .forbidden: .forbidden
-            case .projectGone: .projectGone
-            case .offline: .offline
-            case .taskGone, .unavailable, nil: .refused
-            }
-        return false
-    }
-
-    /// Ends with the read, or after `deadline`: events can prolong it.
-    private func readList(of projectKey: String) async {
-        let read = store.readList(projectKey)
-        _ = try? await inTime(Task { await read.value })
-    }
-
     /// Sent once, and given up after `deadline`: without an answer the task may exist. The request is not
     /// waited for, as a group's in `NewConversation`: cancelled, it is not sent again after a token refresh.
     /// Nor is it with a message that went meanwhile: that is asked right before each sending.
-    private func create(title: String, details: String, in projectKey: String) async throws -> TaskItem {
+    private func create(_ content: NewTaskContent, key: String) async throws -> TaskItem {
         let (client, slug, message) = (store.client, store.workspaceSlug, source?.message.id)
         let mayLeave: (@Sendable () async -> Bool)? =
             source == nil ? nil : { @MainActor in self.store.isLive && self.block == nil }
@@ -925,8 +1031,11 @@ public final class NewTask: Identifiable {
             Task {
                 TaskItem(
                     try await client.taskCreate(
-                        path: .init(slug: slug, key: projectKey),
-                        body: .json(.init(description: details, sourceMessageId: message, title: title))
+                        path: .init(slug: slug, key: content.projectKey),
+                        body: .json(
+                            .init(
+                                clientRequestId: .value(key), description: content.details, sourceMessageId: message,
+                                title: content.title))
                     ).created.body.json)
             }
         }

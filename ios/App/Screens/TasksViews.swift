@@ -492,14 +492,6 @@ struct NewTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let block = model.block { Section { Text(text(block)).foregroundStyle(.red) } }
-                // That a task may exist stays true whatever became of the message.
-                if let failure = model.failure, model.block == nil || failure == .mayHaveBeenCreated {
-                    Section {
-                        Text(text(failure)).foregroundStyle(.red)
-                        if let key = model.lookalike { Text(lookalike(key)) }
-                    }
-                }
                 if model.isFromMessage { projectSection }
                 // The words of a message that may not be shown; `model.block` says why.
                 if !model.hidesTitle {
@@ -526,37 +518,18 @@ struct NewTaskSheet: View {
                         TaskTextCounter(value: model.details, max: NewTask.descriptionMax)
                     }
                 }
-                Section {
-                    Button {
-                        // Not the view's task: a request that is out ends also when the sheet closes.
-                        Task {
-                            if await model.submit(opening: navigation) { dismiss() }
-                        }
-                    } label: {
-                        Group {
-                            if model.submitting || model.waiting {
-                                ProgressView()
-                            } else {
-                                Text("Create task")
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .disabled(model.submitting || model.waiting || model.block != nil)
-                    .accessibilityLabel("Create task")
-                }
             }
+            .safeAreaInset(edge: .bottom) { footer }
             .navigationTitle(model.isFromMessage ? "Task from message" : "New task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                        .disabled(model.submitting)
+                        .disabled(!model.canClose)
                 }
             }
         }
-        // While the POST is out, its answer is the only word on whether the task exists.
-        .interactiveDismissDisabled(model.submitting)
+        .interactiveDismissDisabled(!model.canClose)
         .onAppear { titleFocused = !model.isFromMessage }
         .onDisappear { model.close() }
         .onChange(of: model.block) { _, block in
@@ -565,8 +538,73 @@ struct NewTaskSheet: View {
         .onChange(of: model.failure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
         }
-        .onChange(of: model.lookalike) { _, key in
-            if let key { AccessibilityNotification.Announcement(String(localized: lookalike(key))).post() }
+        .onChange(of: model.notice, initial: true) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(String(localized: text(notice))).post() }
+        }
+    }
+
+    /// As in "New message": all that is said is above the button, which stays where it is.
+    private var footer: some View {
+        VStack(spacing: 8) {
+            if let block = model.block { Text(text(block)).foregroundStyle(.red) }
+            if let one = model.notice { notice(one) }
+            if model.block == nil, let failure = model.failure { Text(text(failure)).foregroundStyle(.red) }
+            if let key = model.earlierKey {
+                Button("Open \(key)") {
+                    Task {
+                        if await model.openEarlier(in: navigation) { dismiss() }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.submitting)
+            }
+            Button {
+                // Not the view's task: a request that is out ends also when the sheet closes.
+                Task {
+                    if await model.submit(opening: navigation) { dismiss() }
+                }
+            } label: {
+                Group {
+                    if model.isCreating {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Creating\u{2026}")
+                        }
+                    } else if model.submitting {
+                        ProgressView()
+                    } else {
+                        Text("Create task")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!model.canSubmit)
+            .accessibilityLabel(Text(model.isCreating ? "Creating\u{2026}" : "Create task"))
+        }
+        .font(.callout)
+        .multilineTextAlignment(.center)
+        // Pinned over the fields: at the largest sizes it would leave none in sight.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding()
+        .background(.bar)
+    }
+
+    @ViewBuilder private func notice(_ notice: NewTask.Notice) -> some View {
+        switch notice {
+        case .mayHaveBeenCreated, .earlierMayExist:
+            // As tall as the taller of the two: typing switches them.
+            ZStack {
+                ForEach([NewTask.Notice.mayHaveBeenCreated, .earlierMayExist], id: \.self) { one in
+                    Text(text(one))
+                        .foregroundStyle(.red)
+                        .opacity(one == notice ? 1 : 0)
+                        .accessibilityHidden(one != notice)
+                }
+            }
+        case .earlierExists, .sameExists, .earlierHidden:
+            Text(text(notice)).foregroundStyle(.red)
         }
     }
 
@@ -586,7 +624,20 @@ struct NewTaskSheet: View {
         }
     }
 
-    private func lookalike(_ key: String) -> LocalizedStringResource { "\(key) has the same text and may be this task." }
+    private func text(_ notice: NewTask.Notice) -> LocalizedStringResource {
+        switch notice {
+        case .mayHaveBeenCreated:
+            "The task may already be created. “Create task” repeats the same request, so it should find that one, not make another."
+        case .earlierMayExist:
+            "The task may already be created with the earlier text or project. If it is, this version may not be created, and you will see that here."
+        case .earlierExists(let key):
+            "An earlier version is already created: \(key). This version was not created. If you create it now, it will be a separate task."
+        case .sameExists(let key):
+            "\(key) is already created with this text. If you create it again, it will be a separate task."
+        case .earlierHidden:
+            "The task was already created, but you can’t open it now. If you create it now, it will be a separate task."
+        }
+    }
 
     private func text(_ failure: NewTask.Failure) -> LocalizedStringResource {
         switch failure {
@@ -600,7 +651,7 @@ struct NewTaskSheet: View {
         case .projectGone: "Project not found"
         case .refused: "Couldn\u{2019}t create the task"
         case .offline: "No connection. Check the network and try again."
-        case .mayHaveBeenCreated: "The task may have been created. Check the list."
+        case .notOpened: "Couldn\u{2019}t open the task. Try again."
         }
     }
 }

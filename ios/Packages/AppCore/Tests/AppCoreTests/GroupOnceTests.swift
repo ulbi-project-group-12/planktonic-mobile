@@ -702,6 +702,21 @@ struct GroupOnceTests {
         #expect(await world.server.channelReads == 1)
     }
 
+    /// A listed group that is not closed here opens without a question.
+    @Test func aListedGroupOpensAtOnce() async throws {
+        let world = OnceWorld()
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost())
+        await world.press(sheet)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        let id = try #require(sheet.earlierGroupID)
+        #expect(world.directory.conversation(for: id) != nil)
+        await sheet.openEarlier(in: world.navigation)
+        #expect(world.navigation.channelID == id)
+        #expect(await world.server.channelReads == 0)
+    }
+
     /// As in the lists: who left the workspace is named, and nobody can mention them.
     @Test func whoIsInTheGroupIsAsTheServerSays() async throws {
         let world = OnceWorld()

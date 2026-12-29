@@ -56,6 +56,8 @@ final class CreateAttempt<Content: Equatable & Sendable> {
         let content: Content?
         /// Made just now from another form, rather than found under a used key.
         let isFromOtherForm: Bool
+        /// The form it was made from, when that one stays: its content had changed since the press.
+        fileprivate let keeper: Int?
         /// The forms opened by then: they were on screen when it came up.
         fileprivate let openings: Int
         fileprivate let at: ContinuousClock.Instant
@@ -89,7 +91,7 @@ final class CreateAttempt<Content: Equatable & Sendable> {
     func earlier(in opening: Int, holding content: Content) -> Earlier? {
         guard let earlier, isSeen(earlier, in: opening) else { return nil }
         // Another form's success matters only to one that would make the same.
-        return earlier.isFromOtherForm && earlier.content != content ? nil : earlier
+        return earlier.isFromOtherForm && earlier.keeper != opening && earlier.content != content ? nil : earlier
     }
 
     private func isSeen(_ earlier: Earlier, in opening: Int) -> Bool {
@@ -117,13 +119,16 @@ final class CreateAttempt<Content: Equatable & Sendable> {
     }
 
     /// [id] was made. Without a form to tell the reader ([isShown]) it counts as unanswered: the next press
-    /// then finds it rather than make another.
-    func made(_ id: String, by sending: Sending, isShown: Bool, now: ContinuousClock.Instant) {
+    /// then finds it rather than make another. [keeper]: the form that sent it and stays with other content.
+    func made(
+        _ id: String, by sending: Sending, isShown: Bool, keeper: Int? = nil, now: ContinuousClock.Instant
+    ) {
         guard isShown else { return failed(.lost, sending, isShown: false, now: now) }
         guard finish(sending) else { return }
         unanswered = []
         earlier = Earlier(
-            id: id, content: sending.content, isFromOtherForm: true, openings: openings, at: now, isTold: true)
+            id: id, content: sending.content, isFromOtherForm: true, keeper: keeper, openings: openings, at: now,
+            isTold: true)
     }
 
     func failed(_ failure: CreateFailure, _ sending: Sending, isShown: Bool, now: ContinuousClock.Instant) {
@@ -137,8 +142,8 @@ final class CreateAttempt<Content: Equatable & Sendable> {
             let others = unanswered.filter { $0 != sending.content }
             unanswered = []
             earlier = Earlier(
-                id: id, content: others.count == 1 ? others[0] : nil, isFromOtherForm: false, openings: openings,
-                at: now, isTold: isShown)
+                id: id, content: others.count == 1 ? others[0] : nil, isFromOtherForm: false, keeper: nil,
+                openings: openings, at: now, isTold: isShown)
         }
     }
 

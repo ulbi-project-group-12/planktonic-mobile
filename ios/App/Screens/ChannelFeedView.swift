@@ -734,8 +734,7 @@ private struct FeedContent: View {
         saveMenuItems(for: message)
         if directory.offersTask(from: message, in: feed) {
             Button {
-                navigation.makingTask = NewTask(
-                    directory: directory, feed: feed, message: message, currentUserID: { [userID] in userID })
+                navigation.makingTask = NewTask(directory: directory, feed: feed, message: message)
             } label: {
                 Label("Create task", systemImage: "checklist")
             }

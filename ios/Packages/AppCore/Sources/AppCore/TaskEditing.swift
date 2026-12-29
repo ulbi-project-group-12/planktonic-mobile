@@ -83,6 +83,8 @@ final class UnsavedTasks {
     @ObservationIgnored private var sightings: [String: TaskSightings] = [:]
     /// The same for the plaques under messages.
     let ledger = TaskLedger()
+    /// The new tasks, by the form each is of (UL-1062).
+    @ObservationIgnored private var creations: [String: TaskCreation] = [:]
     /// The one that shows the workspace now; nil in another workspace.
     @ObservationIgnored weak var store: TaskStore?
 
@@ -115,6 +117,12 @@ final class UnsavedTasks {
         drafts[taskKey] = drafts[taskKey]?.filter { $0.value.isChanged }
     }
 
+    func creation(_ form: String) -> TaskCreation {
+        let creation = creations[form] ?? TaskCreation()
+        creations[form] = creation
+        return creation
+    }
+
     /// Another workspace comes on screen. The card may not have said that it closed.
     func leave(_ left: TaskStore) {
         guard store === left else { return }
@@ -129,6 +137,8 @@ final class UnsavedTasks {
         drafts = [:]
         sightings = [:]
         ledger.clear()
+        for creation in creations.values { creation.clear() }
+        creations = [:]
     }
 }
 
