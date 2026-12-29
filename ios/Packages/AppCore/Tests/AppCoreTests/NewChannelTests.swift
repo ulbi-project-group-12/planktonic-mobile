@@ -1361,6 +1361,19 @@ struct NewChannelTests {
         }
     }
 
+    /// The sheet of the closed window is still alive, and must not keep the answer for itself.
+    @Test func theSheetOfAnotherWindowTakesOverFromAClosedOne() async throws {
+        let world = await ChannelWorld()
+        let old = try world.sheet("new")
+        let press = await world.pressed(old)
+        world.navigation.shellIsGone()
+        let sheet = try world.sheet("", in: 1)
+        #expect(sheet.isSending && old.isShown)
+        await world.answer(press)
+        #expect(sheet.isDone && world.made(in: 1) == nil)
+        #expect(world.windows.map(\.channelID) == [nil, try await world.id("new")])
+    }
+
     // MARK: two windows
 
     @Test func theChannelOpensInTheWindowOfThePress() async throws {
