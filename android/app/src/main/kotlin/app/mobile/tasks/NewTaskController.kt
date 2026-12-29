@@ -168,6 +168,8 @@ class NewTaskController(
     private val sourceNow: suspend () -> TaskSourceState? = { null },
     /** Whether the reader sees the form now: what it says of an answer counts as told only then. */
     private val isOnScreen: () -> Boolean = { true },
+    /** Whether the app is not in the background as well: a notice that comes up there may never be seen. */
+    private val isSeen: () -> Boolean = { true },
 ) {
     companion object {
         /** `TASK_TITLE_MAX_LENGTH` and `TASK_DESCRIPTION_MAX_LENGTH` in packages/contracts; both count UTF-16 units. */
@@ -299,7 +301,7 @@ class NewTaskController(
                 if (failure == CreateFailure.Lost) {
                     notAnswered(projectKey)
                 } else {
-                    if (isShown) attempt.failed(failure, sending)
+                    if (isShown && (failure !is CreateFailure.KeyUsed || isSeen())) attempt.failed(failure, sending)
                     if (failure == CreateFailure.Refused) refused(error, projectKey, isRepeat)
                 }
                 return false
@@ -313,7 +315,7 @@ class NewTaskController(
             if (!tasks.add(store, made, projectKey, since) || !isShown) return false
             // What was typed since is not in the task: the sheet stays with it, and says which task there is.
             val stays = mutableState.value.content != content
-            attempt.made(made.key, sending, isShown = stays, keeper = opening)
+            attempt.made(made.key, sending, isShown = stays && isSeen(), keeper = opening)
             if (stays) return false
             open(TaskRoute(projectKey, made.key)) { attempt.shown(made.key, sending) }
             return true

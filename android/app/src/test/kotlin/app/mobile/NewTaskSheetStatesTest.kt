@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -78,10 +79,18 @@ class TasksProcess(
     val messages = MessageRepository(messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), clock, tokens.signIns, plaques = tasks.plaques)
     val realtime = FakeRealtime()
     private val clock = clock
+    private val screens = mutableMapOf<TasksViewModel, Job>()
     val viewModel = window(saved)
 
     /** Another window of the app in this process, with its own view model. */
-    fun window(saved: SavedStateHandle) = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, SavedTexts().takeIf { saved !== this.saved } ?: savedTexts, clock, messages)
+    fun window(saved: SavedStateHandle) = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, SavedTexts().takeIf { saved !== this.saved } ?: savedTexts, clock, messages).also(::show)
+
+    /** The window is on screen, as each is at first, or the app goes to the background with it. */
+    fun show(viewModel: TasksViewModel = this.viewModel) {
+        screens[viewModel] = appScope.launch(UnconfinedTestDispatcher(scheduler)) { viewModel.newTask.collect {} }
+    }
+
+    fun hide() = screens.remove(viewModel)?.cancel()
 
     val sheet get() = viewModel.newTask.value
     val signIn get() = tokens.current.signIn
@@ -101,8 +110,11 @@ class TasksProcess(
 
     fun savedText() = saved.get<String>(NewTaskDrafts.SAVED).orEmpty()
 
-    /** The shell shows the task it was asked to open; false when there is none. */
-    fun shell(viewModel: TasksViewModel = this.viewModel): Boolean = (viewModel.openedTask.value != null).also { if (it) viewModel.consumeOpenedTask() }
+    /** The shell shows the task it was asked to open, and the word of a made one; false when there is none to open. */
+    fun shell(viewModel: TasksViewModel = this.viewModel): Boolean {
+        viewModel.madeTaskShown()
+        return (viewModel.openedTask.value != null).also { if (it) viewModel.consumeOpenedTask() }
+    }
 
     /** Nothing of this process runs any more. */
     fun end() {

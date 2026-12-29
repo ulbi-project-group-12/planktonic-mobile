@@ -115,6 +115,7 @@ class TaskFromMessageRandomTest {
             fun verify() {
                 assertTrue(why("sent ${sent.size} times with $presses presses"), sent.size <= presses)
                 rows.map { it.title }.filter { it !in unsure }.let { assertEquals(why("made twice"), it.distinct(), it) }
+                process.shell()
                 if (process.viewModel.madeTask.value != null) {
                     told++
                     assertEquals(why("told elsewhere"), "team", process.currentWorkspace.slug.value)

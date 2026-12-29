@@ -42,7 +42,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** The api of UL-1038: one key of one author makes one task, whatever it is asked for later. */
+/** The api of UL-1022: one key of one author makes one task, whatever it is asked for later. */
 private class KeyedTasks {
     data class Post(val key: UUID, val project: String, val title: String, val details: String, val message: UUID?)
     data class Made(val taskKey: String, val post: Post)
@@ -518,7 +518,7 @@ class TaskOnceTest {
                     launch(StandardTestDispatcher(testScheduler)) { world.process.workspaces.current.collect { heard = it?.slug } }
                     fun isHere() = heard == "team"
                     launch { world.model.openedTask.collect { if (it != null) { isShown = isHere(); world.process.shell() } } }
-                    launch { world.model.madeTask.collect { if (it != null) isShown = isHere() } }
+                    launch { world.model.madeTask.collect { if (it != null) { isShown = isHere(); world.process.shell() } } }
                     launch { world.model.newTask.collect { if (it?.earlierKey != null && isHere()) isShown = true } }
                 }
                 if (isReused) {
@@ -667,6 +667,93 @@ class TaskOnceTest {
         other.dismissNewTask()
     }
 
+    /** The system may take a window in the background: what came up there was not seen, and the next one asks again. */
+    @Test
+    fun whatCameUpInTheBackgroundIsInDoubt() {
+        for (way in listOf("made", "reused", "typed on")) once {
+            if (way == "reused") {
+                server.fates += KeyedTasks.Fate.ANSWER_LOST
+                type("zero")
+                press()
+            }
+            type("one")
+            val gate = CompletableDeferred<Unit>()
+            server.gate = gate
+            press()
+            if (way == "typed on") model.updateNewTaskTitle("one and more")
+            process.hide()
+            gate.complete(Unit)
+            server.gate = null
+            scope.advanceUntilIdle()
+
+            val next = process.window(process.savedNow())
+            scope.advanceUntilIdle()
+            if (next.newTask.value == null) open(next)
+            assertEquals(way, if (way == "typed on") "one and more" else "one", next.newTask.value?.title)
+            assertEquals(way, true, next.newTask.value?.hasDoubt)
+            next.submitNewTask()
+            scope.runCurrent()
+            assertEquals(way, 1, server.made.size)
+            assertEquals(way, 1, server.keys.size)
+            assertEquals(way, if (way == "made") null else NewTaskNotice.EarlierExists("WEB-1"), next.newTask.value?.notice)
+        }
+    }
+
+    /** The app comes back with its window: the task opens, or is told of, as if it had been there. */
+    @Test
+    fun aTaskMadeInTheBackgroundIsShownOnTheReturn() = once {
+        type("one")
+        val gate = CompletableDeferred<Unit>()
+        server.gate = gate
+        press()
+        process.hide()
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertNull(sheet)
+        process.show()
+        assertEquals("WEB-1", shown())
+        open()
+        assertEquals(false, sheet?.hasDoubt)
+    }
+
+    /** Both workspaces have a project WEB. */
+    @Test
+    fun aTextAndItsKeyStayInTheirWorkspace() = once(Form.LIST) {
+        process.loadProjects("other", "WEB")
+        server.fates += KeyedTasks.Fate.ANSWER_LOST
+        type("private")
+        press()
+        // Nothing but the attempt keeps the text now.
+        model.dismissNewTask()
+        to("other")
+        open()
+        assertEquals(listOf("WEB", "", null, false), sheet?.run { listOf(projectKey, title, notice, hasDoubt) })
+        type("mine")
+        press()
+        assertEquals(2, server.keys.size)
+        shown()
+        to("team")
+        open()
+        assertEquals(listOf("private", NewTaskNotice.MayExist), sheet?.run { listOf(title, notice) })
+    }
+
+    @Test
+    fun eachMessageHasItsOwnKey() = once(Form.MESSAGE) {
+        server.fates += KeyedTasks.Fate.ANSWER_LOST
+        type("one")
+        press()
+        model.dismissNewTask()
+        model.startTaskFromMessage(source.channelId, "${idOf("message:2")}", "of the second")
+        scope.runCurrent()
+        assertEquals(listOf("of the second", null, false), sheet?.run { listOf(title, notice, hasDoubt) })
+        press()
+        assertEquals(2, server.keys.size)
+        assertEquals(2, server.made.size)
+        assertEquals("WEB-2", shown())
+        open()
+        assertEquals(listOf("one", NewTaskNotice.MayExist), sheet?.run { listOf(title, notice) })
+    }
+
     @Test
     fun eachFormHasItsOwnKey() = once(Form.LIST) {
         server.fates += KeyedTasks.Fate.ANSWER_LOST
@@ -740,6 +827,29 @@ class TaskOnceTest {
         assertEquals("WEB-1", model.openedTask.value?.taskKey)
         assertEquals(1, process.taskApi.cardCalls.size)
         assertEquals("nothing is created by it", 2, server.posts.size)
+    }
+
+    /** The project comes from the task, not from the form, and nothing is created while it is asked for. */
+    @Test
+    fun theEarlierTaskOpensInItsOwnProjectAndNothingIsSentMeanwhile() = once(Form.MESSAGE) {
+        process.taskApi.list = { _, project -> if (project == "WEB") throw httpError(503) else emptyList() }
+        server.fates += KeyedTasks.Fate.ANSWER_LOST
+        type("one")
+        press()
+        model.pickNewTaskProject("CORE")
+        press()
+        assertEquals(listOf("CORE", NewTaskNotice.EarlierExists("WEB-1")), sheet?.run { listOf(projectKey, notice) })
+        val gate = CompletableDeferred<Unit>()
+        val byKey = process.taskApi.byKey
+        process.taskApi.byKey = { slug, project, taskKey -> gate.await(); byKey(slug, project, taskKey) }
+        model.openEarlierTask()
+        waitForGuard()
+        press()
+        assertEquals(2, server.posts.size)
+        gate.complete(Unit)
+        scope.runCurrent()
+        assertEquals(listOf(Triple("team", "WEB", "WEB-1")), process.taskApi.cardCalls)
+        assertEquals("WEB" to "WEB-1", model.openedTask.value?.run { projectKey to taskKey })
     }
 
     @Test
@@ -915,6 +1025,7 @@ class TaskOnceTest {
         var accounts = 0
         /** Tasks that the reader was shown, or told of in the sheet. */
         val told = mutableSetOf<String>()
+        val seen = mutableSetOf<String>()
         val former = mutableSetOf<String>()
         var firstOfAccount = 0
 
@@ -922,7 +1033,12 @@ class TaskOnceTest {
             world.model.openedTask.value?.let { told += it.taskKey }
             world.model.madeTask.value?.let { told += it.taskKey }
             // A shell that is late, or never comes.
-            if (random.nextInt(3) > 0) process.shell() else world.model.openedTask.value?.let { told -= it.taskKey }
+            if (random.nextInt(3) > 0) {
+                process.shell()
+                seen += told
+            } else {
+                listOfNotNull(world.model.openedTask.value, world.model.madeTask.value).forEach { if (it.taskKey !in seen) told -= it.taskKey }
+            }
             val sheet = world.sheet
             sheet?.earlierKey?.let { told += it; reuses++ }
             if (sheet?.notice == NewTaskNotice.EarlierHidden) told += server.made.map { it.taskKey }

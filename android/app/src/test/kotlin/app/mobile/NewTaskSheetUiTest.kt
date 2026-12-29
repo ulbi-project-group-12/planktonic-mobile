@@ -173,6 +173,15 @@ class NewTaskSheetUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("typed").assertDoesNotExist()
         compose.onNodeWithText("Create task").assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.task_create_may_exist)).assertDoesNotExist()
+        // Of a hidden text no earlier task is told or offered, and no room is kept for the words.
+        val top = compose.onNodeWithText("Task from message").fetchSemanticsNode().boundsInRoot.top
+        state.value = gone.copy(source = TaskSourceState.LOST, notice = NewTaskNotice.EarlierExists("WEB-7"))
+        compose.waitForIdle()
+        assertEquals(top, compose.onNodeWithText("Task from message").fetchSemanticsNode().boundsInRoot.top, 0.5f)
+        compose.onNodeWithText("This message is not available.").assertExists()
+        compose.onNodeWithText(text(R.string.task_create_earlier_exists, "WEB-7")).assertDoesNotExist()
+        compose.onNodeWithText("Open WEB-7").assertDoesNotExist()
     }
 
     /** Typing goes from one text to the other and back, and a repeat hides both. */

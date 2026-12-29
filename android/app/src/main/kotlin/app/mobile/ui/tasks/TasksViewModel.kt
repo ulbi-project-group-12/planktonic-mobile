@@ -193,6 +193,7 @@ class TasksViewModel @Inject constructor(
     /** The task that was just made from a message, to be told of where the reader is: in its own workspace, and only while it can be read. */
     val madeTask: StateFlow<TaskRoute?> = madeTaskState.asStateFlow()
     private var telling: Job? = null
+    private var madeTaskOnScreen: (() -> Unit)? = null
 
     private class Sheet(val key: NewTaskKey, val stay: Stay, val controller: NewTaskController, var following: List<Job> = emptyList()) {
         val signIn: Int get() = stay.signIn
@@ -431,21 +432,24 @@ class TasksViewModel @Inject constructor(
 
     private fun tellOfMadeTask(stay: Stay, route: TaskRoute, onScreen: () -> Unit) {
         forgetMadeTask()
-        var isTold = false
+        madeTaskOnScreen = { if (stay.isOnScreen) onScreen() }
         telling = viewModelScope.launch {
             // The workspace's tasks are forgotten when it is left, and with the sign-in.
-            tasks.state(stay.signIn, stay.slug).map { it.cards[route.taskKey]?.item != null }.takeWhile { it }.collect {
-                madeTaskState.value = route
-                if (!isTold && stay.isOnScreen) onScreen()
-                isTold = true
-            }
+            tasks.state(stay.signIn, stay.slug).map { it.cards[route.taskKey]?.item != null }.takeWhile { it }.collect { madeTaskState.value = route }
             madeTaskState.value = null
         }
+    }
+
+    /** The word of [madeTask] is on screen: the app may have been in the background when it came. */
+    fun madeTaskShown() {
+        madeTaskOnScreen?.invoke()
+        madeTaskOnScreen = null
     }
 
     /** It was read, or is not to be told any more. */
     fun forgetMadeTask() {
         telling?.cancel()
+        madeTaskOnScreen = null
         madeTaskState.value = null
     }
 
@@ -511,6 +515,8 @@ class TasksViewModel @Inject constructor(
             // When Room fails the press goes by what is known without it, and the server says the rest.
             sourceNow = { key.source?.let { this.sourceState(it).catch { }.firstOrNull() } },
             isOnScreen = { sheet === opened && current.isOnScreen },
+            // The screen collects it only while it is started.
+            isSeen = { newTaskState.subscriptionCount.value > 0 },
         )
         opened = Sheet(key, current, controller)
         sheet = opened
