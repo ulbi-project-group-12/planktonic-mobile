@@ -435,13 +435,27 @@ struct SessionStoreTests {
             return (200, meBody)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
+        let defaults = InMemoryDefaults()
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: defaults, clock: ManualClock())
 
         #expect(await store.updateProfile(name: "Grace", tz: "Europe/Berlin", locale: "ru") == nil)
 
         #expect(store.user?.name == "Grace")
         #expect(store.user?.tz == "Europe/Berlin")
         #expect(store.user?.locale == "ru")
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
+    }
+
+    @Test func theSavedLanguageOfTheProfileBecomesTheApps() async {
+        let russian = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":"ru""#)
+        let transport = ScriptedTransport { _, _, _ in (200, russian) }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let defaults = InMemoryDefaults()
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: defaults, clock: ManualClock())
+
+        await store.refreshProfile()
+
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
     }
 
     @Test func aProfileWithoutALanguageTakesTheAppsLanguageOnce() async {
@@ -457,12 +471,14 @@ struct SessionStoreTests {
             return (200, withoutLanguage)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
+        let defaults = InMemoryDefaults()
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, defaults: defaults, clock: ManualClock())
 
         await store.refreshProfile()
 
         #expect(await transport.count("/api/users/me") == 1)
         #expect(store.user?.locale == appLanguage.rawValue)
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == [appLanguage.rawValue])
     }
 
 
