@@ -10,7 +10,7 @@ struct SavedMessagesSheet: View {
     let user: CurrentUser?
     @Environment(\.dismiss) private var dismiss
     @State private var list: SavedMessagesList?
-    @State private var removeFailed = false
+    @State private var removeFailure: SavedFailure?
 
     var body: some View {
         NavigationStack {
@@ -31,13 +31,12 @@ struct SavedMessagesSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .task {
-            if list == nil { list = directory.savedMessages() }
+        // Another window can switch the workspace under this sheet.
+        .task(id: directory.workspaceSlug) {
+            list = directory.savedMessages()
             await list?.load()
         }
-        .alert("Couldn't remove it from saved. Try again.", isPresented: $removeFailed) {
-            Button("OK", role: .cancel) {}
-        }
+        .modifier(SavedFailureAlert(failure: $removeFailure, failed: "Couldn't remove it from saved. Try again."))
     }
 
     @ViewBuilder private func content(_ list: SavedMessagesList) -> some View {
@@ -175,7 +174,8 @@ struct SavedMessagesSheet: View {
             do {
                 try await list.remove(item)
             } catch {
-                removeFailed = true
+                // A sign-out or another workspace is no failure.
+                if let failure = error as? SavedFailure { removeFailure = failure }
             }
         }
     }
@@ -193,5 +193,28 @@ struct SavedMessagesSheet: View {
 
     private func channelIcon(_ kind: SavedMessage.ChannelKind) -> String {
         MessageChannelLabel.systemImage(kind)
+    }
+}
+
+/// What became of a press on "Add to saved" or "Remove from saved", in the window of the press.
+struct SavedFailureAlert: ViewModifier {
+    @Binding var failure: SavedFailure?
+    let failed: LocalizedStringResource
+    /// Kept while the alert fades out.
+    @State private var text = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: failure) { _, failure in
+                switch failure {
+                case .failed: text = String(localized: failed)
+                case .messageNotFound: text = String(localized: "Message not found.")
+                case .unclear: text = String(localized: "No answer from the server. Check your saved messages.")
+                case nil: break
+                }
+            }
+            .alert(text, isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            }
     }
 }

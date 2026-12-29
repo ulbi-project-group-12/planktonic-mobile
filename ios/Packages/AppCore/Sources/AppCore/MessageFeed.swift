@@ -441,6 +441,7 @@ public final class MessageFeed: ComposerDraft {
         self.onChanged = onChanged
         readTracker = makeReadTracker()
         pins.attach(to: self, pause: unsent.pinsPause)
+        self.saved.attach(to: self)
         unsent.attach(self)
         changes.target = self
         reactions.feed = self
@@ -1628,6 +1629,7 @@ public final class MessageFeed: ComposerDraft {
         if missed.lists, canSend { changes.refreshModeration() }
         if missed.resumed { catchUpAfterResume() }
         pins.noteShown()
+        saved.noteShown()
         // Rows whose check waited for a visit.
         checkEnd()
         return true
@@ -2023,6 +2025,7 @@ public final class MessageFeed: ComposerDraft {
         guard moment[0] > refusedAt else { return }
         grantedAt = max(grantedAt, moment[0])
         pins.noteChannelGranted()
+        saved.noteChannelGranted(askedAt: moment[0])
         // The channel may have another feed by now, with an answer of its own.
         guard accessRefused, !retired else { return }
         accessRefused = false
@@ -2094,6 +2097,7 @@ public final class MessageFeed: ComposerDraft {
     func noteRefused(askedAt moment: [Int]) -> Bool {
         guard decides(moment) else { return false }
         refusedAt = max(refusedAt, moment[0])
+        saved.noteChannelRefused(askedAt: moment[0])
         if accessRefused {
             // What a list from before it gave back goes again.
             if !retired { onRefused(moment[0]) }
@@ -2104,7 +2108,7 @@ public final class MessageFeed: ComposerDraft {
         return true
     }
 
-    /// The pins were refused. That hides nothing here: the feed's own read tells whether the channel is closed.
+    /// The pins or the saved marks were refused. That hides nothing here: the feed's own read tells whether the channel is closed.
     /// False when the answer is an old one.
     func noteRefusedList(askedAt moment: [Int]) -> Bool {
         guard decides(moment) else { return false }

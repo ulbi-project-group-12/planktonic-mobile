@@ -2159,6 +2159,16 @@
         }
       }
     },
+    "No answer from the server. Check your saved messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не ответил. Проверьте избранное."
+          }
+        }
+      }
+    },
     "No answer from the server. Check the pinned messages.": {
       "localizations": {
         "ru": {
