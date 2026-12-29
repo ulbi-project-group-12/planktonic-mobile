@@ -93,9 +93,6 @@ internal data class ThreadTexts(
     val signIn: String,
     val channelId: String,
     val rootId: String,
-    /** Only read: from a version that had the drafts here, see [Drafts.adopt]. */
-    val draft: SavedText? = null,
-    val draftName: String? = null,
     val edit: MessageEdit? = null,
     val editName: String? = null,
     /** See [ThreadRemovals.count]. */
@@ -137,6 +134,9 @@ class ThreadComposer internal constructor(
 
     /** The reply whose request is out. */
     private var outgoing: String? = null
+
+    /** The unsent replies that came from the disk and that nobody has pressed since. */
+    private val fromDisk = mutableSetOf<String>()
 
     /** Grows when everything here goes: a late answer is not for what is written since. */
     private var ends = 0
@@ -220,6 +220,7 @@ class ThreadComposer internal constructor(
         if (writtenState.value.unsent.none { it.clientMsgId == clientMsgId && it.status == MessageStatus.FAILED && !it.isFinal }) return
         messages.noteWriting(channelId)
         messages.lostTexts.press(clientMsgId)
+        fromDisk -= clientMsgId
         writeUnsent { all -> all.map { if (it.clientMsgId == clientMsgId) it.copy(refused = false) else it } }
         sendWaiting()
     }
@@ -243,8 +244,18 @@ class ThreadComposer internal constructor(
      */
     internal fun restore(row: DraftEntity) {
         if (writtenState.value.unsent.any { it.clientMsgId == row.id }) return
+        fromDisk += row.id
         writeUnsent { listOf(UnsentReply(row.id, row.authorId, row.text, row.sentAt ?: 0, MessageStatus.FAILED, refused = true, maybeStored = true)) + it }
+        // Last: with neither of the two it would be given up as empty.
+        if (editing.value?.isReply(row.id) == true) editor.close()
     }
+
+    /** [clientMsgId] is the reply that this edit became, with the text it has now. */
+    private fun MessageEdit.isReply(clientMsgId: String) = newMessage?.let { it.clientMsgId == clientMsgId && it.text == body } == true
+
+    /** Whether [saved], an open edit of an ended process, comes too late: for what the user did here since, or since it is a reply here. */
+    internal fun isWrittenIn(saved: MessageEdit): Boolean =
+        editing.value != null || writtenState.value.unsent.any { it.clientMsgId !in fromDisk || saved.isReply(it.clientMsgId) }
 
     /** Those that a failure of the sending stopped go too: neither a retry nor a new reply overtakes them. */
     private fun sendWaiting() {
@@ -610,9 +621,6 @@ class ThreadComposers @Inject constructor(
     private val itemsState = MutableStateFlow<Map<String, ThreadItems>>(emptyMap())
     override val items: StateFlow<Map<String, ThreadItems>> = itemsState.asStateFlow()
 
-    /** See [Drafts.waiting]. */
-    internal val waitingDrafts: StateFlow<Set<DraftKey>> get() = drafts.waiting
-
     /** Whose replies are back from the disk. */
     private var restoredFor: Int? = null
 
@@ -671,11 +679,9 @@ class ThreadComposers @Inject constructor(
     internal fun restore(saved: ThreadTexts) {
         fun isGone(name: String?) = removals.took(saved.channelId, saved.removals, name)
         if (saved.signIn != signIns.currentId) return
-        if (!isGone(saved.draftName)) saved.draft?.let { drafts.adopt(it, saved.channelId, saved.rootId) }
         // An edit sent as a new reply goes by the name of that.
         val isEditGone = isGone(saved.editName) || isGone(saved.edit?.newMessage?.clientMsgId)
-        val isWrittenIn = composers[saved.rootId]?.items?.let { it.unsent.isNotEmpty() || it.edits.isNotEmpty() } == true
-        if (saved.edit == null || isEditGone || isWrittenIn) return
+        if (saved.edit == null || isEditGone || composers[saved.rootId]?.isWrittenIn(saved.edit) == true) return
         of(saved.channelId, saved.rootId)?.restore(saved)
     }
 
@@ -695,6 +701,7 @@ class ThreadComposers @Inject constructor(
             val gone = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
             val lost = gone.flatMap { it.justSent(only) }
             gone.forEach { it.remove(only) }
+            drafts.removeThreads(channelId, only, others = gone.mapTo(mutableSetOf()) { it.rootId })
             messages.tellLost(lost)
         }
     }

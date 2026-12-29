@@ -369,67 +369,113 @@ class ThreadTextsTest {
         assertEquals(listOf("hello"), rows().map { it.text })
     }
 
-    /** The saved state of a version that had the drafts there, too. */
+    /** A version from before the table had the draft there. */
     @Test
-    fun anUpdateOfTheAppKeepsTheDraftAndTheEditOfAThread() = threadWorld {
-        ThreadTextsViewModel(composers, SavedTexts(), saved)
-        edit(composers.open(base.channel, rootId)!!, "edit")
-        val state = copy()
-        val key = state.keys().single()
-        val old = state.get<String>(key)!!.replaceFirst("{", """{"draft":{"text":"old draft","picks":[],"start":1,"end":1},"draftName":"n",""")
-        for (json in listOf(old, old.replace(Regex(""","edit":\{.*\},"editName":"[^"]*""""), ""))) {
-            val hasEdit = "editName" in json
-            base.dao.drafts.value = emptyList()
-            val next = nextProcess()
-            ThreadTextsViewModel(next, SavedTexts(), SavedStateHandle(mapOf(key to json)))
-            settle()
-            val composer = next.open(base.channel, rootId)!!
-            assertEquals("old draft", composer.draft.draft.text)
-            assertEquals("edit".takeIf { hasEdit }, composer.editing.value?.text)
-            assertEquals(listOf("old draft"), rows().map { it.text })
-        }
-        val written = nextProcess()
-        written.open(base.channel, rootId)!!.draft.set(ComposerText("newer"))
-        ThreadTextsViewModel(written, SavedTexts(), SavedStateHandle(mapOf(key to old)))
-        assertEquals("newer", written.open(base.channel, rootId)!!.draft.draft.text)
-
-        base.dao.drafts.value = emptyList()
-        val removed = nextProcess(removals = ThreadRemovals().also { it.note(base.channel, setOf("n")) })
-        ThreadTextsViewModel(removed, SavedTexts(), SavedStateHandle(mapOf(key to old)))
-        assertEquals("a loss took it", "", removed.open(base.channel, rootId)!!.draft.draft.text)
+    fun aCopyWithADraftIsOnlyDropped() = threadWorld {
+        val old = """{"signIn":"${base.tokens.signIns.currentId}","channelId":"${base.channel}","rootId":"$rootId","draft":{"text":"old","picks":[],"start":1,"end":1},"draftName":"n"}"""
+        val state = SavedStateHandle(mapOf("thread:$rootId" to old))
+        val next = nextProcess()
+        ThreadTextsViewModel(next, SavedTexts(), state)
+        settle()
+        assertTrue(state.keys().isEmpty() && rows().isEmpty())
+        assertEquals("", next.open(base.channel, rootId)!!.draft.draft.text)
     }
 
-    /** That saved state may come back with each process until a new one is saved: whatever is known of the field since is newer. */
+    /** The disk may be read before the shell restores its state, or after it. */
     @Test
-    fun theDraftOfTheSavedStateWaitsForTheDisk() = threadWorld {
-        val signIn = base.tokens.signIns.currentId!!
-        val old = """{"signIn":"$signIn","channelId":"${base.channel}","rootId":"$rootId","draft":{"text":"old","picks":[],"start":1,"end":1},"draftName":"n"}"""
-        fun row(text: String, sentAt: Long? = null) = DraftEntity("$ME", base.channel, rootId, "d", signIn, text, sentAt = sentAt)
-        val cases = mapOf<String, Pair<List<DraftEntity>, suspend (ThreadComposers) -> Unit>>(
-            "old" to (emptyList<DraftEntity>() to {}),
-            "newer" to (listOf(row("newer")) to {}),
-            "typed" to (listOf(row("newer")) to { it.open(base.channel, rootId)!!.draft.set(ComposerText("typed")) }),
-            "" to (emptyList<DraftEntity>() to { next -> next.open(base.channel, rootId)!!.draft.run { set(ComposerText("typed")); set(ComposerText()) } }),
-            " removed" to (emptyList<DraftEntity>() to { it.messages().removeChannels(listOf(base.channel)) }),
-            " sent" to (listOf(row("old", sentAt = 1)) to {}),
-        )
-        for ((case, given) in cases) {
-            val (disk, meanwhile) = given
-            base.dao.drafts.value = disk
-            val next = nextProcess(refuses = true)
-            val state = SavedStateHandle(mapOf("thread:$rootId" to old))
-            ThreadTextsViewModel(next, SavedTexts(), state)
-            settle()
-            val before = next.open(base.channel, rootId)!!.draft.draft.text to state.keys().size
-            meanwhile(next)
-            // Before anything can fail: a disk that refuses for ever is asked for ever.
+    fun aReplyAndAnEditOfAnotherOneBothComeBack() = threadWorld {
+        ThreadTextsViewModel(composers, SavedTexts(), saved)
+        edit(composers.open(base.channel, rootId)!!, "edit")
+        val state = saved.keys().associateWith { saved.get<String>(it) }
+        val row = DraftEntity("$ME", base.channel, rootId, "0190a6f2-7c4e-7a10-8b2a-0123456789ab", base.tokens.signIns.currentId!!, "reply", sentAt = 1)
+        for (since in listOf("disk first", "disk last", "a new reply", "a retry")) {
+            base.dao.drafts.value = listOf(row)
+            val next = nextProcess(refuses = since == "disk last")
+            if (since == "a new reply") {
+                api.writes += FakeThreadsApi.Write(IOException("offline"))
+                val composer = next.open(base.channel, rootId)!!
+                composer.draft.set(ComposerText("newer"))
+                composer.send(composer.draft.take())
+            }
+            if (since == "a retry") {
+                api.writes += FakeThreadsApi.Write(IOException("offline"))
+                next.open(base.channel, rootId)!!.retry(row.id)
+            }
+            now()
+            val nextState = SavedStateHandle(state)
+            ThreadTextsViewModel(next, SavedTexts(), nextState)
             base.dao.draftFailure = null
-            assertEquals("$case: the process may end before the disk is read", "" to 1, before)
             settle()
-            val expected = case.takeUnless { it.startsWith(" ") }.orEmpty()
-            assertEquals(case, expected, next.open(base.channel, rootId)!!.draft.draft.text)
-            assertEquals(case, listOfNotNull(expected.ifEmpty { null }), rows().filter { it.sentAt == null }.map { it.text })
-            assertTrue("$case: once", state.keys().isEmpty())
+            val composer = next.open(base.channel, rootId)!!
+            val isNewer = since.startsWith("a ")
+            assertEquals(since, "edit".takeUnless { isNewer }, composer.editing.value?.text)
+            assertEquals(since, if (isNewer) 0 else 1, nextState.keys().size)
+            assertEquals(since, listOfNotNull("reply", "newer".takeIf { since == "a new reply" }), composer.written.value.unsent.map { it.body })
+        }
+    }
+
+    /** Its text is the reply that is back already, in either order. */
+    @Test
+    fun anEditWhoseNewReplyIsBackIsOver() = threadWorld {
+        ThreadTextsViewModel(composers, SavedTexts(), saved)
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = shown()
+        model.startEdit(model.ui.value.replies.last())
+        model.setEditText(ComposerText("new"))
+        hear(serverReply(4, author = ME, version = 2, deleted = true))
+        api.writes += FakeThreadsApi.Write(IOException("offline"))
+        model.sendEditAsNew(ComposerText("new"))
+        now()
+        val state = saved.keys().associateWith { saved.get<String>(it) }
+        assertEquals(1, state.size)
+        val key = api.created.single().second
+        // One that was changed since is another text.
+        val changed = state.mapValues { it.value!!.replace(""""version":1,"text":"new"""", """"version":1,"text":"newer"""") }
+        assertNotEquals(state, changed)
+        for (isChanged in listOf(false, true)) for (refuses in listOf(false, true)) {
+            base.dao.drafts.value = listOf(DraftEntity("$ME", base.channel, rootId, key, base.tokens.signIns.currentId!!, "new", sentAt = 1))
+            val next = nextProcess(refuses)
+            ThreadTextsViewModel(next, SavedTexts(), SavedStateHandle(if (isChanged) changed else state))
+            base.dao.draftFailure = null
+            settle()
+            val composer = next.open(base.channel, rootId)!!
+            assertEquals("late $refuses", "newer".takeIf { isChanged }, composer.editing.value?.text)
+            assertEquals(listOf("new"), composer.written.value.unsent.map { it.body })
+        }
+    }
+
+    /** Its composer went with the session, and nobody opened it since: only the field has the text. */
+    @Test
+    fun aRemovalEmptiesTheFieldOfAThreadThatIsNotOpened() = threadWorld {
+        for (how in listOf("event", "named", "not named")) {
+            composers.open(base.channel, rootId)!!.also { it.draft.set(ComposerText("hello")) }.let(composers::close)
+            settle()
+            base.tokens.signIns.change {
+                base.tokens.save(null)
+                composers.onSignOut()
+                base.messages.onSignOut()
+            }
+            base.tokens.save(app.mobile.auth.Tokens("access $how", "refresh $how"))
+            base.tokens.noteUser("$ME")
+            settle()
+            assertTrue(composers.items.value.isEmpty())
+            val name = rows().single().id
+            when (how) {
+                "event" -> {
+                    composers.removeChannel(base.channel, null)
+                    base.messages.removeChannels(listOf(base.channel))
+                }
+                else -> {
+                    // As `RealtimeSync` does it: the rows first.
+                    val only = setOf(if (how == "named") name else "other")
+                    base.messages.leaveChannel(base.channel, closesChat = { false }) { _, delete -> delete(only).let { true } }
+                    composers.removeChannel(base.channel, only)
+                }
+            }
+            settle()
+            val left = listOfNotNull("hello".takeIf { how == "not named" })
+            assertEquals(how, left.firstOrNull().orEmpty(), composers.open(base.channel, rootId)!!.draft.draft.text)
+            assertEquals(how, left, rows().map { it.text })
         }
     }
 

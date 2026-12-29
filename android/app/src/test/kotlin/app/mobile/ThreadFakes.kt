@@ -127,11 +127,9 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
     override suspend fun threadsCreate(channelId: UUID, messageId: UUID, messagesCreateRequest: MessagesCreateRequest): ThreadsList200ResponseRepliesInner {
         created += messagesCreateRequest.body.orEmpty() to "${messagesCreateRequest.clientMsgId}"
         return write(messageId) { root ->
+            // As the api: a used key gets its reply, whatever the text says.
             val held = replies[root].orEmpty()
-            held.firstOrNull { it.clientMsgId == messagesCreateRequest.clientMsgId }?.let {
-                if (it.body != messagesCreateRequest.body.orEmpty()) throw httpError(409, """{"code":"message.client_msg_id_reused"}""")
-                return@write it
-            }
+            held.firstOrNull { it.clientMsgId == messagesCreateRequest.clientMsgId }?.let { return@write it }
             val n = (held.lastOrNull()?.threadSeq ?: 0) + 1
             serverReply(n, author = ME, body = messagesCreateRequest.body.orEmpty(), root = root).copy(clientMsgId = messagesCreateRequest.clientMsgId).also { put(it, root) }
         }

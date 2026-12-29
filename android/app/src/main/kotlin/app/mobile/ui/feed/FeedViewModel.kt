@@ -33,7 +33,6 @@ import app.mobile.chats.SendResult
 import app.mobile.chats.SeqRange
 import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.UnreadAboveCounter
-import app.mobile.chats.draftKey
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
 import app.mobile.chats.hasInvalidFiles
@@ -787,7 +786,8 @@ class FeedViewModel @Inject constructor(
     private var toldEdit = 0
 
     init {
-        adoptDrafts()
+        // From before the drafts were in Room: only dropped.
+        savedState.remove<String>("drafts")
         viewModelScope.launch {
             // The edit stays here, but nobody gets back to it. A word about one that is not here any more stays, as that about a message.
             combine(closure, editor.state, ::Pair).collect { (closure, edit) ->
@@ -2568,23 +2568,6 @@ class FeedViewModel @Inject constructor(
         }
     }
 
-    private fun adoptDrafts() {
-        val saved = savedState.get<String>(SAVED_DRAFTS) ?: return
-        val old = try {
-            Json.decodeFromString(SavedDrafts.serializer(), saved)
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-        if (old != null && old.signIn == tokens.session.value?.signInId) old.drafts.forEach { (id, text) -> drafts.adopt(text, id) }
-        viewModelScope.launch {
-            drafts.waiting.collect { waiting ->
-                val rest = old?.drafts.orEmpty().filterKeys { draftKey(it) in waiting }
-                if (old == null || rest.isEmpty()) savedState.remove<String>(SAVED_DRAFTS)
-                else savedState[SAVED_DRAFTS] = Json.encodeToString(SavedDrafts.serializer(), old.copy(drafts = rest))
-            }
-        }
-    }
-
     /** What the user sent must be stored even when the screen goes; in the order of the taps, as on the main thread. */
     private fun writing(write: suspend () -> Unit) {
         applicationScope.launch(Dispatchers.Main.immediate) { write() }
@@ -2839,9 +2822,6 @@ class FeedViewModel @Inject constructor(
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
         internal const val SAVED_EDIT = "edit"
-
-        /** Only read, see [Drafts.adopt]. */
-        internal const val SAVED_DRAFTS = "drafts"
 
         /** As on the web: the line is one line. */
         internal const val REPLIERS_SHOWN = 3

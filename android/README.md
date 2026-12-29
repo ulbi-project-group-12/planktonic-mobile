@@ -764,7 +764,7 @@ Versions without a path in their filter leave its links to the browser.
   `chats/DraftLedger.kt` knows what the disk lacks, and `MessageRepository` writes under its lock.
   - A change is written within a second, and at once when the last screen of its channel or thread closes or the app goes to the
     background. A refused write
-    is repeated after 2 s, doubled up to a minute. A text of more than 200 000 characters stays in memory only.
+    is repeated after 2 s, doubled up to a minute, also after a session that the server ended. A text of more than 200 000 characters stays in memory only.
   - The message goes into Room and its draft out of it in one transaction, so a process that ends at any point leaves one of the two.
     A refused message gives its text back, also when the chat is closed. 
   - A reply goes out with the id of its draft as `clientMsgId`, and its row stays, marked with `sentAt`, until the server has the reply or the
@@ -776,9 +776,7 @@ Versions without a path in their filter leave its links to the browser.
     server ended keeps them 30 days for the same person. Nobody else sees or erases them.
   - A leave or a removal deletes those of the channel and its threads in the transaction of its messages, with those
     that an earlier sign-in of the same person left and that were not read back yet. A channel that is archived, closed or only
-    missing from a list keeps them.
-  - Drafts that an older version had in the saved state move into the table once it has been read, where it has nothing newer. Until then they stay
-    in the saved state.
+    missing from a list keeps them. The fields of threads that are not open are emptied too.
   - Open edits and chosen files are not in the table.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:

@@ -3,7 +3,6 @@ package app.mobile.ui.feed
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.mobile.chats.draftKey
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -27,25 +26,14 @@ class ThreadTextsViewModel @Inject constructor(
             val texts = try {
                 savedState.get<String>(key)?.let { Json.decodeFromString(ThreadTexts.serializer(), it) }
             } catch (_: IllegalArgumentException) {
+                // Damaged, or from before the drafts were in Room.
                 null
             }
             // Written again below, unless it is of another sign-in.
             savedState.remove<String>(key)
             texts?.let(composers::restore)
-            if (texts?.draft != null) keepWaiting(texts.copy(edit = null, editName = null))
         }
         viewModelScope.launch { composers.texts.collect(::save) }
-    }
-
-    /** The draft that an older version had here, apart from the open edits: until the disk is read, see [Drafts.adopt]. */
-    private fun keepWaiting(draft: ThreadTexts) {
-        val key = PREFIX + "draft:" + draft.rootId
-        viewModelScope.launch {
-            composers.waitingDrafts.collect { waiting ->
-                if (draftKey(draft.channelId, draft.rootId) in waiting) savedState[key] = Json.encodeToString(ThreadTexts.serializer(), draft)
-                else savedState.remove<String>(key)
-            }
-        }
     }
 
     private fun save(all: Map<String, ThreadTexts>) {

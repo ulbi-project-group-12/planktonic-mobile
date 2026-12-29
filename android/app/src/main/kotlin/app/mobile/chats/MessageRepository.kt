@@ -1379,7 +1379,7 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    private suspend fun storeFormerDrafts() = drafts.former().forEach { store(it) }
+    private suspend fun storeFormerDrafts() = drafts.former.value.forEach { store(it) }
 
     private suspend fun store(write: DraftWrite) {
         if (!signIns.isSignedOut(write.authorId, write.signInId)) {
