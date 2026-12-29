@@ -305,7 +305,7 @@ struct ChannelPinsOrderTests {
     @Test func onlyAReadAskedAfterTheRefusalBringsThePinsBack() async {
         let world = await PinWorld()
         // Without the feed, whose own pages would tell of the access too.
-        world.pins.attach(to: nil, pause: PinsPause())
+        world.pins.attach(to: nil, pause: ListsPause())
         await world.server.fail(.answer(404, "channel.not_found"))
         world.press(4)
         await world.expectOut("pin 4")
@@ -474,7 +474,7 @@ struct ChannelPinsOrderTests {
     /// A press that was made later and succeeded does not tell whether the access was lost after it.
     @Test func aRefusedListHidesAlsoAfterALaterPressSucceeded() async {
         let world = await PinWorld()
-        world.pins.attach(to: nil, pause: PinsPause())
+        world.pins.attach(to: nil, pause: ListsPause())
         await world.server.fail(.answer(404, "channel.not_found"))
         world.pins.refetch()
         await world.expectOut("list")
@@ -496,7 +496,7 @@ struct ChannelPinsOrderTests {
 
     @Test func aRefusedPressHidesAlsoAfterALaterPressSucceeded() async {
         let world = await PinWorld()
-        world.pins.attach(to: nil, pause: PinsPause())
+        world.pins.attach(to: nil, pause: ListsPause())
         await world.server.fail(.answer(404, "channel.not_found"))
         world.press(4)
         await world.expectOut("pin 4")
@@ -532,7 +532,7 @@ struct ChannelPinsOrderTests {
     @Test func theRefusalOfAReplacedReadHides() async {
         for laterAnswers in [false, true] {
             let world = await PinWorld()
-            world.pins.attach(to: nil, pause: PinsPause())
+            world.pins.attach(to: nil, pause: ListsPause())
             await world.server.fail(.answer(403, "channel.forbidden"))
             world.pins.refetch()
             await world.expectOut("list")
@@ -773,7 +773,7 @@ struct ChannelPinsOrderTests {
 
     @Test func aQueuedReadLooksAtThePauseAgain() async {
         let world = await PinWorld()
-        let pause = PinsPause()
+        let pause = ListsPause()
         world.pins.attach(to: nil, pause: pause)
         world.pins.refetch()
         #expect(world.pins.loading)
@@ -1611,7 +1611,7 @@ private final class PinChaos {
     private var random: SeededRandom
     private let server = PinServer(pinned: [2, 1])
     private let clock = ManualClock()
-    private var pause = PinsPause()
+    private var pause = ListsPause()
     private var pins: ChannelPins
     private var log: [String] = []
 
@@ -1947,7 +1947,7 @@ private final class PinChaos {
             old.retire()
             #expect(old.pins == nil && old.notice == nil, text)
             if isSignOut {
-                pause = PinsPause()
+                pause = ListsPause()
                 quietUntil = clock.now
                 for owner in owners + [old] { over.append(ObjectIdentifier(owner)) }
             }

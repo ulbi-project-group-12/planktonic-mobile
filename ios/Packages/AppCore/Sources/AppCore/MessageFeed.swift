@@ -2106,7 +2106,7 @@ public final class MessageFeed: ComposerDraft {
 
     /// The pins were refused. That hides nothing here: the feed's own read tells whether the channel is closed.
     /// False when the answer is an old one.
-    func noteRefusedPins(askedAt moment: [Int]) -> Bool {
+    func noteRefusedList(askedAt moment: [Int]) -> Bool {
         guard decides(moment) else { return false }
         if accessRefused { return noteRefused(askedAt: moment) }
         rereadAccess()

@@ -595,7 +595,7 @@ struct FeedRecoveryTests {
         await feed.loadLatest()
         let pages = await world.server.pages
         // Refused pins make the feed read its rows again.
-        #expect(feed.noteRefusedPins(askedAt: feed.accessMoment))
+        #expect(feed.noteRefusedList(askedAt: feed.accessMoment))
         await world.pass(seconds: 38)
         #expect(await world.server.pages == pages)
         #expect(await world.pass(upTo: 5) { await world.server.pages > pages })
