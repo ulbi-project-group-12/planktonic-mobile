@@ -343,7 +343,25 @@
     <string name="pins_unclear">No answer from the server. Open the pinned messages to check.</string>
 
     <!-- Saved messages (UL-606) -->
-    <string name="feed_not_found">This conversation was not found, or you no longer have access to it.</string>
+    <string name="channel_closed">This channel is not available to you.</string>
+    <string name="channel_closed_kept">What you have not sent is kept on this device.</string>
+    <string name="channel_closed_name">Unavailable channel</string>
+    <string name="lost_texts_where">You have lost access to a channel.</string>
+    <plurals name="lost_texts_messages">
+        <item quantity="one">%1$d message of yours was not sent.</item>
+        <item quantity="other">%1$d messages of yours were not sent.</item>
+    </plurals>
+    <plurals name="lost_texts_messages_maybe">
+        <item quantity="one">%1$d message of yours may not have been sent.</item>
+        <item quantity="other">%1$d messages of yours may not have been sent.</item>
+    </plurals>
+    <string name="lost_texts_files_maybe">The attached files may not have been sent.</string>
+    <string name="lost_texts_edit_maybe">Your edit may not have been saved.</string>
+    <string name="lost_texts_files">The attached files were not sent.</string>
+    <string name="lost_texts_edit">Your edit was not saved.</string>
+    <string name="lost_texts_copy">Copy my text</string>
+    <string name="lost_texts_copied">Text copied.</string>
+    <string name="lost_texts_not_copied">Could not copy the text.</string>
     <string name="saved_title">Saved</string>
     <string name="saved_add">Add to saved</string>
     <string name="saved_remove">Remove from saved</string>
@@ -355,6 +373,7 @@
     <string name="saved_unclear_here">No answer from the server. The list may be out of date.</string>
     <string name="saved_hint">Messages you saved for yourself. Only you see this list.</string>
     <string name="saved_empty">Nothing saved yet. Use “Add to saved” in a message\'s menu to keep it here.</string>
+    <string name="saved_all_closed">The messages saved here are in channels that are not available to you.</string>
     <string name="saved_loading">Loading saved messages</string>
     <string name="saved_load_failed">Couldn\'t load saved messages.</string>
     <string name="saved_older">Show older</string>

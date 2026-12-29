@@ -50,6 +50,8 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import app.mobile.R
+import app.mobile.chats.LostText
+import app.mobile.ui.feed.LostTextsNotice
 import app.mobile.data.local.ConversationKind
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.realtime.ConnectionBanner
@@ -66,6 +68,8 @@ data class ChannelRow(
     val unread: Int? = null,
     val mentions: Int? = null,
     val archived: Boolean = false,
+    /** Not open to the reader (UL-1055): nothing of it is told, its name neither. */
+    val isClosed: Boolean = false,
 )
 
 sealed interface SectionTitle {
@@ -96,6 +100,11 @@ data class ChatsUi(
     /** Archived channels (UL-834): not in the list, but an open one is named by its row. */
     val archived: List<ChannelRow> = emptyList(),
     val onNewChannel: (projectKey: String) -> Unit = {},
+    /** Sent into channels that are lost (UL-1055). */
+    val lost: List<LostText> = emptyList(),
+    val onCloseLost: (keys: List<String>) -> Unit = {},
+    /** The closed channels, listed or not, by id in lower case. */
+    val closed: Set<String> = emptySet(),
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
 
@@ -233,6 +242,9 @@ fun ChannelListPane(
         TopAppBar(title = title)
         ConnectionBanner(chats.connection)
         notice()
+        // The closed channel beside the list tells its own.
+        val told = selectedId?.takeIf { it.lowercase() in chats.closed }
+        LostTextsNotice(chats.lost.filterNot { it.channelId.equals(told, ignoreCase = true) }, chats.onCloseLost, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), isInList = true)
         PullToRefreshBox(isRefreshing = chats.refreshing, onRefresh = chats.onRefresh, modifier = Modifier.fillMaxSize()) {
             // Always a list, even when empty, so that a pull works on every state.
             LazyColumn(Modifier.fillMaxSize()) {
@@ -333,9 +345,9 @@ private fun ChannelListItem(channel: ChannelRow, selected: Boolean, onOpen: (Str
         }
     }
     ListItem(
-        headlineContent = { Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(if (channel.isClosed) stringResource(R.string.channel_closed_name) else channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = supporting?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-        leadingContent = { WithOnlineDot({ it.isPeerOnline(channel.id) }) { ChannelIcon(channel) } },
+        leadingContent = { WithOnlineDot({ !channel.isClosed && it.isPeerOnline(channel.id) }) { ChannelIcon(channel) } },
         trailingContent = badges,
         colors = if (selected) {
             ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -373,9 +385,13 @@ fun ChannelPane(
             title = {
                 // One node for a screen reader: an archived channel's name and its mark.
                 Column(Modifier.semantics(mergeDescendants = true) {}) {
-                    val name = channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found)
+                    val name = when {
+                        channel == null -> if (loading) "" else stringResource(R.string.chats_not_found)
+                        channel.isClosed -> stringResource(R.string.channel_closed_name)
+                        else -> channel.name
+                    }
                     if (channel?.kind == ConversationKind.DIRECT) {
-                        NameWithOnlineDot(name) { it.isPeerOnline(channel.id) }
+                        NameWithOnlineDot(name) { !channel.isClosed && it.isPeerOnline(channel.id) }
                     } else {
                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -392,7 +408,7 @@ fun ChannelPane(
                 }
             },
             actions = {
-                if (channel != null) pins?.invoke()
+                if (channel != null && !channel.isClosed) pins?.invoke()
                 if (onInfo != null && channel != null && channel.kind != ConversationKind.DIRECT) {
                     IconButton(onClick = onInfo) {
                         Icon(painterResource(R.drawable.ic_info), contentDescription = stringResource(R.string.channel_info))

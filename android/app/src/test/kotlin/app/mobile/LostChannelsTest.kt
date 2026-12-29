@@ -4,9 +4,11 @@ import androidx.lifecycle.viewModelScope
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.auth.SecretFile
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.GroupMembership
@@ -79,6 +81,7 @@ class LostChannelsTest {
     private val conversationDao = FakeConversationDao()
     private val messageDao = FakeMessageDao(conversationDao)
     private val preferences = FakePreferences()
+    private var closedFile: SecretFile? = null
     private val tokens = signedInStore()
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
@@ -121,7 +124,7 @@ class LostChannelsTest {
         val access = ChannelAccess()
         val messages = MessageRepository(
             messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L },
-            tokens.signIns, departed, removals,
+            tokens.signIns, departed, removals, closedChannels = ClosedChannels(closedFile),
         )
         val conversations = ConversationRepository(
             conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
@@ -620,6 +623,55 @@ class LostChannelsTest {
         assertTrue(messageDao.messages.value.isEmpty())
     }
 
+    /** A press is told of the limit while the loop asks about another channel: the loop goes no further, and goes on after it. */
+    @Test
+    fun aLimitThatAPressHearsOfStopsTheRound() = runLostTest {
+        val (app, ids) = withUnlisted(3)
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { id ->
+            if (id == lost) httpError(429, """{"retryAfterMs":120000}""") else gate.await().let { refusal(404, "channel.not_found") }
+        }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+        app.messages.closedChannels.retry(lost)
+        runCurrent()
+        assertEquals(2, questions.size)
+        gate.complete(Unit)
+        advanceTimeBy(119_000)
+        assertEquals("nothing before the server's time", 2, questions.size)
+        advanceTimeBy(1_001)
+        assertEquals(ids.toSet(), questions.toSet() - lost)
+        assertTrue(messageDao.messages.value.isEmpty())
+    }
+
+    /** The channel can be read when it is asked about, and is refused before that answer comes: the refusal is the news. */
+    @Test
+    fun aGoodAnswerOlderThanARefusalMakesNoLongPause() = runLostTest {
+        val app = process()
+        app.start()
+        listing(lost)
+        app.conversations.refresh("team")
+        messagesApi.seed(2)
+        app.messages.refreshLatest(lost)
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { gate.await().let { null } }
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        runCurrent()
+        assertEquals(1, questions.size)
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(lost in app.messages.closedChannels)
+        advanceTimeBy(10_001)
+        assertEquals("asked again after the first pause", 2, questions.size)
+        assertFalse(lost in app.messages.closedChannels)
+    }
+
     /** A noted channel, one whose feed is refused and one that no list has. */
     @Test
     fun oneLimitHoldsEveryKindOfQuestionForAsLongAsTheServerSays() = runLostTest {
@@ -771,7 +823,7 @@ class LostChannelsTest {
         assertEquals(0, app.messages.removals(lost))
         advanceTimeBy(10_001)
         assertEquals("a later answer decides", goesLater, stored().isEmpty())
-        assertEquals(if (goesLater) 2 else 1, questions.size)
+        assertEquals(2, questions.size)
     }
 
     @Test
@@ -787,6 +839,32 @@ class LostChannelsTest {
     fun aListThatHasTheChannelAgainDuringTheQuestion() = overtaken(goesLater = false) {
         listing(lost)
         conversations.refresh("team")
+        nextQuestionIsReadable()
+    }
+
+    private fun nextQuestionIsReadable() {
+        val asked = questions.size
+        val first = messagesApi.accessAnswer
+        messagesApi.accessAnswer = { if (questions.size <= asked) first(it) else null }
+    }
+
+    /** Each removal asks for the list, and each list is a reason to ask: neither may go on without end. */
+    @Test
+    fun aListThatKeepsNamingWhatTheServerRefusesIsNoLoop() = runLostTest {
+        val app = loaded()
+        app.connect()
+        listing(lost)
+        messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
+        lists = 0
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        advanceTimeBy(5_000)
+        assertTrue("${questions.size} questions, $lists lists", questions.size <= 3 && lists <= 3)
+        advanceTimeBy(3_600_000)
+        assertTrue("${questions.size} questions, $lists lists", questions.size <= 15 && lists <= 15)
+        assertTrue(lost in app.messages.closedChannels)
+        messagesApi.accessAnswer = { null }
+        advanceTimeBy(600_001)
+        assertFalse(lost in app.messages.closedChannels)
     }
 
     /** Another list of the same refresh fails, so nothing of it is stored. */
@@ -827,6 +905,7 @@ class LostChannelsTest {
         channelsApi.open = { ChannelOpenDirectMessage200Response(CHANNEL) }
         conversations.openDirectMessage("team", idOf("user:Ada").toString())
         conversations.addCreated("team", lost, ConversationKind.DIRECT, "Ada")
+        nextQuestionIsReadable()
     }
 
     @Test
@@ -983,7 +1062,7 @@ class LostChannelsTest {
         runCurrent()
 
         assertEquals(listOf("back"), stored().filter { it.seq == null }.map { it.body })
-        assertEquals(1, questions.size)
+        assertEquals("and once when a list had it again", 2, questions.size)
     }
 
     /** Listed again in either way, read again, or another user: what the removal said about later messages is over, and a loss is asked about. */
@@ -1038,6 +1117,7 @@ class LostChannelsTest {
         listing(lost)
         app.conversations.refresh("team")
         app.messages.send(lost, "back")
+        nextQuestionIsReadable()
 
         release.complete(Unit)
         runCurrent()
@@ -1191,6 +1271,25 @@ class LostChannelsTest {
                 assertGone(next)
             }
         }
+    }
+
+    /** Nothing else happens: the growing pauses repeat it (UL-1055). */
+    @Test
+    fun aDeletionThatRoomRefusesIsRepeatedByItself() = runLostTest {
+        val app = loaded()
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        serverSaysOut()
+        messageDao.deleteChannelFailure = IOException("disk full")
+        app.conversations.refresh("team")
+        advanceTimeBy(3_600_000)
+        assertEquals(3, stored().size)
+        questions.clear()
+        advanceTimeBy(3_600_000)
+        assertEquals("every ten minutes in the end", 6, questions.size)
+        messageDao.deleteChannelFailure = null
+        advanceTimeBy(600_001)
+        assertGone(app)
     }
 
     /** The later answer is about the access, not about what the first deletion was to take. */
@@ -1773,6 +1872,58 @@ class LostChannelsTest {
 
         assertGone(app)
         assertTrue(app.conversations.observe("team").first().isEmpty())
+    }
+
+    /** Nothing else happens on the device: the question comes by itself once Room answers again. */
+    @Test
+    fun aRoomThatCannotSayWhatIsStoredIsAskedAgain() = runLostTest {
+        val app = loaded()
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        serverSaysOut()
+        messageDao.storedChannelsFailure = IOException("disk")
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        advanceTimeBy(3_600_000)
+        assertEquals(emptyList<String>(), questions)
+        messageDao.storedChannelsFailure = null
+        advanceTimeBy(600_001)
+        assertEquals(listOf(lost), questions)
+    }
+
+    /** Removed, and refused once more at "Try again": it is asked about like any other, and opens without a new connection or a list that has it. */
+    @Test
+    fun aRefusalAfterARemovalIsAskedAbout() = runLostTest {
+        val app = loaded()
+        app.sync.onState(ConnectionState.CONNECTED)
+        serverSaysOut()
+        app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+        advanceTimeBy(3_600_000)
+        questions.clear()
+        var answers = 0
+        messagesApi.accessAnswer = { if (answers++ == 0) noChannel() else if (answers < 4) IOException("offline") else null }
+        app.messages.closedChannels.retry(lost)
+        runCurrent()
+        assertTrue(lost in app.messages.closedChannels)
+        advanceTimeBy(60_000)
+        assertEquals("the press, and the loop with its pauses", 4, questions.size)
+        assertFalse(lost in app.messages.closedChannels)
+    }
+
+    /** The disk fails once, and so does every question: the next process still knows that the channel is closed. */
+    @Test
+    fun aClosureThatTheDiskMissedIsWrittenByTheLoop() = runLostTest {
+        closedFile = preferences.file("closed")
+        val app = loaded()
+        app.sync.onState(ConnectionState.CONNECTED)
+        advanceTimeBy(60_000)
+        messagesApi.accessAnswer = { IOException("offline") }
+        preferences.broken = "closed"
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        advanceTimeBy(60_000)
+        assertEquals(emptySet<String>(), ClosedChannels(preferences.copyOfDisk().file("closed")).ids.value)
+        preferences.broken = null
+        advanceTimeBy(600_001)
+        assertEquals(setOf(lost), ClosedChannels(preferences.copyOfDisk().file("closed")).ids.value)
     }
 
     // In any order.

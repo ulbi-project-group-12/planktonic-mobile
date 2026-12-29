@@ -8,6 +8,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.Configuration
 import app.mobile.auth.AccountCleanup
 import app.mobile.files.AttachmentSessionCleanup
+import app.mobile.push.ClosedChannelNotifications
 import app.mobile.push.MessageNotifications
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -35,6 +36,9 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
 
     @Inject
     lateinit var push: PushRegistrar
+
+    @Inject
+    lateinit var closedNotifications: ClosedChannelNotifications
 
     @Inject
     lateinit var languageSync: ProfileLanguageSync
@@ -66,6 +70,7 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
         languageSync.start()
         MessageNotifications.createChannel(this)
         push.start()
+        closedNotifications.start()
         attachmentCleanup.start()
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {

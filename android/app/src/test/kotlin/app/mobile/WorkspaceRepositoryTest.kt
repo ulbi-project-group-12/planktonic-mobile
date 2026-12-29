@@ -8,6 +8,7 @@ import app.mobile.workspace.Workspace
 import app.mobile.workspace.WorkspaceRepository
 import app.mobile.workspace.WorkspaceResult
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -76,6 +77,33 @@ class WorkspaceRepositoryTest {
         workspaceApi.list = { listOf(workspace("core")) }
         assertEquals(WorkspaceResult.Forbidden, repository.select("mobile"))
         assertEquals("core", current.slug.value)
+    }
+
+    /** Another choice was made while the refused one was asked about, or while the list was read after it. */
+    @Test
+    fun aLateRefusalChangesNothingOnceTheChoiceIsNotWanted() = runTest {
+        workspaceApi.list = { listOf(workspace("core"), workspace("mobile"), workspace("design")) }
+        repository.refresh()
+        for (status in listOf(403, 404)) {
+            var isWanted = true
+            workspaceApi.get = {
+                repository.switchTo("mobile")
+                isWanted = false
+                throw httpError(status)
+            }
+            repository.select("design") { isWanted }
+            assertEquals("mobile", current.slug.value)
+        }
+        workspaceApi.get = { throw httpError(403) }
+        workspaceApi.list = {
+            runBlocking { repository.switchTo("mobile") }
+            throw IOException("offline")
+        }
+        repository.select("design")
+        assertEquals("mobile", current.slug.value)
+        workspaceApi.list = { throw IOException("offline") }
+        repository.select("design")
+        assertEquals("nobody chose meanwhile", "core", current.slug.value)
     }
 
     @Test

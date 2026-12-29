@@ -325,6 +325,9 @@ class MessageRepository @Inject constructor(
     private val pendingRemovals: PendingRemovals = PendingRemovals(),
     /** The same as [reactions] for the tasks made from the rows (UL-643). */
     val plaques: TaskPlaques = TaskPlaques(),
+    /** Of which channels nothing shows (UL-1055): [reactions] decides it. */
+    val closedChannels: ClosedChannels = ClosedChannels(),
+    val lostTexts: LostTexts = LostTexts(),
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
@@ -333,7 +336,7 @@ class MessageRepository @Inject constructor(
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
 
     /** What is known of reactions beside the rows; it lies over every row a screen gets. */
-    val reactions = ReactionLedger()
+    val reactions = ReactionLedger(closing = closedChannels)
 
     /** The same for the threads under the rows. */
     val threads = ThreadSummaries(isHidden = reactions::isHidden)
@@ -394,6 +397,18 @@ class MessageRepository @Inject constructor(
 
     fun noteWriting(channelId: String) {
         written.merge(channelId.lowercase(), 1, Int::plus)
+    }
+
+    /** Save was pressed on an edit of the message; null: a new edit of it begins. */
+    fun noteSave(authorId: String, clientMsgId: String, save: LostText.Save?) {
+        val key = LostTexts.editKey(authorId, clientMsgId)
+        if (save == null) lostTexts.forgetPress(key) else lostTexts.press(key, save)
+    }
+
+    /** The server said a clear no to the message, or to a reply that is gone, and has it from no earlier try. */
+    fun noteNotSent(clientMsgId: String) {
+        neverSent += clientMsgId
+        lostTexts.refuse(clientMsgId)
     }
 
     /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */
@@ -550,6 +565,9 @@ class MessageRepository @Inject constructor(
 
     fun observeHasMoreBefore(channelId: String): Flow<Boolean> =
         dao.observeHistory(channelId).map { it?.hasMoreBefore ?: false }.distinctUntilChanged()
+
+    /** Who is signed in, for what a screen may keep over a failure of Room but not over an account change. */
+    val signInChanges: Flow<Int?> get() = signIns.changes
 
     /** Member names by user id, for the authors of a workspace's feeds. */
     fun observeMemberNames(slug: String): Flow<Map<String, String>> =
@@ -773,7 +791,7 @@ class MessageRepository @Inject constructor(
             val page = try {
                 messagesApi(request)
             } catch (error: HttpException) {
-                if (error.code() in REFUSALS) hideReactions(channelId, askedAt)
+                if (error.isChannelRefusal()) hideReactions(channelId, askedAt, tasksAskedAt)
                 throw error
             }
             // Here no reactions means that there are none.
@@ -803,10 +821,11 @@ class MessageRepository @Inject constructor(
     }
 
     /** See [ReactionLedger.refuse]. The rows on screen are read again, which ends it once the server allows that. */
-    private suspend fun SignedIn.hideReactions(channelId: String, askedAt: Long): Boolean {
-        val isNews = reactions.refuse(channelId.lowercase(), askedAt)
+    private suspend fun SignedIn.hideReactions(channelId: String, askedAt: Long, tasksAskedAt: Long? = null): Boolean {
+        // In its own sign-in, or the next one would find the channel closed.
+        val isNews = write { reactions.refuse(channelId.lowercase(), askedAt) }
         if (isNews) {
-            plaques.refuse(listOf(channelId))
+            plaques.refuse(listOf(channelId), tasksAskedAt)
             doubt(channelId)
         }
         // While Room fails they are hidden all the same, and this or the next write tries again.
@@ -814,8 +833,24 @@ class MessageRepository @Inject constructor(
         return isNews
     }
 
-    /** The server refused a reaction, sent at [askedAt], because of the channel. False when it was read since. */
+    /** The server refused a request beside the history, sent at [askedAt], because of the channel. False when that is no news. */
     suspend fun noteRefused(channelId: String, askedAt: Long): Boolean = signIns.boundOr(true) { hideReactions(channelId, askedAt) }
+
+    /** The same of a write, whose refusal may also be about the right to write: only "no such channel" counts. */
+    private suspend fun noteLost(channelId: String, askedAt: Long, error: HttpException) {
+        if (error.code() == 404 && error.peekCode() == "channel.not_found") noteRefused(channelId, askedAt)
+    }
+
+    /** Something beside the messages (pins, saved ones) was refused, asked for at [askedAt]: that alone closes nothing, a read of the messages decides. */
+    suspend fun askAfterRefusal(channelId: String, askedAt: Long) = signIns.boundOr(Unit) {
+        if (!reactions.isDoubted(channelId.lowercase(), askedAt)) return@boundOr
+        try {
+            refreshLatest(channelId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
+    }
 
     /** `reaction:changed` (UL-602). Whose reaction it is, is known from the session: no event waits for the profile. */
     suspend fun applyReaction(change: ReactionChange) = signIns.bound {
@@ -1193,6 +1228,7 @@ class MessageRepository @Inject constructor(
     /** Converts a wire copy, whatever brought it: every tombstone is told to [reactions] and [plaques] here. */
     fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity {
         val row = withRememberedSettlements(message.toEntity())
+        lostTexts.hear(row.authorId, row.clientMsgId, row.body, row.version)
         if (row.deleted && row.id != null) {
             reactions.noteDeleted(row.channelId, row.id)
             plaques.noteDeleted(row.id)
@@ -1314,7 +1350,9 @@ class MessageRepository @Inject constructor(
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 neverSent += message.clientMsgId
+                lostTexts.press(message.clientMsgId)
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
+                reactions.noteStored(channelId)
                 try {
                     scheduler.schedule(channelId)
                 } catch (_: Exception) {
@@ -1339,6 +1377,7 @@ class MessageRepository @Inject constructor(
             val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED && !it.hasInvalidFiles() } ?: return
             withContext(NonCancellable) {
                 dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
+                lostTexts.press(clientMsgId)
                 scheduler.schedule(failed.channelId)
             }
         }
@@ -1479,6 +1518,7 @@ class MessageRepository @Inject constructor(
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
             var isFirst = false
+            val sentAt = reactions.nextMoment()
             try {
                 val askedAt = verified.now
                 val saved = leaving({ mayLeave(message) }) {
@@ -1507,7 +1547,10 @@ class MessageRepository @Inject constructor(
             } catch (_: NotSentException) {
                 continue
             } catch (error: HttpException) {
+                // A clear no: as if it had not gone out.
+                if (isFirst && error.code() in 400..499 && error.code() != 408) noteNotSent(message.clientMsgId)
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
+                noteLost(channelId, sentAt, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
                     write { refuseFiles(message) }
                 } else {
@@ -1620,10 +1663,12 @@ class MessageRepository @Inject constructor(
     ): WindowChangeResult {
         var result: WindowChangeResult? = null
         ownChangesState.update { it.started(before, change) }
+        val sentAt = reactions.nextMoment()
         try {
             result = try {
                 WindowChangeResult.Done(entityFromWire(request()))
             } catch (error: HttpException) {
+                noteLost(before.channelId, sentAt, error)
                 when (error.code()) {
                     400, 413, 422 -> WindowChangeResult.Refused
                     401 -> WindowChangeResult.Unauthorized
@@ -1723,7 +1768,7 @@ class MessageRepository @Inject constructor(
                         if (channelId !in unopened) return@withLock
                     }
                     // A refusal from before the channel could be read again is only a failed read.
-                    val refusal = (error as? HttpException)?.code() in REFUSALS && proofs == (accessProofs[channelId] ?: 0)
+                    val refusal = (error as? HttpException)?.isChannelRefusal() == true && proofs == (accessProofs[channelId] ?: 0)
                     noteFailedCatchUp(channelId, refusal)
                 }
             }
@@ -1739,19 +1784,21 @@ class MessageRepository @Inject constructor(
         behindState.update { if (refusal) it - channelId else it + channelId }
     }
 
-    /** The conversation list has these channels: one that was refused is worth another read. */
-    suspend fun retryRefused(listed: Set<String>) = runMutex.withLock {
-        listed.forEach { accessProofs.merge(it, 1, Int::plus) }
-        askAgain(refused.value.intersect(listed))
-    }
+    /** The conversation list has these channels: a refusal from before counts no more. */
+    suspend fun noteListed(listed: Set<String>) = runMutex.withLock { listed.forEach { accessProofs.merge(it, 1, Int::plus) } }
 
-    /** A refusal may have been a passing one: worth another read, though nothing says that access is back. */
-    suspend fun askRefusedAgain(channelId: String) = runMutex.withLock { askAgain(refused.value.intersect(setOf(channelId))) }
-
-    /** Under [runMutex]. */
-    private fun askAgain(channels: Set<String>) {
-        refusedState.update { it - channels }
-        behindState.update { it + channels }
+    /**
+     * [opened] were closed in [signIn] and can be read again: their feeds read at once what came meanwhile, and so do those whose
+     * refusal was older than what was read. A failure of before is over.
+     */
+    suspend fun catchUpOpened(opened: Set<String>, signIn: Int) = signIns.boundOr(Unit, signIn) {
+        write {
+            runMutex.withLock {
+                val open = (opened + refused.value).filterTo(mutableSetOf()) { it !in closedChannels }
+                for (state in listOf(refusedState, failingState)) state.update { it - open }
+                behindState.update { it + open }
+            }
+        }
     }
 
     /** Reads what a channel in [behind] lacks; false when it has to be asked for again, after a pause. */
@@ -1818,7 +1865,8 @@ class MessageRepository @Inject constructor(
      * it names or, null, all; it is given the ones there are): when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
      * a Send waits, and is refused when the user is out. [closesChat], asked once the rows are gone:
-     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`.
+     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`. What
+     * the user has just sent is told, but not what a leave took along: [LostTexts] knows which it is.
      */
     suspend fun leaveChannel(
         channelId: String,
@@ -1828,14 +1876,50 @@ class MessageRepository @Inject constructor(
         runMutex.withLock {
             withContext(NonCancellable) {
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
-                val isRemoved = removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }
+                var lost = emptyList<LostText>()
+                var keepsRows = false
+                val isRemoved = removeRow(unsent) { only ->
+                    keepsRows = only != null && !only.containsAll(unsent)
+                    lost = justSent(channelId, only)
+                    dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only)
+                }
                 if (!isRemoved) return@withContext false
+                tellLost(lost)
                 if (closesChat()) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
+                if (keepsRows) reactions.noteStored(channelId)
                 true
             }
         }
+
+    /** Under [runMutex]: what the user has sent in this process and the server has not confirmed; of it, what [only] names. */
+    private suspend fun justSent(channelId: String, only: Set<String>?): List<LostText> {
+        val signIn = signIns.current ?: return emptyList()
+        return dao.unsent()
+            .filter { it.channelId == channelId && it.signInId == signIns.currentId && (only == null || it.clientMsgId in only) }
+            .map { LostText(it.clientMsgId, channelId, rootId = null, signIn, it.body, hasFiles = it.attachments().isNotEmpty(), mayBeSent = it.clientMsgId !in neverSent) }
+    }
+
+    /** These went with their channel. The mentions of a message become names again, as they were typed. */
+    suspend fun tellLost(texts: List<LostText>) {
+        if (texts.isEmpty()) return
+        // At once: its save may succeed while Room is asked for the names. A message heard of by then is not told, see [LostTexts.add].
+        lostTexts.add(texts.filter { it.isEdit })
+        val ids = texts.filterNot { it.isEdit }.flatMap { mentionedUserIds(it.text) }.distinct()
+        val people = try {
+            if (ids.isEmpty()) emptyList() else dao.membersOf(ids).distinctBy { it.userId }.map { MentionCandidate(it.userId, it.name) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The text matters more than the names in it.
+            emptyList()
+        }
+        val named = withMentionLabels(people)
+        lostTexts.add(texts.filterNot { it.isEdit }.map { it.copy(text = decodeMentions(it.text, named).first) })
+        // Refused while Room was asked for the names.
+        texts.filter { it.key in neverSent }.forEach { lostTexts.refuse(it.key) }
+    }
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
 
@@ -1878,17 +1962,21 @@ class MessageRepository @Inject constructor(
     private suspend fun forget(ids: List<String>) {
         ids.forEach { id ->
             countRemoval(id)
+            var isDeleted = false
             try {
+                val lost = justSent(id, only = null)
                 dao.deleteChannel(id, signIns.currentId, clock.now())
+                isDeleted = true
+                tellLost(lost)
             } finally {
                 // Also of rows that stay: whoever is back finds them stale. At once: the deletion of the next one may throw.
-                forgetState(listOf(id))
+                forgetState(listOf(id), isDeleted)
             }
         }
     }
 
-    /** Under [runMutex]: what is known of these channels beside their rows. */
-    private fun forgetState(ids: List<String>) {
+    /** Under [runMutex]: what is known of these channels beside their rows, which are gone if [isDeleted]. */
+    private fun forgetState(ids: List<String>, isDeleted: Boolean = true) {
         ids.forEach { id ->
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()
@@ -1896,7 +1984,7 @@ class MessageRepository @Inject constructor(
             accessProofs -= id.lowercase()
         }
         verified.forget(ids)
-        reactions.forget(ids)
+        reactions.forget(ids, isDeleted)
         threads.forget(ids)
         plaques.refuse(ids)
         liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
@@ -2024,10 +2112,12 @@ class MessageRepository @Inject constructor(
             withContext(NonCancellable) {
                 signOuts += 1
                 verified.clear()
-                reactions.clear()
+                reactions.clear(keepsClosed = true)
                 threads.clear()
                 plaques.clear()
+                lostTexts.clear()
                 stored()
+                reactions.clear()
                 newestLive.clear()
                 failedCatchUps.clear()
                 unopened.clear()
@@ -2057,9 +2147,6 @@ class MessageRepository @Inject constructor(
         /** `isStaleCopy` in feed-sync.ts. */
         fun isStaleCopy(known: MessageEntity, incoming: MessageEntity): Boolean =
             (known.deleted && !incoming.deleted) || incoming.version < known.version
-
-        /** The channel cannot be read now, and asking again will not change that. */
-        private val REFUSALS = setOf(403, 404)
 
         /** Who answered last, as many as the server names. */
         private const val REPLIERS_KEPT = 3

@@ -63,6 +63,8 @@ data class SavedListState(
     val hasOlder: Boolean = false,
     val loadingOlder: Boolean = false,
     val olderFailed: Boolean = false,
+    /** Some are left out: their channels are not open to the reader (UL-1055). */
+    val hidesClosed: Boolean = false,
 )
 
 /** Why a save or a removal did not go through, for the screen it was pressed on: a feed, or the list of the workspace [slug]. */
@@ -462,25 +464,19 @@ class SavedRepository @Inject constructor(
         if (channel.reading !== reading) return false
         channel.reading = null
         channel.failed = true
-        val isRefused = answer?.status in REFUSALS && refuse(channel, reading.at)
+        val isRefusal = answer?.isChannelRefusal == true
+        val isRefused = isRefusal && refuse(channel, reading.at)
         settleLost(channel, reading)
-        if (channel.isWanted || (answer?.status !in REFUSALS && recoveredAt > reading.at)) want(channel)
+        if (channel.isWanted || (!isRefusal && recoveredAt > reading.at)) want(channel)
         return isRefused
     }
 
-    /** The feed hides what a refusal hides, and its own read decides. */
-    private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) {
+    /** The feed's own read decides whether the channel is lost. One asked for since may have done so already, and then nobody else tells. */
+    private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) =
         signIns.boundOr(Unit, signIn) {
-            if (messages.noteRefused(channelId, askedAt)) {
-                try {
-                    messages.refreshLatest(channelId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                }
-            }
+            messages.askAfterRefusal(channelId, askedAt)
+            write { change {} }
         }
-    }
 
     /**
      * After a 429 no read goes out by itself before the server's time, or after a pause that grows. What the reader
@@ -543,7 +539,7 @@ class SavedRepository @Inject constructor(
                     hold(answer)
                     // Else the reader was removed from the channel.
                     if (writes[write.messageId] === write) {
-                        isNews = answer != null && isOfChannel(answer) && refuse(channel(write.channelId), write.at)
+                        isNews = answer != null && answer.isChannelRefusal && refuse(channel(write.channelId), write.at)
                         settle(write, isDone = failure == null, answer)
                     } else {
                         false
@@ -553,8 +549,6 @@ class SavedRepository @Inject constructor(
             } while (goesOn == true)
         }
     }
-
-    private fun isOfChannel(answer: UploadApiException) = answer.status in REFUSALS && answer.code != MESSAGE_GONE
 
     /** The request of [write] has ended. True when the reader wants something else by now. */
     private fun settle(write: Write, isDone: Boolean, answer: UploadApiException?): Boolean {
@@ -770,7 +764,8 @@ class SavedRepository @Inject constructor(
                 slug = slug,
                 entries = this.rows?.values?.filter { row ->
                     val channel = channel(row.entry.message.channelId)
-                    row.at > bar(channel) && evidence(channel, row.entry.messageId, row)?.saved != false
+                    // Kept while the channel is closed: a list is no read of its messages, which alone opens it.
+                    row.at > bar(channel) && !ledger.isRefused(channel.id) && evidence(channel, row.entry.messageId, row)?.saved != false
                 }?.map { row -> row.entry.copy(isRemoving = writes[row.entry.messageId]?.wish == false) }
                     ?.sortedWith(compareByDescending<SavedEntry> { it.savedAt }.thenByDescending { it.messageId }),
                 loading = reading?.isOlder == false || isWanted || isAsked,
@@ -778,6 +773,7 @@ class SavedRepository @Inject constructor(
                 hasOlder = cursor != null,
                 loadingOlder = reading?.isOlder == true || isOlderWanted,
                 olderFailed = olderFailed,
+                hidesClosed = this.rows?.values?.any { ledger.isRefused(it.entry.message.channelId.lowercase()) } == true,
             )
         }
     }

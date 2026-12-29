@@ -26,6 +26,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import app.mobile.R
+import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.MentionPick
 import app.mobile.chats.encodeMentions
 import app.mobile.data.local.MessageEntity
@@ -98,6 +100,13 @@ data class MessageEdit(
 ) {
     /** [text] as the server gets it. */
     val body: String get() = encodeMentions(text, picks)
+
+    /** What a Save now is pressed on. */
+    internal val save: LostText.Save get() = LostText.Save(text, body, version)
+
+    /** For [LostTexts], which knows whether Save was pressed, and on what. */
+    internal fun lost(signIn: Int, rootId: String?): LostText =
+        LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true)
 
     fun with(field: ComposerText): MessageEdit = copy(
         text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,

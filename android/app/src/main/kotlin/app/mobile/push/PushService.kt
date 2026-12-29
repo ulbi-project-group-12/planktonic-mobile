@@ -2,6 +2,7 @@ package app.mobile.push
 
 import app.mobile.auth.TokenStore
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -25,6 +26,9 @@ class PushService : FirebaseMessagingService() {
     @Inject
     lateinit var access: ChannelAccess
 
+    @Inject
+    lateinit var closedChannels: ClosedChannels
+
     override fun onNewToken(token: String) {
         registrar.onNewToken(token)
     }
@@ -35,6 +39,9 @@ class PushService : FirebaseMessagingService() {
         val channelId = PushExtras.target(message.data::get)?.channelId
         // Only its members get one. At most a question that is out is asked again: a late push keeps no lost channel.
         channelId?.let(access::notePush)
+        // Nothing of it shows until it is read again (UL-1055).
+        fun isClosed() = channelId != null && channelId in closedChannels
+        if (isClosed()) return
         val notification = message.notification ?: return
         // Some launchers aggregate Notification.number over the active notifications. Ours are
         // one per conversation, so this one carries that conversation's count, never a total twice.
@@ -42,12 +49,12 @@ class PushService : FirebaseMessagingService() {
             // The number is an extra: a slow or failing database must not cost the notification.
             runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } } }.getOrNull()
         }
-        // The account may have changed while the database answered.
-        if (tokens.session.value?.signIn != session.signIn) return
+        // The account may have changed or the channel closed while the database answered.
+        if (isClosed() || tokens.session.value?.signIn != session.signIn) return
         MessageNotifications.show(this, notification.title, notification.body, message.data, unread)
         // Or right after that check: its notifications may have been removed before this one was shown. Only
         // this one goes, the others may be the next account's.
-        if (tokens.session.value?.signIn != session.signIn) MessageNotifications.cancel(this, message.data)
+        if (isClosed() || tokens.session.value?.signIn != session.signIn) MessageNotifications.cancel(this, message.data)
     }
 
     private companion object {

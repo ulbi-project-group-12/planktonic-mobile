@@ -602,7 +602,7 @@ class FeedRacesTest {
         messages.refreshLatest(channel)
         api.server += serverMessage(4)
         val late = refusedLate()
-        messages.retryRefused(setOf(channel))
+        messages.noteListed(setOf(channel))
         late.complete(Unit)
         advanceTimeBy(60_000)
         assertEquals((1L..4L).toList(), seqs())
@@ -990,7 +990,7 @@ class FeedRacesTest {
         var access = true
         suspend fun listedAgain() {
             access = true
-            messages.retryRefused(setOf(channel))
+            messages.noteListed(setOf(channel))
         }
         api.beforeList = { _, _, _ ->
             delay(random.nextLong(300))

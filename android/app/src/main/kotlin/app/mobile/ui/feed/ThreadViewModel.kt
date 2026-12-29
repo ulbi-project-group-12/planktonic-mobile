@@ -2,6 +2,8 @@ package app.mobile.ui.feed
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.chats.ChannelClosure
+import app.mobile.chats.LostText
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -69,6 +72,12 @@ data class ThreadUi(
     val archived: Boolean = false,
     /** Whom an `@` offers. */
     val mentionable: MentionPeople? = null,
+    /** Unless it is open, nothing else is here (UL-1055). */
+    val closure: ChannelClosure = ChannelClosure.OPEN,
+    /** Sent here, and gone with the channel. */
+    val lost: List<LostText> = emptyList(),
+    /** Something written in the closed thread is kept. */
+    val keepsText: Boolean = false,
 )
 
 /**
@@ -105,13 +114,16 @@ class ThreadViewModel @Inject constructor(
 
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
 
-    /** By user id in lower case; the last ones when Room fails. */
-    private val names = slug.flatMapLatest { it?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
-        .map { all -> all.mapKeys { it.key.lowercase() } }
-        .retryWhen { failure, _ ->
-            if (failure !is CancellationException) delay(FeedViewModel.NAMES_PAUSE_MS)
-            failure !is CancellationException
-        }
+    /** By user id in lower case; the last ones when Room fails, but never those of another account. */
+    private val names = messages.signInChanges.flatMapLatest {
+        slug.flatMapLatest { it?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
+            .map { all -> all.mapKeys { it.key.lowercase() } }
+            .retryWhen { failure, _ ->
+                if (failure !is CancellationException) delay(FeedViewModel.NAMES_PAUSE_MS)
+                failure !is CancellationException
+            }
+            .onStart { emit(emptyMap()) }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     private val readerId = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -142,10 +154,19 @@ class ThreadViewModel @Inject constructor(
         root?.let { messages.withFileSettlements(own.over(it), settlements) }
     }
 
-    private data class Reader(val id: String?, val names: Map<String, String>)
+    private data class Reader(val id: String?, val names: Map<String, String>, val closure: ChannelClosure, val lost: List<LostText>)
 
-    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, ::Reader), writing) { state, root, follow, who, writing ->
-        val (reader, names) = who
+    private val closure = open.flatMapLatest { thread ->
+        thread?.let { messages.closedChannels.observe(it.channelId, conversations.observeLost(it.channelId)) } ?: flowOf(ChannelClosure.OPEN)
+    }
+
+    private val lost = combine(open, messages.lostTexts.of(messages.signInChanges)) { thread, all -> all.value.orEmpty().filter { thread != null && it.rootId.equals(thread.rootId, ignoreCase = true) } }
+
+    fun closeLost(keys: List<String>) = messages.lostTexts.close(keys)
+
+    val ui: StateFlow<ThreadUi> = combine(state, root, follow, combine(readerId, names, closure, lost, ::Reader), writing) { state, root, follow, who, writing ->
+        val (reader, names, closure, lost) = who
+        if (closure != ChannelClosure.OPEN) return@combine ThreadUi(closure = closure, lost = lost, keepsText = writing.written.unsent.isNotEmpty() || writing.editing != null)
         fun List<ThreadReply>.shown() = map { writing.written.changes[it.id].over(it).toItem(names, reader, writing.moderates, writing.archived) }
         val replies = state.replies.shown()
         val ahead = state.ahead.shown()
@@ -239,6 +260,11 @@ class ThreadViewModel @Inject constructor(
         composerState.value = null
         open.value?.let(threads::close)
         open.value = null
+    }
+
+    /** "Try again" of a channel that is not open; the thread is read when it opens. */
+    fun retryAccess() {
+        open.value?.let { messages.closedChannels.retry(it.channelId) }
     }
 
     fun reload() {

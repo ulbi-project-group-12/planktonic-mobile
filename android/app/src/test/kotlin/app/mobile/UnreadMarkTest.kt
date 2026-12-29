@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.SerializationException
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
@@ -101,6 +102,26 @@ class UnreadMarkTest {
         runCurrent()
         assertEquals(listOf("11", "12"), marks())
         assertEquals(ChannelUnread(12, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+    /** A mark that is refused because of the channel closes it, and nothing in a closed channel counts as read (UL-1055). */
+    @Test
+    fun aClosedChannelIsNotRead() = runFailingTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        readStateApi.answer = { _, _ -> throw noChannel() }
+        viewModel.noteVisibleSeqs(setOf(11L))
+        advanceTimeBy(1_100)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
+        assertTrue(channel in messages.closedChannels)
+        readStateApi.answer = { _, _ -> throw httpError(503) }
+        viewModel.noteVisibleSeqs(setOf(11L, 12L))
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
     }
 
     @Test
@@ -294,7 +315,7 @@ class UnreadMarkTest {
     @Test
     fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = runFailingTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        readStateApi.answer = { _, _ -> throw httpError(403) }
+        readStateApi.answer = { _, _ -> throw httpError(409) }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
@@ -417,7 +438,8 @@ class UnreadMarkTest {
             assertEquals("$code", 2, marks().size)
         }
         for (code in listOf(400, 403, 404, 409, 422)) {
-            readStateApi.answer = { _, _ -> throw httpError(code) }
+            // Not about the channel, which would close it.
+            readStateApi.answer = { _, _ -> throw httpError(code, """{"code":"message.not_found"}""") }
             readStateApi.marks.clear()
             // Past the half second between two marks.
             advanceTimeBy(501)

@@ -429,15 +429,15 @@ class ReactionRepositoryTest {
             tap("🎉", 2)
             gate.complete(Unit)
             testAdvance(1)
-            assertEquals(listOf("", "", ""), listOf(chips(3), chips(2), stored(3)))
-            assertFalse(item(3).canReact)
+            assertNull(feed.items.value)
+            assertEquals("", stored(3))
             assertEquals(FeedNotice.REACTION_FAILED, feed.notice.value)
             hear(server.react(BOB, "🚀", 3))
-            assertEquals("", chips(3))
+            assertNull(feed.items.value)
             old.complete(Unit)
             reading.await()
             testAdvance(1)
-            assertEquals("the page of before the refusal", "", chips(3))
+            assertNull("the page of before the refusal", feed.items.value)
             assertEquals("", stored(3))
 
             api.listFailure = null
@@ -445,6 +445,7 @@ class ReactionRepositoryTest {
             testAdvance(1)
             assertEquals(listOf("👍1 🚀1", "👍1 🚀1"), listOf(chips(3), stored(3)))
             assertTrue(item(3).canReact)
+            assertNull(feed.notice.value)
             assertEquals("the taps are gone", listOf("PUT 3 🎉"), server.sent)
         }
     }
@@ -511,6 +512,8 @@ class ReactionRepositoryTest {
         messages.loadOlder(channel)
         testAdvance(1)
         assertEquals("👍1*", chips(4))
+        // On screen the feed would read all its rows again.
+        feed.noteHidden()
         messages.noteRefused(channel, messages.reactions.asking())
         messages.refreshLatest(channel)
         testAdvance(1)
@@ -522,6 +525,7 @@ class ReactionRepositoryTest {
         messages.receiveLive(app.mobile.chats.LiveMessageKind.NEW, api.server.last())
         hear(server.react(BOB, "🎉", 10))
         assertEquals("🎉1", chips(10))
+        feed.noteShown()
         feed.noteVisibleSeqs(setOf(4L))
         settle()
         assertEquals("👍2*", chips(4))

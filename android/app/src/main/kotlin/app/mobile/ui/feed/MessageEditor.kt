@@ -1,6 +1,7 @@
 package app.mobile.ui.feed
 
 import app.mobile.chats.ChangeResult
+import app.mobile.chats.LostText
 import app.mobile.chats.MentionCandidate
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.Uuid7
@@ -20,6 +21,12 @@ import kotlinx.coroutines.launch
 interface EditTarget {
     /** The user did something with the edit: a leave asked for before is not about it. */
     fun noteWriting(edit: MessageEdit)
+
+    /** Save was pressed; null: the edit has just begun. */
+    fun noteSave(edit: MessageEdit, save: LostText.Save?)
+
+    /** The server said a clear no to this save, and has the text from no earlier one. */
+    fun noteNotSaved(edit: MessageEdit, save: LostText.Save)
 
     /** Sends [body] over [MessageEdit.version]. */
     suspend fun update(edit: MessageEdit, body: String): ChangeResult
@@ -77,6 +84,7 @@ internal class MessageEditor(
             id = item.id, seq = seq, original = item.body, version = item.version, text = item.body,
         ).withNames()
         target.noteWriting(edit)
+        target.noteSave(edit, save = null)
         set(edit.copy(sent = unanswered[edit.key]?.takeIf { it.version >= edit.version }?.sent.orEmpty()))
         heardOfEdited = null
     }
@@ -134,6 +142,7 @@ internal class MessageEditor(
     /** [body] is what was in the field at the press; more may have been typed since. */
     private fun save(edit: MessageEdit, body: String) {
         val asked = edit.copy(saving = true, sent = (edit.sent - body + body).takeLast(FeedViewModel.SENT_KEPT), problem = null, retryAt = null, latest = null)
+        target.noteSave(asked, asked.save)
         set(asked)
         heardSaved = false
         scope.launch {
@@ -152,26 +161,32 @@ internal class MessageEditor(
         }
     }
 
+    /** Null without one. */
+    private fun problemOf(result: ChangeResult): EditProblem? = when (result) {
+        ChangeResult.Done, ChangeResult.SignInEnded -> null
+        ChangeResult.Conflict -> EditProblem.CONFLICT
+        ChangeResult.Unauthorized -> EditProblem.UNAUTHORIZED
+        ChangeResult.Forbidden -> EditProblem.FORBIDDEN
+        ChangeResult.Gone -> EditProblem.GONE
+        ChangeResult.Refused, ChangeResult.Invalid -> EditProblem.REFUSED
+        is ChangeResult.RateLimited -> EditProblem.RATE_LIMITED
+        ChangeResult.Offline -> EditProblem.OFFLINE
+        ChangeResult.Unavailable -> EditProblem.UNAVAILABLE
+    }
+
     private fun onAnswer(asked: MessageEdit, body: String, sentBefore: List<String>, result: ChangeResult, copy: MessageEntity) {
+        val problem = problemOf(result)
+        // Also when the edit went with its channel meanwhile.
+        if (problem?.unsure == false && body !in sentBefore) target.noteNotSaved(asked, asked.save)
         val edit = editState.value?.takeIf { it.token == asked.token } ?: return
-        val problem = when (result) {
-            ChangeResult.Done -> {
-                // The copy may already be a later one from elsewhere, which the user has not seen.
-                saved(edit, body, if (copy.body == body) copy.version else asked.version + 1)
-                // Deleted before the answer came: what was typed since can still become a new message.
-                noteCopy(copy)
-                heardOfEdited?.let(::noteCopy)
-                return
-            }
-            ChangeResult.SignInEnded -> return
-            ChangeResult.Conflict -> EditProblem.CONFLICT
-            ChangeResult.Unauthorized -> EditProblem.UNAUTHORIZED
-            ChangeResult.Forbidden -> EditProblem.FORBIDDEN
-            ChangeResult.Gone -> EditProblem.GONE
-            ChangeResult.Refused, ChangeResult.Invalid -> EditProblem.REFUSED
-            is ChangeResult.RateLimited -> EditProblem.RATE_LIMITED
-            ChangeResult.Offline -> EditProblem.OFFLINE
-            ChangeResult.Unavailable -> EditProblem.UNAVAILABLE
+        if (problem == null) {
+            if (result != ChangeResult.Done) return
+            // The copy may already be a later one from elsewhere, which the user has not seen.
+            saved(edit, body, if (copy.body == body) copy.version else asked.version + 1)
+            // Deleted before the answer came: what was typed since can still become a new message.
+            noteCopy(copy)
+            heardOfEdited?.let(::noteCopy)
+            return
         }
         // The server had the text, and what came after it is in the feed, as after an answer that arrived.
         if (heardSaved && edit.body == body && problem != EditProblem.GONE) return closeSaved(edit)

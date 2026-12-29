@@ -476,6 +476,23 @@ class PinRepositoryTest {
         }
     }
 
+    /** The messages were read after the refused request went out, so nothing else would ask again. */
+    @Test
+    fun aRefusalOlderThanAReadOfTheMessagesIsAskedAboutAgain() {
+        for (isOver in listOf(true, false)) pinWorld(before = { pinned(1) }) {
+            val next = hold()
+            repeat(if (isOver) 1 else 20) { server.failures += noChannel() }
+            pins.reload(channel)
+            messages.refreshLatest(channel)
+            now()
+            server.holds = false
+            val lists = server.lists()
+            answer(next)
+            assertEquals(if (isOver) listOf(1L) else null, shown())
+            assertEquals(lists + if (isOver) 1 else PinRepository.REFUSED_TRIES, server.lists())
+        }
+    }
+
     @Test
     fun aRefusalHeardElsewhereHidesThePins() = pinWorld(before = { pinned(1) }) {
         api.listFailure = { noChannel() }

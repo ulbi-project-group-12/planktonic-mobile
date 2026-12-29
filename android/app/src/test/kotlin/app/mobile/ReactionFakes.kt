@@ -154,8 +154,8 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
 
     fun item(seq: Long): FeedItem = feed.items.value.orEmpty().first { it.seq == seq }
 
-    /** What the feed shows. */
-    fun chips(seq: Long) = item(seq).reactions.text()
+    /** What the feed shows; nothing when the channel is closed. */
+    fun chips(seq: Long) = if (feed.items.value == null) "" else item(seq).reactions.text()
 
     /** What a new process would show. */
     fun stored(seq: Long) = dao.messages.value.first { it.seq == seq }.reactions().text()

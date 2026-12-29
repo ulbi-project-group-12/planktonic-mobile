@@ -2,6 +2,8 @@ package app.mobile.ui.feed
 
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadItems
 import app.mobile.chats.ThreadRemovals
@@ -9,6 +11,7 @@ import app.mobile.chats.ThreadReply
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.Uuid7
+import app.mobile.chats.isChannelRefusal
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -127,6 +130,9 @@ class ThreadComposer internal constructor(
     private val work = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate + workJob)
     private var sender: Job? = null
 
+    /** The reply whose request is out. */
+    private var outgoing: String? = null
+
     /** Grows when everything here goes: a late answer is not for what is written since. */
     private var ends = 0
 
@@ -190,6 +196,7 @@ class ThreadComposer internal constructor(
         val author = signIns.last?.takeIf { it.signIn == signIn && signIns.current == signIn }?.userId ?: return false
         if (hasLeft()) return false
         messages.noteWriting(channelId)
+        messages.lostTexts.press(clientMsgId)
         writeUnsent { it + UnsentReply(clientMsgId, author, body, clock.now()) }
         sendWaiting()
         return true
@@ -199,6 +206,7 @@ class ThreadComposer internal constructor(
     fun retry(clientMsgId: String) {
         if (writtenState.value.unsent.none { it.clientMsgId == clientMsgId && it.status == MessageStatus.FAILED && !it.isFinal }) return
         messages.noteWriting(channelId)
+        messages.lostTexts.press(clientMsgId)
         writeUnsent { all -> all.map { if (it.clientMsgId == clientMsgId) it.copy(refused = false) else it } }
         sendWaiting()
     }
@@ -232,6 +240,7 @@ class ThreadComposer internal constructor(
 
     private suspend fun sendOne(reply: UnsentReply) {
         val place = place()
+        outgoing = reply.clientMsgId
         try {
             val copy = asking({ it.clientMsgId == reply.clientMsgId && it.authorId.equals(reply.authorId, ignoreCase = true) }) { asked ->
                 try {
@@ -248,6 +257,7 @@ class ThreadComposer internal constructor(
                 }
             } ?: return failAll()
             // First the server's copy, then the row goes: it is on screen all the time.
+            messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body, copy.version)
             val stays = place == place()
             if (stays) threads.showOwn(rootId, copy)
             drop(reply.clientMsgId)
@@ -255,6 +265,8 @@ class ThreadComposer internal constructor(
         } catch (_: SignInChangedException) {
             // What is here goes with the sign-in.
             failAll()
+        } finally {
+            outgoing = null
         }
     }
 
@@ -263,8 +275,12 @@ class ThreadComposer internal constructor(
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
         noteRefusal(refusal, place, ofReply = false)
         if (stored != null) return noteStored(stored)
-        if (writtenState.value.unsent.none { it.clientMsgId == reply.clientMsgId }) return
         val status = refusal?.status
+        val isUnclear = status == null || status == 408 || status >= 500
+        if (writtenState.value.unsent.none { it.clientMsgId == reply.clientMsgId }) {
+            if (!isUnclear && !reply.maybeStored) messages.noteNotSent(reply.clientMsgId)
+            return
+        }
         val isRefusal = status in REFUSALS
         writeUnsent { all ->
             all.map {
@@ -276,7 +292,7 @@ class ThreadComposer internal constructor(
                         refused = isRefusal,
                         // The key was used for another text, or the root is a reply itself.
                         isFinal = status == 409,
-                        maybeStored = it.maybeStored || status == null || status == 408 || status >= 500,
+                        maybeStored = it.maybeStored || isUnclear,
                     )
                 }
             }
@@ -302,8 +318,8 @@ class ThreadComposer internal constructor(
     private fun noteRefusal(refusal: UploadApiException?, place: Any, ofReply: Boolean) {
         if (refusal == null || place != place()) return
         val hides = when (refusal.status) {
-            403 -> refusal.code?.startsWith("message.") != true
-            404 -> !(ofReply && refusal.code == "message.not_found")
+            404 if !ofReply && refusal.code == "message.not_found" -> true
+            403, 404 -> refusal.isChannelRefusal
             else -> false
         }
         if (hides) threads.noteRefusedWrite(rootId)
@@ -432,10 +448,16 @@ class ThreadComposer internal constructor(
 
     override fun noteWriting(edit: MessageEdit) = messages.noteWriting(channelId)
 
+    override fun noteSave(edit: MessageEdit, save: LostText.Save?) = messages.noteSave(edit.authorId, edit.clientMsgId, save)
+
+    override fun noteNotSaved(edit: MessageEdit, save: LostText.Save) = messages.lostTexts.refuse(LostTexts.editKey(edit.authorId, edit.clientMsgId), save)
+
     override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
         answer = null
         val (result, copy) = change(edit.id, edit.seq, ReplyChange.Edit(body, edit.version)) { threads.update(channelId, rootId, edit.id, body, edit.version) }
         answer = copy
+        // Also when it went with its channel meanwhile.
+        if (result == ChangeResult.Done) messages.lostTexts.hear(edit.authorId, edit.clientMsgId, body, edit.version + 1)
         return result
     }
 
@@ -503,6 +525,14 @@ class ThreadComposer internal constructor(
         noteTyped()
     }
 
+    /** What is written here for [LostTexts]; of it, what [only] names. */
+    internal fun justSent(only: Set<String>?): List<LostText> {
+        fun goes(name: String?) = only == null || name in only
+        val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body, mayBeSent = it.maybeStored || it.clientMsgId == outgoing) }
+        val edit = editor.state.value?.takeIf { goes(editName) }
+        return replies + listOfNotNull(edit?.lost(signIn, rootId))
+    }
+
     /** The user is out of the channel: everything goes, or what [only] names. */
     internal fun remove(only: Set<String>?) {
         if (only == null) {
@@ -561,6 +591,7 @@ class ThreadComposers @Inject constructor(
 
     init {
         threads.onStored = { _, rootId, replies ->
+            replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body, it.version) }
             composers[rootId.lowercase()]?.let { composer ->
                 replies.forEach(composer::hear)
                 scope.launch(Dispatchers.Main.immediate) { replies.forEach(composer::noteStored) }
@@ -610,7 +641,10 @@ class ThreadComposers @Inject constructor(
     override suspend fun removeChannel(channelId: String, only: Set<String>?) {
         removals.note(channelId, only)
         withContext(Dispatchers.Main.immediate) {
-            composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }.forEach { it.remove(only) }
+            val gone = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
+            val lost = gone.flatMap { it.justSent(only) }
+            gone.forEach { it.remove(only) }
+            messages.tellLost(lost)
         }
     }
 

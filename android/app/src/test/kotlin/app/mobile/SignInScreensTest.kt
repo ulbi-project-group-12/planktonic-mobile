@@ -94,6 +94,30 @@ class SignInScreensTest {
         viewModel.viewModelScope.cancel()
     }
 
+    /** The server answers a choice of a workspace late, and the user has opened a conversation meanwhile: they stay there. */
+    @Test
+    fun aLateAnswerToAChoiceMovesNobodyFromWhatTheyOpenedSince() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        val pushOpen = app.mobile.push.PendingPushOpen()
+        val viewModel = WorkspaceViewModel(workspaces, pendingInvite, tokens.signIns, pushOpen)
+        backgroundScope.launch { viewModel.state.collect {} }
+        advanceUntilIdle()
+        val answer = workspaceApi.get
+        for ((opens, expected) in listOf(true to "team", false to "other")) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            workspaceApi.get = { gate.await().let { _ -> answer(it) } }
+            viewModel.select("other")
+            advanceUntilIdle()
+            if (opens) pushOpen.openings.go("team")
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(expected, viewModel.state.value?.current?.slug)
+            assertEquals(WorkspaceFormState(), viewModel.form.value)
+        }
+        viewModel.viewModelScope.cancel()
+    }
+
     /** The workspaces and the invitation were off screen when the account changed: their first value is not the last one's. */
     @Test
     fun theNextUserNeverSeesTheWorkspacesOrTheInvitationOfTheLastOne() = runTest {

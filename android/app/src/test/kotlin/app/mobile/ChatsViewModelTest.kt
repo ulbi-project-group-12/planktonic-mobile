@@ -1,5 +1,6 @@
 package app.mobile
 
+import kotlinx.coroutines.flow.first
 import app.mobile.auth.Tokens
 import app.mobile.chats.DepartedChats
 import app.mobile.auth.SessionApi
@@ -78,6 +79,27 @@ class ChatsViewModelTest {
     }
 
     @Test
+    fun theLostTextsAreOfTheAccountThatLooks() = runTest {
+        signedInto("team")
+        val tokens = signedInStore()
+        val texts = app.mobile.chats.LostTexts()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, newGroups(), DepartedChats(), lostTexts = texts)
+        val screen = backgroundScope.launch { viewModel.lost.collect {} }
+        texts.press("a")
+        texts.add(listOf(app.mobile.chats.LostText("a", "$CHANNEL", rootId = null, signIn = tokens.signIns.current!!, "my text")))
+        advanceUntilIdle()
+        assertEquals(listOf("my text"), viewModel.lost.value?.map { it.text })
+        screen.cancel()
+        advanceTimeBy(60_000)
+
+        texts.clear()
+        tokens.save(null)
+        tokens.save(Tokens("next", "next"))
+        assertNull(viewModel.lost.value)
+        assertEquals(emptyList<app.mobile.chats.LostText>(), viewModel.lost.first().orEmpty())
+    }
+
+    @Test
     fun theWorkspaceListLoadsBySection() = runTest {
         signedInto("team")
         workspaceApi.projects = { listOf(project("CORE")) }
@@ -101,6 +123,67 @@ class ChatsViewModelTest {
         )
         assertFalse(viewModel.refreshing.value)
         assertFalse(viewModel.syncFailed.value)
+    }
+
+    /** A tapped notification that is ready late does not take the user away from the row they tapped after it. */
+    @Test
+    fun aRowTappedAfterANotificationIsTheNewerWish() = runTest {
+        signedInto("team")
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
+        val tapped = pushOpen.openings.ask()
+        viewModel.pick("team")
+        var isOpen: Boolean? = null
+        pushOpen.openings.offer(app.mobile.chats.ChannelOpening("general", 1, "team", tapped) { isOpen = it })
+        assertEquals(false, isOpen)
+        assertEquals(null, pushOpen.openings.waiting.value)
+    }
+
+    /** Its place in the list stays, and nothing in it tells what it is (UL-1055). */
+    @Test
+    fun aClosedChannelHasARowWithoutAName() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general"), channel("history")) }
+        val closed = app.mobile.chats.ClosedChannels()
+        val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats(), closedChannels = closed)
+        var shown: app.mobile.ui.chats.ChatsList? = null
+        backgroundScope.launch { viewModel.list.collect { shown = it } }
+        advanceUntilIdle()
+        fun rows() = shown?.sections?.flatMap { it.rows }.orEmpty().map { Triple(it.name, it.isClosed, it.unread) }
+
+        ledger.refuse(idOf("general").toString(), ledger.nextMoment())
+        // The one that collects is in the background scope.
+        runCurrent()
+        assertEquals(listOf(Triple("", true, null), Triple("history", false, 0)), rows())
+        ledger.take(idOf("general").toString(), emptyList(), ledger.asking())
+        runCurrent()
+        assertEquals(listOf("general", "history"), rows().map { it.first })
+        assertFalse(rows().any { it.second })
+    }
+
+    /** The app is away for longer than the list is kept up to date: the first look at it has no name of a channel that was refused meanwhile. */
+    @Test
+    fun theFirstLookAfterAWhileNamesNoClosedChannel() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        val at = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z")
+        channelsApi.channels = { listOf(channel("general"), channel("history", archivedAt = at)) }
+        val closed = app.mobile.chats.ClosedChannels()
+        val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats(), closedChannels = closed)
+        val screen = backgroundScope.launch { viewModel.list.collect {} }
+        advanceUntilIdle()
+        assertEquals(listOf("general"), viewModel.list.value!!.sections.flatMap { it.rows }.map { it.name })
+        screen.cancel()
+        kotlinx.coroutines.delay(6_000)
+
+        for (name in listOf("general", "history")) ledger.refuse(idOf(name).toString(), ledger.nextMoment())
+        for (list in listOf(viewModel.list.value!!, viewModel.list.first()!!)) {
+            assertEquals(listOf("" to true), list.sections.flatMap { it.rows }.map { it.name to it.isClosed })
+            assertEquals(listOf("" to true), list.archived.map { it.name to it.isClosed })
+        }
     }
 
     @Test

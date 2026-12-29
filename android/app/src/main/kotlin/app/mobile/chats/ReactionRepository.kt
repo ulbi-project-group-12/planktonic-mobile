@@ -141,7 +141,7 @@ class ReactionRepository @Inject constructor(
                 ledger.dropAll(toggle.channelId)
                 ReactionNotice.Kind.FORBIDDEN.takeIf { isWaitedFor }
             }
-            status == 403 || status == 404 -> {
+            refusal?.isChannelRefusal == true -> {
                 // Refused already by a page: the taps went with it.
                 if (ledger.next(toggle.channelId) !== toggle) return null
                 val isDecided = !isOld && messages.noteRefused(toggle.channelId, sentAt)

@@ -174,14 +174,14 @@ class WorkspaceRepository @Inject constructor(
         return ++choices
     }
 
-    /** Switches to [slug] after the server confirms the user may open it. */
-    suspend fun select(slug: String): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
+    /** Switches to [slug] after the server confirms the user may open it, and away from it when it does not, if that [isWanted] still. */
+    suspend fun select(slug: String, isWanted: () -> Boolean = { true }): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
         call {
             workspaceApi { workspaceGetBySlug(slug) }
-            write { choose(slug) }
+            write { if (isWanted()) choose(slug) }
             WorkspaceResult.Success(slug)
         }.also { result ->
-            if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent()
+            if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent(isWanted)
         }
     }
 
@@ -228,14 +228,15 @@ class WorkspaceRepository @Inject constructor(
         choose(null)
     }
 
-    private suspend fun SignedIn.resetCurrent() {
-        write { choose(null) }
+    private suspend fun SignedIn.resetCurrent(isWanted: () -> Boolean) {
+        val reset = write { if (isWanted()) choose(null) else null } ?: return
         try {
             refresh()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            write { choose(workspaces.first().firstOrNull()?.slug) }
+            // Another one may have been chosen meanwhile.
+            write { if (choices == reset) choose(workspaces.first().firstOrNull()?.slug) }
         }
     }
 

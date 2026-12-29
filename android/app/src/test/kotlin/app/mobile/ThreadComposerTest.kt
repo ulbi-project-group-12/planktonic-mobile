@@ -1,21 +1,31 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
+import app.mobile.chats.GroupMembership
 import app.mobile.chats.ThreadFailure
+import app.mobile.chats.of
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.thread
+import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.EditProblem
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.ThreadComposer
 import app.mobile.ui.feed.ThreadViewModel
+import java.io.IOException
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 /** Replies written, edited and deleted in a thread (UL-989). */
 class ThreadComposerTest {
@@ -534,6 +544,203 @@ class ThreadComposerTest {
         assertNull("the late answer is not kept for a return either", threads.reply(rootId, "${stored(5).id}"))
     }
 
+    /** The thread shows nothing of a closed channel, says that what is written is kept, and is there again with it (UL-1055). */
+    @Test
+    fun aClosedChannelHidesTheThreadAndKeepsWhatIsWritten() = threadWorld {
+        val model = shown()
+        fail(offline())
+        send(model, "not sent")
+        base.messages.noteRefused(base.channel, base.messages.reactions.nextMoment())
+        now()
+        val ui = model.ui.value
+        assertEquals(app.mobile.chats.ChannelClosure.REFUSED, ui.closure)
+        assertTrue(ui.keepsText)
+        assertTrue(ui.root == null && ui.replies.isEmpty() && ui.written.isEmpty() && ui.memberNames.isEmpty())
+        base.messages.refreshLatest(base.channel)
+        settle()
+        assertEquals(app.mobile.chats.ChannelClosure.OPEN, model.ui.value.closure)
+        assertEquals(replyBodies(1..3) + "not sent!", model.lines())
+    }
+
+    /** A reply and a saved edit that go with the channel are told; what was only typed is not, nor anything after a leave (UL-1055). */
+    @Test
+    fun aLossTellsWhatWasJustSent() = threadWorld {
+        val model = shown()
+        fail(offline())
+        send(model, "not sent")
+        val told = { base.messages.lostTexts.all.value.map { it.text } }
+        composers.removeChannel(base.channel, emptySet())
+        assertEquals("nothing went", emptyList<String>(), told())
+        composers.removeChannel(base.channel, composers.of(base.channel).names)
+        now()
+        assertEquals(listOf("not sent"), told())
+        base.messages.lostTexts.clear()
+        api.put(serverReply(6, author = ME, body = "old"))
+        reconnect()
+        model.startEdit(model.item("old"))
+        model.setEditText(ComposerText("typed"))
+        composers.removeChannel(base.channel, composers.of(base.channel).names)
+        now()
+        assertEquals("only typed", emptyList<String>(), told())
+        fail(offline())
+        edit(model, "old", "newer")
+        composers.removeChannel(base.channel, composers.of(base.channel).names)
+        now()
+        assertEquals(listOf("newer"), told())
+        base.messages.lostTexts.clear()
+        fail(offline())
+        send(model, "left")
+        base.messages.lostTexts.noteLeave(base.channel)
+        base.messages.lostTexts.noteLeaveAnswer(base.channel, isLeft = true)
+        composers.removeChannel(base.channel)
+        now()
+        assertEquals(emptyList<String>(), told())
+    }
+
+    /** The 204 takes what was written while the request was out, and only that is told (UL-1055). */
+    @Test
+    fun aReplySentWhileTheLeaveIsOutIsTold() {
+        for (event in listOf("before the 204", "after the 204", "never")) for (isEdit in listOf(false, true)) threadWorld {
+            api.put(serverReply(6, author = ME, body = "old"))
+            reconnect()
+            val model = shown()
+            fail(offline())
+            send(model, "before the leave")
+            val sync = RealtimeSync(base.messages, base.conversations, base.workspaces, base.tokens.signIns, base.scope, threadWork = composers)
+            suspend fun removed() {
+                sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(base.channel)))) })
+                now()
+            }
+            val channels = FakeChannelsApi().apply {
+                byId = { throw noChannel() }
+                leave = {
+                    fail(offline())
+                    if (isEdit) edit(model, "old", "during it") else send(model, "during it")
+                    if (event == "before the 204") removed()
+                }
+            }
+            GroupMembership(SessionApi(channels), SessionApi(channels), sync, base.messages, base.tokens.signIns, EmptyCoroutineContext).leave("team", base.channel)
+            now()
+            if (event == "after the 204") removed()
+            assertTrue(composers.of(base.channel).names.isEmpty())
+            assertEquals("event $event, edit: $isEdit", listOf("during it"), base.messages.lostTexts.all.value.map { it.text })
+        }
+    }
+
+    /** What is known of a reply that goes, and the server's copy closes the word (UL-1055). */
+    @Test
+    fun aReplyThatMayBeThereIsToldSo() = threadWorld {
+        val model = shown()
+        val told = { base.messages.lostTexts.all.value.map { it.text to it.mayBeSent } }
+        api.writes += FakeThreadsApi.Write(java.io.IOException("reset"), isDone = true)
+        send(model, "stored")
+        composers.removeChannel(base.channel, null)
+        now()
+        assertEquals(listOf("stored" to true), told())
+        api.writes += FakeThreadsApi.Write(httpError(400))
+        send(model, "refused")
+        composers.removeChannel(base.channel, null)
+        now()
+        assertEquals(listOf("stored" to true, "refused" to false), told())
+        reconnect()
+        assertEquals(listOf("refused" to false), told())
+    }
+
+    @Test
+    fun aReplyOnItsWayMayBeThere() = threadWorld {
+        val model = shown()
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        send(model, "on its way")
+        send(model, "behind it")
+        composers.removeChannel(base.channel, null)
+        now()
+        assertEquals(listOf("on its way" to true, "behind it" to false), base.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
+        gate.complete(Unit)
+        settle()
+        assertEquals(listOf("behind it"), base.messages.lostTexts.all.value.map { it.text })
+    }
+
+    /** The channel goes while the request is out, and the server's clear no comes after that; of an earlier try it says nothing. */
+    @Test
+    fun aReplyThatIsRefusedAfterTheLossWasNotSent() {
+        for (isEdit in listOf(false, true)) for (isTriedBefore in listOf(false, true)) threadWorld {
+            api.put(serverReply(6, author = ME, body = "old"))
+            reconnect()
+            val model = shown()
+            fun first() = if (isEdit) edit(model, "old", "late") else send(model, "late")
+            if (isTriedBefore) {
+                api.writes += FakeThreadsApi.Write(java.io.IOException("reset"))
+                first()
+                settle()
+            }
+            val gate = CompletableDeferred<Unit>()
+            api.heldWrite = gate
+            api.writes += FakeThreadsApi.Write(httpError(400))
+            if (!isTriedBefore) first() else if (isEdit) model.saveEdit(ComposerText("late")) else retry(model, "late")
+            now()
+            composers.removeChannel(base.channel, null)
+            now()
+            val told = { base.messages.lostTexts.all.value.map { it.text to it.mayBeSent } }
+            assertEquals(listOf("late" to true), told())
+            gate.complete(Unit)
+            settle()
+            assertEquals("edit: $isEdit, tried before: $isTriedBefore", listOf("late" to isTriedBefore), told())
+        }
+    }
+
+    /** A page of the thread from before the save is no word that the server has it. */
+    @Test
+    fun anOldPageDoesNotCloseAReplysEdit() = threadWorld {
+        val own = serverReply(6, author = ME, body = "newer").copy(version = 2)
+        api.put(own)
+        reconnect()
+        val model = shown()
+        api.writes += FakeThreadsApi.Write(java.io.IOException("reset"))
+        edit(model, "newer", "mine")
+        settle()
+        threads.onStored(base.channel, "${own.parentId}", listOf(app.mobile.chats.ThreadReply.of(own.copy(body = "mine", version = 1))))
+        composers.removeChannel(base.channel, null)
+        now()
+        assertEquals(listOf("mine"), base.messages.lostTexts.all.value.map { it.text })
+    }
+
+    @Test
+    fun aReplysEditThatIsTakenAfterAllIsNotTold() = threadWorld {
+        api.put(serverReply(6, author = ME, body = "old"))
+        reconnect()
+        val model = shown()
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        edit(model, "old", "newer")
+        composers.removeChannel(base.channel, null)
+        now()
+        assertEquals(listOf("newer" to true), base.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
+        gate.complete(Unit)
+        settle()
+        assertEquals("newer", api.replies[1]!!.last().body)
+        assertEquals(emptyList<String>(), base.messages.lostTexts.all.value.map { it.text })
+    }
+
+    /** Room fails over the change of the account: the names of the last one do not stay for the next. */
+    @Test
+    fun theNamesOfTheLastAccountGoWithIt() = threadWorld {
+        base.dao.members.value = listOf(app.mobile.data.local.MemberEntity("team", "$ADA", "Ada Lovelace"))
+        val model = shown()
+        assertEquals("Ada Lovelace", model.ui.value.memberNames["$ADA"])
+        base.dao.membersFailure = java.io.IOException("Room")
+        base.dao.members.value = listOf(app.mobile.data.local.MemberEntity("team", "$ADA", "Ada"))
+        settle()
+        assertEquals("they stay while Room fails", "Ada Lovelace", model.ui.value.memberNames["$ADA"])
+        base.tokens.signIns.change { base.tokens.save(app.mobile.auth.Tokens("next", "next")) }
+        settle()
+        val names = model.ui.value.memberNames
+        // Or Room would be asked again for ever at the end of the test.
+        base.dao.membersFailure = null
+        settle()
+        assertEquals(emptyMap<String, String>(), names)
+    }
+
     /** The user is in the channel again, and the answer is of before. */
     @Test
     fun anAnswerFromBeforeARemovalSaysNothingAfterTheReturn() {
@@ -544,6 +751,7 @@ class ThreadComposerTest {
             send(model, "one")
             removed()
             api.replies.getValue(1).removeAll { it.threadSeq == 4 }
+            base.messages.refreshLatest(base.channel)
             model.reload()
             settle()
             val asked = api.asked.size
@@ -577,6 +785,7 @@ class ThreadComposerTest {
             }
             removed()
             api.put(old)
+            base.messages.refreshLatest(base.channel)
             model.reload()
             settle()
             assertEquals(way, listOf("old"), model.own())

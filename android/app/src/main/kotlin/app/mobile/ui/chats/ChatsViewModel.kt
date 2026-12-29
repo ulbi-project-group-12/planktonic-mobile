@@ -8,8 +8,11 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.onlyFor
 import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
+import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.Member
 import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenResult
@@ -93,6 +96,8 @@ class ChatsViewModel @Inject constructor(
     private val groups: NewGroups,
     private val departedChats: DepartedChats,
     private val projects: ProjectRepository = ProjectRepository(),
+    private val closedChannels: ClosedChannels = ClosedChannels(),
+    private val lostTexts: LostTexts = LostTexts(),
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -117,7 +122,23 @@ class ChatsViewModel @Inject constructor(
             shown.map { OfSignIn<ChatsList?>(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor(combine(signIns.changes, closedChannels.ids, ::Pair), { it.told() }) { signIns.current }
+
+    /** Without the names of the channels that are closed now. */
+    private fun ChatsList.told(): ChatsList {
+        fun List<ChannelRow>.told() = map { if (it.id in closedChannels) it.untold() else it }
+        return copy(sections = sections.map { it.copy(rows = it.rows.told()) }, archived = archived.told())
+    }
+
+    /** What was sent into channels that are lost: the list has none of them any more. */
+    val lost: StateFlow<List<LostText>?> = lostTexts.of(signIns.changes)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
         .onlyFor(signIns.changes) { signIns.current }
+
+    /** By id in lower case. */
+    val closed: StateFlow<Set<String>> get() = closedChannels.ids
+
+    fun closeLost(keys: List<String>) = lostTexts.close(keys)
 
     private val refreshingState = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = refreshingState.asStateFlow()
@@ -361,7 +382,7 @@ class ChatsViewModel @Inject constructor(
     fun go() = openings.go(slug.value)
 
     /** The user opens a conversation from the list of [listed]: after a switch the rows of the last workspace are still there for a moment. */
-    fun pick(listed: String?) = openings.pick(listed)
+    fun pick(listed: String?) = openings.go(listed)
 
     /** The shell shows the conversation [channelId] now, or none; with [isWish] it was the user who went there. */
     fun show(channelId: String?, isWish: Boolean) {
@@ -415,6 +436,8 @@ class ChatsViewModel @Inject constructor(
 
         /** The rows [sectionsOf] leaves out. */
         fun archivedOf(list: List<Conversation>): List<ChannelRow> = list.filter { it.archived }.map(::rowOf)
+
+        private fun ChannelRow.untold() = copy(name = "", preview = null, active = true, unread = null, mentions = null, isClosed = true)
 
         private fun rowOf(conversation: Conversation) = ChannelRow(
             id = conversation.id,

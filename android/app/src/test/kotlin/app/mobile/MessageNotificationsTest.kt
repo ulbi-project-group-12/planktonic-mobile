@@ -1,5 +1,13 @@
 package app.mobile
 
+import app.mobile.chats.ConversationRepository
+import app.mobile.auth.SessionApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import app.mobile.push.ClosedChannelNotifications
+import app.mobile.chats.ReactionLedger
+import app.mobile.chats.ClosedChannels
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
@@ -46,6 +54,7 @@ class MessageNotificationsTest {
             val service = Robolectric.buildService(PushService::class.java).get()
             service.tokens = tokens
             service.access = access
+            service.closedChannels = ClosedChannels()
             service.onMessageReceived(RemoteMessage(bundleOf("type" to type, "workspaceId" to idOf("team").toString(), "channelId" to channel)))
         }
 
@@ -56,6 +65,63 @@ class MessageNotificationsTest {
         received(signedInStore(), "message")
         assertEquals(1, access.pushes(channel))
         assertEquals("not for a leave", 0, access.count(channel))
+    }
+
+    /** They name it and quote it (UL-1055). */
+    @Test
+    fun nothingOfAClosedChannelStaysOrComes() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        MessageNotifications.createChannel(context)
+        val shown = context.getSystemService(NotificationManager::class.java)
+        val tags = { shown.activeNotifications.map { it.tag }.toSet() }
+        fun data(channel: String) = mapOf("type" to "message", "workspaceId" to idOf("team").toString(), "channelId" to channel)
+        val channel = CHANNEL.toString()
+        val other = idOf("channel:other").toString()
+        listOf(channel, other).forEach { MessageNotifications.show(context, "Ada", "hello", data(it)) }
+        assertEquals(setOf(channel, other), tags())
+        val closed = ClosedChannels()
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        ClosedChannelNotifications(context, closed, scope).start()
+        val ledger = ReactionLedger(closing = closed)
+        ledger.refuse(channel, ledger.nextMoment())
+        assertEquals(setOf(other), tags())
+
+        val service = Robolectric.buildService(PushService::class.java).get()
+        val reads = mutableListOf<() -> Unit>()
+        var asked = 0
+        service.tokens = object : TokenStore by MemoryTokenStore() {
+            override val session: MutableStateFlow<StoredSession?>
+                get() {
+                    asked += 1
+                    reads.removeFirstOrNull()?.invoke()
+                    return MutableStateFlow(StoredSession(Tokens("a", "r"), 1))
+                }
+        }
+        service.access = ChannelAccess()
+        service.closedChannels = closed
+        fun push(to: String) = service.onMessageReceived(
+            RemoteMessage(bundleOf(*(data(to) + mapOf("gcm.n.e" to "1", "gcm.notification.title" to "Ada", "gcm.notification.body" to "late")).toList().toTypedArray())),
+        )
+        push(channel)
+        assertEquals(setOf(other), tags())
+        assertEquals("not even for a moment", 1, asked)
+        // Refused right before it is shown.
+        val third = idOf("channel:third").toString()
+        reads += listOf({}, { ledger.refuse(third, ledger.nextMoment()) })
+        push(third)
+        assertEquals(setOf(other), tags())
+        assertEquals("still a sign of membership", 1, service.access.pushes(channel))
+        // Closed while its badge is looked up.
+        val fourth = idOf("channel:fourth").toString()
+        service.conversations = ConversationRepository(
+            FakeConversationDao().apply { beforeUnreadCount = { ledger.refuse(fourth, ledger.nextMoment()) } }, SessionApi(FakeChannelsApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signedInStore().signIns,
+        )
+        asked = 0
+        push(fourth)
+        assertEquals("not even for a moment", 1, asked)
+        assertEquals(setOf(other), tags())
+        scope.cancel()
     }
 
     /** The account changes between the last check and the notification: only that one goes (UL-876). */

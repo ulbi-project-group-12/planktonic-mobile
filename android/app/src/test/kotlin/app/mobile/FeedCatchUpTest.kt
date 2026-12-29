@@ -5,6 +5,7 @@ import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.auth.SessionApi
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.buildJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -309,7 +311,7 @@ class FeedCatchUpTest {
     // 3
 
     @Test
-    fun aRefusedChannelIsAskedForAgainEveryTenMinutes() = runFeedTest {
+    fun aRefusedChannelIsAskedForAgainWithGrowingPausesByOneQuestionAtATime() = runFeedTest {
         api.seed(10)
         val viewModel = opened()
         drop()
@@ -317,12 +319,14 @@ class FeedCatchUpTest {
         api.listFailure = { httpError(403) }
         connect()
         advanceTimeBy(30_000)
-        assertTrue("the reader sees that it is behind", viewModel.syncFailed.value)
+        assertEquals(ChannelClosure.REFUSED, viewModel.closure.value)
+        assertNull(viewModel.items.value)
         api.listArgs.clear()
+        api.accessQuestions.clear()
         advanceTimeBy(1_800_000)
-        // The rows on screen are read again apart from that, with a pause of their own.
-        val reads = api.listArgs.count { it.first != null }
-        assertTrue("$reads in half an hour", reads in 2..3)
+        // Nothing else asks for it.
+        assertEquals(api.accessQuestions.size, api.listArgs.size)
+        assertTrue("${api.accessQuestions.size} in half an hour", api.accessQuestions.size in 4..7)
 
         api.listFailure = null
         advanceTimeBy(610_000)

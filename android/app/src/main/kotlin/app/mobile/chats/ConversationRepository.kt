@@ -397,6 +397,7 @@ class ConversationRepository @Inject constructor(
             access.noteRead(it)
             droppedAt -= it
         }
+        access.noteMissing(removedAt.filterValues { it <= requestedAt }.keys - ids)
         tasks?.channelsListed(slug, ids)
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
@@ -668,6 +669,9 @@ class ConversationRepository @Inject constructor(
             true
         }
     }
+
+    /** See [ChannelAccess.observeLost]. */
+    fun observeLost(channelId: String): Flow<Boolean> = access.observeLost(channelId)
 
     override suspend fun onSignOut() {
         unreadLock.withLock {

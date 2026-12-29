@@ -13,8 +13,10 @@ import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -25,8 +27,8 @@ import kotlinx.coroutines.launch
  * lost, as `channel:removed` does ([RealtimeSync.removeMembership]):
  * - the noted ones ([PendingRemovals]): removals that Room could not finish (UL-902), leaves without a clear answer (UL-941);
  * - those with something on the device that no stored list has: the removal was missed without a connection (UL-889);
- * - those with something on the device whose feed the server refuses, also when an older list still has them, as that
- *   of a workspace which is not open.
+ * - those that the server refuses ([app.mobile.chats.ClosedChannels]), also when an older list still has them, as that of a
+ *   workspace which is not open. A refusal that passes heals here, and nowhere else is it asked about again (UL-1055).
  *
  * All of these are only reasons to ask. The server sends no event for a return, so its answer counts only for the
  * [RealtimeSync.Membership] it was asked about:
@@ -47,8 +49,10 @@ import kotlinx.coroutines.launch
  * Asked at the start (the noted ones), on each connect, after every stored list and when a feed is refused. An answer
  * that is not clear ends the round, as the next channel would hear the same, and the next round begins with those that
  * were not asked for longest. The channel waits [FIRST_PAUSE_MS] first and [LONGEST_PAUSE_MS] at most; a connect ends
- * that wait. One that can be read waits [LONGEST_PAUSE_MS], unless a list has had it since or it is noted again. The
- * end of a wait is an occasion too, while connected. When Room fails the next occasion tries again. After a 429
+ * that wait. One that can be read waits [LONGEST_PAUSE_MS], unless a list has had it since or it is noted again; when it is
+ * refused again in that time, it goes on with the growing pauses. The
+ * end of a wait is an occasion too, while connected. When Room fails the next occasion tries again,
+ * and the end of such a pause is one. After a 429
  * nothing is asked before the server's time.
  */
 internal class LostChannels(
@@ -62,8 +66,17 @@ internal class LostChannels(
     private val scope: CoroutineScope,
     private val connected: Flow<Boolean>,
 ) {
-    /** A channel's wait. It is over at once when a list has the channel again: [listings] is from the question. */
-    private class Pause(val length: Long, val listings: Int, val readable: Boolean) {
+    /**
+     * A channel's wait. It is over at once when a list has the channel again: [listings] is from the question. After a
+     * [removal] there is no wait: a new reason counts at once. Neither holds when [isFirm]: the one before ended so already,
+     * and a list that keeps naming what the server refuses is no reason to ask without end.
+     */
+    private class Pause(
+        val length: Long, val listings: Int, val readable: Boolean,
+        /** The pause to go on from when the channel is refused again. */
+        val refusals: Long = 0,
+        val removal: Boolean = false, val isFirm: Boolean = false,
+    ) {
         @Volatile
         var over = false
         var end: Job? = null
@@ -74,15 +87,21 @@ internal class LostChannels(
 
     private val occasions = Channel<Unit>(Channel.CONFLATED)
 
-    /** By lowercase id. Guards itself, [limit] and [turns]; nothing under it suspends. */
+    /** By lowercase id. Guards itself, [limits] and [turns]; nothing under it suspends. */
     private val pauses = mutableMapOf<String, Pause>()
 
     /** The number of the last question about each channel, by lowercase id. */
     private val turns = mutableMapOf<String, Int>()
     private var questions = 0
 
-    /** Runs until the server's time after a 429: its limit is the user's, not a channel's. */
-    private var limit: Job? = null
+    private var listAsk: Job? = null
+    private var isListOwed = false
+
+    /** The channel that a question is out about. */
+    private var asking: String? = null
+
+    /** They run until the server's times after a 429, and the last one counts: its limit is the user's, not a channel's. */
+    private val limits = mutableSetOf<Job>()
 
     /** How long the last 429 in a row without a time was waited for; 0 after any other answer. */
     private var guessedLimit = 0L
@@ -97,12 +116,29 @@ internal class LostChannels(
         ask()
     }
 
+    /** These were refused: whoever could be read a while ago is asked again, but not without end if it answers both ways. */
+    fun noteClosed(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        synchronized(pauses) {
+            for (id in ids) pauses[id]?.takeIf { it.readable && !it.over }?.let { start(id, Pause(longer(it.refusals), it.listings, readable = false)) }
+            // The question of this round closed it: its answer is dealt with there, and the others wait.
+            if (ids.all { it == asking || pauses[it]?.over == false }) return
+        }
+        ask()
+    }
+
+    /** The reader has asked about the channel and was refused. */
+    fun askSoon(channelId: String) {
+        synchronized(pauses) { pauses[channelId.lowercase()]?.over = true }
+        ask()
+    }
+
     /** With the locks of a sign-out. */
     fun reset() = synchronized(pauses) {
         drop { true }
         turns.clear()
-        limit?.cancel()
-        limit = null
+        limits.forEach { it.cancel() }
+        limits.clear()
         guessedLimit = 0
     }
 
@@ -111,6 +147,7 @@ internal class LostChannels(
         for (occasion in occasions) {
             removals.forgetOthers { signIns.currentId }
             removals.retryWrite()
+            messages.closedChannels.write()
             signIns.boundOr(Unit) { askAll() }
         }
     }
@@ -118,6 +155,8 @@ internal class LostChannels(
     private suspend fun SignedIn.askAll() {
         var removed = false
         for (candidate in due()) {
+            // A press may have heard of a limit meanwhile. Its end asks again.
+            if (isLimited()) break
             val asked = sync.membership(candidate.id)
             val notices = sync.notices(candidate.id)
             // Before the note is looked at: what comes in between is no part of the question. Without a note, from before
@@ -128,7 +167,10 @@ internal class LostChannels(
                 val current = if (candidate.changes == null) note != null
                 else removals.changes(candidate.id) == changes && candidate.listings == asked.listings
                 if (!current || note?.held == true) continue
-                synchronized(pauses) { turns[candidate.id.lowercase()] = ++questions }
+                synchronized(pauses) {
+                    turns[candidate.id.lowercase()] = ++questions
+                    asking = candidate.id.lowercase()
+                }
                 val answer = messages.askAccess(candidate.id)
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
                 // A leave, a removal or a read that took the note away since, whatever has become of it: the answer is older.
@@ -144,13 +186,16 @@ internal class LostChannels(
                 }
                 if (result != RemovalResult.NOTHING_DELETED) {
                     removed = true
+                    pause(candidate.id, asked.listings, readable = false, removal = true)
                     continue
                 }
                 if (answer == ChannelAnswer.Readable && note != null) {
                     removals.drop(note)
+                    messages.lostTexts.noteBack(candidate.id)
                     messages.doubt(candidate.id)
                 }
-                pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable)
+                // Refused again while it was asked: that is newer than this answer.
+                pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id !in messages.closedChannels)
                 if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs)
                 // The next channel would hear the same.
                 if (cause == null && answer != ChannelAnswer.Readable) break
@@ -159,16 +204,45 @@ internal class LostChannels(
             } catch (ended: SignInChangedException) {
                 throw ended
             } catch (_: Exception) {
-                // Room failed, for the next occasion: the channel is noted if its deletion had begun.
+                // Room failed: the channel is noted if its deletion had begun. The next occasion tries again, the end of a pause at the latest.
+                pause(candidate.id, asked.listings, readable = false, isOver = true)
             }
         }
+        synchronized(pauses) { asking = null }
         // Once for all of them. A list read before may still be on its way and bring a channel back.
-        if (removed) sync.askForList()
+        if (removed) askForList()
     }
 
+    /**
+     * One read for all that ask for it: during a connect, once its catch-up has found every channel that is lost, and for
+     * those that ask within [FIRST_PAUSE_MS] of the last one, at the end of that.
+     */
+    fun askForList() {
+        synchronized(pauses) {
+            isListOwed = true
+            if (listAsk?.isActive == true) return
+            listAsk = scope.launch {
+                while (true) {
+                    connected.first { it }
+                    synchronized(pauses) {
+                        if (!isListOwed) {
+                            listAsk = null
+                            return@launch
+                        }
+                        isListOwed = false
+                    }
+                    sync.askForList()
+                    delay(FIRST_PAUSE_MS)
+                }
+            }
+        }
+    }
+
+    private fun isLimited() = synchronized(pauses) { limits.isNotEmpty() }
+
     /** Whom to ask about now: those not asked for longest first, so one that never answers holds up no other. */
-    private suspend fun due(): List<Candidate> {
-        if (synchronized(pauses) { limit != null }) return emptyList()
+    private suspend fun SignedIn.due(): List<Candidate> {
+        if (isLimited()) return emptyList()
         val changes = removals.allChanges()
         val noted = removals.notes.filterNot { it.held }.map { it.channelId }
         val known = noted.mapTo(mutableSetOf()) { it.lowercase() }
@@ -177,7 +251,8 @@ internal class LostChannels(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Room failed: the notes are not in it.
+            // Room failed: the notes are not in it. The end of the pause tries again.
+            pause(ROOM, listings = 0, readable = false)
             emptyList()
         }
         val candidates = noted.map { Candidate(it, changes = null, conversations.listings(it)) } +
@@ -185,34 +260,43 @@ internal class LostChannels(
         return synchronized(pauses) {
             // A note is newer than the answer that the channel could be read, which ended the one before.
             fun waits(candidate: Candidate) = pauses[candidate.id.lowercase()]
-                ?.let { !it.over && it.listings == candidate.listings && !(it.readable && candidate.changes == null) } == true
+                ?.let { !it.over && (it.isFirm || !it.removal && it.listings == candidate.listings) && !(it.readable && candidate.changes == null) } == true
             candidates.filterNot(::waits).sortedBy { turns[it.id.lowercase()] ?: 0 }
         }
     }
 
     private suspend fun missing(): List<String> {
         // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved].
-        val stored = messages.storedChannels(attached = uploads?.items?.value.orEmpty().keys + threadWork?.items?.value.orEmpty().keys).filterNot(conversations::isRemoved)
-        val refused = messages.refused.value.mapTo(mutableSetOf()) { it.lowercase() }
+        val closed = messages.closedChannels.ids.value
+        val attached = uploads?.items?.value.orEmpty().keys + threadWork?.items?.value.orEmpty().keys
+        val stored = messages.storedChannels(attached = attached + closed)
+            .filterNot { conversations.isRemoved(it) && it.lowercase() !in messages.closedChannels.refused }
+        val refused = closed + messages.refused.value.map { it.lowercase() }
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
         val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true
         val listed = if (hasList) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
         return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
-    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean) = write {
+    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean, removal: Boolean = false, isOver: Boolean = false) = write {
         val key = channelId.lowercase()
         synchronized(pauses) {
-            val last = pauses[key]?.takeIf { it.listings == listings && !it.readable }
-            last?.end?.cancel()
-            val length = if (readable) LONGEST_PAUSE_MS else last?.let { minOf(it.length * 2, LONGEST_PAUSE_MS) } ?: FIRST_PAUSE_MS
-            val next = Pause(length, listings, readable)
-            pauses.put(key, next)?.end?.cancel()
-            next.end = scope.launch {
-                delay(length)
-                next.over = true
-                askOnceConnected()
-            }
+            val last = pauses[key]
+            val refusals = last?.let { if (it.readable) it.refusals else it.length } ?: 0
+            val isFirm = !readable && last != null && !last.readable && (last.isFirm || !last.over && (last.removal || last.listings != listings))
+            start(key, Pause(if (readable) LONGEST_PAUSE_MS else longer(refusals), listings, readable, refusals, removal, isFirm).also { it.over = isOver })
+        }
+    }
+
+    private fun longer(length: Long) = (length * 2).coerceIn(FIRST_PAUSE_MS, LONGEST_PAUSE_MS)
+
+    /** Under the lock of [pauses]. */
+    private fun start(key: String, next: Pause) {
+        pauses.put(key, next)?.end?.cancel()
+        next.end = scope.launch {
+            delay(next.length)
+            next.over = true
+            askOnceConnected()
         }
     }
 
@@ -221,13 +305,21 @@ internal class LostChannels(
         synchronized(pauses) {
             guessedLimit = if (named != null) 0 else (guessedLimit * 2).coerceIn(FIRST_PAUSE_MS, LONGEST_PAUSE_MS)
             val length = named ?: guessedLimit
-            limit?.cancel()
-            limit = scope.launch {
+            // Beside those that run: a shorter time ends no longer one.
+            val next = scope.launch(start = CoroutineStart.LAZY) {
                 delay(length)
-                synchronized(pauses) { limit = null }
-                askOnceConnected()
+                val ended = currentCoroutineContext()[Job]
+                val isLast = synchronized(pauses) { limits.remove(ended) && limits.isEmpty() }
+                if (isLast) askOnceConnected()
             }
+            limits += next
+            next.start()
         }
+    }
+
+    /** One without a time makes a wait that has begun no longer: presses are not held back, and any number of them may hear it. */
+    suspend fun SignedIn.limitAfterPress(named: Long?) {
+        if (named != null || !isLimited()) limit(named)
     }
 
     private suspend fun askOnceConnected() {
@@ -242,6 +334,9 @@ internal class LostChannels(
     }
 
     companion object {
+        /** In place of a channel's id: the wait after Room could not say what is on the device. */
+        private const val ROOM = ""
+
         const val FIRST_PAUSE_MS = 10_000L
         const val LONGEST_PAUSE_MS = 600_000L
     }

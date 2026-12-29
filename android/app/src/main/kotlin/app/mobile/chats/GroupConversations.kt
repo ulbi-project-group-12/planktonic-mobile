@@ -189,9 +189,15 @@ class GroupMembership(
         val before = sync.membership(channelId)
         var asked = before
         var accepted = false
-        var inGroup = isInGroupAfter {
-            leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
-            accepted = true
+        // Its own `channel:removed` may come before its answer, and is no loss.
+        messages.lostTexts.noteLeave(channelId)
+        var inGroup = try {
+            isInGroupAfter {
+                leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
+                accepted = true
+            }
+        } finally {
+            messages.lostTexts.noteLeaveAnswer(channelId, isLeft = accepted)
         }
         // After a 204: the membership that is over, as long as nothing shows a return. A change is looked at below.
         var ended = before.takeIf { accepted }
@@ -235,7 +241,10 @@ class GroupMembership(
             ask()
             left = delete()
         }
-        if (!left && inGroup == true) stays()
+        if (!left && inGroup == true) {
+            stays()
+            messages.lostTexts.noteBack(channelId)
+        }
         return if (!left) LeaveResult.FAILED else if (closesChat) LeaveResult.LEFT else LeaveResult.OUT
     }
 

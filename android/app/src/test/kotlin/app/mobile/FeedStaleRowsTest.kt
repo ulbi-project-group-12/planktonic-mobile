@@ -261,6 +261,8 @@ class FeedStaleRowsTest {
             api.server.clear()
             api.afterList = null
             storedEarlier(300)
+            // Closed since a removal.
+            messages.refreshLatest(channel)
             reconnect()
             val viewModel = opened()
             change(130, deleted = true)

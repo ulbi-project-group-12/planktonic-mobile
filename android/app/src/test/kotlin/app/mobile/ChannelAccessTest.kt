@@ -167,7 +167,7 @@ class ChannelAccessTest {
             "reaction" to { noted(session.create(ReactionsApi::class.java), "PUT $path/messages/$message/reactions/x") { reactionsAdd(channel, message, "x") } },
             "thread" to { noted(session.create(ThreadsApi::class.java), "GET $path/messages/$message/replies") { threadsList(channel, message) } },
         )
-        val answers = mapOf("message.not_found" to 0, "channel.not_found" to 1, "invite.not_found" to 1, null to 1)
+        val answers = mapOf("message.not_found" to 0, "message.send_forbidden" to 0, "auth.email_not_verified" to 0, "impersonation.forbidden" to 0, "channel.not_found" to 1, "invite.not_found" to 1, null to 1)
         val random = Random(1)
         // In any order: each answer counts by itself.
         repeat(200) {
@@ -178,7 +178,7 @@ class ChannelAccessTest {
             answer = code?.let { "{\"code\":\"$it\"}" } ?: listOf("", "<html>", "{}").random(random)
             val before = losses()
             request()
-            assertEquals("$what $status $answer", if (isForbidden) 1 else isLoss, losses() - before)
+            assertEquals("$what $status $answer", isLoss, losses() - before)
         }
     }
 

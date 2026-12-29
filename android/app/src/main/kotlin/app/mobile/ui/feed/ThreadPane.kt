@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ThreadFailure
 import app.mobile.data.local.MessageStatus
 import app.mobile.files.AttachmentDownloadState
@@ -74,6 +75,8 @@ import kotlinx.coroutines.delay
 /** What the reader does in an open thread. */
 data class ThreadActions(
     val onRetry: () -> Unit = {},
+    val onRetryAccess: () -> Unit = {},
+    val onCloseLost: (keys: List<String>) -> Unit = {},
     val onLoadMore: () -> Unit = {},
     val onGoToEnd: () -> Unit = {},
     val onMoved: (atEnd: Boolean, back: Boolean) -> Unit = { _, _ -> },
@@ -109,6 +112,8 @@ fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () 
         downloads = downloads,
         actions = ThreadActions(
             onRetry = viewModel::reload,
+            onRetryAccess = viewModel::retryAccess,
+            onCloseLost = viewModel::closeLost,
             onLoadMore = viewModel::loadMore,
             onGoToEnd = viewModel::goToEnd,
             onMoved = viewModel::noteMoved,
@@ -162,6 +167,8 @@ fun ThreadPane(
         ConnectionBanner(connection)
         val root = ui.root
         when {
+            ui.closure != ChannelClosure.OPEN ->
+                ClosedChannel(ui.closure, isTrying = false, keepsText = ui.keepsText || composer.draft.text.isNotBlank(), actions.onRetryAccess, lost = ui.lost, onCloseLost = actions.onCloseLost)
             root != null -> Written(root, ui, links, downloads, actions, composer)
             ui.failure == null -> {
                 val loading = stringResource(R.string.thread_loading)

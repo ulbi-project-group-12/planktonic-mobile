@@ -76,7 +76,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     /** Holds an answer the server has already given, so it is older than what happens meanwhile. */
     var afterList: (suspend () -> Unit)? = null
     var omitHasMoreAfter = false
-    var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
+    var createFailure: (suspend (MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
 
     /** Holds the answer of a create the server has stored. */
@@ -234,7 +234,7 @@ class FakeSendScheduler : SendScheduler {
 
 /** The DAO in memory, with the same order as its query: by seq, then unsent ones by time. */
 /** [conversations] has the list rows of the same database. */
-class FakeMessageDao(private val conversations: FakeConversationDao? = null) : MessageDao() {
+open class FakeMessageDao(private val conversations: FakeConversationDao? = null) : MessageDao() {
     /** Test hook before a channel's seqs are read. */
     var beforeSeqs: suspend (String) -> Unit = {}
 
@@ -466,6 +466,14 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
 
     /** As [observeFailure], for the members. */
     var membersFailure: Exception? = null
+
+    /** Test hook: runs while the names are being read. */
+    var onMembersOf: suspend () -> Unit = {}
+
+    override suspend fun membersOf(userIds: List<String>): List<MemberEntity> {
+        onMembersOf()
+        return members.value.filter { it.userId in userIds }
+    }
 
     override suspend fun clearMembers(slug: String) {
         members.value = members.value.filterNot { it.workspaceSlug == slug }

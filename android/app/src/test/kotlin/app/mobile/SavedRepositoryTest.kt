@@ -493,6 +493,23 @@ class SavedRepositoryTest {
         assertEquals(listOf(Kind.SAVE_FAILED), notices)
     }
 
+    /** The messages were read after the refused request went out, so nothing else would ask again. */
+    @Test
+    fun aRefusalOlderThanAReadOfTheMessagesIsAskedAboutAgain() {
+        for (isOver in listOf(true, false)) savedWorld {
+            server.set(1, on = true)
+            val next = hold()
+            repeat(if (isOver) 1 else 20) { server.failures += httpError(403) }
+            open()
+            messages.refreshLatest(channel)
+            now()
+            server.holds = false
+            answer(next)
+            assertEquals(if (isOver) true else null, mark(1))
+            assertEquals(1 + if (isOver) 1 else SavedRepository.REFUSED_TRIES, server.count("ids general"))
+        }
+    }
+
     @Test
     fun aRefusalThatOnlyTheSavesGetIsNoLoop() = savedWorld {
         repeat(20) { server.failures += httpError(403) }

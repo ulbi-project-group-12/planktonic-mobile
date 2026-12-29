@@ -69,9 +69,11 @@ class ChannelMembersTest {
     private val conversations = ConversationRepository(
         FakeConversationDao(), SessionApi(api), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns,
     )
+    private val closed = app.mobile.chats.ClosedChannels()
+    private val ledger = app.mobile.chats.ReactionLedger(closing = closed)
     private val viewModel by lazy {
         val members = ChannelMembers(SessionApi(api), tokens.signIns, AppConfiguration.Ready(AppEnvironment.PROD, "https://app.example.com"))
-        ChannelMembersViewModel(members, conversations, tokens.signIns)
+        ChannelMembersViewModel(members, conversations, tokens.signIns, closed)
     }
 
     @Before
@@ -112,6 +114,44 @@ class ChannelMembersTest {
     }
 
     // Reading.
+
+    /** The people go at once, no read of theirs brings them back, and they are read again when the channel opens (UL-1055). */
+    @Test
+    fun aClosedChannelNamesNobody() = runTest {
+        start()
+        assertTrue("Ada" in names.orEmpty())
+        ledger.refuse(channelId.toString(), ledger.nextMoment())
+        runCurrent()
+        assertNull(state.roster)
+        assertNull(state.invitations)
+        var asked = 0
+        api.roster = { asked++; answer() }
+        viewModel.load()
+        runCurrent()
+        assertNull(state.roster)
+        assertEquals("it is read when it opens", 0, asked)
+        ledger.take(channelId.toString(), emptyList(), ledger.asking())
+        runCurrent()
+        assertTrue("Ada" in names.orEmpty())
+    }
+
+    /** The closed set does not change when the screen comes to a channel that is in it. */
+    @Test
+    fun aChannelThatIsClosedBeforeTheScreenIsReadWhenItOpens() = runTest {
+        val other = idOf("other").toString()
+        viewModel.start("team", other)
+        runCurrent()
+        assertTrue("Ada" in names.orEmpty())
+        ledger.refuse(channelId.toString(), ledger.nextMoment())
+        runCurrent()
+        assertTrue("another one was closed", "Ada" in names.orEmpty())
+        start()
+        assertNull("nobody of the one before", state.roster)
+        ledger.take(channelId.toString(), emptyList(), ledger.asking())
+        runCurrent()
+        assertTrue("Ada" in names.orEmpty())
+        viewModel.stop()
+    }
 
     @Test
     fun anAdminSeesPeopleCandidatesAndInvitationsWithTheirLinks() = runTest {

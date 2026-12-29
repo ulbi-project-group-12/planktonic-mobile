@@ -11,12 +11,35 @@ import androidx.core.app.NotificationManagerCompat
 import app.mobile.MainActivity
 import app.mobile.R
 import app.mobile.auth.SignOutHook
+import app.mobile.chats.ClosedChannels
+import app.mobile.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import javax.inject.Inject
+import javax.inject.Singleton
 
 /** The notifications of an account go with its session, whoever ended it (UL-876). */
 class ShownNotifications @Inject constructor(@param:ApplicationContext private val context: Context) : SignOutHook {
     override suspend fun onSignOut() = MessageNotifications.clear(context)
+}
+
+/** What was shown of a channel goes once it is closed to the reader (UL-1055): its name and its text. */
+@Singleton
+class ClosedChannelNotifications @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val closedChannels: ClosedChannels,
+    @param:ApplicationScope private val scope: CoroutineScope,
+) {
+    fun start() {
+        scope.launch {
+            var known = emptySet<String>()
+            closedChannels.ids.collect { ids ->
+                (ids - known).forEach { MessageNotifications.cancel(context, it) }
+                known = ids
+            }
+        }
+    }
 }
 
 /** The "Messages" notification channel and the notifications shown while the app is in front. */
@@ -65,7 +88,10 @@ object MessageNotifications {
 
     /** The one [show] showed for this message, or that took its place in the same conversation. */
     fun cancel(context: Context, data: Map<String, String>) =
-        NotificationManagerCompat.from(context).cancel(PushExtras.target(data::get)?.channelId, NOTIFICATION_ID)
+        cancel(context, PushExtras.target(data::get)?.channelId)
+
+    /** The one of a conversation, whoever showed it. */
+    fun cancel(context: Context, channelId: String?) = NotificationManagerCompat.from(context).cancel(channelId, NOTIFICATION_ID)
 
     /** Every shown one, FCM's own included: they name people and quote messages. */
     fun clear(context: Context) = NotificationManagerCompat.from(context).cancelAll()
