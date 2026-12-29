@@ -415,7 +415,7 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 
 - Socket.IO delivers at most once and keeps nothing for an absent client. So after every CONNECT, `RealtimeStore` reloads the lists and asks each open feed for what came after its last message (`afterSeq`).
 - Then the newest page is fetched again, so edits and deletions made meanwhile show too. The merge keeps the higher `version`, so it never undoes a live edit.
-- The open Saved list fetches the page span already on screen again. It applies live edits, deletions, channel-access losses and settled removals to the whole span before replacing the rows, so events between two page answers are not undone.
+- The open Saved list fetches the page span already on screen again. It applies live edits, deletions and channel-access losses to the whole span before replacing the rows, so events between two page answers are not undone.
 - The other loaded rows, an open place in the history above all, are read again once per connection (UL-831), page by page beside the live events. They change in place, so the list does not move, and a message missing from the answer stays: only `deletedAt` deletes. A failure is tried again after a growing pause, up to a minute. A new disconnect, leaving the channel, another window or a sign-out ends it.
 - When the feed is too far behind, the newest page replaces it.
 - A live message that does not join the feed triggers the same catch-up.
@@ -613,6 +613,16 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
 - **Notices** belong to the window of the press and are told once, when its feed or panel is visible.
 - **Bounds.** At most 1000 copies, 500 deletions and 500 events are kept. When some are forgotten while a list is out, its answer may be older than what was known: it is not shown, and the list is asked for again.
 - **The end.** A removal, a sign-out or another workspace empties the pins at once. The screen of a removed channel does not close itself: it gets a new feed, which fails to load.
+
+## Saved messages
+
+- "Add to saved" and "Remove from saved" are personal: no socket event tells of them. `ChannelSavedMessages` reads the ids of a channel at a visit, after a reconnect and after every press; `SavedMessagesList` is the "Saved" screen. `ChannelDirectory` keeps one store per channel and one list, for all windows.
+- **The order of asking decides** (UL-1057, `SavedOrder`), never the order of the answers.
+  - What is not known is a state of its own (`mark(of:)` is nil). The row then has no bookmark, VoiceOver says nothing of it, and the menu offers both "Add to saved" and "Remove from saved".
+  - After a 403 or 404 of the channel, to the ids, a press or anything of its feed, its marks and its rows in "Saved" are hidden. Only a read asked for later brings them back. A refusal of the marks alone does not close the feed: that reads by itself and decides. A `message.not_found` hides nothing.
+  - A row missing from the whole "Saved" list was removed on another device, or its channel is closed. The ids of the channel are read to tell which.
+- **Presses.** The wish shows at once. One request is out for a message; the last wish goes after it, and a press that a later one has overtaken ends without a word. If the answer is lost, the state is unknown until a read asked for after the loss tells. If that read fails, the reader is told to check. A request that never left the device fails at once.
+- **After a 429** no ids and no list are asked for by themselves for the server's whole time, in any channel; then each is read once. A press, opening "Saved", "Try again" and "Show older" go out at once.
 
 ## Message search
 
