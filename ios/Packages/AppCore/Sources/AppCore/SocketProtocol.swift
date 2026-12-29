@@ -126,9 +126,25 @@ public struct SocketEvent: Sendable {
         json = data
     }
 
+    /// `["name", argument]`, for an event that the app sends.
+    static func payload(_ name: String, _ argument: some Encodable) -> String? {
+        (try? JSONEncoder().encode(Outgoing(name: name, argument: argument))).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// The first argument after the name.
     public func argument<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) throws -> T {
         try decoder.decode(Envelope<T>.self, from: json).argument
+    }
+
+    private struct Outgoing<Argument: Encodable>: Encodable {
+        let name: String
+        let argument: Argument
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(name)
+            try container.encode(argument)
+        }
     }
 
     private struct NameOnly: Decodable {

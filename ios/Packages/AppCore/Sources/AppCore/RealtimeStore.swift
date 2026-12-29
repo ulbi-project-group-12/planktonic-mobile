@@ -229,6 +229,20 @@ private struct ChannelEvent: Decodable {
     let channelId: String
 }
 private struct ProjectEvent: Decodable { let workspaceSlug: String }
+/// The app sends it without `userId`.
+private struct TypingEvent: Decodable {
+    let channelId: String
+    let userId: String
+}
+private struct TypingRequest: Encodable { let channelId: String }
+/// As little of `message:new` as ends a line of `typing`.
+private struct AuthorEvent: Decodable {
+    struct Message: Decodable {
+        let channelId: String
+        let authorId: String
+    }
+    let message: Message
+}
 private struct PresenceChangedEvent: Decodable {
     let userId: String
     let status: String
@@ -326,13 +340,16 @@ public final class RealtimeStore {
             guard let url else { return nil }
             let hooks = RealtimeSocket.Hooks(
                 token: token, refreshToken: refreshToken, status: partial.status, lost: partial.lost, connected: partial.connected,
-                event: partial.event)
+                event: partial.event, arrived: partial.arrived)
             return RealtimeSocket(url: url, connector: connector, hooks: hooks, timing: timing)
         }
         // Events buffered for a removed channel can never be applied: keeping them would only hold the
         // flush task polling. Ones whose list is still loading stay buffered.
         directory.forgotten = { [weak self] gone in
             self?.pendingMessages.removeAll { gone.contains($0.channelID.lowercased()) }
+        }
+        directory.sendTyping = { [weak self] channelID, isWanted in
+            await self?.sendTyping(in: channelID, if: isWanted) ?? false
         }
     }
 
@@ -365,6 +382,10 @@ public final class RealtimeStore {
             event: { @MainActor [weak self] event in
                 guard let self, self.socketGeneration == current else { return }
                 await self.handle(event)
+            },
+            arrived: { @MainActor [weak self] event in
+                guard let self, self.socketGeneration == current else { return }
+                self.arrived(event)
             })
     }
 
@@ -553,7 +574,7 @@ public final class RealtimeStore {
     /// The socket broke, and the pause before the next attempt begins. Who is online is not known from here on.
     private func connectionBroke() {
         liveConnection = nil
-        directory.stopFollowingPresence()
+        directory.eventsStopped()
     }
 
     private func cancelCatchUpTasks() {
@@ -605,6 +626,30 @@ public final class RealtimeStore {
                 try? await Task.sleep(for: pause)
                 pause = min(pause * 2, .seconds(2))
             }
+        }
+    }
+
+    /// Who types, at once: `handle` waits for a catch-up, which can take longer than the line lives. In the order of
+    /// the server, so the message that ends the line is heard here too.
+    func arrived(_ event: SocketEvent) {
+        // Of a connection that has ended.
+        guard liveConnection != nil else { return }
+        switch event.name {
+        case "typing":
+            guard let typing = try? event.argument(TypingEvent.self) else { return }
+            directory.openFeed(typing.channelId)?.noteTyping(typing.userId)
+        case "message:new":
+            guard let message = try? event.argument(AuthorEvent.self).message else { return }
+            directory.openFeed(message.channelId)?.typing.wrote(message.authorId)
+        default: break
+        }
+    }
+
+    /// Only over the connection that is up as the user types, and only while it is.
+    private func sendTyping(in channelID: String, if isWanted: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
+        guard let socket, let connection = liveConnection else { return false }
+        return await socket.emit("typing", TypingRequest(channelId: channelID)) { @MainActor [weak self] in
+            isWanted() && self?.liveConnection == connection
         }
     }
 
@@ -700,6 +745,8 @@ public final class RealtimeStore {
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()
+        // Shown as it came: `arrived`.
+        case "typing": break
         case "presence:changed":
             guard let changed = try? event.argument(PresenceChangedEvent.self) else { return }
             // A status of a newer server does not say "online".

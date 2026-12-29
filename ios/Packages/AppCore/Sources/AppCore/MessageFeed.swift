@@ -206,6 +206,8 @@ public final class MessageFeed: ComposerDraft {
     public let reactions: ChannelReactions
     /// The tasks made from the messages (UL-642).
     let tasks: ChannelTasks
+    /// Who types here, and what the server is told of the user's typing (UL-986).
+    let typing: ChannelTyping
     /// The user's edits and deletions of stored messages, and the open editor (UL-507).
     public let changes: MessageChanges
     /// The files attached in the composer (UL-614), kept like the draft.
@@ -411,6 +413,7 @@ public final class MessageFeed: ComposerDraft {
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         reactions = ChannelReactions(client: client, channelID: channelID, readerID: authorID)
         self.tasks = ChannelTasks(ledger: tasks ?? TaskLedger())
+        typing = ChannelTyping(clock: clock)
         unsent = outbox ?? Outbox(client: client, accountID: authorID)
         self.uploads = AttachmentUploads(client: client, channelID: channelID, support: uploads, clock: clock)
         changes = MessageChanges(
@@ -1633,6 +1636,14 @@ public final class MessageFeed: ComposerDraft {
     /// [window] went elsewhere from the thread over this feed, whose screen had only been covered.
     public func leftUnderThread(in window: UUID) { leave(window) }
 
+    /// `typing` of somebody else. Kept only for a reader: one who opens the channel later starts without it.
+    func noteTyping(_ userID: String) {
+        guard opening != nil, canSend, !isArchived(), visits > 0 || !visitors.isEmpty,
+            userID.caseInsensitiveCompare(authorID) != .orderedSame
+        else { return }
+        typing.heard(userID)
+    }
+
     // MARK: threads
 
     /// [window] shows the thread of [rootID] now, or none (nil). A thread that no window shows ends, and
@@ -1725,6 +1736,7 @@ public final class MessageFeed: ComposerDraft {
             // Nobody would see where its answer leads.
             if windowLoadInProgress { beginNavigation() }
             if leaving {
+                typing.clear()
                 unsent.saveDrafts()
                 endDestination()
                 readTracker?.leave()
@@ -1740,6 +1752,7 @@ public final class MessageFeed: ComposerDraft {
     /// one cannot be told, so nothing goes out, and what was written waits.
     func suspend() {
         available = false
+        typing.clear()
         tasks.refuse()
         checkEnd()
     }
@@ -1784,6 +1797,7 @@ public final class MessageFeed: ComposerDraft {
         }
         for composer in threadComposers.values { composer.detach(from: self) }
         retired = true
+        typing.clear()
         pins.retire()
         for thread in threads.values { thread.retire() }
         threads = [:]
@@ -2044,6 +2058,7 @@ public final class MessageFeed: ComposerDraft {
         }
         closings += 1
         accessRefused = true
+        typing.clear()
         onRefused(moment)
         pauseBeforeCheck()
         if !readingScreens.isEmpty { updateReading() }

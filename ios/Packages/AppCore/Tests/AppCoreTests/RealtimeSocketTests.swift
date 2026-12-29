@@ -294,4 +294,167 @@ struct RealtimeSocketTests {
         #expect(await recorder.delays.isEmpty)
         await realtime.stop()
     }
+
+    // MARK: emit (UL-986)
+
+    private struct Typing: Encodable {
+        var channelId = "c1"
+    }
+    private static let frame = #"42["typing",{"channelId":"c1"}]"#
+
+    @Test func anEmitGoesOutAsOneFrame() async {
+        let server = acceptingSocket()
+        let recorder = Recorder()
+        let realtime = socket(FakeConnector([server]), recorder)
+        await realtime.start()
+        #expect(await eventually { await recorder.connects == 1 })
+        #expect(await realtime.emit("typing", Typing()))
+        #expect(await server.sent.last == Self.frame)
+        await realtime.stop()
+    }
+
+    @Test func nothingIsEmittedBeforeTheServerAccepted() async {
+        // Open, but the server has not answered CONNECT.
+        let server = FakeSocket()
+        let realtime = socket(FakeConnector([server]), Recorder())
+        await realtime.start()
+        #expect(await eventually { await server.sent.count == 1 })
+        #expect(await realtime.emit("typing", Typing()) == false)
+        #expect(await server.sent.count == 1)
+        await realtime.stop()
+    }
+
+    @Test func emitWhileDisconnectedSendsNothingAndIsNotReplayedAfterReconnect() async {
+        let (first, second, pause, recorder) = (acceptingSocket(), acceptingSocket(), Flag(), Recorder())
+        let lost = Flag()
+        let realtime = RealtimeSocket(
+            url: URL(string: "ws://localhost/")!, connector: FakeConnector([first, second]),
+            hooks: .init(
+                token: { "t1" }, refreshToken: {}, status: { await recorder.status($0) }, lost: { await lost.raise() },
+                connected: { await recorder.connected() }, event: { _ in }),
+            timing: .init(
+                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
+                random: { 0.5 }))
+        #expect(await realtime.emit("typing", Typing()) == false)
+        await realtime.start()
+        #expect(await eventually { await recorder.connects == 1 })
+        await first.push("1")
+        #expect(await eventually { await lost.raised == 1 })
+        // In the pause the status still says "connected".
+        #expect(await realtime.status == .connected)
+        #expect(await realtime.emit("typing", Typing()) == false)
+        await pause.raise()
+        #expect(await eventually { await recorder.connects == 2 })
+        await quiet(rounds: 10)
+        #expect(await first.sent.contains(Self.frame) == false)
+        #expect(await second.sent.contains(Self.frame) == false)
+        await realtime.stop()
+        #expect(await realtime.emit("typing", Typing()) == false)
+    }
+
+    @Test func anEmitOfAnEndedRunIsNotWrittenToTheNextConnection() async {
+        let (connector, recorder) = (StuckThenWell(), Recorder())
+        let first = connector.stuck
+        let (asked, answer) = (Flag(), Flag())
+        let realtime = RealtimeSocket(
+            url: URL(string: "ws://localhost/")!, connector: connector,
+            hooks: .init(
+                token: { "t1" }, refreshToken: {}, status: { await recorder.status($0) },
+                connected: { await recorder.connected() }, event: { _ in }))
+        await realtime.start()
+        #expect(await eventually { await recorder.connects == 1 })
+        async let emitted = realtime.emit("typing", Typing()) {
+            await asked.raise()
+            await answer.untilRaised()
+            return true
+        }
+        #expect(await eventually { await asked.raised == 1 })
+        await realtime.reconnect()
+        #expect(await eventually { await recorder.connects == 2 })
+        await answer.raise()
+        #expect(await emitted == false)
+        // Not even tried on the old one, and not written to the new one.
+        #expect(await first.writes.raised == 0)
+        #expect(await connector.well.sent.contains(Self.frame) == false)
+        await realtime.stop()
+    }
+
+    @Test func anUnwantedEmitIsNotWritten() async {
+        let (server, recorder) = (acceptingSocket(), Recorder())
+        let realtime = socket(FakeConnector([server]), recorder)
+        await realtime.start()
+        #expect(await eventually { await recorder.connects == 1 })
+        #expect(await realtime.emit("typing", Typing(), if: { false }) == false)
+        #expect(await server.sent.count == 1)
+        #expect(await realtime.emit("typing", Typing()))
+        await realtime.stop()
+    }
+
+    /// A socket that takes the CONNECT and whose later writes hang until it is let go.
+    private struct Stuck: WebSocketConnection {
+        let socket = acceptingSocket()
+        let writes = Flag()
+        let release = Flag()
+
+        func send(_ text: String) async throws {
+            if text.hasPrefix("42") {
+                await writes.raise()
+                await release.untilRaised()
+            }
+            try await socket.send(text)
+        }
+        func receive() async throws -> String { try await socket.receive() }
+        func close() async { await socket.close() }
+    }
+
+    private actor StuckThenWell: WebSocketConnector {
+        let stuck = Stuck()
+        let well = acceptingSocket()
+        private var isFirst = true
+        func connect(to url: URL) async throws -> any WebSocketConnection {
+            defer { isFirst = false }
+            if isFirst { return stuck }
+            return well
+        }
+    }
+
+    @Test func onlyOneWriteIsOutAndAStuckOneDoesNotBlockTheNextConnection() async {
+        let (connector, recorder) = (StuckThenWell(), Recorder())
+        let realtime = RealtimeSocket(
+            url: URL(string: "ws://localhost/")!, connector: connector,
+            hooks: .init(
+                token: { "t1" }, refreshToken: {}, status: { await recorder.status($0) },
+                connected: { await recorder.connected() }, event: { _ in }))
+        await realtime.start()
+        #expect(await eventually { await recorder.connects == 1 })
+        async let hanging = realtime.emit("typing", Typing())
+        #expect(await eventually { await connector.stuck.writes.raised == 1 })
+        #expect(await realtime.emit("typing", Typing()) == false)
+        #expect(await connector.stuck.writes.raised == 1)
+        await realtime.reconnect()
+        #expect(await eventually { await recorder.connects == 2 })
+        #expect(await realtime.emit("typing", Typing()))
+        await connector.stuck.release.raise()
+        #expect(await hanging == false)
+        #expect(await connector.well.sent.filter { $0 == Self.frame }.count == 1)
+        // The end of the old write frees nothing of the new connection's, and holds nothing either.
+        #expect(await realtime.emit("typing", Typing()))
+        await realtime.stop()
+    }
+
+    @Test func anEventIsToldAsItComesWhileTheQueueWaits() async {
+        let (gate, arrived, handled) = (Flag(), Recorder(), Recorder())
+        let realtime = RealtimeSocket(
+            url: URL(string: "ws://localhost/")!,
+            connector: FakeConnector([acceptingSocket(after: [#"42["a",{}]"#, #"42["b",{}]"#])]),
+            hooks: .init(
+                token: { "t1" }, refreshToken: {}, status: { _ in }, connected: { await gate.untilRaised() },
+                event: { await handled.event($0.name) }, arrived: { await arrived.event($0.name) }))
+        await realtime.start()
+        #expect(await eventually { await arrived.events == ["a", "b"] })
+        #expect(await handled.events == [])
+        await gate.raise()
+        #expect(await eventually { await handled.events == ["a", "b"] })
+        await realtime.stop()
+    }
 }
