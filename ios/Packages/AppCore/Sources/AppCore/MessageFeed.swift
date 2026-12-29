@@ -2100,7 +2100,7 @@ public final class MessageFeed: ComposerDraft {
     /// The server refused the channel to a request that was asked for at [moment]: a page, a mark, a thread, a
     /// reaction, "About". Everything goes, also what a later request brought. The feed's next read tells what holds now.
     func noteRefused(askedAt moment: Int, ofPins: Bool = false) {
-        saved.noteChannelRefused(askedAt: moment, isDoubtful: grantedAt > moment)
+        saved.noteChannelRefused(askedAt: moment)
         guard !retired else { return }
         bar(askedAt: moment)
         if !ofPins { pins.noteChannelRefused() }
@@ -2120,11 +2120,10 @@ public final class MessageFeed: ComposerDraft {
     }
 
     /// The pins or the saved marks were refused. That hides nothing here: the feed's own read tells whether the channel is closed.
-    /// False when a later request was let in: then they ask again by themselves too.
+    /// Its success asks for them again.
     /// [ofPins]: they know. Told again, two of their reads that overlap would each lead to a new one, on and on.
-    func noteRefusedList(askedAt moment: Int, ofPins: Bool = false) -> Bool {
+    func noteRefusedList(askedAt moment: Int, ofPins: Bool = false) {
         if accessRefused { noteRefused(askedAt: moment, ofPins: ofPins) } else { rereadAccess() }
-        return moment > grantedAt
     }
 
     /// The same for a closed channel only, and whatever the pins do with the answer. The pins themselves are not told,

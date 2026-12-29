@@ -346,10 +346,11 @@ public final class ChannelPins {
     }
 
     /// The feed's own read tells whether the channel is closed; when it is not, the pins try again.
-    /// One read more when something asked for later was let in: the refusal may be the older news.
+    /// One read more at once when a list asked for later had come: the refusal may be the older news.
     private func hearOfRefusal(askedAt: Int) {
         guard triesAfterRefusal < Self.triesLimit else { return }
-        if feed?.noteRefusedList(askedAt: askedAt, ofPins: true) == false || answeredAt > askedAt { readAfterRefusal() }
+        feed?.noteRefusedList(askedAt: askedAt, ofPins: true)
+        if answeredAt > askedAt { readAfterRefusal() }
     }
 
     /// The server refused the channel to its feed, a mark, a reaction or a thread. Nobody knows here when that was

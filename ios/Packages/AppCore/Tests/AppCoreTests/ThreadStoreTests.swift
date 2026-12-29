@@ -54,6 +54,8 @@ private actor ThreadServer {
     var root = wireMessage(1)
     /// Every page says that more follow.
     var alwaysMore = false
+    /// Pages of the feed fail, so its own check does not open a refused channel again.
+    private(set) var feedFails = false
     private var refusal: (Int, String)?
     private var failsAfter: Int?
     private var holding = false
@@ -70,6 +72,7 @@ private actor ThreadServer {
     func post(_ seqs: ClosedRange<Int>) { for seq in seqs { replies[seq] = wireReply(seq) } }
     func set(root: String) { self.root = root }
     func setAlwaysMore() { alwaysMore = true }
+    func setFeed(fails: Bool) { feedFails = fails }
     func refuse(_ status: Int, _ code: String) {
         refusal = (status, #"{"statusCode":\#(status),"code":"\#(code)","message":"no"}"#)
     }
@@ -118,6 +121,7 @@ private struct ThreadWorld {
         transport = ScriptedTransport { path, _, _ in
             if path.hasPrefix(repliesPath) { return await server.answer(path) }
             if windowsFail, path.contains("aroundSeq") { return (500, "{}") }
+            if path.hasPrefix(messagesPath), await server.feedFails { return (500, "{}") }
             if path.hasPrefix(messagesPath) { return (200, #"{"messages":[\#(messages)],"hasMore":false}"#) }
             if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
             if path.hasPrefix("/api/workspaces/team/") { return (200, "[]") }
@@ -658,6 +662,7 @@ struct ThreadStoreTests {
     func aRefusedChannelIsTreatedAsTheFeedTreatsIt(status: Int, code: String) async {
         let world = await ThreadWorld(replies: 2)
         await world.server.refuse(status, code)
+        await world.server.setFeed(fails: true)
         let thread = world.open()
         #expect(await eventually { await thread.failure == .notAvailable })
         #expect(world.feed.accessRefused)
@@ -666,16 +671,18 @@ struct ThreadStoreTests {
     @Test func onlyAReadOfTheChannelTakesARefusalBack() async {
         let world = await ThreadWorld(replies: 2)
         await world.server.refuse(403, "forbidden")
+        await world.server.setFeed(fails: true)
         let thread = world.open()
         #expect(await eventually { await world.feed.accessRefused })
         await world.handle(newReply(3))
         #expect(world.feed.accessRefused)
         #expect(thread.root == nil)
+        await world.server.setFeed(fails: false)
         await world.feed.loadLatest()
         #expect(!world.feed.accessRefused)
     }
 
-    @Test func aRefusalOlderThanAReadOfTheChannelDecidesNothing() async {
+    @Test func aRefusalOlderThanAReadOfTheChannelHidesUntilTheNextRead() async {
         let world = await ThreadWorld(replies: 2)
         await world.server.refuse(403, "forbidden")
         await world.server.hold()
@@ -718,6 +725,20 @@ struct ThreadStoreTests {
         await world.server.release()
         #expect(await eventually { await thread.root != nil })
         #expect(world.feed.grantedAt > grantedAt)
+        #expect(!world.feed.accessRefused)
+    }
+
+    /// "The message is not there" closes no channel. An old one is asked again.
+    @Test(arguments: ["reconnect", "success"]) func anOldAnswerAboutTheMessageIsAskedForAgain(since: String) async {
+        let world = await ThreadWorld(replies: 2)
+        await world.server.refuse(404, "message.not_found")
+        await world.server.hold()
+        let thread = world.open()
+        #expect(await eventually { await world.server.isHolding })
+        await world.server.allow()
+        if since == "reconnect" { thread.noteReconnected() } else { world.feed.noteGranted(askedAt: SavedOrder.next()) }
+        await world.server.release()
+        #expect(await eventually { await thread.root != nil })
         #expect(!world.feed.accessRefused)
     }
 

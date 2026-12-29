@@ -254,7 +254,7 @@ public final class ChannelSavedMessages {
         guard MessageFeed.closesChannel(error) else { return }
         noteChannelRefused(askedAt: askedAt)
         // The feed's own read tells whether the channel is closed; it hears of it once.
-        if triesAfterRefusal == 0, feed?.noteRefusedList(askedAt: askedAt) == false { readAfterRefusal() }
+        if triesAfterRefusal == 0 { feed?.noteRefusedList(askedAt: askedAt) }
     }
 
     /// All that is known goes. A read that is out goes on: its refusal counts, its success only asks for another one.
@@ -262,12 +262,11 @@ public final class ChannelSavedMessages {
         (bar, confirmed, words) = (SavedOrder.next(), nil, [:])
     }
 
-    /// The server refused the channel to a request that was asked for at [moment]. [isDoubtful]: the feed was let in by a
-    /// later one.
-    func noteChannelRefused(askedAt moment: Int, isDoubtful: Bool = false) {
+    /// The server refused the channel to a request that was asked for at [moment].
+    func noteChannelRefused(askedAt moment: Int) {
         guard !retired else { return }
         // A later one was let in, before the access was lost or after it came back: one more read tells.
-        let isDoubtful = isDoubtful || confirmed?.at ?? 0 > moment || words.values.contains { $0.at > moment }
+        let isDoubtful = confirmed?.at ?? 0 > moment || words.values.contains { $0.at > moment }
         close()
         onAccess(false)
         if isDoubtful { wantIfNeeded() }

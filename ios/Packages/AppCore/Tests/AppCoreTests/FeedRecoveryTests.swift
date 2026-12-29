@@ -610,7 +610,7 @@ struct FeedRecoveryTests {
         await feed.loadLatest()
         let pages = await world.server.pages
         // Refused pins make the feed read its rows again.
-        #expect(feed.noteRefusedList(askedAt: SavedOrder.next()))
+        feed.noteRefusedList(askedAt: SavedOrder.next())
         await world.pass(seconds: 38)
         #expect(await world.server.pages == pages)
         #expect(await world.pass(upTo: 5) { await world.server.pages > pages })
@@ -938,7 +938,7 @@ struct FeedRecoveryTests {
         #expect(await until { !feed.isClosed })
         await quiet()
         let page = await world.server.hold("/messages?afterSeq")
-        _ = feed.noteRefusedList(askedAt: SavedOrder.next())
+        feed.noteRefusedList(askedAt: SavedOrder.next())
         #expect(await until { await page.reached.raised == 1 })
         feed.noteRefused()
         let count = await world.server.asked.count { $0.contains("/messages?afterSeq") }
@@ -1227,6 +1227,23 @@ struct FeedRecoveryTests {
         // A refusal from before that press can still come: then one more read follows.
         #expect(await until { !feed.isClosed && world.seqs() == [1, 2, 3] })
         #expect(await eventually { await feed.names[grace] == "Grace" })
+    }
+
+    /// The first page comes after one more old refusal: it is asked for again by itself.
+    @Test func aChannelOpenedWhileClosedComesBackAfterALateRefusal() async {
+        let world = await RecoveryWorld()
+        await world.server.set(readable: false)
+        let old = SavedOrder.next()
+        let feed = await world.open()
+        #expect(feed.isClosed && !feed.loadedOnce)
+        await quiet()
+        await world.server.set(readable: true)
+        let page = await world.server.hold("/messages")
+        await world.directory.load(workspace: "team")
+        #expect(await until { await page.reached.raised == 1 })
+        feed.noteRefused(askedAt: old)
+        await page.release.raise()
+        #expect(await until { !feed.isClosed && world.seqs() == [1, 2, 3] })
     }
 
     /// An iPhone's thread covers the feed: nobody but the thread waits for the channel then.
@@ -3003,8 +3020,22 @@ struct ClosedChannelScreensTests {
         #expect(feed.isClosed && world.directory.hidesName(channel))
     }
 
-    /// Off screen nothing reads by itself. The only read is answered before the access was lost, and lands after a second
-    /// refusal: a list is asked for, and leads to the next read. A pause of the server is waited for, not skipped.
+    /// The pins landed after the channel was closed. A refusal of the saved marks is the newer news.
+    @Test func aRefusalOfTheMarksInAClosedChannelTakesThePins() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.server.fail("/messages", .unavailable)
+        feed.noteRefused()
+        feed.pins.refetch()
+        await feed.pins.idle()
+        #expect(feed.isClosed && feed.pins.pins != nil)
+        await world.server.fail("/pins", .unavailable)
+        feed.noteRefusedList(askedAt: SavedOrder.next())
+        #expect(feed.isClosed && feed.pins.pins == nil)
+    }
+
+    /// Off screen nothing reads by itself. A list leads to a read, which is answered before the access was lost and
+    /// lands after one more old refusal. So does the read after it, and a third one follows. A pause of the server is waited for, not skipped.
     @Test(arguments: [false, true]) func anIdleChannelComesBackAfterALateRefusal(limited: Bool) async {
         let world = await RecoveryWorld()
         let feed = await world.open()
@@ -3025,8 +3056,12 @@ struct ClosedChannelScreensTests {
             await world.pass(seconds: 15)
         }
         #expect(await until { await read.reached.raised == 1 })
+        let second = await world.server.hold("/messages?")
         feed.noteRefused(askedAt: old)
         await read.release.raise()
+        #expect(await until { await second.reached.raised == 1 })
+        feed.noteRefused(askedAt: old)
+        await second.release.raise()
         #expect(await world.pass(upTo: 90) { !feed.isClosed && !world.directory.hidesName(channel) })
     }
 
