@@ -1196,7 +1196,8 @@ struct ChannelReactionsTests {
 
     @Test func anAnswerTellsTheMarksOfAnUnreadRowAlsoAfterAnEvent() async {
         let world = await worldWithUnreadRows { await $0.react(ada, "🚀", on: 4) }
-        await world.server.hold { _ in true }
+        // The saved marks are read again by now too.
+        await world.server.hold { !$0.contains("/saved-messages") }
         world.tap("👍", 4)
         await world.waits(2)
         await world.hear(world.server.react(grace, "🎉", on: 4))

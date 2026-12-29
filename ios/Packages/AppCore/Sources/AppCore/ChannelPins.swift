@@ -43,10 +43,10 @@ final class ListsPause {
         until.flatMap { $0 > now ? $0 : nil }
     }
 
-    /// [action] once it is over, also when another 429 makes it longer.
+    /// [action] at its end as it is now. It has to look again: another 429 can have made it longer.
     func whenOver(_ clock: any PauseClock, _ action: @escaping @MainActor () -> Void) -> Task<Void, Never> {
         Task {
-            while !Task.isCancelled, let end = end(after: clock.now) { await clock.pause(until: end) }
+            if let end = end(after: clock.now) { await clock.pause(until: end) }
             if !Task.isCancelled { action() }
         }
     }

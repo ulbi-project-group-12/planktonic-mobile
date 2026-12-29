@@ -267,6 +267,19 @@ struct SavedOrderTests {
         #expect(world.marks == [true, true, nil])
     }
 
+    /// Refused while the first list is on its way: its rows stay hidden, and one more list is read.
+    @Test func theFirstListCanBeOlderThanARefusal() async {
+        let world = SavedWorld()
+        await world.load()
+        world.saved.noteChannelRefused(askedAt: SavedOrder.next())
+        await world.answer()
+        #expect(world.rows == [] && !world.list.refused.isEmpty)
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.rows == [2, 1] && world.list.refused.isEmpty)
+        await world.expectOut()
+    }
+
     /// The feed was refused by a request older than what is known here: nothing goes.
     @Test func anOlderRefusalTakesNothingBack() async {
         let world = SavedWorld()
@@ -296,6 +309,9 @@ struct SavedOrderTests {
         await world.expectOut("ids 1")
         await world.answerAll()
         #expect(world.marks == [true, true, false] && world.rows == [2, 1])
+        // Nothing is hidden: another page of the feed asks for nothing.
+        world.saved.noteChannelGranted(askedAt: SavedOrder.next())
+        await world.expectOut()
     }
 
     /// A refused read that was asked for before the newest refusal hides nothing that was read since.
@@ -389,17 +405,34 @@ struct SavedOrderTests {
         #expect(world.rows == [] && world.marks == [nil, nil, nil])
     }
 
-    /// The answer to a press made before the refusal shows no mark.
+    /// The answer to a press made before the refusal shows no mark, also when an older refusal comes last.
     @Test func aPressFromBeforeTheRefusalShowsNothing() async {
         let world = SavedWorld()
+        let old = SavedOrder.next()
         await world.open()
         await world.press(3, true)
         await world.server.fail(.status(503), .status(503), .status(503))
         world.saved.noteChannelRefused(askedAt: SavedOrder.next())
+        world.saved.noteChannelRefused(askedAt: old)
         await world.expectOut("PUT 3", "list")
         await world.answer()
         await world.answerAll()
         #expect(world.marks == [nil, nil, nil])
+    }
+
+    /// The read that would have told of the lost answer counts no more.
+    @Test func aRefusalEndsTheWaitForALostAnswer() async {
+        let world = SavedWorld()
+        await world.open()
+        await world.server.fail(.lost(done: true))
+        let press = await world.press(3, true)
+        await world.answer()
+        await world.expectOut("ids 1")
+        #expect(press.told == nil)
+        world.saved.noteChannelRefused(askedAt: SavedOrder.next())
+        await world.settle()
+        #expect(press.told == .failure(.unclear) && world.marks == [nil, nil, nil])
+        await world.answerAll()
     }
 
     @Test func aRemovalEndsThePressesWithoutAWord() async {
@@ -534,6 +567,7 @@ struct SavedOrderTests {
         await world.press(3, false)
         await world.answer()
         world.clock.advance(by: .seconds(99_999))
+        world.saved.refetch()
         await world.expectOut()
         world.clock.advance(by: .seconds(1))
         await world.settle()
@@ -692,6 +726,19 @@ struct SavedOrderTests {
         try? await savedEventually { await world.server.names() == ["list"] }
         sheet.cancel()
         await world.answer()
+        #expect(world.rows == [2, 1])
+    }
+
+    @Test func allThatAsksAtOnceIsOneRead() async {
+        let world = SavedWorld()
+        world.saved.refetch()
+        world.saved.refetch()
+        await world.expectOut("ids 1")
+        await world.answerAll()
+        world.list.refetch()
+        world.list.refetch()
+        await world.expectOut("list")
+        await world.answerAll()
         #expect(world.rows == [2, 1])
     }
 

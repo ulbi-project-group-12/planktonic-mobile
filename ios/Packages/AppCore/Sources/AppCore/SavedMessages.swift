@@ -167,8 +167,8 @@ public final class ChannelSavedMessages {
 
     private var pauseEnd: ContinuousClock.Instant? { pause.end(after: clock.now) }
 
-    /// Off screen only a lost answer needs a read: the next visit reads anyway.
-    private var isNeeded: Bool { feed?.isOnScreen ?? true || writes.values.contains { $0.lostAt != nil } }
+    /// Off screen nothing needs a read, except a lost answer: the next visit reads anyway.
+    private var isNeeded: Bool { feed?.isOnScreen ?? true }
 
     private func want() {
         guard !retired else { return }
@@ -204,11 +204,6 @@ public final class ChannelSavedMessages {
             defer { out -= 1 }
             // Replaced before it left.
             guard reading?.askedAt == askedAt else { return }
-            // Another list or a press may have met the limit since.
-            guard pauseEnd == nil else {
-                reading = nil
-                return want()
-            }
             do {
                 let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
                 land(Set(answer.messageIds), askedAt: askedAt)
