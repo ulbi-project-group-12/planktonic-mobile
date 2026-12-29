@@ -1431,7 +1431,8 @@ struct ChannelInvitationTests {
         _ = try await write(.file, world)
         await gate.release.raise()
         await work.value
-        #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
+        // The file that was attached sends a POST of its own.
+        #expect(await world.server.sent.contains { $0.hasPrefix("POST") && $0.hasSuffix("/accept") } == false)
         #expect(model.losing.count == 1)
         #expect(world.workspaces.currentSlug == "team")
     }
