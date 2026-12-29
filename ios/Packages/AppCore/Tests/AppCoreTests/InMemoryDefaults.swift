@@ -3,9 +3,9 @@ import Testing
 
 @testable import AppCore
 
-/// `UserDefaults` that never reach the disk. A suite with a random name leaves a file in
-/// `~/Library/Preferences` on every run, also after `removePersistentDomain`, and many thousands of them
-/// stop the settings service of the whole Mac.
+/// `UserDefaults` that keep what is set in memory (not for `register` or `setPersistentDomain`).
+/// A suite with a random name leaves a file in `~/Library/Preferences` on every run, also after
+/// `removePersistentDomain`, and many thousands of them stop the settings service of the whole Mac.
 final class InMemoryDefaults: UserDefaults, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: Any] = [:]
@@ -65,18 +65,42 @@ struct InMemoryDefaultsTests {
         #expect(files.count > 50)
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(!text.contains(/UserDefaults\s*\(|UserDefaults\.standard/), "\(file.lastPathComponent)")
-            for store in ["SessionStore(", "WorkspaceStore("] {
-                // The arguments, up to the end of the statement's nested brackets.
-                for call in text.components(separatedBy: store).dropFirst() {
-                    var depth = 1
-                    let arguments = call.prefix {
-                        depth += $0 == "(" ? 1 : $0 == ")" ? -1 : 0
-                        return depth > 0
-                    }
-                    #expect(arguments.contains("defaults:"), "\(file.lastPathComponent): \(store)\(arguments))")
-                }
-            }
+            #expect(Self.settingsOnTheDisk(in: text) == [], "\(file.lastPathComponent)")
         }
+    }
+
+    @Test func theCheckKnowsEveryWayToTheDisk() {
+        for bad in [
+            #"UserDefaults(suiteName: "a")"#, #"UserDefaults.init(suiteName: "a")"#, "UserDefaults.standard",
+            "let defaults: UserDefaults = .standard", "SessionStore(client: api)", "SessionStore.init(client: api)",
+            "let store: SessionStore = .init(client: api, tokens: tokens())", "WorkspaceStore(client: api)",
+            "WorkspaceStore\n    .init(client: api)", "ProfileLanguage.apply(.ru)",
+        ] {
+            #expect(!Self.settingsOnTheDisk(in: bad).isEmpty, "\(bad)")
+        }
+        for good in [
+            "SessionStore(client: api(), defaults: InMemoryDefaults())",
+            "SessionStore.init(client: api, defaults: defaults)",
+            "let store: WorkspaceStore = .init(client: api, defaults: defaults)",
+            "ProfileLanguage.apply(.ru, defaults: defaults)", "func make() -> SessionStore { shared }",
+        ] {
+            #expect(Self.settingsOnTheDisk(in: good) == [], "\(good)")
+        }
+    }
+
+    /// What in a test's source would write settings to the disk.
+    private static func settingsOnTheDisk(in text: String) -> [String] {
+        var found = text.matches(of: /suiteName:|\.standard\b|UserDefaults\s*[.(]/).map { String($0.output) }
+        let calls = /(?:SessionStore|WorkspaceStore)(?:\s*=)?(?:\s*\.init)?\(|ProfileLanguage\.apply\(/
+        for call in text.matches(of: calls) {
+            // The arguments, up to the end of the call's nested brackets.
+            var depth = 1
+            let arguments = text[call.range.upperBound...].prefix {
+                depth += $0 == "(" ? 1 : $0 == ")" ? -1 : 0
+                return depth > 0
+            }
+            if !arguments.contains("defaults:") { found.append("\(call.output)\(arguments))") }
+        }
+        return found
     }
 }
