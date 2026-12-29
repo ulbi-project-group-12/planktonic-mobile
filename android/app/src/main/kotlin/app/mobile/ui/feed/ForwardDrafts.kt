@@ -21,6 +21,8 @@ data class ForwardDraft(
     val cut: Boolean,
     /** The server has said that the message is not there; Room may still have its text. */
     val isGone: Boolean = false,
+    /** The channel was closed, or may be: Room's text shows only after another read. */
+    val isDoubted: Boolean = false,
 )
 
 @Serializable
@@ -34,39 +36,38 @@ private data class SavedForward(
     val doubts: List<ForwardDoubt>,
     val cut: Boolean,
     val isGone: Boolean = false,
+    /** The channel was closed, or may be: Room's text shows only after another read. */
+    val isDoubted: Boolean = false,
 )
 
 /**
  * The open "Forward" sheets, one for each workspace, also after the process ended. They share the room of [SavedTexts];
- * a note without room there is saved by its beginning, which is as much of it as can be sent. On the main thread only.
+ * a longer note than can be sent is saved by its beginning, or it would push out what the reader typed elsewhere. On the
+ * main thread only.
  */
-class ForwardDrafts(private val savedState: SavedStateHandle, private val texts: SavedTexts, private val onFits: (ForwardKey, Boolean) -> Unit) {
+class ForwardDrafts(private val savedState: SavedStateHandle, private val texts: SavedTexts) {
     private class Kept(val draft: ForwardDraft) {
         val beginning = NewTaskDrafts.beginning(draft.note, ForwardViewModel.NOTE_MAX)
         val doubts = draft.doubts.takeLast(MAX_DOUBTS)
-        var fits = true
+        val fits = beginning.length == draft.note.length
     }
 
     private val drafts = LinkedHashMap<ForwardKey, Kept>()
     private var released = false
 
     init {
-        saved().forEach { put(ForwardKey(it.owner, it.slug), ForwardDraft(it.channelId, it.messageId, it.note, it.target, it.doubts, it.cut, it.isGone)) }
+        saved().forEach { put(ForwardKey(it.owner, it.slug), ForwardDraft(it.channelId, it.messageId, it.note, it.target, it.doubts, it.cut, it.isGone, it.isDoubted)) }
     }
 
     fun find(key: ForwardKey): ForwardDraft? = drafts[key]?.draft
 
-    /** Keeps [draft]; false when the saved state has no room for all of it. */
+    /** Keeps [draft]; false when only the beginning of the note is saved. */
     fun put(key: ForwardKey, draft: ForwardDraft): Boolean {
         if (released) return true
         val kept = Kept(draft)
         drafts[key] = kept
-        val fixed = FIXED + kept.doubts.size * DOUBT
-        texts.put(this to key, draft.note, draft.note.length + fixed, least = kept.beginning.length + fixed) { fits ->
-            kept.fits = fits
-            save()
-            onFits(key, fits)
-        }
+        val length = kept.beginning.length + FIXED + kept.doubts.size * DOUBT
+        texts.put(this to key, draft.note, length, least = length) { save() }
         return kept.fits
     }
 
@@ -95,11 +96,12 @@ class ForwardDrafts(private val savedState: SavedStateHandle, private val texts:
             val draft = kept.draft
             SavedForward(
                 key.owner, key.slug, draft.channelId, draft.messageId,
-                note = if (kept.fits) draft.note else kept.beginning,
+                note = kept.beginning,
                 target = draft.target,
                 doubts = kept.doubts,
-                cut = draft.cut || (!kept.fits && kept.beginning.length < draft.note.length),
+                cut = draft.cut || !kept.fits,
                 isGone = draft.isGone,
+                isDoubted = draft.isDoubted,
             )
         }
         savedState[SAVED] = Json.encodeToString(ListSerializer(SavedForward.serializer()), rows)

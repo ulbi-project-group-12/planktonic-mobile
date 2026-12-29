@@ -188,10 +188,13 @@ class ForwardViewModel @Inject constructor(
         var isGone = draft?.isGone == true
 
         /** The order of what was asked about the source, when a doubt about it was asked for last, and a proof that it can be read. */
-        var moment = 0
-        var doubtedAt = 0
+        var moment = if (draft?.isDoubted == true) 1 else 0
+        var doubtedAt = moment
         var provenAt = 0
         var wasClosed = false
+
+        /** The channel is open again, and the read of the message that this asks for has not gone out yet. */
+        var isToRead = false
         var checking: Job? = null
 
         /** Refused as unreadable, with the last list request before that. */
@@ -205,6 +208,9 @@ class ForwardViewModel @Inject constructor(
 
         /** Deleted, or not there any more, whoever said so. Room may not know. */
         val isLost: Boolean get() = isGone || copy?.deleted == true || messages.plaques.isDeleted(messageId)
+
+        /** Until a read asked for from now on has the message, nothing of it may show. For the next process too. */
+        val isDoubted: Boolean get() = doubtedAt > provenAt || wasClosed || hidden == ForwardHidden.CHANNEL
 
         val hidden: ForwardHidden?
             get() = when {
@@ -278,13 +284,9 @@ class ForwardViewModel @Inject constructor(
     /** Runs through the wait of a 429. */
     private var rest: Job? = null
 
-    private val drafts = ForwardDrafts(savedState, savedTexts) { key, fits ->
-        if (sheet?.key == key) mutableState.value = mutableState.value?.copy(keptInFull = fits)
-    }
+    private val drafts = ForwardDrafts(savedState, savedTexts)
 
     init {
-        // The saved state may outlive the sign-in that wrote it.
-        drafts.keepOnly(signIns.currentId)
         viewModelScope.launch {
             place.collect { now ->
                 giveUpOpening()
@@ -299,6 +301,7 @@ class ForwardViewModel @Inject constructor(
             signIns.changes.collect {
                 (parked.values + listOfNotNull(sheet)).filter { it.place.signIn != signIns.current }.forEach(::end)
                 rest?.cancel()
+                // At the start too: the saved state may outlive the sign-in that wrote it.
                 drafts.keepOnly(signIns.currentId)
             }
         }
@@ -594,13 +597,18 @@ class ForwardViewModel @Inject constructor(
     /** The channel was closed and is open again: the message may have gone meanwhile, so it is read once before it shows. */
     private fun noteReopened(open: Sheet) {
         if (open.hidden == ForwardHidden.CHANNEL) open.wasClosed = true
-        // An answer that is out says something of the source itself.
-        if (!open.wasClosed || open.hidden == ForwardHidden.CHANNEL || open.sending != null) return
-        open.wasClosed = false
-        open.doubtedAt = ++open.moment
-        open.checking?.cancel()
-        open.checking = null
-        readSource(open)
+        if (open.hidden == ForwardHidden.CHANNEL) return
+        if (open.wasClosed) {
+            open.wasClosed = false
+            open.doubtedAt = ++open.moment
+            open.checking?.cancel()
+            open.checking = null
+            open.isToRead = true
+        }
+        // The answer that is out may bring such a read itself.
+        if (!open.isToRead || open.sending != null) return
+        open.isToRead = false
+        if (open.hidden == ForwardHidden.UNCONFIRMED) readSource(open)
     }
 
     /** The newest copy counts, and a deleted message stays deleted. False when [row] is an older one. */
@@ -615,10 +623,10 @@ class ForwardViewModel @Inject constructor(
     private fun show(shown: Sheet) {
         val isHere = sheet === shown
         if (shown.place.signIn != signIns.current || (!isHere && shown !in parked.values)) return
-        val draft = ForwardDraft(shown.channelId, shown.messageId, shown.note, shown.picked, shown.keys.saved(shown.sending), shown.cut, shown.isLost)
+        if (isHere) noteReopened(shown)
+        val draft = ForwardDraft(shown.channelId, shown.messageId, shown.note, shown.picked, shown.keys.saved(shown.sending), shown.cut, shown.isLost, shown.isDoubted)
         val kept = drafts.put(shown.key, draft)
         if (!isHere) return
-        noteReopened(shown)
         val hidden = shown.hidden
         val offered = shown.targets()
         val target = shown.target(offered)

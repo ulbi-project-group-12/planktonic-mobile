@@ -353,6 +353,150 @@ class ForwardTest {
         assertEquals(ForwardHidden.MESSAGE to null, sheet?.hidden to sheet?.preview)
     }
 
+    private suspend fun World.closeAndOpen() {
+        process.messages.noteRefused(source, process.messages.reactions.nextMoment())
+        runNow()
+        assertEquals(ForwardHidden.CHANNEL, sheet?.hidden)
+        process.messages.askAccess(source)
+        runNow()
+    }
+
+    @Test
+    fun aChannelThatOpensAgainDuringARequestKeepsTheMessageHiddenUntilARead() {
+        // The answer of the request, and the reads by the message's id that follow it.
+        for ((status, reads) in listOf(500 to 1, 403 to 1, 404 to 1)) forwardTest {
+            start()
+            val answer = CompletableDeferred<Unit>()
+            server.before = {
+                answer.await()
+                httpError(status, when (status) { 403 -> """{"code":"message.send_forbidden"}"""; 404 -> """{"code":"channel.not_found"}"""; else -> "{}" })
+            }
+            press(DESIGN)
+            closeAndOpen()
+            assertEquals(listOf(true, ForwardHidden.UNCONFIRMED, null), sheet!!.let { listOf(it.sending, it.hidden, it.preview) })
+            assertEquals("the request is still out", 0, process.messagesApi.aroundIds.size)
+            // Deleted meanwhile, which no event has told.
+            process.messagesApi.server.replaceAll { if (it.id == idOf("message:1")) it.copy(body = "", version = 2, deletedAt = gone) else it }
+            val hold = CompletableDeferred<Unit>()
+            process.messagesApi.afterAround = { hold.await() }
+            answer.complete(Unit)
+            runNow()
+            assertEquals("$status", ForwardHidden.UNCONFIRMED to null, sheet?.hidden to sheet?.preview)
+            hold.complete(Unit)
+            runNow()
+            assertEquals("$status", ForwardHidden.MESSAGE, sheet?.hidden)
+            assertEquals("$status", reads, process.messagesApi.aroundIds.size)
+        }
+    }
+
+    @Test
+    fun theNextProcessReadsAnUnconfirmedMessageBeforeItShowsWhatRoomHas() = forwardTest {
+        process.messages.refreshLatest(source)
+        start()
+        process.messagesApi.aroundAnswer = { _, _ -> IOException() }
+        closeAndOpen()
+        assertEquals(ForwardHidden.UNCONFIRMED, sheet?.hidden)
+        process.end()
+        process.messagesApi.aroundIds.clear()
+        val hold = CompletableDeferred<Unit>()
+        process.messagesApi.aroundAnswer = { _, _ -> null }
+        process.messagesApi.afterAround = { hold.await() }
+        process = process.reborn()
+        process.arrive()
+        test.advanceTimeBy(1_000)
+        runNow()
+        assertEquals(ForwardHidden.UNCONFIRMED to null, sheet?.hidden to sheet?.preview)
+        hold.complete(Unit)
+        runNow()
+        assertEquals("m1", sheet?.preview)
+        assertEquals(1, process.messagesApi.aroundIds.size)
+    }
+
+    @Test
+    fun aSheetIsANewerWishThanAnOpeningOnItsWay() = forwardTest {
+        val wish = process.openings.ask()
+        start()
+        process.openings.offer(app.mobile.chats.ChannelOpening("$DESIGN", process.tokens.current.signIn, "team", wish, yields = true))
+        assertNull(process.openings.waiting.value)
+    }
+
+    @Test
+    fun aLimitOfOneAccountIsNotTheNextOnes() = forwardTest {
+        start()
+        server.before = { httpError(429, """{"retryAfterMs":60000}""") }
+        press(DESIGN)
+        assertFalse(sheet!!.canSubmit)
+        process.signOut()
+        process.tokens.save(Tokens("b", "b"))
+        process.arrive()
+        test.advanceTimeBy(1_000)
+        runNow()
+        start()
+        model.pick("$DESIGN")
+        assertTrue(sheet!!.canSubmit)
+    }
+
+    @Test
+    fun ofTwoLimitsTheLaterOneCounts() = forwardTest {
+        val (from, to) = idOf("shop:a") to idOf("shop:b")
+        process.channelsApi.channels = { key -> if (key == "WEB") process.channels else listOf(channel("a").copy(id = from), channel("b").copy(id = to)) }
+        process.conversations.refresh("other")
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        server.before = { one ->
+            if (one.target == DESIGN) { first.await(); httpError(429, """{"retryAfterMs":20000}""") } else { second.await(); httpError(429, """{"retryAfterMs":1000}""") }
+        }
+        start()
+        press(DESIGN)
+        process.currentWorkspace.set("other")
+        runNow()
+        model.start("$from", feedItem(2))
+        runNow()
+        press(to)
+        assertEquals(2, server.sent.size)
+        first.complete(Unit)
+        second.complete(Unit)
+        runNow()
+        test.advanceTimeBy(1_001)
+        runNow()
+        assertFalse(sheet!!.canSubmit)
+        test.advanceTimeBy(19_000)
+        runNow()
+        assertTrue(sheet!!.canSubmit)
+    }
+
+    @Test
+    fun openOfTheCopyNeitherPullsNorTellsAReaderWhoWentOn() {
+        for (isGone in listOf(false, true)) forwardTest {
+            start()
+            press(DESIGN)
+            if (isGone) {
+                server.unreadable += DESIGN
+                process.conversations.refresh("team")
+            }
+            val rows = CompletableDeferred<Unit>()
+            process.conversationDao.beforeObserve = { rows.await() }
+            model.openCopy()
+            runNow()
+            process.openings.ask()
+            rows.complete(Unit)
+            runNow()
+            assertNull(process.openings.waiting.value)
+            assertNull(model.notice.value)
+        }
+    }
+
+    @Test
+    fun aNoteThatCannotBeSentDoesNotPushOutWhatWasTypedElsewhere() = forwardTest {
+        val fits = mutableMapOf<Int, Boolean>()
+        repeat(12) { process.savedTexts.put(it, it, 4_000) { fit -> fits[it] = fit } }
+        start()
+        model.updateNote("x".repeat(50_000))
+        assertFalse(sheet!!.keptInFull)
+        assertEquals(12, fits.values.count { it })
+        assertTrue(process.savedText().length < 5_000)
+    }
+
     @Test
     fun aSheetThatWasPutAwayEndsWithTheSignIn() = forwardTest {
         val before = process.conversationDao.rows.subscriptionCount.value

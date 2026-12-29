@@ -110,8 +110,10 @@ fun MessageEntity.withNewestThread(other: MessageEntity): MessageEntity =
 /**
  * This copy with what only a read of the history has (UL-602) from [known]. Events and the answers to a send, an
  * edit or a deletion come without it, which does not mean that it is gone. A deleted message keeps its thread. Of two threads the one with more replies stays.
+ * What a message forwards (UL-608) never changes, so an event without it, or whose own could not be read, takes nothing away.
  */
 fun MessageEntity.withExtrasOf(known: MessageEntity): MessageEntity = copy(
     reactionsJson = known.reactionsJson.takeUnless { deleted },
     tasksJson = known.tasksJson,
+    forwardedJson = (forwardedJson ?: known.forwardedJson).takeUnless { deleted },
 ).withNewestThread(known)
