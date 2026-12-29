@@ -689,8 +689,15 @@
     <string name="task_create_submitting">Creating…</string>
     <string name="task_create_failed">Couldn’t create the task</string>
     <string name="task_create_forbidden">You can’t create tasks in this project</string>
-    <string name="task_create_unknown">The task may have been created. Check the list.</string>
-    <string name="task_create_lookalike">%1$s has the same text and may be this task.</string>
+    <string name="task_create_unknown">The task may have been created before the app closed. Check the list: another press can make a second one.</string>
+    <string name="task_create_may_exist">The task may already be created. “Create task” repeats the same request, so it should find that one, not make another.</string>
+    <string name="task_create_earlier_may_exist">The task may already be created with the earlier text or project. If it is, this version may not be created, and you will see that here.</string>
+    <string name="task_create_earlier_exists">An earlier version is already created: %1$s. This version was not created. If you create it now, it will be a separate task.</string>
+    <string name="task_create_same_exists">%1$s is already created with this text. If you create it again, it will be a separate task.</string>
+    <string name="task_create_earlier_hidden">The task was already created, but you can’t open it now. If you create it now, it will be a separate task.</string>
+    <string name="task_create_open_earlier">Open %1$s</string>
+    <string name="task_create_not_opened">Couldn’t open the task. Try again.</string>
+    <string name="task_create_not_opened_offline">Couldn’t open the task: there is no connection.</string>
     <string name="task_create_text_cut">Only the beginning of your text was kept when the app closed.</string>
     <string name="task_create_text_not_kept">This text is too long to be kept in full if the app closes.</string>
     <string name="task_create_title_placeholder">What needs to be done</string>

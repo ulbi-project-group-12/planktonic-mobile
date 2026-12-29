@@ -779,7 +779,7 @@ class GroupOnceTest {
     @Test
     fun aSignInFindsNothingOfTheLastOne() = once {
         val of = attempts.of(1, "team")
-        of.failed(app.mobile.data.CreateFailure.Lost, checkNotNull(of.begin(setOf("a"), of.open())), isShown = true)
+        of.failed(app.mobile.data.CreateFailure.Lost, checkNotNull(of.begin(setOf("a"), of.open())))
         assertTrue(attempts.of(2, "team").state.value.unanswered.isEmpty())
         assertTrue(attempts.of(1, "team") === of)
         attempts.onSignOut()

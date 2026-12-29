@@ -83,24 +83,21 @@ class CreateAttempt<Content : Any>(
         val isJustMade: Boolean,
         /** The form it was made from, when that one stays: its content had changed since the press. */
         internal val keeper: Int?,
-        /** The forms opened by then: they were on screen when it came up. */
+        /** The forms opened by then: they were on screen when it came up. A later one is not told of it again. */
         internal val openings: Int,
         internal val at: Long,
-        internal val isTold: Boolean,
-    ) {
-        internal fun isSeenIn(opening: Int): Boolean = !isTold || opening <= openings
-    }
+    )
 
     data class State<Content : Any> internal constructor(
         val isSending: Boolean = false,
-        /** Everything sent under the key without a clear answer: any one of it may have been made. */
+        /** Everything sent under the key without a clear answer, what was sent last at the end: any one of it may have been made. */
         val unanswered: List<Content> = emptyList(),
         internal val earlier: Earlier<Content>? = null,
     ) {
         /** What exists already, for the form [opening] that now holds [content]. */
         fun earlier(opening: Int, content: Content): Earlier<Content>? = earlier?.takeIf {
             // Another form's success matters only to one that would make the same.
-            it.isSeenIn(opening) && (!it.isJustMade || it.keeper == opening || it.content == content)
+            opening <= it.openings && (!it.isJustMade || it.keeper == opening || it.content == content)
         }
     }
 
@@ -114,29 +111,26 @@ class CreateAttempt<Content : Any>(
     @Synchronized
     fun open(): Int = ++openings
 
-    /** The user put the form [opening] away: what it said about an earlier thing is not said again. */
-    @Synchronized
-    fun close(opening: Int) = changeEarlier { if (it.isSeenIn(opening)) it.copy(isTold = true) else it }
-
     /** The user was told of [id], but it cannot be read any more. */
     @Synchronized
-    fun earlierIsGone(id: String) = changeEarlier { if (it.id == id) it.copy(id = null) else it }
-
-    private fun changeEarlier(change: (Earlier<Content>) -> Earlier<Content>) {
+    fun earlierIsGone(id: String) {
         val state = mutableState.value
-        mutableState.value = state.copy(earlier = state.earlier?.let(change))
+        if (state.earlier?.id == id) mutableState.value = state.copy(earlier = state.earlier.copy(id = null))
     }
 
-    /**
-     * A press in the form [opening]. Null when nothing may be sent for it: a request is on its way, or the button has only
-     * just changed its meaning.
-     */
+    /** False while a request is on its way, or when the button of the form [opening] has only just changed its meaning. */
+    @Synchronized
+    fun mayBegin(content: Content, opening: Int): Boolean {
+        val state = mutableState.value
+        val earlier = state.earlier(opening, content)
+        return !state.isSending && (earlier == null || now() - earlier.at >= PRESS_GUARD_MS)
+    }
+
+    /** A press in the form [opening]. Null when nothing may be sent for it, see [mayBegin]. */
     @Synchronized
     fun begin(content: Content, opening: Int): Sending<Content>? {
+        if (!mayBegin(content, opening)) return null
         val state = mutableState.value
-        if (state.isSending) return null
-        val earlier = state.earlier(opening, content)
-        if (earlier != null && opening <= earlier.openings && now() - earlier.at < PRESS_GUARD_MS) return null
         val key = key.takeIf { state.unanswered.isNotEmpty() } ?: newKey()
         this.key = key
         mutableState.value = State(isSending = true, unanswered = state.unanswered)
@@ -149,9 +143,9 @@ class CreateAttempt<Content : Any>(
      */
     @Synchronized
     fun made(id: String, sending: Sending<Content>, isShown: Boolean, keeper: Int? = null) {
-        if (!isShown) return failed(CreateFailure.Lost, sending, isShown = false)
+        if (!isShown) return failed(CreateFailure.Lost, sending)
         if (!isOut(sending)) return
-        mutableState.value = State(earlier = Earlier(id, sending.content, isJustMade = true, keeper, openings, now(), isTold = true))
+        mutableState.value = State(earlier = Earlier(id, sending.content, isJustMade = true, keeper, openings, now()))
     }
 
     /**
@@ -162,20 +156,21 @@ class CreateAttempt<Content : Any>(
     fun shown(id: String, sending: Sending<Content>) {
         val state = mutableState.value
         if (state.isSending || state.unanswered.isEmpty() || key != sending.key) return
-        mutableState.value = State(earlier = Earlier(id, sending.content, isJustMade = true, keeper = null, openings, now(), isTold = true))
+        mutableState.value = State(earlier = Earlier(id, sending.content, isJustMade = true, keeper = null, openings, now()))
     }
 
+    /** [failure] is told in a form on screen. With none there it is [CreateFailure.Lost], whatever the answer: the next press asks again. */
     @Synchronized
-    fun failed(failure: CreateFailure, sending: Sending<Content>, isShown: Boolean) {
+    fun failed(failure: CreateFailure, sending: Sending<Content>) {
         if (!isOut(sending)) return
         val unanswered = mutableState.value.unanswered
         mutableState.value = when (failure) {
             // The earlier ones may still have been made.
             CreateFailure.Refused -> State(unanswered = unanswered)
-            CreateFailure.Lost -> State(unanswered = if (sending.content in unanswered) unanswered else unanswered + sending.content)
+            CreateFailure.Lost -> State(unanswered = unanswered - sending.content + sending.content)
             is CreateFailure.KeyUsed -> {
                 val content = unanswered.filter { it != sending.content }.singleOrNull()
-                State(earlier = Earlier(failure.id, content, isJustMade = false, keeper = null, openings, now(), isTold = isShown))
+                State(earlier = Earlier(failure.id, content, isJustMade = false, keeper = null, openings, now()))
             }
         }
     }
@@ -196,5 +191,24 @@ class CreateAttempt<Content : Any>(
          * must not make a separate thing. `MOVED_PRESS_GUARD_MS` on the web.
          */
         const val PRESS_GUARD_MS = 500L
+    }
+}
+
+/** The [CreateAttempt]s of one kind of thing by [Place], which has the sign-in in it. Its owner ends it with the sign-in. */
+open class CreateAttempts<Place : Any, Content : Any>(private val now: () -> Long) {
+    private val attempts = mutableMapOf<Place, CreateAttempt<Content>>()
+
+    @Synchronized
+    fun of(place: Place): CreateAttempt<Content> = attempts.getOrPut(place) { CreateAttempt(now) }
+
+    @Synchronized
+    fun clear() {
+        attempts.values.forEach { it.clear() }
+        attempts.clear()
+    }
+
+    companion object {
+        /** Monotonic, also in plain JVM tests. */
+        fun monotonicMs(): Long = System.nanoTime() / 1_000_000
     }
 }

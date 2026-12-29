@@ -712,8 +712,15 @@
     <string name="task_create_submitting">Создаём…</string>
     <string name="task_create_failed">Не удалось создать задачу</string>
     <string name="task_create_forbidden">Вы не можете создавать задачи в этом проекте</string>
-    <string name="task_create_unknown">Возможно, задача создана. Проверьте список.</string>
-    <string name="task_create_lookalike">У задачи %1$s такой же текст: возможно, это она.</string>
+    <string name="task_create_unknown">Возможно, задача создана до закрытия приложения. Проверьте список: ещё одно нажатие может создать вторую.</string>
+    <string name="task_create_may_exist">Возможно, задача уже создана. «Создать задачу» повторит тот же запрос: должна найтись она, а не появиться ещё одна.</string>
+    <string name="task_create_earlier_may_exist">Возможно, задача уже создана с прежним текстом или проектом. Тогда этот вариант может не создаться, и вы увидите это здесь.</string>
+    <string name="task_create_earlier_exists">Прежний вариант уже создан: %1$s. Этот вариант не создан. Если создать его сейчас, получится отдельная задача.</string>
+    <string name="task_create_same_exists">%1$s уже создана с этим текстом. Если создать ещё раз, получится отдельная задача.</string>
+    <string name="task_create_earlier_hidden">Задача уже была создана, но открыть её сейчас нельзя. Если создать сейчас, получится отдельная задача.</string>
+    <string name="task_create_open_earlier">Открыть %1$s</string>
+    <string name="task_create_not_opened">Не удалось открыть задачу. Попробуйте ещё раз.</string>
+    <string name="task_create_not_opened_offline">Не удалось открыть задачу: нет соединения.</string>
     <string name="task_create_text_cut">После закрытия приложения сохранилось только начало текста.</string>
     <string name="task_create_text_not_kept">Текст слишком длинный: если приложение закроется, сохранится только его начало.</string>
     <string name="task_create_title_placeholder">Что нужно сделать</string>

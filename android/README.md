@@ -166,10 +166,21 @@ Versions without a path in their filter leave its links to the browser.
   selectable description and the source message, whose "Open in channel" opens the channel (there is no
   route by message id); in a channel the reader cannot read it is a line of text without the link, with or without ids.
   New task takes a title (80 UTF-16 units) and description (1000); the
-  POST has no idempotency key, goes once per press through the single-shot client, and after 30 seconds
-  without a clear answer the sheet keeps its text and says that the task may exist. The list is read once; a single
-  new task of the reader with the same text is named in the sheet, but not opened: nothing in it says which request
-  made it. Text typed meanwhile is never thrown away.
+  POST goes once per press through the single-shot client. Text typed meanwhile is never thrown away.
+  - A lost answer makes no second task (UL-1063). The request carries a `clientRequestId`, kept by the same `CreateAttempt` as
+    for a group (UL-1061, below) until it is known what became of everything sent under it: also when the text or the project
+    changed, the sheet was closed, the workspace switched or the activity ended. `TaskAttempts` has one for each sign-in, workspace
+    and form, which is a project's list or a message, as on the web; the sign-out clears them. A sheet opened again without a kept
+    text starts with what was sent last.
+  - A 201 opens the task, also the one that the first try made. A 409 `task.client_request_id_reused` says that a task was made of
+    something else: the sheet offers "Open WEB-7", or says that it is unavailable, and only another press, not within 500 ms, makes a
+    separate one with a new key. "Open" asks for the task itself when it is not here, and only a 403 or 404 makes it unavailable.
+    An answer that nobody saw counts as a lost one: the sheet or the workspace was left, or the shell never came to the task.
+    Until it did, the text is kept with its doubt, also for the next process.
+  - The key ends with the process. The text comes back with "may have been created before the app closed": a press then can make a
+    second task, and the reader is sent to the list. Nothing looks for a task with the same text any more.
+  - What the sheet has to say is above its button, which does not move, and scrolls where there is little room (`ui/Notices.kt`,
+    shared with "New message").
   The card changes its fields one at a time. `tasks/TaskFieldSave.kt` is the rule of one save, without requests, the same as the web's
   `use-task-field-mutation.ts`: a version conflict caused by other fields is sent again (three times at most), one in
   this field shows the other's value with the reader's own beside it. `tasks/TaskEditing.kt` keeps the values that run or
@@ -195,8 +206,8 @@ Versions without a path in their filter leave its links to the browser.
   drops the text changed longest ago) until it is sent, dismissed or signed out, also for a process that ends:
   in the saved state, for the same sign-in, within the room of `SavedTexts` and 20,000 characters for all texts of tasks together (`TaskTextRoom`). The beginnings (200 of the title, 1,000 of
   the description) are always saved and counted first; the rest goes to the texts changed last. Of a text over 10,000
-  characters, or without room, only the beginning is saved, and the sheet says so before and after. "The task may have been
-  created" is kept with the text and is taken back neither by an edit nor by a later refusal. A sheet
+  characters, or without room, only the beginning is saved, and the sheet says so before and after. A doubt is
+  kept with the text, and the next process takes it back neither for an edit nor for a later refusal. A sheet
   restored without its list waits for it when Create is pressed; nothing is sent without a press.
   The project list's failure is its own: it is stored when that list was read, whatever becomes of the chats
   read with it, and only the newest request says whether it failed.
@@ -218,7 +229,7 @@ Versions without a path in their filter leave its links to the browser.
   `source-text.ts`), the channel's project picked if the reader can create tasks there. The sheet's text belongs to that
   message, and is kept, lost and warned of as in the other one. While the request is out nothing in it changes. It does
   not leave when the message was deleted, its channel archived or lost, or the project lost; that is asked again after a wait
-  for a new token. The texts quote the message, so they are hidden while the reader is out of the channel or
+  for a new token. A repeat after a lost answer may leave for a message that is gone, since the task can exist, but not with a hidden text. The texts quote the message, so they are hidden while the reader is out of the channel or
   that is not known yet (a sheet closed then keeps them). From the menu or restored, it opens once Room has said, or
   after half a second with a progress mark instead of the texts; any other press of the reader before that, or another tab or screen,
   ends it. A text put away before the channel's project was looked up has it looked up by the next sheet. The reader stays

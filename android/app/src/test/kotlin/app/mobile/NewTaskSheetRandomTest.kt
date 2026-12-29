@@ -3,6 +3,7 @@ package app.mobile
 import app.mobile.auth.Tokens
 import java.io.IOException
 import java.net.UnknownHostException
+import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,9 @@ class NewTaskSheetRandomTest {
             var typedTexts = 0
             var accounts = 0
             val sent = mutableListOf<String>()
+            /** What each key made; the next process knows none, and says so. */
+            val keys = mutableMapOf<UUID, Triple<Slot, String, Int>>()
+            val unsure = mutableSetOf<String>()
             /** What each sheet must still have. */
             val texts = mutableMapOf<Slot, String>()
             val former = mutableSetOf<String>()
@@ -72,16 +76,23 @@ class NewTaskSheetRandomTest {
                     sent += request.title
                     val slot = Slot(slug, key)
                     // It arrives, or not, whatever becomes of the phone.
+                    val id = request.clientRequestId!!.value!!
                     val arrival = server.async {
                         delay(random.nextLong(0, 40))
                         when {
                             slot in refused -> null
+                            id in keys -> keys.getValue(id).let { (place, title, number) -> if (place == slot && title == request.title) number else REUSED }
                             random.nextInt(6) == 0 -> -1
-                            else -> rows.getOrPut(slot) { mutableListOf() }.apply { add(request.title) }.size
+                            else -> {
+                                val number = rows.getOrPut(slot) { mutableListOf() }.apply { add(request.title) }.size
+                                keys[id] = Triple(slot, request.title, number)
+                                number
+                            }
                         }
                     }
                     val number = arrival.await() ?: throw httpError(403)
                     delay(if (random.nextInt(5) == 0) 40_000 else random.nextLong(0, 40))
+                    if (number == REUSED) throw httpError(409, """{"code":"task.client_request_id_reused","taskKey":"${keys.getValue(id).let { (place, _, made) -> "${place.project}-$made" }}"}""")
                     if (number < 0 || random.nextInt(4) == 0) throw IOException("reset")
                     task(project = key, number = number, title = request.title, description = "")
                 }
@@ -100,16 +111,18 @@ class NewTaskSheetRandomTest {
 
             fun verify() {
                 assertTrue(told("sent ${sent.size} times with $presses presses"), sent.size <= presses)
+                rows.values.forEach { made -> assertEquals(told("made twice"), made.filter { it !in unsure }.distinct(), made.filter { it !in unsure }) }
                 val sheet = process.sheet ?: return
                 if (sheet.title.isNotEmpty()) assertFalse(told("text of another account"), sheet.title in former)
                 val there = rows.values.any { sheet.title in it }
                 if (there && !sheet.submitting) {
-                    assertTrue(told("${sheet.title} exists and nothing says so"), sheet.mayExist)
+                    assertTrue(told("${sheet.title} exists and nothing says so"), sheet.mayExist || sheet.hasDoubt || sheet.notice != null)
                     warned++
                 }
             }
 
             fun find() {
+                process.shell()
                 val sheet = process.sheet
                 if (sheet == null) {
                     slot = null
@@ -126,8 +139,10 @@ class NewTaskSheetRandomTest {
                     assertTrue(told("$expected of $here is lost"), rows.values.any { expected in it })
                     made++
                     texts.remove(here)
-                } else {
-                    assertEquals(told("text of $here"), expected.orEmpty(), sheet.title)
+                } else if (sheet.title != expected.orEmpty()) {
+                    // Put away while it was in doubt: it comes back with what was sent last.
+                    assertTrue(told("text of $here: $expected"), expected == null && sheet.title in sent && sheet.hasDoubt)
+                    texts[here] = sheet.title
                 }
             }
 
@@ -143,6 +158,7 @@ class NewTaskSheetRandomTest {
                     }
                     6, 7, 8, 9 -> if (process.sheet != null) {
                         presses++
+                        process.sheet?.let { if (it.mayExist) unsure += it.title }
                         process.viewModel.submitNewTask()
                     }
                     10 -> {
@@ -163,7 +179,7 @@ class NewTaskSheetRandomTest {
                         if (process.sheet != null) restored++
                     }
                     15 -> if (random.nextInt(3) == 0) {
-                        former += texts.values
+                        former += texts.values + sent
                         texts.clear()
                         slot = null
                         process.tokens.save(null)
@@ -219,6 +235,7 @@ class NewTaskSheetRandomTest {
 
     private companion object {
         const val SEEDS = 150
+        const val REUSED = -2
         val OPEN = Regex(""""slug":"(\w+)","projectKey":"(\w+)",[^}]*"open":true""")
     }
 }

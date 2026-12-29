@@ -205,7 +205,7 @@ class MessageTasksUiTest {
         // Said once.
         compose.onNodeWithText("This message is not available.").assertIsDisplayed()
         compose.onNodeWithText("typed").assertExists()
-        compose.onNodeWithText("Create task").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Create task").assertIsNotEnabled()
         sheet = sheet.copy(source = TaskSourceState.ARCHIVED)
         compose.onNodeWithText("This channel is archived: no tasks are created from its messages.").assertExists()
         compose.onNodeWithText("This message is not available.").assertDoesNotExist()
@@ -224,10 +224,12 @@ class MessageTasksUiTest {
     @Test
     fun theWordOfTheTaskOpensItAndGoesByItself() {
         var route by mutableStateOf<TaskRoute?>(TaskRoute("WEB", "WEB-12"))
+        var shown = 0
         compose.mainClock.autoAdvance = false
-        compose.setContent { AppTheme { route?.let { MadeTaskNotice(it, onOpen = { done += "open" }, onClose = { route = null }) } } }
+        compose.setContent { AppTheme { route?.let { MadeTaskNotice(it, onOpen = { done += "open" }, onClose = { route = null }, onShown = { shown++ }) } } }
         compose.mainClock.advanceTimeByFrame()
         compose.onNodeWithText("Task WEB-12 created").assertIsDisplayed()
+        assertEquals(1, shown)
         compose.onNodeWithText("Open").performClick()
         assertEquals(listOf("open"), done)
         compose.mainClock.advanceTimeBy(7_000)

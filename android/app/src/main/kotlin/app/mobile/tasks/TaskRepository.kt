@@ -9,8 +9,10 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.leaving
+import app.mobile.data.CreateAttempt
 import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
+import app.mobile.json.Nullable
 import java.io.IOException
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -194,6 +196,9 @@ data class WorkspaceTasks(
     }
 }
 
+/** What was lost of a project so far, to tell later whether an answer is older than a loss. */
+class TaskLosses internal constructor(internal val epoch: Int, internal val count: Int)
+
 /** One workspace in one sign-in. */
 data class Place(val signIn: Int, val slug: String)
 
@@ -218,6 +223,7 @@ class TaskRepository @Inject constructor(
     @param:ApplicationScope private val scope: CoroutineScope,
     /** Every answer about a task is told to the plaques under messages (UL-643), with the moment its request went out. */
     val plaques: TaskPlaques = TaskPlaques(),
+    private val attempts: TaskAttempts = TaskAttempts(),
 ) : SignOutHook {
     private val placesLock = Any()
     private val places = mutableMapOf<Place, WorkspaceTaskStore>()
@@ -253,6 +259,9 @@ class TaskRepository @Inject constructor(
 
     /** What the reader changes in the tasks of [place]; null once its sign-in is over. */
     fun unsaved(place: Place): UnsavedTasks? = synchronized(placesLock) { if (place.signIn == signIns.current) unsavedLocked(place) else null }
+
+    /** The new task of one form, until it is known what became of it (UL-1063). It outlives the form and the stores. */
+    fun attempt(signIn: Int, slug: String, form: String): CreateAttempt<NewTaskContent> = attempts.of(Place(signIn, slug) to form)
 
     /** Texts that a former process of the same sign-in had not saved. A sign-out comes before it or wipes them. */
     fun restoreTexts(signIn: Int, saved: List<UnsavedText>) = synchronized(placesLock) {
@@ -307,7 +316,7 @@ class TaskRepository @Inject constructor(
     /** `project:added`: read what is here of it; nothing appears just because the event came. */
     fun projectAdded(slug: String, projectKey: String) {
         val signIn = signIns.current ?: return
-        store(signIn, slug).readProject(projectKey.uppercase())
+        store(signIn, slug).projectAdded(projectKey.uppercase())
     }
 
     /** `project:removed`: out of the project, its tasks show again only if the server hands them out. */
@@ -345,30 +354,31 @@ class TaskRepository @Inject constructor(
     }
 
     /**
-     * A task the server has just made, put into the list of the [store] that was there when it was asked for, and only
-     * while [epoch] is still the project's. A later visit to the workspace has another store.
+     * A task the server has just made or found, put into the list of the [store] that was there when it was asked for, and
+     * only if neither it nor its project was lost [since]. A later visit to the workspace has another store.
      */
-    suspend fun add(store: WorkspaceTaskStore, item: TaskItem, projectKey: String, epoch: Int): Boolean =
-        signIns.boundOr(false, store.place.signIn) { write { store.add(item, projectKey.uppercase(), epoch) } }
+    suspend fun add(store: WorkspaceTaskStore, item: TaskItem, projectKey: String, since: TaskLosses): Boolean =
+        signIns.boundOr(false, store.place.signIn) { write { store.add(item, projectKey.uppercase(), since) } }
 
     /**
-     * One create POST through the single-shot client: it is never repeated by the network stack. [mayLeave] is asked last
+     * One create POST through the single-shot client: it is never repeated by the network stack. With the [key] of an earlier
+     * one it is the same request, and the server answers with the task it has made. [mayLeave] is asked last
      * of all, in one step with the moment the answer is judged by; a no is a [NotSentException]. The message [source]
      * gets its plaque in one step with the answer, wherever the reader is by then.
      */
     suspend fun create(
         signIn: Int,
         slug: String,
-        projectKey: String,
-        title: String,
-        description: String,
+        content: NewTaskContent,
+        key: UUID,
         source: MessageRef? = null,
         mayLeave: suspend () -> Boolean = { true },
     ): TaskItem = signIns.bound(signIn) {
         var askedAt = 0L
         val answer = leaving({ write { mayLeave().also { if (it) askedAt = asking() } } }) {
             singleShotApi {
-                taskCreate(slug, projectKey.uppercase(), TaskCreateRequest(title = title, description = description, sourceMessageId = source?.let { UUID.fromString(it.messageId) }))
+                val message = source?.let { UUID.fromString(it.messageId) }
+                taskCreate(slug, content.projectKey, TaskCreateRequest(title = content.title, clientRequestId = Nullable(key), description = content.details, sourceMessageId = message))
             }
         }
         val item = TaskItem(answer)
@@ -398,6 +408,7 @@ class TaskRepository @Inject constructor(
             unsaved.clear()
             texts.value = emptyMap()
         }
+        attempts.clear()
     }
 }
 
@@ -425,6 +436,13 @@ class WorkspaceTaskStore internal constructor(
     /** The tasks the server refused by themselves, and when: a list asked before says nothing about them. */
     private val taskLosses = mutableMapOf<String, Int>()
     private var lossCount = 0
+
+    /** The number of the last read of a card that was refused, in the order of asking. */
+    private val cardRefusals = mutableMapOf<String, Int>()
+    private var cardAsks = 0
+
+    /** How often the reader was let into each project. */
+    private val returns = mutableMapOf<String, Int>()
     private var retired = false
 
     init {
@@ -449,6 +467,16 @@ class WorkspaceTaskStore internal constructor(
     val isLive: Boolean get() = synchronized(lock) { !retired }
 
     fun epoch(projectKey: String): Int = synchronized(lock) { epochs[projectKey] ?: 0 }
+
+    fun losses(projectKey: String): TaskLosses = synchronized(lock) { TaskLosses(epochs[projectKey] ?: 0, lossCount) }
+
+    /** How many reads of cards were asked so far. */
+    fun cardsAsked(): Int = synchronized(lock) { cardAsks }
+
+    /** Whether a read of this card that was asked after the first [asked] ones was refused. */
+    fun isCardRefused(route: TaskRoute, asked: Int): Boolean = synchronized(lock) { (cardRefusals[route.taskKey] ?: 0) > asked }
+
+    fun returns(projectKey: String): Int = synchronized(lock) { returns[projectKey] ?: 0 }
 
     private fun isSameLocked(projectKey: String, epoch: Int): Boolean = !retired && (epochs[projectKey] ?: 0) == epoch
 
@@ -483,6 +511,15 @@ class WorkspaceTaskStore internal constructor(
             }
         }
         return start(TaskRead.CardRead(route))
+    }
+
+    /** Reads a task that the server has just named: a refusal from before that says nothing. */
+    fun readNamed(route: TaskRoute): Job? {
+        synchronized(lock) {
+            val cards = mutableState.value.cards
+            if (!retired && cards[route.taskKey]?.failure?.isLoss == true) mutableState.value = mutableState.value.copy(cards = cards - route.taskKey)
+        }
+        return readCard(route)
     }
 
     fun readColumns(projectKey: String): Job? {
@@ -548,6 +585,11 @@ class WorkspaceTaskStore internal constructor(
     fun taskUpdated(projectKey: String, taskKey: String) {
         if (state.value.lists.containsKey(projectKey)) readList(projectKey)
         shownRoutes().filter { it.taskKey == taskKey }.forEach(::readCard)
+    }
+
+    fun projectAdded(projectKey: String) {
+        synchronized(lock) { returns[projectKey] = (returns[projectKey] ?: 0) + 1 }
+        readProject(projectKey)
     }
 
     fun readProject(projectKey: String) {
@@ -767,7 +809,7 @@ class WorkspaceTaskStore internal constructor(
     private suspend fun performCard(route: TaskRoute) {
         if (!isLive) return
         val epoch = epoch(route.projectKey)
-        val losses = synchronized(lock) { lossCount }
+        val (losses, ask) = synchronized(lock) { lossCount to ++cardAsks }
         val askedAt = plaques.asking()
         try {
             val answer = signIns.bound(place.signIn) {
@@ -815,8 +857,9 @@ class WorkspaceTaskStore internal constructor(
                 signIns.bound(place.signIn) {
                     write {
                         synchronized(lock) {
+                            val failure = TaskFailure.of(error)
+                            if (failure.isLoss) cardRefusals[route.taskKey] = ask
                             if (isSameLocked(route.projectKey, epoch)) {
-                                val failure = TaskFailure.of(error)
                                 val value = mutableState.value
                                 when {
                                     failure == TaskFailure.TASK_GONE -> {
@@ -883,17 +926,18 @@ class WorkspaceTaskStore internal constructor(
         unsaved.refuseLocked { it.startsWith("$projectKey-") }
     }
 
-    /** A task the server has just made, put into its list, which is by number. */
-    fun add(made: TaskItem, projectKey: String, epoch: Int): Boolean {
+    /** A task the server has just made, put into its list, which is by number. The answer to a repeat can be of one that is here. */
+    fun add(made: TaskItem, projectKey: String, since: TaskLosses): Boolean {
         val reread = synchronized(lock) {
-            if (!isSameLocked(projectKey, epoch)) return false
+            if (!isSameLocked(projectKey, since.epoch) || (taskLosses[made.key] ?: 0) > since.count) return false
             // It can be edited before any read of it, and a read can have been faster than this answer.
             val item = unsaved.newestLocked(made)
-            var value = mutableState.value.copy(cards = mutableState.value.cards + (item.key to TaskCardState(item = item)))
+            var value = mutableState.value.let { it.copy(cards = it.cards + (item.key to TaskCardState(item = item, source = it.cards[item.key]?.source))) }
             val rows = value.lists[projectKey]?.items
-            if (rows != null && rows.none { it.id == item.id }) {
-                val index = rows.indexOfFirst { it.number > item.number }.let { if (it < 0) rows.size else it }
-                val changed = rows.toMutableList().apply { add(index, item) }
+            if (rows != null) {
+                val others = rows.filterNot { it.id == item.id }
+                val index = others.indexOfFirst { it.number > item.number }.let { if (it < 0) others.size else it }
+                val changed = others.toMutableList().apply { add(index, item) }
                 value = value.copy(lists = value.lists + (projectKey to ProjectTasks(changed, value.lists[projectKey]?.failure)))
             }
             mutableState.value = value

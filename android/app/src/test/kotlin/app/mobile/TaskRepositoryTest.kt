@@ -8,6 +8,7 @@ import app.mobile.tasks.ProjectTasks
 import app.mobile.tasks.TaskCardState
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.NewTaskNotice
 import app.mobile.tasks.TaskFailure
 import app.mobile.tasks.TaskItem
 import app.mobile.tasks.TaskPriorityKind
@@ -535,16 +536,16 @@ class TaskRepositoryTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("   ")
-        assertFalse(controller.submit {})
+        assertFalse(controller.submit { _, _ -> })
         assertEquals(NewTaskFailure.TITLE_REQUIRED, controller.state.value.failure)
         controller.updateTitle("x".repeat(81))
-        assertFalse(controller.submit {})
+        assertFalse(controller.submit { _, _ -> })
         assertEquals(NewTaskFailure.TITLE_TOO_LONG, controller.state.value.failure)
         controller.updateTitle(" x ")
         controller.updateDetails("y".repeat(1001))
-        assertFalse(controller.submit {})
+        assertFalse(controller.submit { _, _ -> })
         assertEquals(NewTaskFailure.DESCRIPTION_TOO_LONG, controller.state.value.failure)
         assertEquals(0, api.createCalls.size)
     }
@@ -554,9 +555,9 @@ class TaskRepositoryTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("x".repeat(79) + "😀")
-        assertFalse(controller.submit {})
+        assertFalse(controller.submit { _, _ -> })
         assertEquals(NewTaskFailure.TITLE_TOO_LONG, controller.state.value.failure)
     }
 
@@ -566,11 +567,11 @@ class TaskRepositoryTest {
         api.list = { _, _ -> listOf(task(number = 1)) }
         api.create = { _, key, request -> task(project = key, number = 2, title = request.title, description = request.description.orEmpty()) }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("  new  ")
         controller.updateDetails(" details ")
         var opened: TaskRoute? = null
-        assertTrue(controller.submit { opened = it })
+        assertTrue(controller.submit { route, _ -> opened = route })
         runCurrent()
         assertEquals(TaskRoute("WEB", "WEB-2"), opened)
         assertEquals(listOf("WEB-1", "WEB-2"), state(tasks).lists["WEB"]?.items?.map { it.key })
@@ -582,9 +583,44 @@ class TaskRepositoryTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
-        tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 3)), "WEB", 0)
-        tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", 0)
+        tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 3)), "WEB", tasks.store(signIn, slug).losses("WEB"))
+        tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", tasks.store(signIn, slug).losses("WEB"))
         assertEquals(listOf("WEB-2", "WEB-3"), state(tasks).lists["WEB"]?.items?.map { it.key })
+    }
+
+    /** The answer to a repeat is the task as it is now, and it may be here already. */
+    @Test
+    fun aMadeTaskThatIsHereIsRenewedInItsRow() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> listOf(task(number = 1), task(number = 2), task(number = 3)) }
+        api.byKey = { _, _, _ -> task(number = 2, source = taskSource()) }
+        readList(tasks)
+        tasks.readCard(slug, TaskRoute("WEB", "WEB-2"))
+        runCurrent()
+        val source = checkNotNull(state(tasks).cards["WEB-2"]?.source)
+        val store = tasks.store(signIn, slug)
+        assertTrue(tasks.add(store, TaskItem(task(number = 2, version = 2, title = "renamed")), "WEB", store.losses("WEB")))
+        assertEquals(listOf("task 1", "renamed", "task 3"), state(tasks).lists["WEB"]?.items?.map { it.title })
+        assertEquals("renamed" to source, state(tasks).cards["WEB-2"]?.run { item?.title to this.source })
+        // And never by an older one.
+        assertTrue(tasks.add(store, TaskItem(task(number = 2)), "WEB", store.losses("WEB")))
+        assertEquals("renamed", state(tasks).item(TaskRoute("WEB", "WEB-2"))?.title)
+    }
+
+    /** The task was found gone after the press: the answer is the older news. */
+    @Test
+    fun aMadeTaskThatWasLostSinceIsNotKept() = runTest {
+        val tasks = repository()
+        api.list = { _, _ -> listOf(task(number = 1), task(number = 2)) }
+        readList(tasks)
+        val store = tasks.store(signIn, slug)
+        val before = store.losses("WEB")
+        api.byKey = { _, _, _ -> throw httpError(404, """{"code":"task.not_found"}""") }
+        readCard(tasks)
+        assertFalse(tasks.add(store, TaskItem(task(number = 1)), "WEB", before))
+        assertNull(state(tasks).item(TaskRoute("WEB", "WEB-1")))
+        assertTrue(tasks.add(store, TaskItem(task(number = 2)), "WEB", before))
+        assertTrue("asked for after the loss", tasks.add(store, TaskItem(task(number = 1)), "WEB", store.losses("WEB")))
     }
 
     @Test
@@ -609,9 +645,9 @@ class TaskRepositoryTest {
         val read = tasks.readList(slug, "WEB")
         runCurrent()
         listEntered.await()
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        val submit = async { controller.submit {} }
+        val submit = async { controller.submit { _, _ -> } }
         runCurrent()
         assertTrue(submit.await())
         releaseList.complete(Unit)
@@ -627,9 +663,9 @@ class TaskRepositoryTest {
         api.list = { _, _ -> emptyList() }
         api.create = { _, _, _ -> throw httpError(403) }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        assertFalse(controller.submit {})
+        assertFalse(controller.submit { _, _ -> })
         assertEquals(NewTaskFailure.FORBIDDEN, controller.state.value.failure)
         assertEquals(1, api.createCalls.size)
         assertEquals(1, api.listCalls.size)
@@ -641,15 +677,15 @@ class TaskRepositoryTest {
         api.list = { _, _ -> emptyList() }
         api.create = { _, _, _ -> throw UnknownHostException() }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        assertFalse(controller.submit {})
+        assertFalse(controller.submit { _, _ -> })
         assertEquals(NewTaskFailure.OFFLINE, controller.state.value.failure)
         assertEquals(1, api.listCalls.size)
     }
 
     @Test
-    fun withoutAnAnswerTheListIsReadOnceAndATaskLikeItOnlyNamed() = runTest {
+    fun withoutAnAnswerTheListIsReadOnceAndNoTaskIsTakenForIt() = runTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
@@ -658,10 +694,10 @@ class TaskRepositoryTest {
             holdCreate.await()
             task(number = 2, title = "new", description = "")
         }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB", deadlineMs = 30_000) { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB", deadlineMs = 30_000)
         controller.updateTitle("new")
         var opened: TaskRoute? = null
-        val submit = async { controller.submit { opened = it } }
+        val submit = async { controller.submit { route, _ -> opened = route } }
         runCurrent()
         api.create = { _, _, _ -> error("must not post twice") }
         api.list = { _, _ -> listOf(task(number = 2, title = "new", description = "")) }
@@ -671,34 +707,9 @@ class TaskRepositoryTest {
         assertTrue(state(tasks).lists["WEB"]?.items?.any { it.key == "WEB-2" } == true)
         assertNull("the list does not say whose request made it", opened)
         assertEquals("new", controller.state.value.title)
-        assertEquals("WEB-2", controller.state.value.lookalike)
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
+        assertEquals(NewTaskNotice.MayExist, controller.state.value.notice)
         assertEquals(1, api.createCalls.size)
         assertEquals(2, api.listCalls.size)
-    }
-
-    @Test
-    fun anotherTaskIsNotTakenForTheNewOne() = runTest {
-        val tasks = repository()
-        api.list = { _, _ -> listOf(task(number = 1, title = "same", description = "")) }
-        readList(tasks)
-        val holdCreate = CompletableDeferred<Unit>()
-        api.create = { _, _, _ ->
-            holdCreate.await()
-            task(number = 2, title = "same", description = "")
-        }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
-        controller.updateTitle("same")
-        val submit = async { controller.submit {} }
-        runCurrent()
-        // The only matching row is older than the POST's highest known number.
-        api.list = { _, _ -> listOf(task(number = 1, title = "same", description = ""), task(number = 2, title = "same", description = "", author = idOf("user:Other"))) }
-        advanceTimeBy(30_001)
-        runCurrent()
-        assertFalse(submit.await())
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
-        assertNull(controller.state.value.lookalike)
-        assertEquals(1, api.createCalls.size)
     }
 
     @Test
@@ -713,16 +724,16 @@ class TaskRepositoryTest {
             release.await()
             task(project = key, number = 1, title = request.title, description = request.description.orEmpty())
         }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        val submit = async { controller.submit {} }
+        val submit = async { controller.submit { _, _ -> } }
         runCurrent()
         entered.await()
         controller.updateTitle("changed")
         release.complete(Unit)
         assertFalse(submit.await())
         assertEquals("changed", controller.state.value.title)
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
+        assertEquals(NewTaskNotice.EarlierExists("WEB-1"), controller.state.value.notice)
     }
 
     @Test
@@ -731,12 +742,13 @@ class TaskRepositoryTest {
         api.list = { _, _ -> emptyList() }
         api.create = { _, key, request -> task(project = key, number = 1, title = request.title, description = request.description.orEmpty()) }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
         controller.close()
         var opened = false
-        assertTrue(controller.submit { opened = true })
+        assertFalse(controller.submit { _, _ -> opened = true })
         assertFalse(opened)
+        assertEquals(0, api.createCalls.size)
     }
 
     @Test
@@ -751,9 +763,9 @@ class TaskRepositoryTest {
             release.await()
             task(project = key, number = 1, title = request.title, description = request.description.orEmpty())
         }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        val submit = async { controller.submit {} }
+        val submit = async { controller.submit { _, _ -> } }
         runCurrent()
         entered.await()
         tasks.projectRemoved(slug, "WEB")
@@ -777,10 +789,10 @@ class TaskRepositoryTest {
             release.await()
             task(project = key, number = 1, title = request.title, description = request.description.orEmpty())
         }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
         var opened = false
-        val submit = async { controller.submit { opened = true } }
+        val submit = async { controller.submit { _, _ -> opened = true } }
         runCurrent()
         entered.await()
         tasks.activate(signIn, "other")
@@ -800,19 +812,20 @@ class TaskRepositoryTest {
             holdCreate.await()
             task(project = key, number = 1, title = request.title, description = request.description.orEmpty())
         }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        val first = async { controller.submit {} }
+        val first = async { controller.submit { _, _ -> } }
         runCurrent()
         advanceTimeBy(30_001)
         runCurrent()
-        // The first is searching now, with the sheet free; a later press owns it.
+        // The first was given up: the sheet is free for a repeat.
         api.create = { _, key, request -> task(project = key, number = 1, title = request.title, description = request.description.orEmpty()) }
-        val second = async { controller.submit {} }
+        val second = async { controller.submit { _, _ -> } }
         runCurrent()
         assertFalse(first.await())
         assertTrue(second.await())
         assertEquals(2, api.createCalls.size)
+        assertEquals("the same request", 1, api.createCalls.map { it.third.clientRequestId }.distinct().size)
     }
 
     @Test
@@ -868,9 +881,9 @@ class TaskRepositoryTest {
             holdCreate.await()
             task(number = 1, title = "new", description = "")
         }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        val submit = async { controller.submit {} }
+        val submit = async { controller.submit { _, _ -> } }
         runCurrent()
         api.list = { _, _ ->
             if (!listEntered.isCompleted) listEntered.complete(Unit)
@@ -882,7 +895,7 @@ class TaskRepositoryTest {
         listEntered.await()
         assertFalse(controller.state.value.submitting)
         assertEquals("new", controller.state.value.title)
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
+        assertEquals(NewTaskNotice.MayExist, controller.state.value.notice)
         releaseList.complete(Unit)
         assertFalse(submit.await())
     }
@@ -893,44 +906,13 @@ class TaskRepositoryTest {
         api.list = { _, _ -> emptyList() }
         api.create = { _, _, _ -> throw httpError(408) }
         readList(tasks)
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
+        val controller = NewTaskController(tasks, signIn, slug, "WEB")
         controller.updateTitle("new")
-        assertFalse(controller.submit {})
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
+        assertFalse(controller.submit { _, _ -> })
+        runCurrent()
+        assertEquals(NewTaskNotice.MayExist, controller.state.value.notice)
         assertEquals(1, api.createCalls.size)
         assertEquals(2, api.listCalls.size)
-    }
-
-    @Test
-    fun whatWasTypedWhileTheTaskWasLookedForStays() = runTest {
-        val tasks = repository()
-        api.list = { _, _ -> emptyList() }
-        readList(tasks)
-        val holdCreate = CompletableDeferred<Unit>()
-        val listEntered = CompletableDeferred<Unit>()
-        val releaseList = CompletableDeferred<Unit>()
-        api.create = { _, _, _ ->
-            holdCreate.await()
-            task(number = 1, title = "new", description = "")
-        }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
-        controller.updateTitle("new")
-        val submit = async { controller.submit {} }
-        runCurrent()
-        api.list = { _, _ ->
-            if (!listEntered.isCompleted) listEntered.complete(Unit)
-            releaseList.await()
-            listOf(task(number = 1, title = "new", description = ""))
-        }
-        advanceTimeBy(30_001)
-        runCurrent()
-        listEntered.await()
-        controller.updateDetails("typed meanwhile")
-        releaseList.complete(Unit)
-        assertFalse(submit.await())
-        assertEquals("typed meanwhile", controller.state.value.details)
-        assertNull(controller.state.value.lookalike)
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, controller.state.value.failure)
     }
 
     @Test
@@ -1028,54 +1010,6 @@ class TaskRepositoryTest {
         assertTrue(api.listCalls.size > calls)
     }
 
-    @Test
-    fun aLaterPressOwnsTheSheetOverAnEarlierSearch() = runTest {
-        val tasks = repository()
-        api.list = { _, _ -> emptyList() }
-        readList(tasks)
-        val holdCreate = CompletableDeferred<Unit>()
-        val searchEntered = CompletableDeferred<Unit>()
-        val releaseSearch = CompletableDeferred<Unit>()
-        val releaseSecond = CompletableDeferred<Unit>()
-        var creates = 0
-        api.create = { _, key, request ->
-            creates += 1
-            if (creates == 1) {
-                holdCreate.await()
-                task(project = key, number = 2, title = request.title, description = request.description.orEmpty())
-            } else {
-                releaseSecond.await()
-                task(project = key, number = 3, title = request.title, description = request.description.orEmpty())
-            }
-        }
-        val controller = NewTaskController(tasks, signIn, slug, "WEB") { "$ME" }
-        controller.updateTitle("new")
-        var firstOpened = false
-        val first = async { controller.submit { firstOpened = true } }
-        runCurrent()
-        api.list = { _, _ ->
-            if (!searchEntered.isCompleted) searchEntered.complete(Unit)
-            releaseSearch.await()
-            listOf(task(number = 2, title = "new", description = ""))
-        }
-        advanceTimeBy(30_001)
-        runCurrent()
-        searchEntered.await()
-        var secondOpened = false
-        val second = async { controller.submit { secondOpened = true } }
-        runCurrent()
-        assertEquals(2, api.createCalls.size)
-
-        releaseSearch.complete(Unit)
-        runCurrent()
-        assertFalse(first.await())
-        assertFalse(firstOpened)
-        releaseSecond.complete(Unit)
-        runCurrent()
-        assertTrue(second.await())
-        assertTrue(secondOpened)
-    }
-
     /** A read was asked, the project was lost, and only then the read failed: the failure is about nothing any more. */
     private suspend fun TestScope.aFailureComesAfterTheLoss(card: Boolean) {
         for (error in listOf(httpError(500), httpError(403), httpError(404), UnknownHostException())) {
@@ -1129,13 +1063,13 @@ class TaskRepositoryTest {
         val tasks = repository()
         api.list = { _, _ -> emptyList() }
         readList(tasks)
-        val epoch = tasks.store(signIn, slug).epoch("WEB")
-        assertTrue(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 1)), "WEB", epoch))
+        val since = tasks.store(signIn, slug).losses("WEB")
+        assertTrue(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 1)), "WEB", since))
         api.list = { _, _ -> throw httpError(403) }
         tasks.projectRemoved(slug, "WEB")
         runCurrent()
 
-        assertFalse(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", epoch))
+        assertFalse(tasks.add(tasks.store(signIn, slug), TaskItem(task(number = 2)), "WEB", since))
         assertNull(state(tasks).item(TaskRoute("WEB", "WEB-2")))
     }
 

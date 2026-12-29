@@ -9,8 +9,10 @@ import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.NewTaskNotice
 import app.mobile.tasks.NewTaskState
 import app.mobile.tasks.ProjectRepository
+import app.mobile.tasks.TaskAttempts
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.feed.SavedTexts
@@ -25,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -66,7 +69,7 @@ class TasksProcess(
         FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
     )
     private val appScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
-    val tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, appScope)
+    val tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, appScope, attempts = TaskAttempts { scheduler.currentTime })
     val projects = ProjectRepository()
     val conversations = ConversationRepository(
         conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(),
@@ -75,7 +78,23 @@ class TasksProcess(
     val messagesApi = FakeMessagesApi()
     val messages = MessageRepository(messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), clock, tokens.signIns, plaques = tasks.plaques)
     val realtime = FakeRealtime()
-    val viewModel = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, savedTexts, clock, messages)
+    private val clock = clock
+    private val screens = mutableMapOf<TasksViewModel, Job>()
+    private val windows = mutableListOf<TasksViewModel>()
+    val viewModel = window(saved)
+
+    /** Another window of the app in this process, with its own view model. */
+    fun window(saved: SavedStateHandle) = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, SavedTexts().takeIf { saved !== this.saved } ?: savedTexts, clock, messages).also {
+        windows += it
+        show(it)
+    }
+
+    /** The window is on screen, as each is at first, or the app goes to the background with it. */
+    fun show(viewModel: TasksViewModel = this.viewModel) {
+        screens[viewModel] = appScope.launch(UnconfinedTestDispatcher(scheduler)) { viewModel.newTask.collect {} }
+    }
+
+    fun hide() = screens.remove(viewModel)?.cancel()
 
     val sheet get() = viewModel.newTask.value
     val signIn get() = tokens.current.signIn
@@ -95,9 +114,15 @@ class TasksProcess(
 
     fun savedText() = saved.get<String>(NewTaskDrafts.SAVED).orEmpty()
 
+    /** The shell shows the task it was asked to open, and the word of a made one; false when there is none to open. */
+    fun shell(viewModel: TasksViewModel = this.viewModel): Boolean {
+        viewModel.madeTaskShown()
+        return (viewModel.openedTask.value != null).also { if (it) viewModel.consumeOpenedTask() }
+    }
+
     /** Nothing of this process runs any more. */
     fun end() {
-        viewModel.viewModelScope.cancel()
+        windows.forEach { it.viewModelScope.cancel() }
         appScope.cancel()
     }
 
@@ -155,8 +180,9 @@ class NewTaskSheetStatesTest {
     }
 
     private fun assertDoubt(process: TasksProcess) {
-        assertEquals(true, process.sheet?.mayExist)
-        assertEquals(NewTaskFailure.MAY_HAVE_BEEN_CREATED, process.sheet?.failure)
+        val sheet = checkNotNull(process.sheet)
+        assertTrue("$sheet", sheet.hasDoubt || sheet.mayExist)
+        if (!sheet.mayExist && !sheet.isCreating) assertTrue("$sheet", sheet.notice == NewTaskNotice.MayExist || sheet.notice == NewTaskNotice.EarlierMayExist)
     }
 
     // The place
@@ -303,6 +329,19 @@ class NewTaskSheetStatesTest {
         assertEquals(key, drafts.openIn("one", "team"))
     }
 
+    /** A text that is in a task by the word of the server takes no room from those that are in none. */
+    @Test
+    fun aMadeTextIsTheFirstToGo() {
+        val drafts = NewTaskDrafts(SavedStateHandle(), SavedTexts())
+        fun key(number: Int) = NewTaskKey("one", "team", "P$number")
+        repeat(NewTaskDrafts.MAX_DRAFTS) { drafts.put(key(it), NewTaskState("text $it"), open = false) }
+        drafts.made(key(5), NewTaskState("text 5"))
+        drafts.put(key(10), NewTaskState("text 10"), open = true)
+        assertEquals((0..10) - 5, (0..10).filter { drafts.find(key(it)) != null })
+        drafts.put(key(11), NewTaskState("text 11"), open = true)
+        assertEquals("then the oldest", (1..11) - 5, (0..11).filter { drafts.find(key(it)) != null })
+    }
+
     @Test
     fun savedStateThatCannotBeReadIsAnEmptyOne() = runTest {
         val next = TasksProcess(testScheduler, saved = SavedStateHandle(mapOf(NewTaskDrafts.SAVED to "{broken")))
@@ -390,6 +429,7 @@ class NewTaskSheetStatesTest {
 
         assertEquals(listOf("CORE"), next.taskApi.createCalls.map { it.second })
         assertNull(next.sheet)
+        next.shell()
         assertEquals("", next.savedText())
     }
 
@@ -604,8 +644,8 @@ class NewTaskSheetStatesTest {
             assertDoubt(process)
             answer.complete(Unit)
             advanceUntilIdle()
-            assertTrue(process.sheet?.failure != NewTaskFailure.MAY_HAVE_BEEN_CREATED)
-            assertEquals(true, process.sheet?.mayExist)
+            assertNotNull(process.sheet?.failure)
+            assertDoubt(process)
             assertDoubt(reborn(process))
         }
     }
@@ -626,7 +666,7 @@ class NewTaskSheetStatesTest {
 
     /** A gesture that began before the press may still end the sheet. */
     @Test
-    fun aSheetDismissedWhileItsRequestIsOutKeepsTheTextUntilTheAnswer() = runTest {
+    fun aSheetDismissedWhileItsRequestIsOutKeepsTheTextAndTheDoubt() = runTest {
         for (outcome in listOf("made", "refused", "unclear", "typed on")) {
             val process = process()
             val answer = CompletableDeferred<Unit>()
@@ -651,8 +691,9 @@ class NewTaskSheetStatesTest {
             assertNull(outcome, process.sheet)
             assertNull("a closed sheet opens nothing", process.viewModel.openedTask.value)
             process.viewModel.startNewTask()
-            assertEquals(outcome, if (outcome == "made") "" else if (outcome == "typed on") "typed on" else "typed", process.sheet?.title)
-            assertEquals(outcome, outcome == "unclear" || outcome == "typed on", process.sheet?.mayExist)
+            // Nobody was told of the answer, whatever it was: the next press asks again.
+            assertEquals(outcome, if (outcome == "typed on") "typed on" else "typed", process.sheet?.title)
+            assertDoubt(process)
             assertEquals(1, process.taskApi.createCalls.size)
         }
     }
@@ -738,10 +779,6 @@ class NewTaskSheetStatesTest {
             assertDoubt(process)
             assertNull(process.viewModel.openedTask.value)
             assertTrue(process.savedText().contains("typed"))
-            assertEquals("named only while it is the one", if (found == 1) "WEB-7" else null, process.sheet?.lookalike)
-            process.viewModel.updateNewTaskTitle("another")
-            runCurrent()
-            assertNull(process.sheet?.lookalike)
         }
     }
 

@@ -22,8 +22,8 @@ class CreateAttemptTest {
     private val form = attempt.open()
 
     private fun press(content: String, opening: Int = form) = checkNotNull(attempt.begin(content, opening))
-    private fun CreateAttempt.Sending<String>.lost() = attempt.failed(CreateFailure.Lost, this, isShown = true)
-    private fun CreateAttempt.Sending<String>.reused(id: String?, isShown: Boolean = true) = attempt.failed(CreateFailure.KeyUsed(id), this, isShown)
+    private fun CreateAttempt.Sending<String>.lost() = attempt.failed(CreateFailure.Lost, this)
+    private fun CreateAttempt.Sending<String>.reused(id: String?) = attempt.failed(CreateFailure.KeyUsed(id), this)
     private fun earlier(content: String, opening: Int = form) = attempt.state.value.earlier(opening, content)
 
     private fun of(error: Throwable) = CreateFailure.of(error, keyUsed = "task.client_request_id_reused", naming = "taskKey")
@@ -58,11 +58,11 @@ class CreateAttemptTest {
         val other = press("b").also { it.lost() }
         val again = press("a").also { it.lost() }
         assertEquals(setOf(first.key), setOf(other.key, again.key))
-        assertEquals(listOf("a", "b"), attempt.state.value.unanswered)
+        assertEquals("the last one sent is the last", listOf("b", "a"), attempt.state.value.unanswered)
 
-        val refused = press("b").also { attempt.failed(CreateFailure.Refused, it, isShown = true) }
+        val refused = press("b").also { attempt.failed(CreateFailure.Refused, it) }
         assertEquals("a refusal of a repeat says nothing of the first try", first.key, refused.key)
-        assertEquals(listOf("a", "b"), attempt.state.value.unanswered)
+        assertEquals(listOf("b", "a"), attempt.state.value.unanswered)
 
         attempt.made("1", press("b"), isShown = true)
         assertTrue(attempt.state.value.unanswered.isEmpty())
@@ -72,7 +72,7 @@ class CreateAttemptTest {
 
     @Test
     fun aRefusalOfTheOnlyTryFreesTheKey() {
-        val first = press("a").also { attempt.failed(CreateFailure.Refused, it, isShown = true) }
+        val first = press("a").also { attempt.failed(CreateFailure.Refused, it) }
         assertNotEquals(first.key, press("a").key)
     }
 
@@ -175,7 +175,7 @@ class CreateAttemptTest {
     @Test
     fun aPressRightAfterTheAnswerIsIgnoredWhereTheAnswerCameUp() {
         press("a").lost()
-        press("b").reused("1", isShown = false)
+        press("b").reused("1")
         time += CreateAttempt.PRESS_GUARD_MS - 1
         assertNull(attempt.begin("b", form))
         assertNotNull(attempt.begin("b", attempt.open()))
@@ -192,19 +192,8 @@ class CreateAttemptTest {
     fun whatOneFormToldStaysInTheOthersOnScreen() {
         val second = attempt.open()
         press("a").reused("1")
-        attempt.close(form)
         assertNotNull(earlier("a", second))
-        assertNull(earlier("a", attempt.open()))
-    }
-
-    /** An answer that came with its form gone is said by the next one, until that is put away. */
-    @Test
-    fun whatNobodySawIsToldOnce() {
-        press("a").reused("1", isShown = false)
-        val next = attempt.open()
-        assertNotNull(earlier("a", next))
-        attempt.close(next)
-        assertNull(earlier("a", attempt.open()))
+        assertNull("a later form is not told again", earlier("a", attempt.open()))
     }
 
     @Test

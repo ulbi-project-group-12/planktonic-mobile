@@ -175,7 +175,7 @@ fun SessionRoot(
                     onOpen = host.onOpen,
                     onPick = host.onPick,
                 )
-                madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
+                madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask, onShown = tasksViewModel::madeTaskShown) }
                 val isForwardTold = ForwardNoticeHost(forwardViewModel, isCovered = madeTask != null || newTask != null)
                 MadeChannelHost(newChannelViewModel, chatsViewModel, hasOtherSheet = newTask != null || forward != null, isCovered = madeTask != null || isForwardTold)
             }
@@ -193,6 +193,7 @@ fun SessionRoot(
                     onProject = { tasksViewModel.pickNewTaskProject(it) },
                     projectsFailed = taskProjectsFailed,
                     onReadProjects = tasksViewModel::refresh,
+                    onOpenEarlier = tasksViewModel::openEarlierTask,
                 )
             }
         }

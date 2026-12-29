@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,19 +26,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mobile.R
 import app.mobile.chats.OpenResult
+import app.mobile.ui.BodyWithNotices
+import app.mobile.ui.Notice
+import app.mobile.ui.ScrollingNotices
 
 /**
  * "New message" (UL-516, UL-625): the workspace's people, ticked one or several. One opens the direct
@@ -138,37 +134,23 @@ private fun ColumnScope.People(
         if (state.hasNotices) Notices(state, onOpenEarlier, hint = nobody) else Centered { Text(nobody, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         return
     }
-    val hasNotices = state.hasNotices
-    Layout(
-        content = {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = onSearch,
-                label = { Text(stringResource(R.string.new_message_search)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            )
-            PeopleList(state, onToggle)
-            // Above the button, which stands at the bottom of the sheet: it does not move under the finger.
-            Notices(state, onOpenEarlier, hint = stringResource(R.string.new_message_group_hint, GROUP_MAX_OTHERS))
-        },
+    OutlinedTextField(
+        value = state.query,
+        onValueChange = onSearch,
+        label = { Text(stringResource(R.string.new_message_search)) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+    )
+    BodyWithNotices(
+        hasNotices = state.hasNotices,
         modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-    ) { (search, people, notices), constraints ->
-        val loose = constraints.copy(minHeight = 0)
-        val searchPart = search.measure(loose)
-        val room = (constraints.maxHeight - searchPart.height).coerceAtLeast(0)
-        // One person stays in sight, and one line of what the user has to know, which scrolls. The line goes first.
-        val onePerson = maxOf(56.dp.roundToPx(), 16.dp.roundToPx() + 24.sp.roundToPx())
-        val oneLine = if (hasNotices) 8.dp.roundToPx() + 20.sp.roundToPx() else 0
-        val forNotices = maxOf(room - onePerson, oneLine).coerceIn(0, minOf(room, 240.dp.roundToPx()))
-        val noticesPart = notices.measure(loose.copy(maxHeight = forNotices))
-        val peoplePart = people.measure(loose.copy(maxHeight = room - noticesPart.height))
-        layout(constraints.maxWidth, searchPart.height + peoplePart.height + noticesPart.height) {
-            searchPart.placeRelative(0, 0)
-            peoplePart.placeRelative(0, searchPart.height)
-            noticesPart.placeRelative(0, searchPart.height + peoplePart.height)
-        }
-    }
+        // One person.
+        rowHeight = 56.dp,
+        rowPadding = 16.dp,
+        rowText = 24.sp,
+        body = { PeopleList(state, onToggle) },
+        notices = { Notices(state, onOpenEarlier, hint = stringResource(R.string.new_message_group_hint, GROUP_MAX_OTHERS)) },
+    )
 }
 
 @Composable
@@ -200,52 +182,27 @@ private val NewMessageState.Ready.hasNotices: Boolean get() = hasDoubt || notice
 private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, hint: String) {
     val notice = state.notice
     val isDoubt = notice == GroupNotice.MayExist || notice == GroupNotice.EarlierMayExist
-    val scroll = rememberScrollState()
-    LaunchedEffect(notice, state.failed) { scroll.scrollTo(0) }
-    Box(Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            state.failed?.let {
-                Text(
-                    stringResource(openErrorText(it)),
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
-            if (state.hasDoubt) {
-                // Both take their room, seen or not: the rows above stay where they are while people are ticked.
-                Box {
-                    Notice(stringResource(R.string.new_message_group_unknown), isShown = notice == GroupNotice.MayExist)
-                    Notice(stringResource(R.string.new_message_group_earlier_unknown), isShown = notice == GroupNotice.EarlierMayExist)
-                }
-            }
-            if (notice != null && !isDoubt) Notice(earlierText(notice), isShown = true)
-            if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
-                OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
-            }
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        // In the margin beside the text. The scrolling itself is told to a screen reader.
-        if (scroll.canScrollForward) {
-            Icon(
-                painterResource(R.drawable.ic_arrow_drop_down),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.BottomEnd).testTag(MORE_BELOW),
+    ScrollingNotices(notice, state.failed) {
+        state.failed?.let {
+            Text(
+                stringResource(openErrorText(it)),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+        if (state.hasDoubt) {
+            // Both take their room, seen or not: the rows above stay where they are while people are ticked.
+            Box {
+                Notice(stringResource(R.string.new_message_group_unknown), isShown = notice == GroupNotice.MayExist)
+                Notice(stringResource(R.string.new_message_group_earlier_unknown), isShown = notice == GroupNotice.EarlierMayExist)
+            }
+        }
+        if (notice != null && !isDoubt) Notice(earlierText(notice), isShown = true)
+        if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
+            OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
+        }
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-}
-
-/** For tests: the arrow while the notices go on below. */
-const val MORE_BELOW = "more_below"
-
-@Composable
-private fun Notice(text: String, isShown: Boolean) {
-    val semantics = if (isShown) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier.alpha(0f).clearAndSetSemantics {}
-    Text(text, style = MaterialTheme.typography.bodyMedium, modifier = semantics)
 }
 
 @Composable
