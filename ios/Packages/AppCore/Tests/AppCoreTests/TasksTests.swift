@@ -30,6 +30,10 @@ private func list(_ tasks: String...) -> String { "[\(tasks.joined(separator: ",
 private let source =
     #","sourceMessage":{"messageId":"0190f5c4-0000-7000-9000-000000000001","channelId":"\#(channel)","channelReadable":true,"deleted":false,"authorName":"Grace","preview":"Ship it"}"#
 
+/// Of a message whose channel the reader cannot read.
+private let hiddenSource =
+    #","sourceMessage":{"messageId":null,"channelId":null,"channelReadable":false,"deleted":false,"authorName":null,"preview":null}"#
+
 private func refusal(_ status: Int, _ code: String) -> (Int, String) {
     (status, #"{"statusCode":\#(status),"code":"\#(code)","message":"No"}"#)
 }
@@ -356,6 +360,53 @@ struct TasksTests {
         await held.value
         #expect(store.source(web) == nil)
         #expect(store.item(web) != nil)
+    }
+
+    @Test func aSourceInAChannelTheReaderCannotReadHasNoPlace() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await store.readCard(web).value
+        #expect(store.source(web)?.place?.channelID == channel)
+        #expect(store.source(web)?.place?.messageID == "0190f5c4-0000-7000-9000-000000000001")
+
+        await world.server.update { $0.card = (200, taskJSON(1, title: "Hidden", version: 2, extra: hiddenSource)) }
+        await store.readCard(web).value
+        #expect(store.item(web)?.title == "Hidden")
+        let hidden = try #require(store.source(web))
+        #expect(hidden.place == nil)
+        #expect(hidden.authorName == nil && hidden.preview == nil && !hidden.deleted)
+
+        // An older server still sends the ids.
+        let withIDs = source.replacingOccurrences(of: #""channelReadable":true"#, with: #""channelReadable":false"#)
+        await world.server.update { $0.card = (200, taskJSON(1, version: 3, extra: withIDs)) }
+        await store.readCard(web).value
+        #expect(store.source(web) != nil)
+        #expect(store.source(web)?.place == nil)
+    }
+
+    /// The answer asked before the loss has the ids, the one asked after it has none.
+    @Test func idsThatWentWithTheChannelAreNotBroughtBackByAnOlderAnswer() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let first = await world.server.hold(cardPath("WEB-1"))
+        let read = store.readCard(web)
+        await first.arrived.untilRaised()
+        await world.server.update { $0.card = (200, taskJSON(1, extra: hiddenSource)) }
+        let second = await world.server.hold(cardPath("WEB-1"))
+        world.directory.forget(channels: [channel])
+        await first.release.raise()
+        await second.arrived.untilRaised()
+        #expect(store.item(web) != nil)
+        #expect(store.source(web) == nil)
+        await second.release.raise()
+        await read.value
+        #expect(store.source(web) != nil)
+        #expect(store.source(web)?.place == nil)
+        #expect(await world.reads(cardPath("WEB-1")) == 2)
+
+        // Losing a channel says nothing of a source that names none.
+        world.directory.forget(channels: [channel])
+        #expect(store.source(web) != nil)
     }
 
     @Test func aProjectTheListNoLongerHasLeavesTheCard() async throws {

@@ -223,19 +223,20 @@ private fun CardSection(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun SourceSection(source: TaskSource, onOpenChannel: (String) -> Unit) {
+    val channelId = source.openChannelId
     CardSection(stringResource(R.string.task_source_title)) {
         Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     source.deleted -> Text(stringResource(R.string.task_source_deleted), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    !source.readable -> Text(stringResource(R.string.task_source_no_access), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    channelId == null -> Text(stringResource(R.string.task_source_no_access), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> {
                         source.authorName?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
                         source.preview?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis) }
                     }
                 }
-                if (source.readable) {
-                    TextButton(onClick = { onOpenChannel(source.channelId) }) {
+                if (channelId != null) {
+                    TextButton(onClick = { onOpenChannel(channelId) }) {
                         Text(stringResource(R.string.task_source_open))
                     }
                 }

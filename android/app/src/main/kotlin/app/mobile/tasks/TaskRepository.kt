@@ -105,13 +105,17 @@ fun TaskItem(task: TaskList200ResponseInner) = TaskItem(
 
 /** The message a task was made from, as far as the reader may see it. */
 data class TaskSource(
-    val channelId: String,
-    val messageId: String,
+    /** Both ids are null when the reader cannot read the channel; an older server sends them also then. */
+    val channelId: String?,
+    val messageId: String?,
     val readable: Boolean,
     val deleted: Boolean,
     val authorName: String?,
     val preview: String?,
-)
+) {
+    /** The channel to open. Null when the reader cannot read it. */
+    val openChannelId: String? get() = channelId.takeIf { readable }
+}
 
 enum class TaskFailure {
     FORBIDDEN,
@@ -784,15 +788,15 @@ class WorkspaceTaskStore internal constructor(
                             val item = unsaved.newestLocked(TaskItem(answer))
                             val source = answer.sourceMessage?.let {
                                 TaskSource(
-                                    channelId = it.channelId.toString(),
-                                    messageId = it.messageId.toString(),
+                                    channelId = it.channelId?.toString(),
+                                    messageId = it.messageId?.toString(),
                                     readable = it.channelReadable,
                                     deleted = it.deleted,
                                     authorName = it.authorName,
                                     preview = it.preview,
                                 )
                             }
-                            val lostAfter = source?.let { (channelLosses[it.channelId.lowercase()] ?: 0) > losses } == true
+                            val lostAfter = source?.channelId?.let { (channelLosses[it.lowercase()] ?: 0) > losses } == true
                             val card = TaskCardState(item = item, source = if (lostAfter) null else source)
                             mutableState.value = mutableState.value.copy(cards = mutableState.value.cards + (route.taskKey to card))
                             putLocked(item, route.projectKey)

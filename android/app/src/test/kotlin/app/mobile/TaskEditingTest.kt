@@ -194,6 +194,25 @@ class TaskEditingTest {
 
     // A conflict
 
+    /** The answers to a save carry the source as a read does: without ids when its channel cannot be read. */
+    @Test
+    fun anAnswerWhoseSourceIsHiddenIsReadLikeAnyOther() = test { tasks ->
+        val hidden = on(5, "URGENT").copy(sourceMessage = hiddenTaskSource())
+        assertTrue(conflictBody(hidden).contains("\"channelId\":null"))
+        server = hidden
+        answer({ conflict(hidden) }, { on(6, "HIGH").copy(sourceMessage = hiddenTaskSource()) })
+        tasks.pick()
+        runCurrent()
+        assertEquals(TaskTrouble.Conflict, tasks.edit()?.trouble)
+        assertEquals("URGENT", tasks.item?.priority)
+        server = on(6, "HIGH").copy(sourceMessage = hiddenTaskSource())
+        tasks.retry()
+        runCurrent()
+        assertNull(tasks.edit())
+        assertEquals(listOf(6, "HIGH"), tasks.item?.run { listOf(version, priority) })
+        assertNull(tasks.state.cards["WEB-1"]?.source?.openChannelId)
+    }
+
     @Test
     fun aConflictShowsTheirsAndRetrySavesMineOverIt() = test { tasks ->
         server = on(5, "URGENT")

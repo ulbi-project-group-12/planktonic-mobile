@@ -234,7 +234,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
 - **The card** shows title, key, status (the column's name in the colour of its category; an
   unknown one is neutral), assignee, priority, due date, author, created, description as plain text and
   the source message. "Open in channel" jumps to the message only when the app already holds it: no
-  route finds a message by id.
+  route finds a message by id. In a channel the reader cannot read it is a line of text without the button,
+  with or without ids in the answer (`TaskSource.place`).
 - **Editing the card** (UL-636): title and description in place, status, assignee and priority from a menu,
   the due date in a sheet, to the minute in the device's zone. Each field is its own save, one at a time:
   `PATCH` with the version and that field only (`TaskFieldSave.swift` is the rule, `TaskEditing.swift` the

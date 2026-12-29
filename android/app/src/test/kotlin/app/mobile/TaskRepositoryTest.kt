@@ -13,6 +13,7 @@ import app.mobile.tasks.TaskItem
 import app.mobile.tasks.TaskPriorityKind
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
+import app.mobile.tasks.TaskSource
 import app.mobile.tasks.TaskStatusKind
 import java.io.IOException
 import java.net.UnknownHostException
@@ -374,6 +375,50 @@ class TaskRepositoryTest {
         runCurrent()
         assertEquals("words", state(tasks).cards["WEB-1"]?.source?.preview)
         assertTrue(api.cardCalls.size >= 2)
+    }
+
+    @Test
+    fun aSourceWithoutIdsDecodesAndHasNoChannelToOpen() = runTest {
+        val tasks = repository()
+        val raw = Serializer.kotlinxSerializationJson.encodeToString(TaskList200ResponseInner.serializer(), task(title = "hidden", source = hiddenTaskSource()))
+        assertTrue(raw, raw.contains("\"channelId\":null") && raw.contains("\"messageId\":null"))
+        api.byKey = { _, _, _ -> Serializer.kotlinxSerializationJson.decodeFromString(TaskList200ResponseInner.serializer(), raw) }
+        readCard(tasks)
+        assertEquals("hidden", state(tasks).item(TaskRoute("WEB", "WEB-1"))?.title)
+        assertEquals(TaskSource(null, null, readable = false, deleted = false, authorName = null, preview = null), state(tasks).cards["WEB-1"]?.source)
+        assertNull(state(tasks).cards["WEB-1"]?.source?.openChannelId)
+
+        // An older server still sends the ids.
+        api.byKey = { _, _, _ -> task(source = taskSource(preview = null).copy(channelReadable = false)) }
+        readCard(tasks)
+        assertEquals(idOf("general").toString(), state(tasks).cards["WEB-1"]?.source?.channelId)
+        assertNull(state(tasks).cards["WEB-1"]?.source?.openChannelId)
+    }
+
+    /** The answer asked before the loss has the ids, the one asked after it has none. */
+    @Test
+    fun idsThatWentWithTheChannelAreNotBroughtBackByAnOlderAnswer() = runTest {
+        val tasks = repository()
+        val older = CompletableDeferred<TaskList200ResponseInner>()
+        val newer = CompletableDeferred<TaskList200ResponseInner>()
+        val answers = ArrayDeque(listOf(older, newer))
+        api.byKey = { _, _, _ -> answers.removeFirst().await() }
+        readCard(tasks)
+        tasks.channelsLost(setOf(idOf("general").toString()), slug)
+        older.complete(task(source = taskSource()))
+        runCurrent()
+        assertEquals("task 1", state(tasks).item(TaskRoute("WEB", "WEB-1"))?.title)
+        assertNull(state(tasks).cards["WEB-1"]?.source)
+        newer.complete(task(source = hiddenTaskSource()))
+        runCurrent()
+        val hidden = TaskSource(null, null, readable = false, deleted = false, authorName = null, preview = null)
+        assertEquals(hidden, state(tasks).cards["WEB-1"]?.source)
+        assertEquals(2, api.cardCalls.size)
+
+        // Losing a channel says nothing of a source that names none.
+        tasks.channelsLost(setOf(idOf("general").toString()), slug)
+        runCurrent()
+        assertEquals(hidden, state(tasks).cards["WEB-1"]?.source)
     }
 
     @Test
