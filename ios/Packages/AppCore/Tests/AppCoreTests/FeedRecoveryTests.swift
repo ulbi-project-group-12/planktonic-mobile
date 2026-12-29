@@ -3035,8 +3035,9 @@ struct ClosedChannelScreensTests {
     }
 
     /// Off screen nothing reads by itself. A list leads to a read, which is answered before the access was lost and
-    /// lands after one more old refusal. So does the read after it, and a third one follows. A pause of the server is waited for, not skipped.
-    @Test(arguments: [false, true]) func anIdleChannelComesBackAfterALateRefusal(limited: Bool) async {
+    /// lands after one more refusal. So does the read after it, and a third one follows. A pause of the server is waited for, not skipped.
+    @Test(arguments: [false, true], [false, true])
+    func anIdleChannelComesBackAfterALateRefusal(limited: Bool, olderThanTheList: Bool) async {
         let world = await RecoveryWorld()
         let feed = await world.open()
         await feed.pins.idle()
@@ -3057,10 +3058,10 @@ struct ClosedChannelScreensTests {
         }
         #expect(await until { await read.reached.raised == 1 })
         let second = await world.server.hold("/messages?")
-        feed.noteRefused(askedAt: old)
+        feed.noteRefused(askedAt: olderThanTheList ? old : SavedOrder.next())
         await read.release.raise()
         #expect(await until { await second.reached.raised == 1 })
-        feed.noteRefused(askedAt: old)
+        feed.noteRefused(askedAt: olderThanTheList ? old : SavedOrder.next())
         await second.release.raise()
         #expect(await world.pass(upTo: 90) { !feed.isClosed && !world.directory.hidesName(channel) })
     }
