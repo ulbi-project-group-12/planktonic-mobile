@@ -254,11 +254,7 @@ class TasksViewModel @Inject constructor(
         }
     }
 
-    override fun onCleared() {
-        // What it was sending may exist: the key outlives this model.
-        sheet?.controller?.close()
-        drafts.release()
-    }
+    override fun onCleared() = drafts.release()
 
     fun pickProject(projectKey: String) {
         giveUpOpening()

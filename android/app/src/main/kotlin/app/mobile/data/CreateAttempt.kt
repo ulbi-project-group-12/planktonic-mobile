@@ -90,7 +90,7 @@ class CreateAttempt<Content : Any>(
 
     data class State<Content : Any> internal constructor(
         val isSending: Boolean = false,
-        /** Everything sent under the key without a clear answer: any one of it may have been made. */
+        /** Everything sent under the key without a clear answer, what was sent last at the end: any one of it may have been made. */
         val unanswered: List<Content> = emptyList(),
         internal val earlier: Earlier<Content>? = null,
     ) {
@@ -167,7 +167,7 @@ class CreateAttempt<Content : Any>(
         mutableState.value = when (failure) {
             // The earlier ones may still have been made.
             CreateFailure.Refused -> State(unanswered = unanswered)
-            CreateFailure.Lost -> State(unanswered = if (sending.content in unanswered) unanswered else unanswered + sending.content)
+            CreateFailure.Lost -> State(unanswered = unanswered - sending.content + sending.content)
             is CreateFailure.KeyUsed -> {
                 val content = unanswered.filter { it != sending.content }.singleOrNull()
                 State(earlier = Earlier(failure.id, content, isJustMade = false, keeper = null, openings, now()))

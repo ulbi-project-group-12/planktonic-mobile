@@ -253,7 +253,7 @@ class NewTaskController(
         return (isRepeat || !isSourceGone()) && store.epoch(projectKey) == since.epoch
     }
 
-    private val isShown: Boolean get() = !closed && store.isLive && isOnScreen()
+    private val isShown: Boolean get() = !closed && isOnScreen()
 
     /**
      * The sheet went away: a late answer opens nothing, and a press that still waits for the list sends nothing. Whatever the

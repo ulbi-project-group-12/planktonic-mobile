@@ -58,11 +58,11 @@ class CreateAttemptTest {
         val other = press("b").also { it.lost() }
         val again = press("a").also { it.lost() }
         assertEquals(setOf(first.key), setOf(other.key, again.key))
-        assertEquals(listOf("a", "b"), attempt.state.value.unanswered)
+        assertEquals("the last one sent is the last", listOf("b", "a"), attempt.state.value.unanswered)
 
         val refused = press("b").also { attempt.failed(CreateFailure.Refused, it) }
         assertEquals("a refusal of a repeat says nothing of the first try", first.key, refused.key)
-        assertEquals(listOf("a", "b"), attempt.state.value.unanswered)
+        assertEquals(listOf("b", "a"), attempt.state.value.unanswered)
 
         attempt.made("1", press("b"), isShown = true)
         assertTrue(attempt.state.value.unanswered.isEmpty())

@@ -267,6 +267,35 @@ class TaskOnceTest {
         assertEquals("WEB-1", shown())
     }
 
+    /** The list is not here, so the press would wait for it, longer than a double tap takes. */
+    @Test
+    fun theSecondTapOfADoubleOneCountsAsSuchAlsoWhenItWouldWait() = once {
+        reused()
+        val list = CompletableDeferred<Unit>()
+        process.taskApi.list = { _, _ -> list.await(); emptyList() }
+        process.tasks.projectRemoved("team", "WEB")
+        press()
+        assertEquals(false, sheet?.waiting)
+        scope.advanceTimeBy(600)
+        list.complete(Unit)
+        scope.runCurrent()
+        assertEquals(2, server.posts.size)
+        press()
+        assertEquals(3, server.posts.size)
+    }
+
+    @Test
+    fun theSheetComesBackWithWhatWasSentLast() = once {
+        for (text in listOf("one", "two", "one")) {
+            server.fates += KeyedTasks.Fate.NEVER_ARRIVED
+            type(text)
+            press()
+        }
+        model.dismissNewTask()
+        open()
+        assertEquals(listOf("one", NewTaskNotice.EarlierMayExist), sheet?.run { listOf(title, notice) })
+    }
+
     @Test
     fun anotherProjectKeepsTheKey() = once(Form.MESSAGE) {
         server.fates += KeyedTasks.Fate.ANSWER_LOST
@@ -419,6 +448,7 @@ class TaskOnceTest {
             if (isOut) server.gate = CompletableDeferred() else server.fates += KeyedTasks.Fate.ANSWER_LOST
             type("private")
             press()
+            val signIn = process.signIn
             process.tokens.save(null)
             process.tasks.onSignOut()
             process.messages.onSignOut()
@@ -427,6 +457,8 @@ class TaskOnceTest {
             scope.advanceUntilIdle()
             assertNull(sheet)
             assertEquals("", process.savedText())
+            val name = if (form == Form.LIST) "project:WEB" else "message:${source.messageId}"
+            assertEquals("not kept in memory either", emptyList<Any>(), process.tasks.attempt(signIn, "team", name).state.value.unanswered)
 
             process.tokens.save(Tokens("another", "account"))
             scope.arrive(process)
@@ -451,7 +483,11 @@ class TaskOnceTest {
         scope.arrive(next)
         assertEquals(listOf("one", true, false, null), next.sheet?.run { listOf(title, mayExist, hasDoubt, notice) })
         next.viewModel.updateNewTaskTitle("two")
+        scope.runCurrent()
         assertEquals("no edit takes it back", true, next.sheet?.mayExist)
+        val window = next.window(next.savedNow())
+        scope.advanceUntilIdle()
+        assertEquals("nor does another window", listOf("two", true), window.newTask.value?.run { listOf(title, mayExist) })
         next.end()
     }
 
@@ -469,7 +505,7 @@ class TaskOnceTest {
     // What the reader has not seen is in doubt
 
     /** The answer and the change come together: whichever is first by a few steps, a task nobody was shown is found by the next press. */
-    private fun atAnyMoment(change: suspend World.() -> Unit, back: suspend World.() -> Unit) {
+    private fun atAnyMoment(change: suspend World.() -> Unit, back: suspend World.() -> Unit, isReused: Boolean = false) {
         val outcomes = mutableSetOf<Boolean>()
         for (form in Form.entries) for (moment in -14..14) {
             Dispatchers.setMain(StandardTestDispatcher())
@@ -477,8 +513,18 @@ class TaskOnceTest {
                 val world = world(form)
                 var isShown = false
                 val shell: Job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                    launch { world.model.openedTask.collect { if (it != null) { isShown = true; world.process.shell() } } }
-                    launch { world.model.madeTask.collect { if (it != null) isShown = true } }
+                    // In another workspace the reader sees nothing of it, whatever is on its way there. The app hears of a switch a few steps later.
+                    var heard: String? = "team"
+                    launch(StandardTestDispatcher(testScheduler)) { world.process.workspaces.current.collect { heard = it?.slug } }
+                    fun isHere() = heard == "team"
+                    launch { world.model.openedTask.collect { if (it != null) { isShown = isHere(); world.process.shell() } } }
+                    launch { world.model.madeTask.collect { if (it != null) isShown = isHere() } }
+                    launch { world.model.newTask.collect { if (it?.earlierKey != null && isHere()) isShown = true } }
+                }
+                if (isReused) {
+                    world.server.fates += KeyedTasks.Fate.ANSWER_LOST
+                    world.type("zero")
+                    world.press()
                 }
                 world.type("one")
                 val gate = CompletableDeferred<Unit>()
@@ -495,15 +541,16 @@ class TaskOnceTest {
                 world.back()
                 advanceUntilIdle()
                 if (world.sheet == null) world.open()
-                assertEquals("$form $moment: shown=$isShown ${world.sheet}", !isShown, world.sheet?.hasDoubt)
-                if (!isShown) {
+                val isInDoubt = world.sheet?.hasDoubt == true
+                assertTrue("$form $moment: ${world.sheet}", isShown || isInDoubt)
+                if (isInDoubt) {
                     assertEquals("one", world.sheet?.title)
                     world.press()
                     advanceUntilIdle()
                     assertEquals("$form $moment", 1, world.server.made.size)
                     assertEquals("$form $moment", 1, world.server.keys.size)
                 }
-                outcomes += isShown
+                outcomes += !isInDoubt
                 world.process.end()
             }
             Dispatchers.resetMain()
@@ -516,6 +563,9 @@ class TaskOnceTest {
 
     @Test
     fun aSheetPutAwayAroundTheAnswerLosesNoTask() = atAnyMoment({ model.dismissNewTask() }, {})
+
+    @Test
+    fun aSwitchAroundAUsedKeyLosesNoTask() = atAnyMoment({ process.currentWorkspace.set("other") }, { process.currentWorkspace.set("team") }, isReused = true)
 
     @Test
     fun aTaskThatNeverGotOnScreenIsInDoubt() = once(Form.LIST) {
@@ -532,6 +582,33 @@ class TaskOnceTest {
         press()
         assertEquals(1, server.made.size)
         assertEquals("WEB-1", shown())
+    }
+
+    /** The shell takes the task a moment after the workspace was left. */
+    @Test
+    fun aShellThatIsLateShowsNothing() {
+        var late = 0
+        for (steps in 0..14) {
+            Dispatchers.setMain(StandardTestDispatcher())
+            runTest {
+                val world = world(Form.LIST)
+                var heard: String? = "team"
+                backgroundScope.launch(StandardTestDispatcher(testScheduler)) { world.process.workspaces.current.collect { heard = it?.slug } }
+                world.type("one")
+                world.press()
+                assertEquals("WEB-1", world.model.openedTask.value?.taskKey)
+                world.process.currentWorkspace.set("other")
+                repeat(steps) { yield() }
+                val isLate = heard == "other"
+                if (world.process.shell() && isLate) late++
+                world.to("team")
+                world.open()
+                if (isLate) assertEquals("$steps", listOf("one", NewTaskNotice.MayExist), world.sheet?.run { listOf(title, notice) })
+                world.process.end()
+            }
+            Dispatchers.resetMain()
+        }
+        assertTrue("it is met", late > 0)
     }
 
     @Test
@@ -687,6 +764,21 @@ class TaskOnceTest {
         }
     }
 
+    /** An older refusal of the card says nothing now, and is not taken for the answer. */
+    @Test
+    fun aRefusalFromBeforeThePressSaysNothing() = once {
+        reusedAndNotHere()
+        val route = app.mobile.tasks.TaskRoute("WEB", "WEB-1")
+        process.taskApi.byKey = { _, _, _ -> throw httpError(404) }
+        process.tasks.readCard("team", route)
+        scope.runCurrent()
+        assertEquals(true, model.ui.value.tasks.cards["WEB-1"]?.failure?.isLoss)
+        process.taskApi.byKey = { _, _, _ -> throw UnknownHostException() }
+        model.openEarlierTask()
+        scope.runCurrent()
+        assertEquals(listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED_OFFLINE), sheet?.run { listOf(notice, failure) })
+    }
+
     /** The refusal can be from before the reader was let in again. */
     @Test
     fun aRefusalFromBeforeAReturnSaysNothing() = once {
@@ -768,6 +860,16 @@ class TaskOnceTest {
         assertEquals(NewTaskNotice.MayExist, notice)
         press()
         assertEquals("WEB-1", shown())
+    }
+
+    /** Its event may have been missed: the channel is read again for the plaque. */
+    @Test
+    fun aLostAnswerHasTheChannelReadAgain() = once(Form.MESSAGE) {
+        val doubted = mutableListOf<String>()
+        process.tasks.plaques.onDoubt = { doubted += it }
+        server.fates += KeyedTasks.Fate.ANSWER_LOST
+        press()
+        assertEquals(listOf(source.channelId), doubted)
     }
 
     /** The event of the task says nothing of whose request made it: only the answer to the key does. */

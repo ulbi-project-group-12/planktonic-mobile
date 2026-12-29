@@ -175,6 +175,21 @@ class NewTaskSheetUiTest {
         compose.onNodeWithText("Create task").assertDoesNotExist()
     }
 
+    /** Typing goes from one text to the other and back, and a repeat hides both. */
+    @Test @Config(qualifiers = "w450dp-h891dp")
+    fun theFieldsStayWhereTheyAreWhileTheDoubtChangesItsWords() {
+        val doubt = state.value.copy(hasDoubt = true, notice = NewTaskNotice.MayExist)
+        state.value = doubt
+        show()
+        fun field() = compose.onNodeWithText("typed").fetchSemanticsNode().boundsInRoot
+        val before = field()
+        for (next in listOf(doubt.copy(notice = NewTaskNotice.EarlierMayExist), doubt.copy(notice = null, submitting = true))) {
+            state.value = next
+            compose.waitForIdle()
+            assertEquals("${next.notice}", before, field())
+        }
+    }
+
     /** The finger is on its way to the button when a text comes. */
     private fun everythingFits(fontScale: Float) {
         val plain = NewTaskState(title = "typed", details = "words\n".repeat(12), projectKey = "WEB", source = TaskSourceState.HERE)
