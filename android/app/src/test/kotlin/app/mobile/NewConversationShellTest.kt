@@ -174,6 +174,23 @@ class NewConversationShellTest {
         compose.onNodeWithText("created", substring = true).assertDoesNotExist()
     }
 
+    /** UL-608: "Open original" and "Open" of a forwarded message go to a message, not to where the reader was. */
+    @Test
+    fun anOpeningWithAMessageAsksTheFeedForIt() {
+        val shell = channelShell()
+        compose.runOnIdle {
+            shell.channels.start("CORE")
+            shell.channels.updateName("design")
+            shell.channels.submit()
+        }
+        showsFeedOf("design")
+        val opening = compose.runOnIdle {
+            val openings = shell.pushOpen.openings
+            ChannelOpening(idOf("design").toString(), tokens.current.signIn, "team", openings.ask(), yields = true, seq = 7).also(openings::offer)
+        }
+        compose.runOnIdle { assertEquals(OpenRequest(opening.channelId, 7), waiting()) }
+    }
+
     /** Both wait for the shell in the same frame; then another channel is created. */
     @Test
     fun aNotificationOfTheNewChannelIsAnsweredWithItAndNothingStaysBehind() {

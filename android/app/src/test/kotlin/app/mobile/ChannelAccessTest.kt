@@ -10,6 +10,7 @@ import app.mobile.api.apis.ThreadsApi
 import app.mobile.api.models.ChannelMarkReadRequest
 import app.mobile.api.models.ChannelUpdateRequest
 import app.mobile.api.models.MessagesCreateRequest
+import app.mobile.api.models.MessagesForwardRequest
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
@@ -120,6 +121,21 @@ class ChannelAccessTest {
         assertEquals("archive state", 1, noted(channels(session), "PATCH /api/workspaces/team/channels/$channel") { channelUpdate("team", channel, ChannelUpdateRequest()) })
         assertEquals("members", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel/members") { channelListMembers("team", channel) })
         assertEquals("read mark", 1, noted(session.create(ReadStateApi::class.java), "POST /api/channels/$channel/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) })
+    }
+
+    /** UL-608: a refusal may be about the target, and a copy the server has comes back whoever may read the source. No press goes twice by itself. */
+    @Test
+    fun aForwardSaysNothingOfItsChannelAndIsNotRepeated() {
+        val messages = AppModule.singleShotRetrofit(configuration, base, store, refresher).create(MessagesApi::class.java)
+        val before = runBlocking { access.observeLosses(channel.toString()).first() }
+        for (one in listOf("200 OK", "404 Not Found", "503 Service Unavailable")) {
+            status = one
+            answer = """{"code":"channel.not_found"}"""
+            val request = MessagesForwardRequest(clientMsgId = UUID.randomUUID(), targetChannelId = UUID.randomUUID())
+            assertEquals(one, 0, noted(messages, "POST /api/channels/$channel/messages/$channel/forward") { messagesForward(channel, channel, request) })
+            assertEquals(one, 1, arrived.size)
+        }
+        assertEquals(before, runBlocking { access.observeLosses(channel.toString()).first() })
     }
 
     @Test
