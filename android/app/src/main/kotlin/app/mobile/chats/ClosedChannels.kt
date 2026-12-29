@@ -38,8 +38,9 @@ class ClosedChannels(private val file: SecretFile? = null) {
     @Inject
     constructor(@ApplicationContext context: Context) : this(PreferencesSecretFile(context, "channels", file = "closed_channels"))
 
-    /** On the disk. */
+    /** On the disk, and what should be there. */
     private var written: Set<String> = file?.read()?.decodeToString()?.split('\n').orEmpty().filterTo(mutableSetOf()) { it.isNotEmpty() }
+    private var stored = written
     private val idsState = MutableStateFlow(written)
     val ids: StateFlow<Set<String>> = idsState.asStateFlow()
 
@@ -61,12 +62,19 @@ class ClosedChannels(private val file: SecretFile? = null) {
     val asking = MutableStateFlow<Set<String>>(emptySet())
 
     /** Under the lock of the ledger. [stored]: those of which something may be on the device in the next process. */
+    @Synchronized
     internal fun set(ids: Set<String>, refused: Set<String>, stored: Set<String>) {
         this.refused = refused.toSet()
         if (idsState.value != ids) idsState.value = ids.toSet()
+        this.stored = stored.toSet()
+        write()
+    }
+
+    /** A write that failed is tried again with the next change, and by the loop that asks about these channels. */
+    @Synchronized
+    internal fun write() {
         if (written == stored) return
-        // One that fails is tried again with the next change.
-        if (file?.write(if (stored.isEmpty()) null else stored.joinToString("\n").toByteArray()) != false) written = stored.toSet()
+        if (file?.write(if (stored.isEmpty()) null else stored.joinToString("\n").toByteArray()) != false) written = stored
     }
 
     operator fun contains(channelId: String): Boolean = channelId.lowercase() in ids.value

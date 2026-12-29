@@ -115,15 +115,20 @@ class ChatsViewModel @Inject constructor(
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
                 val known = signIn?.let { projects.observeForChannels(it, current) } ?: flowOf(null)
-                combine(conversations.observe(current), known, conversations.observeReadProjects(current), closedChannels.ids) { rows, listed, read, closed ->
-                    fun List<ChannelRow>.told() = map { if (it.id.lowercase() in closed) it.untold() else it }
-                    ChatsList(sectionsOf(rows, listed, read).map { it.copy(rows = it.rows.told()) }, archivedOf(rows).told(), current)
+                combine(conversations.observe(current), known, conversations.observeReadProjects(current)) { rows, listed, read ->
+                    ChatsList(sectionsOf(rows, listed, read), archivedOf(rows), current)
                 }
             }
             shown.map { OfSignIn<ChatsList?>(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-        .onlyFor(signIns.changes) { signIns.current }
+        .onlyFor(combine(signIns.changes, closedChannels.ids, ::Pair), { it.told() }) { signIns.current }
+
+    /** Without the names of the channels that are closed now. */
+    private fun ChatsList.told(): ChatsList {
+        fun List<ChannelRow>.told() = map { if (it.id in closedChannels) it.untold() else it }
+        return copy(sections = sections.map { it.copy(rows = it.rows.told()) }, archived = archived.told())
+    }
 
     /** What was sent into channels that are lost: the list has none of them any more. */
     val lost: StateFlow<List<LostText>?> = lostTexts.of(signIns.changes)

@@ -3,6 +3,7 @@ package app.mobile.ui.feed
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadItems
 import app.mobile.chats.ThreadRemovals
@@ -256,7 +257,7 @@ class ThreadComposer internal constructor(
                 }
             } ?: return failAll()
             // First the server's copy, then the row goes: it is on screen all the time.
-            messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body)
+            messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body, copy.version)
             val stays = place == place()
             if (stays) threads.showOwn(rootId, copy)
             drop(reply.clientMsgId)
@@ -274,8 +275,12 @@ class ThreadComposer internal constructor(
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
         noteRefusal(refusal, place, ofReply = false)
         if (stored != null) return noteStored(stored)
-        if (writtenState.value.unsent.none { it.clientMsgId == reply.clientMsgId }) return
         val status = refusal?.status
+        val isUnclear = status == null || status == 408 || status >= 500
+        if (writtenState.value.unsent.none { it.clientMsgId == reply.clientMsgId }) {
+            if (!isUnclear && !reply.maybeStored) messages.noteNotSent(reply.clientMsgId)
+            return
+        }
         val isRefusal = status in REFUSALS
         writeUnsent { all ->
             all.map {
@@ -287,7 +292,7 @@ class ThreadComposer internal constructor(
                         refused = isRefusal,
                         // The key was used for another text, or the root is a reply itself.
                         isFinal = status == 409,
-                        maybeStored = it.maybeStored || status == null || status == 408 || status >= 500,
+                        maybeStored = it.maybeStored || isUnclear,
                     )
                 }
             }
@@ -443,14 +448,16 @@ class ThreadComposer internal constructor(
 
     override fun noteWriting(edit: MessageEdit) = messages.noteWriting(channelId)
 
-    override fun noteSave(edit: MessageEdit, body: String?) = messages.noteSave(edit.authorId, edit.clientMsgId, body)
+    override fun noteSave(edit: MessageEdit, save: LostText.Save?) = messages.noteSave(edit.authorId, edit.clientMsgId, save)
+
+    override fun noteNotSaved(edit: MessageEdit, save: LostText.Save) = messages.lostTexts.refuse(LostTexts.editKey(edit.authorId, edit.clientMsgId), save)
 
     override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
         answer = null
         val (result, copy) = change(edit.id, edit.seq, ReplyChange.Edit(body, edit.version)) { threads.update(channelId, rootId, edit.id, body, edit.version) }
         answer = copy
         // Also when it went with its channel meanwhile.
-        if (result == ChangeResult.Done) messages.lostTexts.hear(edit.authorId, edit.clientMsgId, body)
+        if (result == ChangeResult.Done) messages.lostTexts.hear(edit.authorId, edit.clientMsgId, body, edit.version + 1)
         return result
     }
 
@@ -584,7 +591,7 @@ class ThreadComposers @Inject constructor(
 
     init {
         threads.onStored = { _, rootId, replies ->
-            replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body) }
+            replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body, it.version) }
             composers[rootId.lowercase()]?.let { composer ->
                 replies.forEach(composer::hear)
                 scope.launch(Dispatchers.Main.immediate) { replies.forEach(composer::noteStored) }

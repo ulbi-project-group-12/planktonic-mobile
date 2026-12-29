@@ -20,6 +20,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -244,7 +245,7 @@ class LostTextsTest {
         assertEquals(listOf("later"), lost.all.value.map { it.key })
     }
 
-    private fun text(key: String, body: String? = null) = LostText(key, "$CHANNEL", rootId = null, signIn = 1, key, isEdit = body != null, body = body)
+    private fun text(key: String, isEdit: Boolean = false) = LostText(key, "$CHANNEL", rootId = null, signIn = 1, key, isEdit = isEdit)
 
     /** The user was added again and wrote before the answer to the leave came: only what was there before goes with it. */
     @Test
@@ -268,10 +269,10 @@ class LostTextsTest {
         val key = LostTexts.editKey("$ME", "m")
         for (isHeardFirst in listOf(true, false)) for (heard in listOf("A", "B")) {
             val lost = LostTexts()
-            lost.press(key, "B")
-            if (isHeardFirst) lost.hear("$ME", "m", heard)
-            lost.add(listOf(text(key, body = "B")))
-            if (!isHeardFirst) lost.hear("$ME", "m", heard)
+            lost.press(key, LostText.Save("B", "B", version = 1))
+            if (isHeardFirst) lost.hear("$ME", "m", heard, version = 2)
+            lost.add(listOf(text(key, isEdit = true)))
+            if (!isHeardFirst) lost.hear("$ME", "m", heard, version = 2)
             assertEquals("heard first: $isHeardFirst, $heard", if (heard == "A") 1 else 0, lost.all.value.size)
         }
     }
@@ -317,9 +318,9 @@ class LostTextsTest {
         assertEquals(emptyList<LostText>(), lost)
     }
 
-    /** Typed on after Save: the server takes the first text, and the word about the second stays. */
+    /** Told is the text that Save was pressed on, and only until the server has it; what was typed after it was never saved. */
     @Test
-    fun whatWasTypedAfterTheSaveStaysTold() = feedTest {
+    fun whatWasTypedAfterTheSaveIsNotTold() = feedTest {
         val gate = CompletableDeferred<Unit>()
         model.startEdit(model.items.value!!.first { it.canEdit })
         world.api.changeFailure = { gate.await(); null }
@@ -328,11 +329,132 @@ class LostTextsTest {
         drop()
         removed()
         world.later(20_000)
-        assertEquals(listOf("first and second" to true), lost.map { it.text to it.mayBeSent })
+        assertEquals(listOf("first" to true), lost.map { it.text to it.mayBeSent })
         gate.complete(Unit)
         world.later(20_000)
         assertEquals("first", world.api.server.last().body)
-        assertEquals(listOf("first and second"), lost.map { it.text })
+        assertEquals(emptyList<String>(), lost.map { it.text })
+    }
+
+    /** The first request is out when the channel goes, and the server's clear no comes after that. */
+    @Test
+    fun aRefusalAfterTheLossSaysThatItWasNotSent() {
+        for (isEdit in listOf(false, true)) for (state in listOf("told", "closed", "held")) for (error in listOf(httpError(400), IOException("reset"))) feedTest {
+            val gate = CompletableDeferred<Unit>()
+            val lateNo: suspend () -> Exception? = { gate.await(); error }
+            world.messageDao.members.value = listOf(MemberEntity("team", "$ADA", "Ada Lovelace"))
+            if (isEdit) {
+                world.api.changeFailure = lateNo
+                model.startEdit(model.items.value!!.first { it.canEdit })
+                assertTrue(model.saveEdit(ComposerText("late")))
+            } else {
+                world.api.createFailure = { lateNo() }
+                world.messages.send(world.channel, "late")
+                world.scope.launch { world.messages.drain(world.channel) }
+            }
+            settle()
+            world.api.listFailure = ::noChannel
+            world.api.accessAnswer = { noChannel() }
+            world.channelsApi.channels = { emptyList() }
+            if (state == "held") world.messages.lostTexts.noteLeave(world.channel)
+            removed()
+            world.later(20_000)
+            val all = world.messages.lostTexts.all
+            if (state != "held") assertEquals(listOf("late" to true), all.value.map { it.text to it.mayBeSent })
+            if (state == "closed") model.closeLost(all.value.map { it.key })
+            gate.complete(Unit)
+            world.later(1_000)
+            if (state == "held") {
+                assertEquals("it waits for the answer to the leave", emptyList<LostText>(), all.value)
+                world.messages.lostTexts.noteLeaveAnswer(world.channel, isLeft = false)
+            }
+            val told = if (state == "closed") emptyList() else listOf("late" to (error is IOException))
+            assertEquals("edit: $isEdit, $state, $error", told, all.value.map { it.text to it.mayBeSent })
+        }
+    }
+
+    /** An earlier try of the same text had no answer: a clear no to a later one says nothing of that. */
+    @Test
+    fun aRefusalSaysNothingOfAnEarlierTry() {
+        for (isEdit in listOf(false, true)) feedTest {
+            val gate = CompletableDeferred<Unit>()
+            var tries = 0
+            val answers: suspend () -> Exception? = { if (tries++ == 0) IOException("reset") else { gate.await(); httpError(400) } }
+            if (isEdit) {
+                world.api.changeFailure = answers
+                model.startEdit(model.items.value!!.first { it.canEdit })
+                assertTrue(model.saveEdit(ComposerText("late")))
+                settle()
+                assertTrue(model.saveEdit(ComposerText("late")))
+            } else {
+                world.api.createFailure = { answers() }
+                world.messages.send(world.channel, "late")
+                world.messages.drain(world.channel)
+                world.scope.launch { world.messages.drain(world.channel) }
+            }
+            settle()
+            assertEquals(2, tries)
+            world.api.listFailure = ::noChannel
+            world.api.accessAnswer = { noChannel() }
+            world.channelsApi.channels = { emptyList() }
+            removed()
+            world.later(20_000)
+            gate.complete(Unit)
+            world.later(1_000)
+            assertEquals("edit: $isEdit", listOf("late" to true), world.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
+        }
+    }
+
+    /** The user came back and saved again before the no to the save of before arrived. */
+    @Test
+    fun aRefusalSaysNothingOfALaterSave() {
+        val key = LostTexts.editKey("$ME", "m")
+        for (isLostFirst in listOf(true, false)) {
+            val lost = LostTexts()
+            lost.press(key, LostText.Save("A", "A", version = 1))
+            lost.press(key, LostText.Save("B", "B", version = 1))
+            if (isLostFirst) lost.add(listOf(text(key, isEdit = true)))
+            lost.refuse(key, LostText.Save("A", "A", version = 1))
+            if (!isLostFirst) lost.add(listOf(text(key, isEdit = true)))
+            assertEquals(listOf("B" to true), lost.all.value.map { it.text to it.mayBeSent })
+        }
+    }
+
+    /** The no comes while Room is asked for the names in the text. */
+    @Test
+    fun aRefusalWhileTheWordIsPutTogetherCounts() = feedTest {
+        val gate = CompletableDeferred<Unit>()
+        world.api.createFailure = { gate.await(); httpError(400) }
+        world.messages.send(world.channel, "ask <@$ADA>")
+        world.scope.launch { world.messages.drain(world.channel) }
+        settle()
+        world.messageDao.onMembersOf = { gate.complete(Unit); delay(1_000) }
+        drop()
+        removed()
+        world.later(5_000)
+        assertEquals(listOf(false), world.messages.lostTexts.all.value.map { it.mayBeSent })
+    }
+
+    /** The user has seen a newer text and saves the older one again: a page of before is no word that the server has that. */
+    @Test
+    fun aPageFromBeforeTheSaveDoesNotCloseIt() = feedTest {
+        world.api.server[world.api.server.lastIndex] = world.api.server.last().copy(body = "newer", version = 2)
+        val old = world.api.server.last().copy(body = "mine", version = 1)
+        world.messages.refreshLatest(world.channel)
+        settle()
+        world.api.changeFailure = { IOException("reset") }
+        model.startEdit(model.items.value!!.first { it.canEdit })
+        assertTrue(model.saveEdit(ComposerText("mine")))
+        settle()
+        world.messages.entityFromWire(old)
+        drop()
+        removed()
+        world.later(20_000)
+        assertEquals(listOf("mine"), lost.map { it.text })
+        world.messages.entityFromWire(old)
+        assertEquals(1, world.messages.lostTexts.all.value.size)
+        world.messages.entityFromWire(old.copy(version = 3))
+        assertEquals(0, world.messages.lostTexts.all.value.size)
     }
 
     /** A screen that was away through the change of the account: its first frame. */

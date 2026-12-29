@@ -399,10 +399,16 @@ class MessageRepository @Inject constructor(
         written.merge(channelId.lowercase(), 1, Int::plus)
     }
 
-    /** Save was pressed on an edit of the message with [body]; null: a new edit of it begins. */
-    fun noteSave(authorId: String, clientMsgId: String, body: String?) {
+    /** Save was pressed on an edit of the message; null: a new edit of it begins. */
+    fun noteSave(authorId: String, clientMsgId: String, save: LostText.Save?) {
         val key = LostTexts.editKey(authorId, clientMsgId)
-        if (body == null) lostTexts.forgetPress(key) else lostTexts.press(key, body)
+        if (save == null) lostTexts.forgetPress(key) else lostTexts.press(key, save)
+    }
+
+    /** The server said a clear no to the message, or to a reply that is gone, and has it from no earlier try. */
+    fun noteNotSent(clientMsgId: String) {
+        neverSent += clientMsgId
+        lostTexts.refuse(clientMsgId)
     }
 
     /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */
@@ -1222,7 +1228,7 @@ class MessageRepository @Inject constructor(
     /** Converts a wire copy, whatever brought it: every tombstone is told to [reactions] and [plaques] here. */
     fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity {
         val row = withRememberedSettlements(message.toEntity())
-        lostTexts.hear(row.authorId, row.clientMsgId, row.body)
+        lostTexts.hear(row.authorId, row.clientMsgId, row.body, row.version)
         if (row.deleted && row.id != null) {
             reactions.noteDeleted(row.channelId, row.id)
             plaques.noteDeleted(row.id)
@@ -1542,7 +1548,7 @@ class MessageRepository @Inject constructor(
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.
-                if (isFirst && error.code() in 400..499 && error.code() != 408) neverSent += message.clientMsgId
+                if (isFirst && error.code() in 400..499 && error.code() != 408) noteNotSent(message.clientMsgId)
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 noteLost(channelId, sentAt, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
@@ -1911,6 +1917,8 @@ class MessageRepository @Inject constructor(
         }
         val named = withMentionLabels(people)
         lostTexts.add(texts.filterNot { it.isEdit }.map { it.copy(text = decodeMentions(it.text, named).first) })
+        // Refused while Room was asked for the names.
+        texts.filter { it.key in neverSent }.forEach { lostTexts.refuse(it.key) }
     }
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }

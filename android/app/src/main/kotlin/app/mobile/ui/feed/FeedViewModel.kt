@@ -2656,7 +2656,9 @@ class FeedViewModel @Inject constructor(
     private inner class ChannelEdits : EditTarget {
         override fun noteWriting(edit: MessageEdit) = messages.noteWriting(edit.channelId)
 
-        override fun noteSave(edit: MessageEdit, body: String?) = messages.noteSave(edit.authorId, edit.clientMsgId, body)
+        override fun noteSave(edit: MessageEdit, save: LostText.Save?) = messages.noteSave(edit.authorId, edit.clientMsgId, save)
+
+        override fun noteNotSaved(edit: MessageEdit, save: LostText.Save) = messages.lostTexts.refuse(LostTexts.editKey(edit.authorId, edit.clientMsgId), save)
 
         override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
             val inWindow = windowEntity(edit.key) ?: return messages.edit(edit.authorId, edit.clientMsgId, body, edit.message)

@@ -396,7 +396,8 @@ Versions without a path in their filter leave its links to the browser.
     the channel's name: "was not sent" when it never left or was clearly refused, "may not have been sent" when a request left without a clear
     answer. In memory only, until it is closed, the sign-in ends or the server turns out to have it, whichever is heard first. Files are named,
     not copied. The one rule: told is what was pressed and not heard of from the server since, in whichever order the loss, the server's copy
-    and the answer come; an edit is closed only by its very text. A leave with a 204 takes along what was pressed before it; what is sent while
+    and the answer come. Of an edit it is told what was saved, not what was typed after it, and only that very text in a newer version than
+    the one it was saved over closes it. A clear refusal that comes after the loss turns "may not have been sent" into "was not sent". A leave with a 204 takes along what was pressed before it; what is sent while
     its request is out is told. Its own
     `channel:removed` may come before that answer, so what goes meanwhile waits for it, and is told when the answer is another one. A leave
     that ends with the user in the group is over: a later loss is told. What was told stays told when the user leaves afterwards.
@@ -405,7 +406,8 @@ Versions without a path in their filter leave its links to the browser.
     said yes. So is a removed one that is refused afterwards (a page asked for in between may still bring rows), or in which something unsent
     stays or is written. The sign-out clears them after the rows.
   - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A deletion that Room
-    refuses is repeated in the same rhythm. A list
+    refuses is repeated in the same rhythm, and so are the look for what is on the device, when Room fails, and a write of `closed_channels` that failed.
+    A removed channel is not asked about, but one that is refused at "Try again" after that is. A list
     that keeps naming a refused channel does not shorten that a second time. "Try again" goes out at once, also in the time of a 429, one at
     a time for each channel, from the feed as from everywhere; a 429 that it hears holds the loop, also in the middle of a round, and of several
     such times the last one to end counts. When a channel opens that no list has, one list is read for all of them.

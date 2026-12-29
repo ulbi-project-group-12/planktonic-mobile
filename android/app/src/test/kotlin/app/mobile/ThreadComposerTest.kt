@@ -661,6 +661,50 @@ class ThreadComposerTest {
         assertEquals(listOf("behind it"), base.messages.lostTexts.all.value.map { it.text })
     }
 
+    /** The channel goes while the request is out, and the server's clear no comes after that; of an earlier try it says nothing. */
+    @Test
+    fun aReplyThatIsRefusedAfterTheLossWasNotSent() {
+        for (isEdit in listOf(false, true)) for (isTriedBefore in listOf(false, true)) threadWorld {
+            api.put(serverReply(6, author = ME, body = "old"))
+            reconnect()
+            val model = shown()
+            fun first() = if (isEdit) edit(model, "old", "late") else send(model, "late")
+            if (isTriedBefore) {
+                api.writes += FakeThreadsApi.Write(java.io.IOException("reset"))
+                first()
+                settle()
+            }
+            val gate = CompletableDeferred<Unit>()
+            api.heldWrite = gate
+            api.writes += FakeThreadsApi.Write(httpError(400))
+            if (!isTriedBefore) first() else if (isEdit) model.saveEdit(ComposerText("late")) else retry(model, "late")
+            now()
+            composers.removeChannel(base.channel, null)
+            now()
+            val told = { base.messages.lostTexts.all.value.map { it.text to it.mayBeSent } }
+            assertEquals(listOf("late" to true), told())
+            gate.complete(Unit)
+            settle()
+            assertEquals("edit: $isEdit, tried before: $isTriedBefore", listOf("late" to isTriedBefore), told())
+        }
+    }
+
+    /** A page of the thread from before the save is no word that the server has it. */
+    @Test
+    fun anOldPageDoesNotCloseAReplysEdit() = threadWorld {
+        val own = serverReply(6, author = ME, body = "newer").copy(version = 2)
+        api.put(own)
+        reconnect()
+        val model = shown()
+        api.writes += FakeThreadsApi.Write(java.io.IOException("reset"))
+        edit(model, "newer", "mine")
+        settle()
+        threads.onStored(base.channel, "${own.parentId}", listOf(app.mobile.chats.ThreadReply.of(own.copy(body = "mine", version = 1))))
+        composers.removeChannel(base.channel, null)
+        now()
+        assertEquals(listOf("mine"), base.messages.lostTexts.all.value.map { it.text })
+    }
+
     @Test
     fun aReplysEditThatIsTakenAfterAllIsNotTold() = threadWorld {
         api.put(serverReply(6, author = ME, body = "old"))

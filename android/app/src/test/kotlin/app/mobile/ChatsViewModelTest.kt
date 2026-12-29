@@ -148,17 +148,42 @@ class ChatsViewModelTest {
         val closed = app.mobile.chats.ClosedChannels()
         val ledger = app.mobile.chats.ReactionLedger(closing = closed)
         val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats(), closedChannels = closed)
-        backgroundScope.launch { viewModel.list.collect {} }
+        var shown: app.mobile.ui.chats.ChatsList? = null
+        backgroundScope.launch { viewModel.list.collect { shown = it } }
         advanceUntilIdle()
-        fun rows() = viewModel.list.value?.sections?.flatMap { it.rows }.orEmpty().map { Triple(it.name, it.isClosed, it.unread) }
+        fun rows() = shown?.sections?.flatMap { it.rows }.orEmpty().map { Triple(it.name, it.isClosed, it.unread) }
 
         ledger.refuse(idOf("general").toString(), ledger.nextMoment())
-        advanceUntilIdle()
+        // The one that collects is in the background scope.
+        runCurrent()
         assertEquals(listOf(Triple("", true, null), Triple("history", false, 0)), rows())
         ledger.take(idOf("general").toString(), emptyList(), ledger.asking())
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(listOf("general", "history"), rows().map { it.first })
         assertFalse(rows().any { it.second })
+    }
+
+    /** The app is away for longer than the list is kept up to date: the first look at it has no name of a channel that was refused meanwhile. */
+    @Test
+    fun theFirstLookAfterAWhileNamesNoClosedChannel() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        val at = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z")
+        channelsApi.channels = { listOf(channel("general"), channel("history", archivedAt = at)) }
+        val closed = app.mobile.chats.ClosedChannels()
+        val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats(), closedChannels = closed)
+        val screen = backgroundScope.launch { viewModel.list.collect {} }
+        advanceUntilIdle()
+        assertEquals(listOf("general"), viewModel.list.value!!.sections.flatMap { it.rows }.map { it.name })
+        screen.cancel()
+        kotlinx.coroutines.delay(6_000)
+
+        for (name in listOf("general", "history")) ledger.refuse(idOf(name).toString(), ledger.nextMoment())
+        for (list in listOf(viewModel.list.value!!, viewModel.list.first()!!)) {
+            assertEquals(listOf("" to true), list.sections.flatMap { it.rows }.map { it.name to it.isClosed })
+            assertEquals(listOf("" to true), list.archived.map { it.name to it.isClosed })
+        }
     }
 
     @Test

@@ -101,11 +101,12 @@ data class MessageEdit(
     /** [text] as the server gets it. */
     val body: String get() = encodeMentions(text, picks)
 
-    /** For [LostTexts], which knows whether Save was pressed. */
-    internal fun lost(signIn: Int, rootId: String?): LostText {
-        val mayBeSent = saving || problem?.unsure == true || body in sent
-        return LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true, mayBeSent = mayBeSent, body = body)
-    }
+    /** What a Save now is pressed on. */
+    internal val save: LostText.Save get() = LostText.Save(text, body, version)
+
+    /** For [LostTexts], which knows whether Save was pressed, and on what. */
+    internal fun lost(signIn: Int, rootId: String?): LostText =
+        LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true)
 
     fun with(field: ComposerText): MessageEdit = copy(
         text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,

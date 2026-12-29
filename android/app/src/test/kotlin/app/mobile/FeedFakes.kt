@@ -76,7 +76,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     /** Holds an answer the server has already given, so it is older than what happens meanwhile. */
     var afterList: (suspend () -> Unit)? = null
     var omitHasMoreAfter = false
-    var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
+    var createFailure: (suspend (MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
 
     /** Holds the answer of a create the server has stored. */
@@ -467,7 +467,13 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     /** As [observeFailure], for the members. */
     var membersFailure: Exception? = null
 
-    override suspend fun membersOf(userIds: List<String>): List<MemberEntity> = members.value.filter { it.userId in userIds }
+    /** Test hook: runs while the names are being read. */
+    var onMembersOf: suspend () -> Unit = {}
+
+    override suspend fun membersOf(userIds: List<String>): List<MemberEntity> {
+        onMembersOf()
+        return members.value.filter { it.userId in userIds }
+    }
 
     override suspend fun clearMembers(slug: String) {
         members.value = members.value.filterNot { it.workspaceSlug == slug }

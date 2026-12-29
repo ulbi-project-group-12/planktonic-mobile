@@ -147,6 +147,7 @@ internal class LostChannels(
         for (occasion in occasions) {
             removals.forgetOthers { signIns.currentId }
             removals.retryWrite()
+            messages.closedChannels.write()
             signIns.boundOr(Unit) { askAll() }
         }
     }
@@ -240,7 +241,7 @@ internal class LostChannels(
     private fun isLimited() = synchronized(pauses) { limits.isNotEmpty() }
 
     /** Whom to ask about now: those not asked for longest first, so one that never answers holds up no other. */
-    private suspend fun due(): List<Candidate> {
+    private suspend fun SignedIn.due(): List<Candidate> {
         if (isLimited()) return emptyList()
         val changes = removals.allChanges()
         val noted = removals.notes.filterNot { it.held }.map { it.channelId }
@@ -250,7 +251,8 @@ internal class LostChannels(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Room failed: the notes are not in it.
+            // Room failed: the notes are not in it. The end of the pause tries again.
+            pause(ROOM, listings = 0, readable = false)
             emptyList()
         }
         val candidates = noted.map { Candidate(it, changes = null, conversations.listings(it)) } +
@@ -267,7 +269,8 @@ internal class LostChannels(
         // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved].
         val closed = messages.closedChannels.ids.value
         val attached = uploads?.items?.value.orEmpty().keys + threadWork?.items?.value.orEmpty().keys
-        val stored = messages.storedChannels(attached = attached + closed).filterNot(conversations::isRemoved)
+        val stored = messages.storedChannels(attached = attached + closed)
+            .filterNot { conversations.isRemoved(it) && it.lowercase() !in messages.closedChannels.refused }
         val refused = closed + messages.refused.value.map { it.lowercase() }
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
         val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true
@@ -331,6 +334,9 @@ internal class LostChannels(
     }
 
     companion object {
+        /** In place of a channel's id: the wait after Room could not say what is on the device. */
+        private const val ROOM = ""
+
         const val FIRST_PAUSE_MS = 10_000L
         const val LONGEST_PAUSE_MS = 600_000L
     }

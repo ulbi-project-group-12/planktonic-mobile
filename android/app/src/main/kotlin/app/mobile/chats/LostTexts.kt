@@ -25,9 +25,15 @@ data class LostText(
     val isEdit: Boolean = false,
     /** A request with it went out and got no clear answer: the server may have it. Otherwise it never left or was refused. */
     val mayBeSent: Boolean = false,
-    /** [text] of an edit as the server would have it. */
-    val body: String? = null,
-)
+    /** Of an edit. */
+    val save: Save? = null,
+) {
+    /** What Save was pressed on: [text] as it was typed, [body] as the server would have it, over [version], the one the user has seen. */
+    data class Save(val text: String, val body: String, val version: Int) {
+        /** A page from before the save may have the same text. */
+        fun isIn(body: String, version: Int) = this.body == body && version > this.version
+    }
+}
 
 /**
  * Those texts, until the user closes the notice about them (UL-1055): the loss deletes them (UL-889), and nobody else would say
@@ -39,8 +45,8 @@ data class LostText(
  */
 @Singleton
 class LostTexts @Inject constructor() {
-    /** [body] is of an edit: another text of the same message is not this one. */
-    private class Press(val at: Long, val body: String?)
+    /** [save] is of an edit: another text of the same message is not this one. [isRefused]: the server said a clear no to that. */
+    private class Press(val at: Long, val save: LostText.Save?, var isRefused: Boolean = false)
 
     private class Leave(val at: Long, val isDone: Boolean = false)
 
@@ -71,30 +77,37 @@ class LostTexts @Inject constructor() {
         state.value = texts.filter { it.key !in held }
     }
 
-    /** Send, Retry or Save. [body]: of an edit. */
-    fun press(key: String, body: String? = null): Unit = synchronized(this) { pressed[key] = Press(++moment, body) }
+    /** Send, Retry or Save. [save]: of an edit. */
+    fun press(key: String, save: LostText.Save? = null): Unit = synchronized(this) { pressed[key] = Press(++moment, save) }
 
     /** An edit begins anew: what was saved in an earlier one is not in it. */
     fun forgetPress(key: String): Unit = synchronized(this) { pressed -= key }
 
-    /** These went with their channel. */
+    /** These went with their channel. Of an edit it is told what was saved: the field may have had more by then. */
     fun add(lost: List<LostText>) = change {
         for (text in lost) {
-            val at = pressed[text.key]?.at ?: continue
-            val leave = leaves[text.channelId.lowercase()]?.takeIf { at < it.at }
+            val press = pressed[text.key] ?: continue
+            val leave = leaves[text.channelId.lowercase()]?.takeIf { press.at < it.at }
             if (leave?.isDone == true) continue
-            texts = texts.filterNot { it.key == text.key } + text
+            val told = press.save?.let { text.copy(text = it.text, mayBeSent = !press.isRefused, save = it) } ?: text
+            texts = texts.filterNot { it.key == text.key } + told
             if (leave != null) held += text.key else held -= text.key
         }
     }
 
+    /** The server said a clear no to this, maybe after the loss, and has it from no earlier try. [save]: of an edit, there may be a newer one. */
+    fun refuse(key: String, save: LostText.Save? = null) = change {
+        pressed[key]?.takeIf { it.save == save }?.isRefused = true
+        texts = texts.map { if (it.key == key && it.save == save) it.copy(mayBeSent = false) else it }
+    }
+
     /** The server has this copy of a message or a reply. */
-    fun hear(authorId: String, clientMsgId: String, body: String): Unit = synchronized(this) {
+    fun hear(authorId: String, clientMsgId: String, body: String, version: Int): Unit = synchronized(this) {
         if (pressed.isEmpty() && texts.isEmpty()) return
         pressed -= clientMsgId
         val edit = editKey(authorId, clientMsgId)
-        if (pressed[edit]?.body == body) pressed -= edit
-        fun LostText.isHeard() = key == clientMsgId || key == edit && this.body == body
+        if (pressed[edit]?.save?.isIn(body, version) == true) pressed -= edit
+        fun LostText.isHeard() = key == clientMsgId || key == edit && save?.isIn(body, version) == true
         if (texts.any { it.isHeard() }) change { texts = texts.filterNot { it.isHeard() } }
     }
 

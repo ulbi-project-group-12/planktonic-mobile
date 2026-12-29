@@ -169,7 +169,11 @@ class ClosedChannelRandomTest {
             }
 
             override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner =
-                answer(channelId, isRead = false) {
+                lateAnswer?.let {
+                    heardLate += messagesCreateRequest.body
+                    delay(5_000)
+                    throw it
+                } ?: answer(channelId, isRead = false) {
                     val key = messagesCreateRequest.clientMsgId
                     val stored = fake.server.firstOrNull { it.clientMsgId == key } ?: run {
                         val seq = fake.server.filter { it.channelId == channelId }.maxOf { it.seq.toLong() } + 1
@@ -184,6 +188,10 @@ class ClosedChannelRandomTest {
 
         /** The event of a leave comes before its answer. */
         var isEventFirst = false
+
+        /** What a message that goes out now hears after five seconds; the server has not taken it. */
+        var lateAnswer: Throwable? = null
+        val heardLate = mutableSetOf<String?>()
 
         /** What the user does while the request of a leave is out. */
         var duringLeave: (suspend () -> Unit)? = null
@@ -342,6 +350,7 @@ class ClosedChannelRandomTest {
     private var repeats = 0
     private var returns = 0
     private var edits = 0
+    private var refusals = 0
 
     private fun run(seed: Int) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -366,7 +375,7 @@ class ClosedChannelRandomTest {
             var open = world.ids[0]
             repeat(40) { step ->
                 val id = world.ids.random(random)
-                when (random.nextInt(21)) {
+                when (random.nextInt(23)) {
                     0, 1 -> { log += "out ${world.ids.indexOf(id)}"; world.readable -= id }
                     2, 3 -> { log += "in ${world.ids.indexOf(id)}"; world.readable += id }
                     4 -> { log += "read"; world.process.scope.launch { runCatching { world.process.messages.refreshLatest("$id") } } }
@@ -410,6 +419,22 @@ class ClosedChannelRandomTest {
                                 world.process.feed.open("$open")
                             }
                         }
+                    }
+                    // The channel goes while the message is out, and the server's clear no comes after that.
+                    21, 22 -> if (world.trouble == null && id in world.readable) {
+                        val isClear = random.nextInt(3) > 0
+                        log += "out ${world.ids.indexOf(id)} during a message, then ${if (isClear) "400" else "no answer"}"
+                        world.lateAnswer = if (isClear) httpError(400) else IOException("reset")
+                        send(id, "text $step")
+                        world.later(100)
+                        world.readable -= id
+                        world.hearRemoval(id)
+                        world.later(random.nextLong(0, 8_000))
+                        world.lateAnswer = null
+                        world.later(6_000)
+                        val told = world.process.messages.lostTexts.all.value.filter { it.text == "text $step" }
+                        assertEquals("seed $seed step $step\n${log.joinToString("\n")}", listOf(!isClear && "text $step" in world.heardLate), told.map { it.mayBeSent })
+                        if (isClear && "text $step" in world.heardLate) refusals++
                     }
                     // Left and back at once with a text that waits, then a loss.
                     18 -> if (world.trouble == null && id in world.readable && id != open) {
@@ -533,7 +558,7 @@ class ClosedChannelRandomTest {
     @Test
     fun whatIsLostNeverShowsAndWhatIsBackDoes() {
         (1..(System.getenv("CLOSED_SEEDS")?.toInt() ?: 150)).forEach(::run)
-        assertTrue("$leaves leaves, $returns returns, $edits edits, $gone told, $repeats repeated", listOf(leaves, returns, edits, gone, repeats).all { it > 30 })
+        assertTrue("$leaves leaves, $returns returns, $edits edits, $gone told, $repeats repeated, $refusals refused late", listOf(leaves, returns, edits, gone, repeats, refusals).all { it > 30 })
     }
 
     /** Many at once: the lists are read once for all of them at a connect and at each step of the loop, never by each. */
