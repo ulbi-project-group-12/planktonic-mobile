@@ -56,6 +56,14 @@ class MarkdownFormatTest {
         check(BOLD, "**open\n\n**|x|**", "**open\n\n|x|")
     }
 
+    /** A paste may be of any length. With a copy of the text for each span this takes minutes. */
+    @Test(timeout = 20_000)
+    fun aLongTextOfManySpansIsFormattedAtOnce() {
+        val text = "`x` ".repeat(500_000)
+        val bold = applyMarkdownFormat(text, text.length - 1, text.length - 1, BOLD)
+        assertEquals(text.length + 4, bold.text.length)
+    }
+
     @Test
     fun link() {
         check(LINK, "See |docs|", "See [docs](|)")

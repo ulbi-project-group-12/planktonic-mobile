@@ -93,13 +93,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        /** Version 11 adds the drafts (UL-612). */
+        /** Version 11 adds the drafts and the unconfirmed replies (UL-612). */
         val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS drafts (authorId TEXT NOT NULL, channelId TEXT NOT NULL, slot TEXT NOT NULL DEFAULT ''," +
-                        " id TEXT NOT NULL, signInId TEXT NOT NULL, text TEXT NOT NULL, picksJson TEXT, keptAt INTEGER," +
-                        " PRIMARY KEY(authorId, channelId, slot))",
+                        " id TEXT NOT NULL, signInId TEXT NOT NULL, text TEXT NOT NULL, picksJson TEXT, keptAt INTEGER, sentAt INTEGER," +
+                        " PRIMARY KEY(authorId, channelId, slot, id))",
                 )
             }
         }

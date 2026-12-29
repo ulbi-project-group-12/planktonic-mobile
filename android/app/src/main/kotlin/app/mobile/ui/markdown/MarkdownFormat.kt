@@ -138,7 +138,7 @@ private fun codeSpans(text: String): List<IntRange> {
 }
 
 private fun maskCodeSpans(text: String): String =
-    codeSpans(text).fold(text) { masked, span -> masked.replaceRange(span, " ".repeat(span.last - span.first + 1)) }
+    text.toCharArray().also { masked -> codeSpans(text).forEach { masked.fill(' ', it.first, it.last + 1) } }.concatToString()
 
 /** A reader takes one space from each side of such code. */
 private fun hasStrippedSpaces(code: String) = code.startsWith(' ') && code.endsWith(' ') && code.any { it != ' ' }

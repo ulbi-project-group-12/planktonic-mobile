@@ -2,7 +2,10 @@ package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.SecretFile
+import app.mobile.auth.SessionApi
+import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadRemovals
+import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.SavedTexts
@@ -10,13 +13,20 @@ import app.mobile.ui.feed.ThreadComposer
 import app.mobile.ui.feed.ThreadComposers
 import app.mobile.ui.feed.ThreadTextsViewModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
+import kotlin.random.Random
 
 /** What of the writing in threads comes back after the end of the process (UL-989). */
 @RunWith(RobolectricTestRunner::class)
@@ -71,23 +81,315 @@ class ThreadTextsTest {
         assertTrue(composers.items.value.isEmpty() && other.keys().isEmpty())
     }
 
-    /** The reply is in memory only: its draft goes first, or it would be back over a reply that the server has (UL-612). */
+    private var process: CoroutineScope? = null
+
+    /** The process ends without a word, and the next one has what is on the disk. Its composers. */
+    private fun ThreadWorld.nextProcess(refuses: Boolean = false, removals: ThreadRemovals = ThreadRemovals()): ThreadComposers {
+        process?.cancel()
+        base.dao.draftFailure = IOException("busy").takeIf { refuses }
+        val scope = CoroutineScope(SupervisorJob() + base.scope.coroutineContext.minusKey(Job)).also { process = it }
+        val messages = MessageRepository(base.dao, SessionApi(base.api), SessionApi(base.workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), { 2L }, base.tokens.signIns)
+        return ThreadComposers(threads, messages, base.conversations, base.tokens.signIns, { 2L }, scope, removals).also { now() }
+    }
+
+    private fun ThreadWorld.rows() = base.dao.drafts.value
+
+    /** The same text goes out with the key of its row, which stays until the answer (UL-612). */
     @Test
-    fun theDraftOfAReplyGoesBeforeItsRequest() = threadWorld {
+    fun aReplyIsOnTheDiskUntilTheServerHasIt() = threadWorld {
         val composer = shown().composer.value!!
         composer.draft.set(ComposerText("hello"))
         settle()
-        assertEquals(listOf(rootId to "hello"), base.dao.drafts.value.map { it.slot to it.text })
+        assertEquals(listOf(rootId to "hello"), rows().map { it.slot to it.text })
         val names = composers.items.value.getValue(base.channel).drafts
-        assertEquals("one name for the leave and for the disk", base.dao.drafts.value.map { it.id }.toSet(), names)
+        assertEquals("one name for the leave and for the disk", rows().map { it.id }.toSet(), names)
         val gate = CompletableDeferred<Unit>()
         api.heldWrite = gate
         assertTrue(composer.send(composer.draft.take()))
         now()
-        assertEquals(1, api.created.size)
-        assertTrue(base.dao.drafts.value.isEmpty())
+        assertEquals(listOf("hello" to names.single()), api.created)
+        assertEquals("marked before the request", names.single(), rows().single { it.sentAt != null }.id)
+        composer.draft.set(ComposerText("next"))
+        settle()
+        assertEquals("beside what is typed since", setOf("hello", "next"), rows().map { it.text }.toSet())
         gate.complete(Unit)
         settle()
+        assertEquals(listOf("next"), rows().map { it.text })
+    }
+
+    @Test
+    fun aReplyOfAnEndedProcessIsNotSentUntilItIsAskedFor() = threadWorld {
+        val composer = shown().composer.value!!
+        api.writes += FakeThreadsApi.Write(IOException("offline"))
+        composer.draft.set(ComposerText("one"))
+        composer.send(composer.draft.take())
+        settle()
+        api.writes += FakeThreadsApi.Write(IOException("offline"))
+        composer.draft.set(ComposerText("two"))
+        composer.send(composer.draft.take())
+        settle()
+        val key = api.created.first().second
+        api.created.clear()
+
+        val next = nextProcess()
+        assertEquals("known without its thread", 2, next.items.value.getValue(base.channel).unsent.size)
+        val again = next.open(base.channel, rootId)!!
+        settle()
+        assertEquals(listOf("one", "two"), again.written.value.unsent.map { it.body })
+        assertEquals("", again.draft.draft.text)
+        again.draft.set(ComposerText("three"))
+        again.send(again.draft.take())
+        settle()
+        assertEquals("nothing old goes along", listOf("three"), api.created.map { it.first })
+        again.retry(key)
+        settle()
+        assertEquals("the same reply to the server", "one" to key, api.created.last())
+        threads.open(base.channel, rootId)
+        settle()
+        val reads = api.asked.size
+        again.discard(again.written.value.unsent.single().clientMsgId)
+        settle()
+        assertTrue("the server may have it: the thread is read", api.asked.size > reads)
+        assertTrue(rows().isEmpty())
+    }
+
+    /** The answer was lost with the process: a read of the thread brings the copy. */
+    @Test
+    fun aReplyThatTheServerHasIsNotThereTwice() = threadWorld {
+        val composer = shown().composer.value!!
+        api.heldWrite = CompletableDeferred()
+        composer.draft.set(ComposerText("hello"))
+        composer.send(composer.draft.take())
+        now()
+
+        val next = nextProcess()
+        assertEquals(1, next.items.value.getValue(base.channel).unsent.size)
+        threads.open(base.channel, rootId)!!.reload()
+        settle()
+        assertTrue(next.items.value.isEmpty() && rows().isEmpty())
+        assertEquals(1, api.replies.getValue(1).count { it.body == "hello" })
+    }
+
+    /** The mark could not be written. The draft that is back has the key of the reply for as long as nobody changes it. */
+    @Test
+    fun onAFullDiskTheReplyGoesOutAndIsNoSecondOneAfterwards() = threadWorld {
+        for (then in listOf("sent again", "changed", "read")) {
+            val composer = nextProcess().open(base.channel, rootId)!!
+            composer.draft.set(ComposerText("hello $then"))
+            settle()
+            base.dao.draftFailure = IOException("full")
+            api.created.clear()
+            val gate = CompletableDeferred<Unit>()
+            api.heldWrite = gate
+            composer.send(composer.draft.take())
+            now()
+            val key = api.created.single().second
+            assertEquals("the draft is all the disk has", listOf<Long?>(null), rows().map { it.sentAt })
+
+            val next = nextProcess()
+            api.heldWrite = null
+            val again = next.open(base.channel, rootId)!!
+            assertEquals("hello $then", again.draft.draft.text)
+            fun copies() = api.replies.getValue(1).count { it.body.startsWith("hello $then") }
+            when (then) {
+                "sent again" -> {
+                    again.send(again.draft.take())
+                    settle()
+                    assertEquals(key, api.created.last().second)
+                    assertEquals(1, copies())
+                }
+                "changed" -> {
+                    again.draft.set(ComposerText("hello $then, and more"))
+                    again.send(again.draft.take())
+                    settle()
+                    assertNotEquals("another text is another reply", key, api.created.last().second)
+                    assertEquals(2, copies())
+                }
+                "read" -> {
+                    threads.open(base.channel, rootId)!!.reload()
+                    settle()
+                    assertEquals("", again.draft.draft.text)
+                    assertEquals(1, copies())
+                }
+            }
+            settle()
+            assertTrue(then, rows().isEmpty())
+        }
+    }
+
+    /** Whatever happens, the server has each text once at most, and no text that was sent is lost unless the user deletes it or the disk refused it from the first letter. */
+    @Test
+    fun repliesInAnyOrderAreNeitherLostNorDoubled() {
+        for (seed in 1..60) threadWorld {
+            val random = Random(seed)
+            var composer = nextProcess().open(base.channel, rootId)!!
+            var count = 0
+            val sent = mutableSetOf<String>()
+            val log = mutableListOf<String>()
+            fun texts() = composer.written.value.unsent.map { it.body } + composer.draft.draft.text
+            fun onServer() = api.replies.getValue(1).map { it.body }
+            repeat(20) {
+                val step = random.nextInt(8)
+                log += "$step"
+                when (step) {
+                    0, 1 -> {
+                        // What no disk ever took cannot outlive the process.
+                        base.dao.draftFailure = null
+                        // Not over a text that came back: that would be the user's own choice.
+                        if (composer.draft.draft.text.isEmpty()) composer.draft.set(ComposerText("text ${++count}"))
+                        if (random.nextBoolean()) settle()
+                    }
+                    2, 3 -> if (composer.draft.draft.text.isNotEmpty()) {
+                        when (random.nextInt(4)) {
+                            0 -> api.writes += FakeThreadsApi.Write(IOException("offline"))
+                            1 -> api.writes += FakeThreadsApi.Write(IOException("answer lost"), isDone = true)
+                            2 -> {
+                                settle()
+                                base.dao.draftFailure = IOException("full")
+                            }
+                        }
+                        val text = composer.draft.draft.text
+                        if (composer.send(composer.draft.take())) sent += text
+                        now()
+                        api.writes.clear()
+                    }
+                    4 -> composer.written.value.unsent.randomOrNull(random)?.let {
+                        composer.retry(it.clientMsgId)
+                        now()
+                    }
+                    5 -> composer.written.value.unsent.randomOrNull(random)?.let {
+                        base.dao.draftFailure = null
+                        composer.discard(it.clientMsgId)
+                        sent -= it.body
+                        settle()
+                    }
+                    6 -> composer = nextProcess().open(base.channel, rootId)!!
+                    7 -> {
+                        base.dao.draftFailure = null
+                        threads.open(base.channel, rootId)!!.reload()
+                        settle()
+                    }
+                }
+                assertEquals("seed $seed, $log", onServer().distinct(), onServer())
+                val lost = sent - texts().toSet() - onServer().toSet()
+                assertTrue("seed $seed, $log: lost $lost", lost.isEmpty())
+            }
+            // Or the write that is refused would be repeated for ever.
+            base.dao.draftFailure = null
+            settle()
+        }
+    }
+
+    /** The disk was read after the reply went out, and had it by then. */
+    @Test
+    fun aReplySentBeforeTheDiskIsReadIsThereOnce() = threadWorld {
+        val next = nextProcess(refuses = true)
+        val composer = next.open(base.channel, rootId)!!
+        composer.draft.set(ComposerText("hello"))
+        base.dao.draftFailure = null
+        api.heldWrite = CompletableDeferred()
+        composer.send(composer.draft.take())
+        settle()
+        assertEquals(listOf("hello"), composer.written.value.unsent.map { it.body })
+        assertEquals(MessageStatus.PENDING, composer.written.value.unsent.single().status)
+    }
+
+    @Test
+    fun aRemovalAndASignOutTakeUnconfirmedRepliesFromTheDisk() = threadWorld {
+        for (end in listOf("removed", "signed out")) {
+            val composer = composers.open(base.channel, rootId)!!
+            api.writes += FakeThreadsApi.Write(IOException("offline"))
+            composer.draft.set(ComposerText("hello"))
+            composer.send(composer.draft.take())
+            settle()
+            assertEquals(1, rows().size)
+            if (end == "removed") {
+                composers.removeChannel(base.channel, null)
+                base.messages.removeChannels(listOf(base.channel))
+            } else {
+                base.tokens.noteSignOut()
+                base.messages.onSignOutAsked()
+                composers.onSignOutAsked()
+            }
+            settle()
+            assertTrue(end, rows().isEmpty())
+        }
+    }
+
+    /** The disk refused the mark, and the channel goes before the next try. */
+    @Test
+    fun aReplyOfARemovedChannelIsNotWrittenAfterwards() = threadWorld {
+        val composer = composers.open(base.channel, rootId)!!
+        api.heldWrite = CompletableDeferred()
+        base.dao.draftFailure = IOException("full")
+        composer.draft.set(ComposerText("hello"))
+        composer.send(composer.draft.take())
+        now()
+        base.dao.draftFailure = null
+        base.messages.removeChannels(listOf(base.channel))
+        settle()
+        assertTrue(rows().isEmpty())
+    }
+
+    @Test
+    fun aReplyOfASessionThatEndedIsBackWithThePerson() = threadWorld {
+        val composer = composers.open(base.channel, rootId)!!
+        api.heldWrite = CompletableDeferred()
+        base.dao.draftFailure = IOException("busy")
+        composer.draft.set(ComposerText("hello"))
+        composer.send(composer.draft.take())
+        now()
+        base.dao.draftFailure = null
+        base.tokens.signIns.change {
+            base.tokens.save(null)
+            composers.onSignOut()
+            base.messages.onSignOut()
+        }
+        now()
+        assertTrue(rows().single().let { it.keptAt != null && it.sentAt != null })
+        base.tokens.save(app.mobile.auth.Tokens("access 2", "refresh 2"))
+        base.tokens.noteUser("$ME")
+        now()
+        assertEquals(listOf("hello"), composers.open(base.channel, rootId)!!.written.value.unsent.map { it.body })
+    }
+
+    @Test
+    fun aClosedThreadWritesItsDraftAtOnce() = threadWorld {
+        val model = shown()
+        model.composer.value!!.draft.set(ComposerText("hello"))
+        model.noteHidden(keeps = false)
+        now()
+        assertEquals(listOf("hello"), rows().map { it.text })
+    }
+
+    /** The saved state of a version that had the drafts there, too. */
+    @Test
+    fun anUpdateOfTheAppKeepsTheDraftAndTheEditOfAThread() = threadWorld {
+        ThreadTextsViewModel(composers, SavedTexts(), saved)
+        edit(composers.open(base.channel, rootId)!!, "edit")
+        val state = copy()
+        val key = state.keys().single()
+        val old = state.get<String>(key)!!.replaceFirst("{", """{"draft":{"text":"old draft","picks":[],"start":1,"end":1},"draftName":"n",""")
+        for (json in listOf(old, old.replace(Regex(""","edit":\{.*\},"editName":"[^"]*""""), ""))) {
+            val hasEdit = "editName" in json
+            base.dao.drafts.value = emptyList()
+            val next = nextProcess()
+            ThreadTextsViewModel(next, SavedTexts(), SavedStateHandle(mapOf(key to json)))
+            settle()
+            val composer = next.open(base.channel, rootId)!!
+            assertEquals("old draft", composer.draft.draft.text)
+            assertEquals("edit".takeIf { hasEdit }, composer.editing.value?.text)
+            assertEquals(listOf("old draft"), rows().map { it.text })
+        }
+        val written = nextProcess()
+        written.open(base.channel, rootId)!!.draft.set(ComposerText("newer"))
+        ThreadTextsViewModel(written, SavedTexts(), SavedStateHandle(mapOf(key to old)))
+        assertEquals("newer", written.open(base.channel, rootId)!!.draft.draft.text)
+
+        base.dao.drafts.value = emptyList()
+        val removed = nextProcess(removals = ThreadRemovals().also { it.note(base.channel, setOf("n")) })
+        ThreadTextsViewModel(removed, SavedTexts(), SavedStateHandle(mapOf(key to old)))
+        assertEquals("a loss took it", "", removed.open(base.channel, rootId)!!.draft.draft.text)
     }
 
     /** A session that the server ends keeps the draft for its author; a sign-out does not. */

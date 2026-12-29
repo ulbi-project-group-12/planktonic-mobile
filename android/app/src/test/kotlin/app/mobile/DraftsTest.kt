@@ -1,6 +1,9 @@
 package app.mobile
 
 import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
@@ -12,6 +15,7 @@ import app.mobile.chats.SendResult
 import app.mobile.chats.ThreadRepository
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.DraftEntity
+import app.mobile.push.PushRegistrar
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.Drafts
@@ -46,7 +50,7 @@ import kotlin.random.Random
 class DraftsTest {
     private val channel = "$CHANNEL"
     private val root = "${idOf("message:1")}"
-    private val dao = FakeMessageDao()
+    private var dao = FakeMessageDao()
     private val ann = listOf(MentionPick("Ann", "0190a6f2-7c4e-7a10-8b2a-0123456789ab"))
 
     @After
@@ -167,6 +171,24 @@ class DraftsTest {
         assertEquals("hello", stored()[channel])
     }
 
+    /** As the process of the app tells it, see `MobileApplication`. */
+    @Test
+    fun theAppThatLeavesTheScreenWritesItsDrafts() = drafts {
+        val first = process()
+        val app = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val push = PushRegistrar(FakePushTokenSource(), SessionApi(FakePushDevicesApi()), tokens.signIns, MemoryPushState(), "1", first.scope)
+        app.lifecycle.addObserver(AppVisibility(push, first.drafts))
+        app.lifecycle.currentState = Lifecycle.State.STARTED
+        first.type("hello")
+        runCurrent()
+        assertTrue(stored().isEmpty())
+        app.lifecycle.currentState = Lifecycle.State.CREATED
+        runCurrent()
+        assertEquals("hello", stored()[channel])
+    }
+
     @Test
     fun anEmptiedFieldStaysEmpty() = drafts {
         val first = process()
@@ -177,7 +199,7 @@ class DraftsTest {
         assertTrue(stored().isEmpty())
     }
 
-    /** With the one id from its first letter, also over a process, and a new one after the field was empty. */
+    /** One id from the first letter until the field is empty. Over a process it stays with the text, which may have gone out with it. */
     @Test
     fun aDraftKeepsItsIdUntilTheFieldIsEmpty() = drafts {
         fun id() = dao.drafts.value.single().id
@@ -185,11 +207,21 @@ class DraftsTest {
         first.type("a")
         later()
         val id = id()
-        first.end()
-        val next = process()
-        next.type("ab")
+        first.type("a!")
+        first.type("a")
         later()
         assertEquals(id, id())
+        assertEquals("the server takes no other key for a reply", 7, java.util.UUID.fromString(id).version())
+        first.end()
+        val next = process()
+        assertEquals(id, next.drafts.idOf(channel, ""))
+        next.type("ab")
+        later()
+        val changed = id()
+        assertNotEquals(id, changed)
+        next.type("abc")
+        later()
+        assertEquals(changed, id())
         next.type("")
         next.type("c")
         later()
@@ -377,6 +409,68 @@ class DraftsTest {
         assertEquals("a", stored()[channel])
         later()
         assertEquals("ab", stored()[channel])
+    }
+
+    // Replies: their rows, see also [ThreadTextsTest].
+
+    private fun Process.sendReply(text: String): String {
+        reply.set(ComposerText(text))
+        reply.take()
+        return drafts.reply(tokens.signIns.last!!, channel, root, text)
+    }
+
+    @Test
+    fun aReplyConfirmedDuringItsWriteGoesFromTheDisk() = drafts {
+        val first = process()
+        val id = first.sendReply("one")
+        dao.onDraftWrite = {
+            dao.onDraftWrite = {}
+            first.drafts.replyIsOver(channel, root, id)
+        }
+        later(5_000)
+        assertTrue(dao.drafts.value.isEmpty())
+    }
+
+    @Test
+    fun aReadGivesNoReplyBackThatIsOver() = drafts {
+        dao.draftFailure = IOException("busy")
+        val first = process()
+        val id = first.sendReply("one")
+        dao.draftFailure = null
+        first.drafts.writeNow()
+        assertEquals(id, dao.drafts.value.single().id)
+        first.drafts.replyIsOver(channel, root, id)
+        first.messages.readDrafts()
+        assertEquals(emptyList<DraftEntity>(), first.drafts.restoredReplies.value!!.rows)
+    }
+
+    @Test
+    fun repliesComeBackInTheOrderSent() = drafts {
+        dao.drafts.value = listOf(3L, 1, 2).map { DraftEntity("$ME", channel, root, "r$it", "earlier", "text", sentAt = it) }
+        assertEquals(listOf("r1", "r2", "r3"), process().drafts.restoredReplies.value!!.rows.map { it.id })
+    }
+
+    /** A loss that names only the other text leaves the reply that is still to be written. */
+    @Test
+    fun aLossLeavesAReplyThatItDoesNotName() = drafts {
+        val first = process()
+        first.sendReply("one")
+        first.messages.drafts.noteRemoved(channel, "$ME", setOf("other"))
+        later()
+        assertEquals("one", dao.drafts.value.single().text)
+    }
+
+    /** The disk cannot be read for the next person yet, and the last one's replies were. */
+    @Test
+    fun theNextAccountGetsNoReplyOfTheLastOne() = drafts {
+        dao.drafts.value = listOf(DraftEntity("$ME", channel, root, "r", "earlier", "private", sentAt = 1))
+        val first = process()
+        dao.draftFailure = IOException("busy")
+        tokens.save(null)
+        signIn("$ADA")
+        val rooms = Rooms(first)
+        runCurrent()
+        assertTrue(rooms.composers.items.value.isEmpty())
     }
 
     /** The next person signs in and types while the last write of the one before is on its way. */
@@ -709,6 +803,58 @@ class DraftsTest {
         assertEquals("since", stored()[channel])
     }
 
+    /**
+     * The server ended the session and the same person is back, but Room does not give their drafts back yet. A loss of the
+     * channel in between takes them all the same, on the disk or still unwritten.
+     */
+    @Test
+    fun aLossBeforeTheReadAfterAnEndedSessionTakesTheDrafts() = drafts {
+        for (isLeave in listOf(true, false)) for (isWritten in listOf(true, false)) {
+            val case = "leave $isLeave, written $isWritten"
+            val first = process()
+            first.type("one")
+            first.reply.set(ComposerText("in the thread"))
+            first.drafts.field("$ADA").set(ComposerText("elsewhere"))
+            if (isWritten) later()
+            dao.draftFailure = IOException("busy")
+            runCatching { first.endSession() }
+            signIn("$ME")
+            later()
+            assertEquals("$case: not read", "", first.field.draft.text)
+
+            dao.draftFailure = null
+            var there = emptySet<String>()
+            if (isLeave) {
+                first.messages.leaveChannel(channel) { names, delete ->
+                    there = names
+                    delete(null)
+                    true
+                }
+                assertEquals("$case: a refusal can name them", 2, there.size)
+            } else {
+                first.messages.removeChannels(listOf(channel))
+            }
+            later(120_000)
+            assertEquals(case, mapOf("$ADA" to "elsewhere"), stored())
+            assertEquals(case, "", first.field.draft.text)
+            first.end()
+            dao.drafts.value = emptyList()
+        }
+    }
+
+    @Test
+    fun aLossOfTheNextAccountLeavesTheDrafts() = drafts {
+        val first = process()
+        first.type("mine")
+        dao.draftFailure = IOException("busy")
+        runCatching { first.endSession() }
+        signIn("$ADA")
+        first.messages.removeChannels(listOf(channel))
+        dao.draftFailure = null
+        later(120_000)
+        assertEquals("mine", stored()[channel])
+    }
+
     @Test
     fun aRemovalThatRoomRefusesTakesNothing() = drafts {
         val first = process()
@@ -719,6 +865,50 @@ class DraftsTest {
         later()
         first.end()
         assertEquals("here", process().field.draft.text)
+    }
+
+    /** The list row is the last of the transaction. */
+    @Test
+    fun aLossThatRoomRefusesAtItsEndTakesNothing() = drafts {
+        val rows = FakeConversationDao().apply { beforeDelete = { throw IOException("full") } }
+        dao = FakeMessageDao(rows)
+        val first = process()
+        first.type("here")
+        first.reply.set(ComposerText("in the thread"))
+        later()
+        runCatching {
+            first.messages.leaveChannel(channel, closesChat = { false }) { there, delete ->
+                delete(there)
+                true
+            }
+        }.also { assertTrue(it.isFailure) }
+        assertEquals(2, stored().size)
+        assertEquals("here", first.field.draft.text)
+    }
+
+    /** The message that waits for its author and its draft are one step, also in these tests. */
+    @Test
+    fun aKeptMessageWhoseDraftStaysIsNotStored() = drafts {
+        val first = process()
+        first.type("one")
+        later()
+        val pressed = first.messages.press(channel)
+        val text = first.field.take()
+        val draft = first.drafts.claim(channel)!!
+        first.endSession()
+        dao.draftFailure = IOException("full")
+        assertTrue(runCatching { first.messages.send(channel, text.body, pressed = pressed, draft = draft) }.isFailure)
+        assertTrue(dao.kept.value.isEmpty())
+        assertEquals("one", stored()[channel])
+    }
+
+    /** The read may come before the clean-up, and Room may refuse that. */
+    @Test
+    fun aReadGivesNothingBackThatIsTooOld() = drafts {
+        dao.drafts.value = listOf(DraftEntity("$ME", channel, "", "d", "earlier", "old", keptAt = now - 30 * DAY_MS))
+        val first = process()
+        assertEquals("", first.field.draft.text)
+        assertTrue(stored().isEmpty())
     }
 
     /** A loss found by asking takes what was there then, named from the disk too. */
@@ -766,13 +956,13 @@ class DraftsTest {
         val next = process()
         val rooms = Rooms(next)
         val membership = GroupMembership(SessionApi(FakeChannelsApi()), SessionApi(FakeChannelsApi()), rooms.sync, next.messages, tokens.signIns, EmptyCoroutineContext)
-        assertTrue("not known is not none", runCatching { membership.observeUnsent(channel).first() }.exceptionOrNull() is IOException)
+        assertNull("not known is not none", membership.observeUnsent(channel).first())
         dao.draftFailure = null
         later(10_000)
-        val unsent = membership.observeUnsent(channel).first()
+        val unsent = membership.observeUnsent(channel).first()!!
         assertTrue(unsent.texts)
         assertEquals(dao.drafts.value.mapTo(mutableSetOf()) { it.id }, unsent.names)
-        assertTrue("and no other channel's", !membership.observeUnsent("$ADA").first().texts)
+        assertTrue("and no other channel's", !membership.observeUnsent("$ADA").first()!!.texts)
         // It is no reason to ask the server about the channel.
         assertTrue(rooms.composers.items.value.isEmpty() && next.messages.storedChannels().isEmpty())
     }

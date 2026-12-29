@@ -335,7 +335,7 @@ Versions without a path in their filter leave its links to the browser.
   pause. Until the first answer the usual text shows. The draft is known (see Drafts) while
   another screen or tab is shown. The shell notes in its saved state only that an edit was open (`ui/feed/ComposerDrafts.kt`):
   after the process ended the edit counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
-  or the drafts cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
+  or the drafts cannot be read, or are not read yet, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
   Groups and private channels can be left; a public channel is everybody's in the project.
 - **People of a project channel** (UL-621): "About channel" of a channel shows its people and, for whom the server says
   `canInvite`, the pending invitations with their links, "Invite someone" and "Remove" (`canRemove`). These rights are
@@ -726,8 +726,8 @@ Versions without a path in their filter leave its links to the browser.
   - A leave counts what is written in threads (`chats/ThreadWork.kt`): each thing has a name, a deletion that names what it takes
     names these too, and the question of the leave shows again when something new was written after it opened.
   - After the end of the process drafts come back (see Drafts), and so do open edits (`ThreadTextsViewModel`, in the room of `SavedTexts`), without what
-    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies do not: they are in memory only until
-    UL-1046 (a Room table with a migration and the worker of the send queue). The text of a deleted reply that was sent as a new
+    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies come back as "not sent"
+    (see Drafts); the worker of the send queue takes them over in UL-1046. The text of a deleted reply that was sent as a new
     one stays saved as that edit, with the key of the new reply, until the server has it or the user deletes it.
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
@@ -762,15 +762,20 @@ Versions without a path in their filter leave its links to the browser.
 - **Drafts** (UL-612): the text of each channel's field and of each thread's, with its picks, is a row of the Room table `drafts`
   (`data/local/DraftEntity.kt`), by person, channel and thread. `ui/feed/Drafts.kt` holds the fields for the whole process,
   `chats/DraftLedger.kt` knows what the disk lacks, and `MessageRepository` writes under its lock.
-  - A change is written within a second, and at once when the chat closes or the app goes to the background. A refused write
+  - A change is written within a second, and at once when the last screen of its channel or thread closes or the app goes to the
+    background. A refused write
     is repeated after 2 s, doubled up to a minute. A text of more than 200 000 characters stays in memory only.
   - The message goes into Room and its draft out of it in one transaction, so a process that ends at any point leaves one of the two.
-    A refused message gives its text back, also when the chat is closed. The draft of a reply goes before the request: until UL-1046 the reply
-    itself is in memory only.
+    A refused message gives its text back, also when the chat is closed. 
+  - A reply goes out with the id of its draft as `clientMsgId`, and its row stays, marked with `sentAt`, until the server has the reply or the
+    user deletes it. The next process shows it as "not sent": Retry sends it with the same key, a read that has the copy removes it, and it
+    never goes by itself. When the disk refused the mark, the text is back in the field and still has the key; once
+    changed, it is another reply.
   - What is typed before the disk was read wins over the stored text; a field nobody touched erases nothing. After a restart the caret is at the end.
   - A sign-out erases the drafts with the unsent messages; when Room fails, before anything is read at the next start. A session that the
     server ended keeps them 30 days for the same person. Nobody else sees or erases them.
-  - A leave or a removal deletes those of the channel and its threads in the transaction of its messages. A channel that is archived, closed or only
+  - A leave or a removal deletes those of the channel and its threads in the transaction of its messages, with those
+    that an earlier sign-in of the same person left and that were not read back yet. A channel that is archived, closed or only
     missing from a list keeps them.
   - Open edits and chosen files are not in the table.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build

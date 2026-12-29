@@ -1476,7 +1476,11 @@ internal fun Composer(
         FeedViewModel.canSend(body, uploads) && !editJustEnded
     }
     val sendWaits = sendWaitsText(uploads)
-    val onFormat = { format: MarkdownFormat -> changeField(field, field.text.formatted(format), editing != null, actions) }
+    val onFormat = { format: MarkdownFormat ->
+        changeField(field, field.text.formatted(format), editing != null, actions)
+        // The list goes with its `@`, and the focus would go with the list.
+        if (field.focus.onList) focus.requestFocus()
+    }
     Column(Modifier.fillMaxWidth()) {
         // Here and not instead of the field, which keeps what was typed.
         if (state.archived) {

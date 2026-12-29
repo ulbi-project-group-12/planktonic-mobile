@@ -1,9 +1,13 @@
 package app.mobile.ui.feed
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import app.mobile.auth.LastSignIn
 import app.mobile.auth.SignIns
 import app.mobile.chats.DraftKey
+import app.mobile.chats.MentionPick
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.RestoredReplies
 import app.mobile.chats.draftKey
 import app.mobile.data.Clock
 import app.mobile.data.local.SentDraft
@@ -13,12 +17,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** A draft in the saved state of a version from before the table, with its caret; [SavedDrafts]: those of the channels. */
+@Serializable
+internal data class SavedText(val text: String, val picks: List<MentionPick>, val start: Int, val end: Int)
+
+@Serializable
+internal data class SavedDrafts(val signIn: String, val drafts: Map<String, SavedText>)
 
 /**
  * The fields of all channels and threads, and their copies on the disk (UL-612): each has one [ComposerState] for the whole
@@ -91,7 +104,7 @@ class Drafts @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                ledger.noteReadFailed()
+                // Until it is read the ledger says so.
             }
             delay(pause)
             pause = longer(pause)
@@ -101,12 +114,29 @@ class Drafts @Inject constructor(
         write()
     }
 
+    val restoredReplies: StateFlow<RestoredReplies?> get() = ledger.restored
+
+    /** What was just taken from the field of a thread goes out as [body], with the `clientMsgId` returned; see `DraftLedger.reply`. */
+    fun reply(by: LastSignIn, channelId: String, rootId: String, body: String): String =
+        ledger.reply(by, draftKey(channelId, rootId), body, clock.now()).also { write() }
+
+    /** The server has the reply [id], or the user deleted it. */
+    fun replyIsOver(channelId: String, rootId: String, id: String) {
+        ledger.replyIsOver(author ?: return, draftKey(channelId, rootId), id)
+        write()
+    }
+
     /** The draft that was just taken from the field of [channelId]: it goes with its message, until [settle]. */
     fun claim(channelId: String): SentDraft? = ledger.claim(draftKey(channelId))
 
     fun settle(sent: SentDraft, stored: Boolean) {
         ledger.settle(sent, stored)
         write()
+    }
+
+    /** A draft from the saved state, where an older version of the app had it: the update to this one may come in between. */
+    internal fun adopt(saved: SavedText, channelId: String, rootId: String = "") {
+        field(channelId, rootId).let { if (it.draft.text.isEmpty()) it.set(ComposerText(TextFieldValue(saved.text, TextRange(saved.text.length)), saved.picks)) }
     }
 
     /** What is not written yet, now. */

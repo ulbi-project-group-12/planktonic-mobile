@@ -1383,7 +1383,11 @@ class MessageRepository @Inject constructor(
 
     private suspend fun store(write: DraftWrite) {
         if (!signIns.isSignedOut(write.authorId, write.signInId)) {
-            if (write.row != null) dao.upsertDraft(write.row) else dao.deleteDraft(write.authorId, write.key.channelId, write.key.slot)
+            when {
+                write.row != null -> dao.upsertDraft(write.row)
+                write.replyId != null -> dao.deleteDrafts(listOf(write.replyId))
+                else -> dao.deleteDraft(write.authorId, write.key.channelId, write.key.slot)
+            }
         }
         drafts.noteWritten(write)
     }
@@ -1395,7 +1399,8 @@ class MessageRepository @Inject constructor(
         if (drafts.isRead(by)) return@withLock
         withContext(NonCancellable) {
             storeFormerDrafts()
-            drafts.noteRead(by, dao.restoreDrafts(author, by.id, signIns.signedOut), clock.now())
+            val now = clock.now()
+            drafts.noteRead(by, dao.restoreDrafts(author, by.id, signIns.signedOut, now - KEPT_FOR_MS), now)
         }
     }
 
@@ -1930,14 +1935,14 @@ class MessageRepository @Inject constructor(
         runMutex.withLock {
             withContext(NonCancellable) {
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
-                val typed = drafts.names.value.byChannel[channelId.lowercase()].orEmpty() + signIns.currentId?.let { dao.draftIds(channelId.lowercase(), it) }.orEmpty()
+                val typed = drafts.idsIn(channelId, signIns.user.value) + signIns.currentId?.let { dao.draftIds(channelId.lowercase(), it, signIns.user.value) }.orEmpty()
                 var lost = emptyList<LostText>()
                 var keepsRows = false
                 val isRemoved = removeRow(unsent + typed) { only ->
                     keepsRows = only != null && !only.containsAll(unsent)
                     lost = justSent(channelId, only)
-                    dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only)
-                    drafts.noteRemoved(channelId, only)
+                    dao.deleteChannelAndRow(channelId, signIns.currentId, signIns.user.value, clock.now(), only)
+                    drafts.noteRemoved(channelId, signIns.user.value, only)
                 }
                 if (!isRemoved) return@withContext false
                 tellLost(lost)
@@ -2021,8 +2026,8 @@ class MessageRepository @Inject constructor(
             var isDeleted = false
             try {
                 val lost = justSent(id, only = null)
-                dao.deleteChannel(id, signIns.currentId, clock.now())
-                drafts.noteRemoved(id, only = null)
+                dao.deleteChannel(id, signIns.currentId, signIns.user.value, clock.now())
+                drafts.noteRemoved(id, signIns.user.value, only = null)
                 isDeleted = true
                 tellLost(lost)
             } finally {

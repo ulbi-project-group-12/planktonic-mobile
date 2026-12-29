@@ -786,6 +786,7 @@ class FeedViewModel @Inject constructor(
     private var toldEdit = 0
 
     init {
+        adoptDrafts()
         viewModelScope.launch {
             // The edit stays here, but nobody gets back to it. A word about one that is not here any more stays, as that about a message.
             combine(closure, editor.state, ::Pair).collect { (closure, edit) ->
@@ -2092,6 +2093,7 @@ class FeedViewModel @Inject constructor(
         offScreen = true
         channel.value?.let { pinned?.close(it) }
         channel.value?.let { saved?.close(it) }
+        drafts.flush()
         // The next screen says itself what it shows: a check of the rows on this one is not owed.
         if (rereadsLeft.value.isNotEmpty()) rereadOwed = true
         rereads.coroutineContext.cancelChildren()
@@ -2565,6 +2567,16 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    private fun adoptDrafts() {
+        val saved = savedState.remove<String>(SAVED_DRAFTS) ?: return
+        val old = try {
+            Json.decodeFromString(SavedDrafts.serializer(), saved)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        if (old.signIn == tokens.session.value?.signInId) old.drafts.forEach { (id, text) -> drafts.adopt(text, id) }
+    }
+
     /** What the user sent must be stored even when the screen goes; in the order of the taps, as on the main thread. */
     private fun writing(write: suspend () -> Unit) {
         applicationScope.launch(Dispatchers.Main.immediate) { write() }
@@ -2819,6 +2831,9 @@ class FeedViewModel @Inject constructor(
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
         internal const val SAVED_EDIT = "edit"
+
+        /** Only read, see [Drafts.adopt]. */
+        internal const val SAVED_DRAFTS = "drafts"
 
         /** As on the web: the line is one line. */
         internal const val REPLIERS_SHOWN = 3

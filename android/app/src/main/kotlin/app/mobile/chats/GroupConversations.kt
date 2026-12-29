@@ -179,10 +179,9 @@ class GroupMembership(
      * As it is now, and again with every change. A queued, a failed and a message being sent are all still not
      * [MessageStatus.SENT]; another person's are not read at all.
      */
-    fun observeUnsent(channelId: String): Flow<Unsent> =
+    fun observeUnsent(channelId: String): Flow<Unsent?> =
         combine(messages.observeConfirmed(channelId), files, threads, messages.drafts.names) { rows, files, threads, drafts ->
-            // It is known which are there only once they were read; until then the question may be asked again.
-            if (drafts.readFailed) throw IOException("The drafts cannot be read")
+            if (!drafts.isRead) return@combine null
             val typed = drafts.byChannel[channelId.lowercase()].orEmpty()
             val unsent = rows.filter { it.status != MessageStatus.SENT }.map { it.clientMsgId }
             val attached = files[channelId.lowercase()].orEmpty().map { it.id }

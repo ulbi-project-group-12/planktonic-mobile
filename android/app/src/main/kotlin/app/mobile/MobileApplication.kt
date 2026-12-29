@@ -76,13 +76,14 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
         push.start()
         closedNotifications.start()
         attachmentCleanup.start()
-        ProcessLifecycleOwner.get().lifecycle.addObserver(
-            object : DefaultLifecycleObserver {
-                override fun onStart(owner: LifecycleOwner) = push.onForeground()
-
-                // The system may end the app from here on without a word.
-                override fun onStop(owner: LifecycleOwner) = drafts.flush()
-            },
-        )
+        ProcessLifecycleOwner.get().lifecycle.addObserver(AppVisibility(push, drafts))
     }
+}
+
+/** The app comes to the front and leaves it. */
+internal class AppVisibility(private val push: PushRegistrar, private val drafts: Drafts) : DefaultLifecycleObserver {
+    override fun onStart(owner: LifecycleOwner) = push.onForeground()
+
+    // The system may end the app from here on without a word.
+    override fun onStop(owner: LifecycleOwner) = drafts.flush()
 }

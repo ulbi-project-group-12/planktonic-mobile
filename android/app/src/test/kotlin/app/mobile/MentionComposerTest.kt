@@ -223,6 +223,30 @@ class MentionComposerTest {
         assertEquals(listOf("late"), stored())
     }
 
+    /** The model lives on for another channel, and with the app. */
+    @Test
+    fun aHiddenFeedWritesItsDraftAtOnce() = runTest {
+        val model = opened()
+        model.noteShown()
+        model.composer(channel).set(ComposerText("hello"))
+        model.noteHidden()
+        runCurrent()
+        assertEquals(listOf("hello"), stored())
+    }
+
+    /** The saved state of a version that had the drafts there: for its sign-in only. */
+    @Test
+    fun anUpdateOfTheAppKeepsTheDrafts() = runTest {
+        fun state(signIn: String?) = SavedStateHandle(mapOf(FeedViewModel.SAVED_DRAFTS to """{"signIn":"$signIn","drafts":{"$channel":{"text":"@Ann hi","picks":[{"label":"Ann","userId":"$annId"}],"start":1,"end":1}}}"""))
+        val other = state("another")
+        assertEquals("", opened(other).composer(channel).draft.text)
+        val mine = state(tokens.session.value?.signInId)
+        assertEquals("<@$annId> hi", opened(mine).composer(channel).draft.body)
+        assertTrue(mine.keys().isEmpty() && other.keys().isEmpty())
+        advanceUntilIdle()
+        assertEquals(listOf("@Ann hi"), stored())
+    }
+
     @Test
     fun aFeedThatIsClosedWritesItsDraftAtOnce() = runTest {
         val store = ViewModelStore()

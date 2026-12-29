@@ -319,11 +319,13 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     private suspend fun asAWhole(write: suspend () -> Unit) = withContext(NonCancellable) {
         val before = messages.value
         val draftsBefore = drafts.value
+        val keptBefore = kept.value
         try {
             write()
         } catch (error: Throwable) {
             messages.value = before
             drafts.value = draftsBefore
+            kept.value = keptBefore
             throw error
         }
     }
@@ -337,9 +339,9 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     /** Only the deletion of this channel fails with [deleteChannelFailure]; null: of any. */
     var deleteChannelFailureOf: String? = null
 
-    override suspend fun deleteChannel(channelId: String, signIn: String?, now: Long, only: Set<String>?) {
+    override suspend fun deleteChannel(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>?) {
         deleteChannelFailure?.takeIf { (deleteChannelFailureOf ?: channelId) == channelId }?.let { throw it }
-        super.deleteChannel(channelId, signIn, now, only)
+        super.deleteChannel(channelId, signIn, author, now, only)
         afterClear()
     }
 
@@ -348,16 +350,18 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     }
 
     /** All or nothing, as in Room. */
-    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, now: Long, only: Set<String>?) {
+    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>?) {
         val before = messages.value
         val historyBefore = history.value
         val keptBefore = kept.value
+        val draftsBefore = drafts.value
         try {
-            super.deleteChannelAndRow(channelId, signIn, now, only)
+            super.deleteChannelAndRow(channelId, signIn, author, now, only)
         } catch (error: Throwable) {
             messages.value = before
             history.value = historyBefore
             kept.value = keptBefore
+            drafts.value = draftsBefore
             throw error
         }
     }
@@ -608,20 +612,22 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
         return drafts.value.filter { it.authorId == authorId }
     }
 
-    override suspend fun draftIds(channelId: String, signIn: String) = drafts.value.filter { it.channelId == channelId && it.signInId == signIn }.map { it.id }
+    override suspend fun draftIds(channelId: String, signIn: String, author: String?) =
+        drafts.value.filter { it.channelId == channelId && (it.signInId == signIn || it.authorId == author) }.map { it.id }
 
     override suspend fun draftOwners() = drafts.value.map { DraftOwner(it.authorId, it.signInId) }.distinct()
 
-    override suspend fun upsertDraft(draft: DraftEntity) = writeDrafts { all ->
-        draftWrites += 1
-        all.filterNot { it.authorId == draft.authorId && it.channelId == draft.channelId && it.slot == draft.slot } + draft
+    override suspend fun putDraft(draft: DraftEntity) = writeDrafts { all ->
+        all.filterNot { it.authorId == draft.authorId && it.channelId == draft.channelId && it.slot == draft.slot && it.id == draft.id } + draft
     }
+
+    override suspend fun upsertDraft(draft: DraftEntity) = asAWhole { super.upsertDraft(draft) }
 
     override suspend fun deleteDrafts(ids: List<String>) = if (ids.isEmpty()) Unit else writeDrafts { all -> all.filterNot { it.id in ids } }
 
     override suspend fun deleteDraft(authorId: String, channelId: String, slot: String) = writeDrafts { all ->
         draftWrites += 1
-        all.filterNot { it.authorId == authorId && it.channelId == channelId && it.slot == slot }
+        all.filterNot { it.authorId == authorId && it.channelId == channelId && it.slot == slot && it.sentAt == null }
     }
 
     override suspend fun deleteDraftsOf(authorId: String, signInId: String) =
@@ -640,6 +646,8 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     }
 
     override suspend fun upsertSent(message: MessageEntity, draft: SentDraft?) = asAWhole { super.upsertSent(message, draft) }
+
+    override suspend fun upsertKeptSent(message: KeptMessageEntity, draft: SentDraft?) = asAWhole { super.upsertKeptSent(message, draft) }
 }
 
 

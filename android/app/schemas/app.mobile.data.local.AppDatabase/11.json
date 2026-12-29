@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 11,
-    "identityHash": "f2c21ff3b4f9850354303f07c7d3f33e",
+    "identityHash": "325ef60af728130a29495ae2fe9fa71c",
     "entities": [
       {
         "tableName": "mobile_config",
@@ -536,7 +536,7 @@
       },
       {
         "tableName": "drafts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`authorId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `slot` TEXT NOT NULL DEFAULT '', `id` TEXT NOT NULL, `signInId` TEXT NOT NULL, `text` TEXT NOT NULL, `picksJson` TEXT, `keptAt` INTEGER, PRIMARY KEY(`authorId`, `channelId`, `slot`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`authorId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `slot` TEXT NOT NULL DEFAULT '', `id` TEXT NOT NULL, `signInId` TEXT NOT NULL, `text` TEXT NOT NULL, `picksJson` TEXT, `keptAt` INTEGER, `sentAt` INTEGER, PRIMARY KEY(`authorId`, `channelId`, `slot`, `id`))",
         "fields": [
           {
             "fieldPath": "authorId",
@@ -584,6 +584,11 @@
             "fieldPath": "keptAt",
             "columnName": "keptAt",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "sentAt",
+            "columnName": "sentAt",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -591,14 +596,15 @@
           "columnNames": [
             "authorId",
             "channelId",
-            "slot"
+            "slot",
+            "id"
           ]
         }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f2c21ff3b4f9850354303f07c7d3f33e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '325ef60af728130a29495ae2fe9fa71c')"
     ]
   }
 }

@@ -11,7 +11,7 @@ import javax.inject.Inject
 /**
  * The saved copy of the open edits in threads (UL-989), for a process that ends: they come back to the sign-in
  * that wrote them, whether or not their threads are opened. One for the signed-in shell, within the room of [SavedTexts].
- * Unsent replies are not in it, and the drafts are in Room ([Drafts]).
+ * Unsent replies and drafts are in Room ([Drafts]).
  */
 @HiltViewModel
 class ThreadTextsViewModel @Inject constructor(

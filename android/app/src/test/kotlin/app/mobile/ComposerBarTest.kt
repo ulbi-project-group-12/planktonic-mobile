@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -21,6 +22,8 @@ import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import app.mobile.chats.MentionCandidate
+import app.mobile.chats.MentionPeople
 import app.mobile.chats.MentionPick
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.ComposerState
@@ -117,6 +120,23 @@ class ComposerBarTest {
         field.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.K) } }
         compose.waitForIdle()
         assertEquals("- [x]()", composer.draft.text)
+    }
+
+    /** With a hardware keyboard the `@` list has the focus, and it goes with the letters before the caret. */
+    @Test
+    fun thePressGivesTheFocusOfTheListBackToTheField() {
+        ui = ui.copy(mentionable = MentionPeople(listOf(MentionCandidate("u1", "Ann")), offersHere = false))
+        show()
+        field.performTextInput("@an")
+        compose.waitForIdle()
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        compose.waitForIdle()
+        field.assertIsNotFocused()
+        button("Bold").performClick()
+        compose.waitForIdle()
+        assertEquals("@an****", composer.draft.text)
+        field.assertIsFocused()
+        button("Bold").assertExists()
     }
 
     @Test
