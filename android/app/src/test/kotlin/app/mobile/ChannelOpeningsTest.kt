@@ -57,6 +57,16 @@ class ChannelOpeningsTest {
         assertEquals(listOf("before" to false, "between" to false, "direct" to true), answers)
     }
 
+    /** UL-608: an answer that comes after another wish, taken or not, is late. */
+    @Test
+    fun onlyTheLastWishIsTheNewest() {
+        val first = openings.ask()
+        assertTrue(openings.isNewest(first))
+        val second = openings.ask()
+        assertFalse(openings.isNewest(first))
+        assertTrue(openings.isNewest(second))
+    }
+
     /** A saved message (UL-606): it is on screen without an opening. */
     @Test
     fun whereTheUserWentByHandCountsAsReached() {

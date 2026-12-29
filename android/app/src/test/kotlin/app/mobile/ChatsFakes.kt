@@ -144,7 +144,11 @@ class FakeConversationDao : ConversationDao() {
 
     override suspend fun replaceWorkspace(slug: String, conversations: List<ConversationEntity>) {
         beforeReplace(slug)
-        super.replaceWorkspace(slug, conversations)
+        // One transaction in Room: no observer sees the list between the deletion and the new rows.
+        val byKey = rows.value.filterNot { it.workspaceSlug == slug }.associateBy { it.workspaceSlug to it.id }.toMutableMap()
+        conversations.forEach { byKey[it.workspaceSlug to it.id] = it }
+        val keep = joined
+        rows.value = byKey.values.filter { keep == null || it.workspaceSlug in keep }
     }
 
     override suspend fun deleteIds(ids: List<String>) {

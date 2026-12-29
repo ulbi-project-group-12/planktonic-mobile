@@ -41,9 +41,11 @@ import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.ForwardedOriginal
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.ThreadSummary
 import app.mobile.data.local.attachments
+import app.mobile.data.local.forwarded
 import app.mobile.data.local.thread
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
@@ -144,6 +146,10 @@ data class FeedItem(
     val saved: Boolean? = null,
     /** The tasks made from it (UL-643). */
     val tasks: List<MessageTask> = emptyList(),
+    /** The message that this one forwards (UL-608). */
+    val forwarded: ForwardedOriginal? = null,
+    /** The lists know its channel, and no change of the reader's own is on its way. */
+    val isSettled: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -168,6 +174,9 @@ data class FeedItem(
 
     /** The menu's "Create task" (UL-643). Which projects take one is for its sheet to say. */
     val canMakeTask: Boolean get() = canPin
+
+    /** The menu's "Forward" (UL-608), also in an archived channel, as on the web. Where to is for its sheet to say. */
+    val canForward: Boolean get() = isSettled && status == MessageStatus.SENT && !deleted && id != null && seq != null
 
     /** A tap sends a message again that did not go out. */
     val canRetry: Boolean get() = !archived && status == MessageStatus.FAILED && !filesInvalid && !isFinal
@@ -399,10 +408,13 @@ class FeedViewModel @Inject constructor(
     /** The open channel is in the lists and not one where the server refuses reactions. */
     private val takesReactionsState = MutableStateFlow(false)
 
-    /** Who reads, once known, and what they may do here. */
-    private data class Reader(val id: String?, val moderates: Boolean, val archived: Boolean, val reacts: Boolean)
+    /** The open channel is in the lists. */
+    private val listedState = MutableStateFlow(false)
 
-    private val reader = combine(messages.observeCurrentUserId(), moderation.held, archivedState, takesReactionsState, ::Reader)
+    /** Who reads, once known, and what they may do here. */
+    private data class Reader(val id: String?, val moderates: Boolean, val archived: Boolean, val reacts: Boolean, val listed: Boolean)
+
+    private val reader = combine(messages.observeCurrentUserId(), moderation.held, archivedState, takesReactionsState, listedState, ::Reader)
 
     private val windowState = MutableStateFlow<PresentedWindow?>(null)
 
@@ -455,12 +467,13 @@ class FeedViewModel @Inject constructor(
                         presented.window.messages.forEach { unsentInWindow -= it.authorId to it.clientMsgId }
                         shownRows(rows, presented, unsentInWindow)
                     }
+                    val changing = confirmed.filter(own::isPending).mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
                     val shown = confirmed.map(own::over).map { messages.withFileSettlements(it, settlements) }
                     val tracker = ensureReadTracker()
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
                     val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
                     val feedItems = shown.map {
-                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in marked.first, isSaved = it.id?.let { id -> marked.second[id.lowercase()] }, tasks = messages.plaques.shown(it))
+                        it.toItem(authors, reader, messages.reactions.shown(it), reacts, knowsReactions = messages.reactions.over(it).reactionsJson != null, messages.threads.over(it).thread(), isPinned = it.id?.lowercase() in marked.first, isSaved = it.id?.let { id -> marked.second[id.lowercase()] }, tasks = messages.plaques.shown(it), isSettled = reader.listed && (it.authorId to it.clientMsgId) !in changing)
                     }
                     loadedItems = LoadedItems(id, signIn, feedItems)
                     if (id == channel.value) {
@@ -808,6 +821,7 @@ class FeedViewModel @Inject constructor(
             }.collect { read ->
                 val listed = read?.second
                 takesReactionsState.value = listed?.takesReactions == true
+                listedState.value = listed != null
                 if (listed != null) {
                     conversationSeen = true
                     // A row that goes keeps the last word: a lost archived channel does not open up again.
@@ -982,6 +996,7 @@ class FeedViewModel @Inject constructor(
                     loadedItems = null
                     archivedState.value = false
                     takesReactionsState.value = false
+                    listedState.value = false
                     clearNavigationState()
                     changes.coroutineContext.cancelChildren()
                     noticeState.value = null
@@ -1144,6 +1159,7 @@ class FeedViewModel @Inject constructor(
         if (switching) {
             archivedState.value = false
             takesReactionsState.value = false
+            listedState.value = false
             roster.forget()
         }
         visitSignIn = tokens.session.value?.signIn
@@ -2865,7 +2881,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, isSaved: Boolean?, tasks: List<MessageTask>) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean, knowsReactions: Boolean, thread: ThreadSummary?, isPinned: Boolean, isSaved: Boolean?, tasks: List<MessageTask>, isSettled: Boolean) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2890,6 +2906,8 @@ class FeedViewModel @Inject constructor(
             pinned = isPinned && !deleted,
             saved = isSaved,
             tasks = tasks,
+            forwarded = forwarded(),
+            isSettled = isSettled,
         )
     }
 }

@@ -124,6 +124,7 @@ class ConversationRepository @Inject constructor(
     private var eventClock = 0L
 
     /** List requests in the order they started, and the newest one whose answer each workspace has. */
+    @Volatile
     private var listRequests = 0L
     private val answeredRequests = mutableMapOf<String, Long>()
 
@@ -227,6 +228,15 @@ class ConversationRepository @Inject constructor(
 
     /** The channels in the stored lists of every workspace, archived ones too. */
     suspend fun listedChannels(): Set<String> = dao.listedChannels().toSet()
+
+    /** The newest list that was stored of each workspace: the number of its request, and what the server named in it, in lower case (UL-608). */
+    class ListAnswer(val request: Long, val channels: Set<String>)
+
+    private val listAnswersState = MutableStateFlow<Map<String, ListAnswer>>(emptyMap())
+    val listAnswers: StateFlow<Map<String, ListAnswer>> = listAnswersState.asStateFlow()
+
+    /** The number of the last list request: only a list with a greater one was asked for after now. It waits for nothing: a read of Room may hold the lock. */
+    fun listsAsked(): Long = listRequests
 
     /** Whether a list of [slug] has been read and stored since the start or the sign-in: until then the stored one is old. */
     suspend fun hasListAnswer(slug: String): Boolean = unreadLock.withLock { slug in answeredRequests }
@@ -402,6 +412,7 @@ class ConversationRepository @Inject constructor(
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request
+        listAnswersState.update { it + (slug to ListAnswer(request, ids.mapTo(mutableSetOf(), String::lowercase))) }
         ledgers += merged
         for ((id, change) in changes) {
             if (change == UnreadChange.UNCERTAIN) {
@@ -678,6 +689,7 @@ class ConversationRepository @Inject constructor(
             ledgers.clear()
             eventClock = 0
             answeredRequests.clear()
+            listAnswersState.value = emptyMap()
             removedAt.clear()
             access.forgetRemovals()
             createdAt.clear()

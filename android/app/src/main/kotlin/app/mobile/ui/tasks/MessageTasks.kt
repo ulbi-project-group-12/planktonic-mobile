@@ -122,9 +122,9 @@ private fun statusLabel(task: MessageTask): String = when (task.statusKind) {
 internal fun MadeTaskNotice(route: TaskRoute, onOpen: () -> Unit, onClose: () -> Unit) =
     MadeNotice(route, stringResource(R.string.task_made, route.taskKey), onOpen, onClose)
 
-/** [made] is what the notice is about: another one gets its own time. */
+/** [made] is what the notice is about: another one gets its own time. [onOpen]: null when there is nothing to open. */
 @Composable
-internal fun MadeNotice(made: Any, text: String, onOpen: () -> Unit, onClose: () -> Unit) {
+internal fun MadeNotice(made: Any, text: String, onOpen: (() -> Unit)?, onClose: () -> Unit) {
     val accessibility = LocalAccessibilityManager.current
     LaunchedEffect(made) {
         delay(accessibility?.calculateRecommendedTimeoutMillis(NOTICE_MS, containsIcons = true, containsText = true, containsControls = true) ?: NOTICE_MS)
@@ -145,8 +145,10 @@ internal fun MadeNotice(made: Any, text: String, onOpen: () -> Unit, onClose: ()
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f, fill = false).padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                TextButton(onClick = onOpen, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary)) {
-                    Text(stringResource(R.string.task_made_open))
+                if (onOpen != null) {
+                    TextButton(onClick = onOpen, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary)) {
+                        Text(stringResource(R.string.task_made_open))
+                    }
                 }
                 IconButton(onClick = onClose) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.action_close), tint = LocalContentColor.current)

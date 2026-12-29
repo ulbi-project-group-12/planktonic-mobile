@@ -95,6 +95,7 @@ import app.mobile.chats.qualifiesForReading
 import app.mobile.chats.unreadBarLimit
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.LostText
+import app.mobile.data.local.ForwardedOriginal
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
 import app.mobile.ui.tasks.MessageTasks
@@ -185,6 +186,9 @@ data class MessageActions(
     /** "Create task" from a message, and opening one that was made from it (UL-643); null where there are no tasks. */
     val onMakeTask: ((FeedItem) -> Unit)? = null,
     val onOpenTask: ((MessageTask) -> Unit)? = null,
+    /** "Forward" of a message, and the way to the original of a forwarded one (UL-608); null where that is not offered. */
+    val onForward: ((FeedItem) -> Unit)? = null,
+    val onOpenOriginal: ((ForwardedOriginal) -> Unit)? = null,
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -208,6 +212,8 @@ fun ChannelFeedRoute(
     onOpenThread: ((rootId: String) -> Unit)? = null,
     onMakeTask: ((FeedItem) -> Unit)? = null,
     onOpenTask: ((MessageTask) -> Unit)? = null,
+    onForward: ((FeedItem) -> Unit)? = null,
+    onOpenOriginal: ((ForwardedOriginal) -> Unit)? = null,
 ) {
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
     // Restored across rotation, new when this destination is entered again.
@@ -303,6 +309,8 @@ fun ChannelFeedRoute(
             onSave = viewModel::setSaved,
             onMakeTask = onMakeTask,
             onOpenTask = onOpenTask,
+            onForward = onForward,
+            onOpenOriginal = onOpenOriginal,
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
             onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
@@ -462,6 +470,8 @@ fun ChannelFeed(
                         onSave = actions.onSave,
                         onMakeTask = actions.onMakeTask,
                         onOpenTask = actions.onOpenTask,
+                        onForward = actions.onForward,
+                        onOpenOriginal = actions.onOpenOriginal,
                         attachmentActions = attachmentActions,
                         onOpenImage = { item, fileId ->
                             openedImageMessageKey = item.key
@@ -731,6 +741,8 @@ private fun MessageList(
     onSave: ((FeedItem, Boolean) -> Unit)?,
     onMakeTask: ((FeedItem) -> Unit)?,
     onOpenTask: ((MessageTask) -> Unit)?,
+    onForward: ((FeedItem) -> Unit)?,
+    onOpenOriginal: ((ForwardedOriginal) -> Unit)?,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -1004,6 +1016,8 @@ private fun MessageList(
                         onOpenImage = { fileId -> onOpenImage(item, fileId) },
                         editing = state.editing,
                         mentions = mentions,
+                        onForward = onForward?.takeIf { item.canForward },
+                        onOpenOriginal = onOpenOriginal,
                     )
                     if (item.thread != null) {
                         ThreadLine(
@@ -1196,18 +1210,22 @@ internal fun MessageView(
     onOpenImage: (String) -> Unit = {},
     editing: MessageEdit? = null,
     mentions: MentionNames,
+    /** Null where nothing can be forwarded, as in a thread. */
+    onForward: ((FeedItem) -> Unit)? = null,
+    onOpenOriginal: ((ForwardedOriginal) -> Unit)? = null,
 ) {
     val failed = item.status == MessageStatus.FAILED
     // One edit at a time, and its message stays while its text is not saved.
     val canEdit = item.canEdit && editing == null
     val canDelete = item.canDelete && editing?.key != item.key
-    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null || onSave != null || onMakeTask != null
+    val hasMenu = canEdit || canDelete || item.canReact || onStartThread != null || onPin != null || onSave != null || onMakeTask != null || onForward != null
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
     val reactLabel = stringResource(R.string.feed_add_reaction)
     val threadLabel = stringResource(R.string.thread_reply_in)
     val taskLabel = stringResource(R.string.task_from_message)
+    val forwardLabel = stringResource(R.string.forward_action)
     val pinLabel = stringResource(if (item.pinned) R.string.pins_unpin else R.string.pins_pin)
     val saveLabels = item.saveChoices.map { on -> on to stringResource(if (on) R.string.saved_add else R.string.saved_remove) }
     Box {
@@ -1230,6 +1248,7 @@ internal fun MessageView(
                         if (onStartThread != null) add(CustomAccessibilityAction(threadLabel) { onStartThread(item); true })
                         if (onPin != null) add(CustomAccessibilityAction(pinLabel) { onPin(item, !item.pinned); true })
                         if (onSave != null) saveLabels.forEach { (on, label) -> add(CustomAccessibilityAction(label) { onSave(item, on); true }) }
+                        if (onForward != null) add(CustomAccessibilityAction(forwardLabel) { onForward(item); true })
                         if (onMakeTask != null) add(CustomAccessibilityAction(taskLabel) { onMakeTask(item); true })
                         if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
                         if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
@@ -1241,6 +1260,7 @@ internal fun MessageView(
             MessageContent(
                 item, mentions, attachmentLinks, attachmentDownloads, attachmentActions, onOpenImage,
                 onLongPress = if (hasMenu) ({ menu = true }) else null,
+                onOpenOriginal = onOpenOriginal,
             )
             when (item.status) {
                 MessageStatus.PENDING -> Text(
@@ -1299,6 +1319,12 @@ internal fun MessageView(
                     })
                 }
             }
+            if (onForward != null) {
+                DropdownMenuItem(text = { Text(forwardLabel) }, onClick = {
+                    menu = false
+                    onForward(item)
+                })
+            }
             if (onMakeTask != null) {
                 DropdownMenuItem(text = { Text(taskLabel) }, onClick = {
                     menu = false
@@ -1331,6 +1357,7 @@ internal fun MessageContent(
     attachmentActions: AttachmentActions = AttachmentActions(),
     onOpenImage: (String) -> Unit = {},
     onLongPress: (() -> Unit)? = null,
+    onOpenOriginal: ((ForwardedOriginal) -> Unit)? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // First, so that a long name or a large text does not push it out.
@@ -1372,6 +1399,7 @@ internal fun MessageContent(
         )
     } else {
         Markdown(item.body, mentions = mentions)
+        item.forwarded?.let { ForwardedCard(it, mentions, onOpenOriginal?.let { open -> { open(it) } }) }
         MessageAttachments(
             item.attachments,
             attachmentLinks,

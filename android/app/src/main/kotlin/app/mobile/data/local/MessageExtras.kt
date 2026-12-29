@@ -39,6 +39,20 @@ fun MessageEntity.reactions(): List<Reaction> {
 internal fun <T> encodeWire(serializer: KSerializer<T>, value: T?): String? =
     value?.let { Serializer.kotlinxSerializationJson.encodeToString(serializer, it) }
 
+/** The message that a forwarded one quotes, as it was then (UL-608): the first one, also when a copy was forwarded. */
+data class ForwardedOriginal(val messageId: String, val channelId: String, val body: String, val createdAt: Long)
+
+/** Null for a message that is none, or deleted; an unknown or malformed value shows none. */
+fun MessageEntity.forwarded(): ForwardedOriginal? {
+    val encoded = forwardedJson?.takeUnless { deleted } ?: return null
+    return try {
+        val wire = Serializer.kotlinxSerializationJson.decodeFromString(MessagesList200ResponseMessagesInnerForwarded.serializer(), encoded)
+        ForwardedOriginal(wire.messageId.toString(), wire.channelId.toString(), wire.body, wire.createdAt.toInstant().toEpochMilli())
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
 /** The text that stands for the message in a list (`previewBody` of iOS): one forwarded without a comment has only the original's. */
 fun MessageEntity.previewBody(): String {
     val encoded = forwardedJson?.takeIf { body.isBlank() } ?: return body
@@ -96,8 +110,10 @@ fun MessageEntity.withNewestThread(other: MessageEntity): MessageEntity =
 /**
  * This copy with what only a read of the history has (UL-602) from [known]. Events and the answers to a send, an
  * edit or a deletion come without it, which does not mean that it is gone. A deleted message keeps its thread. Of two threads the one with more replies stays.
+ * What a message forwards (UL-608) never changes, so an event without it, or whose own could not be read, takes nothing away.
  */
 fun MessageEntity.withExtrasOf(known: MessageEntity): MessageEntity = copy(
     reactionsJson = known.reactionsJson.takeUnless { deleted },
     tasksJson = known.tasksJson,
+    forwardedJson = (forwardedJson ?: known.forwardedJson).takeUnless { deleted },
 ).withNewestThread(known)

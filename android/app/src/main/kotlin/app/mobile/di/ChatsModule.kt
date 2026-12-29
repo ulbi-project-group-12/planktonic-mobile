@@ -54,6 +54,10 @@ object ChatsProvidersModule {
     fun messagesApi(retrofit: SessionRetrofit): SessionApi<MessagesApi> = retrofit.create(MessagesApi::class.java)
 
     @Provides
+    @SingleShot
+    fun singleShotMessagesApi(@SingleShot retrofit: SessionRetrofit): SessionApi<MessagesApi> = retrofit.create(MessagesApi::class.java)
+
+    @Provides
     fun reactionsApi(retrofit: SessionRetrofit): SessionApi<ReactionsApi> = retrofit.create(ReactionsApi::class.java)
 
     @Provides

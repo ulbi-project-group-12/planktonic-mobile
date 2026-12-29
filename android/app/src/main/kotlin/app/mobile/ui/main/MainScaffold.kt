@@ -152,7 +152,7 @@ fun MainScaffold(
     LaunchedEffect(openedChannel) {
         val opening = openedChannel ?: return@LaunchedEffect
         if (!takeOpened(opening)) return@LaunchedEffect
-        open(OpenRequest(opening.channelId))
+        open(OpenRequest(opening.channelId, opening.seq))
         ownPlace[0] = place()
     }
     LaunchedEffect(departed) {

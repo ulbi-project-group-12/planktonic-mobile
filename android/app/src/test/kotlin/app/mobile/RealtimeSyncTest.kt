@@ -5,6 +5,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.Tokens
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
@@ -12,6 +13,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadRepository
 import app.mobile.data.Clock
+import app.mobile.data.local.forwarded
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
@@ -47,8 +49,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -1151,6 +1155,32 @@ class RealtimeSyncTest {
         // Nor does a copy from before the delete bring the message back.
         sync.onEvent("message:updated", json(edited.copy(version = 3)))
         assertTrue(messages.observe(channel).first().last().deleted)
+    }
+
+    /** UL-608: what it quotes is an extra; the message itself is not lost for it. */
+    @Test
+    fun aMessageWhoseOriginalCannotBeReadIsKept() = runSyncTest { sync ->
+        loaded(1)
+        val event = json(serverMessage(2)).jsonObject
+        val broken = event.getValue("message").jsonObject + ("forwarded" to buildJsonObject { put("messageId", "no id") })
+        sync.onEvent("message:new", buildJsonObject { put("message", JsonObject(broken)) })
+        runCurrent()
+        assertEquals(listOf("m1", "m2"), bodies())
+    }
+
+    /** Nor does the stored card go: what a message forwards never changes. */
+    @Test
+    fun anEditWhoseOriginalCannotBeReadKeepsTheStoredCard() = runSyncTest { sync ->
+        loaded(1)
+        val copy = serverMessage(2).copy(forwarded = MessagesList200ResponseMessagesInnerForwarded("first", CHANNEL, serverMessage(1).createdAt, serverMessage(1).id))
+        sync.onEvent("message:new", json(copy))
+        val edited = json(copy.copy(body = "edited", version = 2)).jsonObject.getValue("message").jsonObject
+        sync.onEvent("message:updated", buildJsonObject { put("message", JsonObject(edited + ("forwarded" to buildJsonObject { put("messageId", "no id") }))) })
+        runCurrent()
+        assertEquals("edited" to "first", messages.observe(channel).first().last().let { it.body to it.forwarded()?.body })
+        sync.onEvent("message:deleted", json(copy.copy(body = "", version = 3, deletedAt = copy.createdAt, forwarded = null)))
+        runCurrent()
+        assertNull(messages.observe(channel).first().last().forwardedJson)
     }
 
     @Test

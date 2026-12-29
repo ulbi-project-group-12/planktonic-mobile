@@ -240,6 +240,9 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
         return pending.firstOrNull { it.body == null } ?: pending.lastOrNull { it.version >= confirmed.version }
     }
 
+    /** An edit or a deletion of [row] has no answer yet, whether it shows or not. */
+    internal fun isPending(row: MessageEntity): Boolean = byMessage[keyOf(row)]?.pending?.isNotEmpty() == true
+
     private fun with(row: MessageEntity, entry: Entry?): OwnChanges =
         OwnChanges(if (entry == null) byMessage - keyOf(row) else byMessage + (keyOf(row) to entry))
 
@@ -1018,7 +1021,7 @@ class MessageRepository @Inject constructor(
 
     private val rereadsFlow = MutableSharedFlow<MessageEntity>(extraBufferCapacity = 64)
 
-    /** Messages of [readAgain], for the windows that Room knows nothing of. */
+    /** Messages of [readAgain] and [readById], for the windows that Room knows nothing of. */
     val rereads: SharedFlow<MessageEntity> = rereadsFlow
 
     /** From before a request: the channel's [failedCatchUps] and the [connection]. */
@@ -1607,6 +1610,24 @@ class MessageRepository @Inject constructor(
             throw cancelled
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * The server's copy of the message [messageId] now, wherever it is in the history; null when the page lacks it. The feeds
+     * and Room take it. With [isListed] false the channel is none of those here, and its refusal closes nothing.
+     */
+    suspend fun readById(channelId: String, messageId: String, isListed: Boolean = true): MessageEntity? = signIns.bound {
+        val removals = removals(channelId)
+        val request: suspend MessagesApi.() -> MessagesList200Response =
+            { messagesList(UUID.fromString(channelId), aroundMessageId = UUID.fromString(messageId), limit = "1") }
+        val rows = if (isListed) readPage(channelId, isSingle = true, request).rows else messagesApi(request).messages.map(::entityFromWire)
+        rows.firstOrNull { it.id.equals(messageId, ignoreCase = true) }?.also { row ->
+            storeReread(channelId, listOf(row), removals)
+            write {
+                answersFlow.tryEmit(row)
+                rereadsFlow.tryEmit(row)
+            }
         }
     }
 

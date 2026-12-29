@@ -103,6 +103,13 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         aroundMessageId: UUID?,
         limit: String?,
     ): MessagesList200Response {
+        if (aroundMessageId != null) {
+            aroundIds += aroundMessageId
+            aroundAnswer(channelId, aroundMessageId)?.let { afterAround(); throw it }
+            val found = server.firstOrNull { it.id == aroundMessageId && it.channelId == channelId }
+            afterAround()
+            return MessagesList200Response(hasMore = false, messages = listOf(found ?: throw httpError(404, """{"code":"message.not_found"}""")), hasMoreAfter = false)
+        }
         listArgs += Triple(afterSeq, beforeSeq, aroundSeq)
         if (limit == "1") {
             accessQuestions += channelId.toString()
@@ -160,7 +167,11 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     val updates = mutableListOf<MessagesUpdateRequest>()
     val deletes = mutableListOf<UUID>()
 
+    /** Holds an edit or a deletion on its way to the server. */
+    var beforeChange: suspend () -> Unit = {}
+
     private suspend fun change(messageId: UUID, apply: (MessagesList200ResponseMessagesInner) -> MessagesList200ResponseMessagesInner): MessagesList200ResponseMessagesInner {
+        beforeChange()
         changeFailure?.invoke()?.let { throw it }
         val index = server.indexOfFirst { it.id == messageId }
         if (index < 0) throw httpError(404)
@@ -172,7 +183,17 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         channelId: UUID,
         messageId: UUID,
         messagesForwardRequest: MessagesForwardRequest,
-    ): MessagesList200ResponseMessagesInner = unused()
+    ): MessagesList200ResponseMessagesInner = forward(channelId, messageId, messagesForwardRequest)
+
+    /** What the server does with a forward, see [ForwardServer]. */
+    var forward: suspend (channelId: UUID, messageId: UUID, MessagesForwardRequest) -> MessagesList200ResponseMessagesInner = { _, _, _ -> unused() }
+
+    /** The reads of one message by its id: a returned error is thrown instead, as the server judged the request when it came. */
+    var aroundAnswer: suspend (channelId: UUID, messageId: UUID) -> Throwable? = { _, _ -> null }
+    val aroundIds = mutableListOf<UUID>()
+
+    /** Holds the answer to such a read. */
+    var afterAround: suspend () -> Unit = {}
 
     override suspend fun messagesDelete(channelId: UUID, messageId: UUID): MessagesList200ResponseMessagesInner {
         deletes += messageId
