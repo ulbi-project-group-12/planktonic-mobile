@@ -152,6 +152,7 @@ class MentionUiTest {
         show()
         type("@an")
         field.performKeyInput { pressKey(Key.DirectionUp) }
+        compose.onNodeWithContentDescription("Bold").assertExists()
         suggestion("Ann").assertIsFocused().performKeyInput { pressKey(Key.Enter) }
         compose.waitForIdle()
 

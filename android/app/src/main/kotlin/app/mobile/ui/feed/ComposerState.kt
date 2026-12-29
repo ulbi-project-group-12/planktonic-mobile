@@ -18,6 +18,8 @@ import app.mobile.chats.insertMention
 import app.mobile.chats.keepPresentPicks
 import app.mobile.chats.offsetInBody
 import app.mobile.chats.offsetInText
+import app.mobile.ui.markdown.MarkdownFormat
+import app.mobile.ui.markdown.applyMarkdownFormat
 import kotlinx.serialization.Serializable
 
 /** What a field holds (UL-596): the text with names, the caret, and which of the names were picked. */
@@ -38,6 +40,12 @@ data class ComposerText(val value: TextFieldValue = TextFieldValue(), val picks:
     /** The field reports a caret that only moved too; it is another text that forgets the picks which left it. */
     fun typed(next: TextFieldValue): ComposerText =
         ComposerText(next, if (next.text == text) picks else keepPresentPicks(next.text, picks))
+
+    /** The keyboard's word is ended first, or it would write it again over the markers. */
+    fun formatted(format: MarkdownFormat): ComposerText {
+        val (text, start, end) = applyMarkdownFormat(text, value.selection.start, value.selection.end, format)
+        return typed(TextFieldValue(text, TextRange(start, end)))
+    }
 
     /** [person] in place of the `@…` at the caret. The keyboard composes nothing there any more: it would write its word again. */
     fun picked(person: MentionCandidate): ComposerText {

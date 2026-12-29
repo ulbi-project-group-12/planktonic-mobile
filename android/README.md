@@ -743,6 +743,11 @@ Versions without a path in their filter leave its links to the browser.
   sent as a new one. After a lost answer the same text again is no conflict; another one
   waits for a press. The edit lives in the channel's view model and, for a process that ends, in the saved
   state, for the same sign-in only (the stored token pair carries its id).
+- **The formatting bar** (UL-612, `ui/feed/FormattingBar.kt`): Bold, List, Link and Code under the field of a channel, a thread
+  and an open edit, while that field has the focus. `ui/markdown/MarkdownFormat.kt` is a port of the web's `markdown-format.ts` with
+  its test table, so both write the same Markdown. A second press takes Bold and inline Code away again; a list, a link and
+  a fence stay. The keyboard's word is ended first, and a press takes no focus. A hardware keyboard has the web's keys: Ctrl+B,
+  Ctrl+Shift+8, Ctrl+K, Ctrl+E.
 - **Mentions** (UL-596, `chats/MentionInput.kt`, a port of the web's `mention-input.ts`): a body has `<@userId>` and
   `<!here>`; the composer shows `@Name` and remembers which names were picked from the list, and only those become
   tokens on send. A name typed by hand and a name in code stay text. An edit opens with names and gives the stored

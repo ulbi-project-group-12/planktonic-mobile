@@ -292,6 +292,12 @@
     <string name="feed_failed">Not sent. Tap to send again.</string>
     <string name="feed_failed_archived">Not sent.</string>
     <string name="feed_composer_hint">Message</string>
+    <!-- The formatting bar; the texts are the web's. -->
+    <string name="format_bar">Formatting</string>
+    <string name="format_bold">Bold</string>
+    <string name="format_list">List</string>
+    <string name="format_link">Link</string>
+    <string name="format_code">Code</string>
     <string name="mention_list_opened">People to mention: %1$d</string>
     <string name="mention_here_hint">Everyone in this channel</string>
     <string name="feed_send">Send</string>
