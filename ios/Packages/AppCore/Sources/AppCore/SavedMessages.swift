@@ -203,9 +203,7 @@ public final class ChannelSavedMessages {
 
     private func read() {
         isWanted = false
-        // One place in the order for both.
-        let access = feed?.accessMoment
-        let askedAt = access?.first ?? SavedOrder.next()
+        let askedAt = SavedOrder.next()
         out += 1
         reading = (askedAt, Task {
             defer { out -= 1 }
@@ -220,7 +218,7 @@ public final class ChannelSavedMessages {
                 let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
                 land(Set(answer.messageIds), askedAt: askedAt)
             } catch {
-                fail(error, askedAt: askedAt, access: access)
+                fail(error, askedAt: askedAt)
             }
         })
     }
@@ -237,7 +235,7 @@ public final class ChannelSavedMessages {
         if isWanted { want() }
     }
 
-    private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
+    private func fail(_ error: any Error, askedAt: Int) {
         // Also of a read that another one has replaced.
         let isLimited = pause.hold(after: error, on: clock)
         guard !retired else { return }
@@ -245,18 +243,18 @@ public final class ChannelSavedMessages {
             (reading, loadFailure) = (nil, WorkspaceFailure(error))
             endLost(before: askedAt)
         }
-        noteRefusal(error, askedAt: askedAt, access: access)
+        noteRefusal(error, askedAt: askedAt)
         if isWanted || isLimited { want() }
     }
 
     // MARK: refusals
 
-    private func noteRefusal(_ error: any Error, askedAt: Int, access: [Int]?) {
-        feed?.noteStillRefused(error, askedAt: access ?? [])
+    private func noteRefusal(_ error: any Error, askedAt: Int) {
+        feed?.noteStillRefused(error, askedAt: askedAt)
         guard MessageFeed.closesChannel(error) else { return }
         noteChannelRefused(askedAt: askedAt)
         // The feed's own read tells whether the channel is closed; it hears of it once.
-        if triesAfterRefusal == 0, feed?.noteRefusedList(askedAt: access ?? []) == false { readAfterRefusal() }
+        if triesAfterRefusal == 0, feed?.noteRefusedList(askedAt: askedAt) == false { readAfterRefusal() }
     }
 
     /// All that is known goes. A read that is out goes on: its refusal counts, its success only asks for another one.
@@ -330,8 +328,8 @@ public final class ChannelSavedMessages {
 
     private func send(_ messageID: String) {
         guard var write = writes[messageID] else { return }
-        let (saved, access) = (write.wish, feed?.accessMoment)
-        (write.at, write.sent, write.lostAt) = (access?.first ?? SavedOrder.next(), saved, nil)
+        let saved = write.wish
+        (write.at, write.sent, write.lostAt) = (SavedOrder.next(), saved, nil)
         writes[messageID] = write
         out += 1
         Task {
@@ -344,14 +342,14 @@ public final class ChannelSavedMessages {
                 } else {
                     _ = try await client.savedMessageRemove(path: .init(channelId: channelID, messageId: messageID)).noContent
                 }
-                settle(messageID, nil, access: access)
+                settle(messageID, nil)
             } catch {
-                settle(messageID, error, access: access)
+                settle(messageID, error)
             }
         }
     }
 
-    private func settle(_ messageID: String, _ error: (any Error)?, access: [Int]?) {
+    private func settle(_ messageID: String, _ error: (any Error)?) {
         if let error { pause.hold(after: error, on: clock) }
         guard let write = writes[messageID] else { return }
         let api = error?.apiError
@@ -364,7 +362,7 @@ public final class ChannelSavedMessages {
         if isDone || isLost, isOpen(since: write.at) {
             words[messageID] = Word(at: SavedOrder.next(), saved: isLost || isDoubtful ? nil : write.sent, hidesRow: isDoubtful && !write.sent)
         }
-        if let error { noteRefusal(error, askedAt: write.at, access: access) }
+        if let error { noteRefusal(error, askedAt: write.at) }
         guard write.wish == write.sent else { return send(messageID) }
         if isLost {
             writes[messageID]?.lostAt = SavedOrder.next()

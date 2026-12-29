@@ -550,14 +550,14 @@ struct SavedOrderTests {
         await world.server.fail(.status(404, "channel.not_found"), .status(404, "channel.not_found"), .status(404, "channel.not_found"))
         // The rest of the channel can be read, the marks cannot: three tries.
         for _ in 0..<3 {
-            feed.noteGranted(askedAt: feed.accessMoment)
+            feed.noteGranted(askedAt: SavedOrder.next())
             try? await savedEventually { await world.server.names() == ["ids 1"] }
             await world.server.hold(false)
             try? await savedEventually { world.saved.out == 0 }
             await world.server.hold(true)
         }
         let asked = await world.server.asked.count
-        feed.noteGranted(askedAt: feed.accessMoment)
+        feed.noteGranted(askedAt: SavedOrder.next())
         for _ in 0..<200 { await Task.yield() }
         #expect(await world.server.asked.count == asked && world.marks == [nil, nil, nil])
         // The next visit asks again.

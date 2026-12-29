@@ -172,19 +172,19 @@ public final class ChannelReactions {
         }
         let sentAt = moment
         queue[0].sentAt = sentAt
-        let access = feed.accessMoment
+        let askedAt = SavedOrder.next()
         let answer: Result<[Reaction], any Error>
         do { answer = .success(try await send(toggle)) } catch { answer = .failure(error) }
         // Retired or refused meanwhile: the queue was dropped.
         guard let sent = queue.first, sent.number == toggle.number else {
             // The chips are gone, but the channel may be closed for longer than was known.
-            if case .failure(let error) = answer, MessageFeed.closesChannel(error) { feed.noteRefused(askedAt: access) }
+            if case .failure(let error) = answer, MessageFeed.closesChannel(error) { feed.noteRefused(askedAt: askedAt) }
             return
         }
         queue.removeFirst()
         switch answer {
         case .success(let chips): land(chips, of: sent, sentAt: sentAt)
-        case .failure(let error): fail(error, of: sent, access: access)
+        case .failure(let error): fail(error, of: sent, askedAt: askedAt)
         }
     }
 
@@ -227,8 +227,8 @@ public final class ChannelReactions {
         if inOrder { settleDoubt(id, askedAt: sentAt) } else { doubt(id) }
     }
 
-    /// [access]: when the request went out.
-    private func fail(_ error: any Error, of toggle: Toggle, access: [Int]) {
+    /// [askedAt]: when the request went out.
+    private func fail(_ error: any Error, of toggle: Toggle, askedAt: Int) {
         let api = error.apiError
         switch (api?.status, api?.code) {
         case (404?, "message.not_found"?):
@@ -241,10 +241,10 @@ public final class ChannelReactions {
             notice = .forbidden
         case (403?, _), (404?, _):
             notice = .failed
-            guard MessageFeed.closesChannel(error) else { break }
-            if feed?.noteRefused(askedAt: access) == true { return }
-            doubt(toggle.messageID)
-            feed?.noteOldRefusal()
+            if MessageFeed.closesChannel(error) {
+                feed?.noteRefused(askedAt: askedAt)
+                return
+            }
         default:
             notice = .failed
             // No answer, one that cannot be read, or a server error: it may be stored all the same.

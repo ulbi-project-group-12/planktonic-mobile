@@ -985,9 +985,9 @@ struct ChannelReactionsTests {
         await world.shows(seq, "👍1")
     }
 
-    /// The channel was read after the request went out: the refusal hides nothing by itself, but the read
-    /// it asks for does if the channel is really gone.
-    @Test(arguments: [true, false]) func aRefusalOlderThanAReadDoesNotDecide(gone: Bool) async {
+    /// The channel was read after the request went out: the refusal hides it all the same, and the read it asks for
+    /// brings it back unless the channel is really gone.
+    @Test(arguments: [true, false]) func aRefusalOlderThanAReadHidesUntilTheNextRead(gone: Bool) async {
         let world = await ReactionWorld { await $0.react(grace, "👍", on: 3) }
         await world.server.fail(.answer(404, "channel.not_found"))
         await world.server.holdToggles()
@@ -995,12 +995,11 @@ struct ChannelReactionsTests {
         await world.waits()
         await world.feed.loadLatest()
         if gone { await world.server.refusePages(404, "channel.not_found") }
-        // The saved marks are read again too.
-        await world.server.hold { $0.hasPrefix("GET") && !$0.contains("/saved-messages") }
+        await world.server.hold { $0.contains("/messages?") }
         await world.server.releaseOne()
         await world.waits()
-        #expect(world.chips(3) == "👍1")
-        #expect(world.feed.takesReactions)
+        #expect(world.chips(3) == "")
+        #expect(!world.feed.takesReactions)
         await world.server.release()
         await world.shows(3, gone ? "" : "👍1")
         if !gone { await world.settle() }
@@ -1054,8 +1053,8 @@ struct ChannelReactionsTests {
         #expect(world.chips(2) == "🎉1*")
     }
 
-    /// The refused page is older than one that the server gave.
-    @Test func anOldRefusedPageDoesNotHideTheChips() async {
+    /// The refused page is older than one that the server gave, but was heard later.
+    @Test func anOldRefusedPageHidesTheChipsUntilTheNext() async {
         let world = await ReactionWorld(messages: 9, pageSize: 3) { await $0.react(grace, "👍", on: 8) }
         await world.server.refusePages(404, "channel.not_found")
         await world.server.hold { $0.contains("beforeSeq") }
@@ -1066,9 +1065,11 @@ struct ChannelReactionsTests {
         await world.server.hold { $0.hasPrefix("GET") }
         await world.server.releaseOne()
         await old.value
-        #expect(world.chips(8) == "👍1")
-        #expect(world.feed.takesReactions)
+        #expect(world.chips(8) == "")
+        #expect(!world.feed.takesReactions)
         await world.server.release()
+        await world.shows(8, "👍1")
+        #expect(world.feed.takesReactions)
     }
 
     /// The newest page lets the reader in again, but does not have this row: what an old page and an
@@ -1126,8 +1127,8 @@ struct ChannelReactionsTests {
         #expect(world.chips(8) == "")
     }
 
-    /// The socket or the channel came back after the page was asked for: another read decides.
-    @Test(arguments: [false, true]) func aRefusalOfBeforeAReturnDoesNotDecide(listed: Bool) async {
+    /// Also when the socket or the channel came back after the page was asked for: the access can have been lost since.
+    @Test(arguments: [false, true]) func aRefusalOfBeforeAReturnHidesUntilTheNextRead(listed: Bool) async {
         let world = await ReactionWorld(messages: 9, pageSize: 3)
         await world.server.refusePages(404, "channel.not_found")
         await world.server.hold { $0.contains("beforeSeq") }
@@ -1143,8 +1144,9 @@ struct ChannelReactionsTests {
         }
         await world.server.releaseOne()
         await reading.value
-        #expect(world.feed.takesReactions)
+        #expect(!world.feed.takesReactions)
         await world.server.release()
+        #expect(await eventually { await world.feed.takesReactions })
     }
 
     // MARK: own marks that are not known

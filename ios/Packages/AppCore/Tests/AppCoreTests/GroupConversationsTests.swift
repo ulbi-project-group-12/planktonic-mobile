@@ -1486,14 +1486,14 @@ struct GroupAboutTests {
         #expect(about.loadFailed)
         await world.server.update { $0.detail = refusal(404) }
         await about.load()
-        #expect(about.isUnavailable && about.participants == nil && !about.loadFailed && feed.isClosed)
+        #expect(about.isUnavailable && about.participants == nil && feed.isClosed)
         await world.server.update { $0.detail = (200, GroupServer.present) }
         await about.retry()
         #expect(!about.isUnavailable && about.participants?.count == 2)
     }
 
-    /// A page asked for after it was let in: that is the newer news, and the names stay.
-    @Test func anOldRefusalOfTheAboutScreenHidesNobody() async throws {
+    /// Also when a page asked for after it was let in. Once the channel is open again the screen offers to try again.
+    @Test func anOldRefusalOfTheAboutScreenHidesUntilTheNextRead() async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
@@ -1503,12 +1503,12 @@ struct GroupAboutTests {
         let gate = await world.server.hold(detailPath)
         let load = Task { await about.load() }
         await gate.arrived.untilRaised()
-        feed.noteGranted(askedAt: feed.accessMoment)
+        feed.noteGranted(askedAt: SavedOrder.next())
         await gate.release.raise()
         await load.value
-        #expect(!about.isUnavailable && about.participants?.count == 2 && about.loadFailed && !feed.isClosed)
-        await about.load()
         #expect(about.isUnavailable && about.participants == nil && feed.isClosed)
+        feed.noteGranted(askedAt: SavedOrder.next())
+        #expect(!about.isUnavailable && about.loadFailed)
     }
 
     /// The same without a feed that could be told.

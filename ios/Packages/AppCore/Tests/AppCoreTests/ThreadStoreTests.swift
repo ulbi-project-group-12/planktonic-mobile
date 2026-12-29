@@ -705,7 +705,7 @@ struct ThreadStoreTests {
         #expect(thread.failure == nil)
     }
 
-    @Test func aRefusalOlderThanAReconnectDecidesNothingBeforeTheChannelIsRead() async {
+    @Test func aRefusalOlderThanAReconnectClosesUntilTheChannelIsRead() async {
         let world = await ThreadWorld(replies: 2)
         await world.server.refuse(403, "forbidden")
         await world.server.hold()
@@ -717,7 +717,7 @@ struct ThreadStoreTests {
         world.feed.noteReconnected()
         await world.server.release()
         #expect(await eventually { await thread.root != nil })
-        #expect(world.feed.grantedAt == grantedAt)
+        #expect(world.feed.grantedAt > grantedAt)
         #expect(!world.feed.accessRefused)
     }
 

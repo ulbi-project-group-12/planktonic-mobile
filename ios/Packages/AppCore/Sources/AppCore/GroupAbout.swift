@@ -45,7 +45,7 @@ public final class GroupAbout: Identifiable {
     public func load() async {
         loadFailed = false
         let feed = directory.keptFeed(channelID)
-        let access = feed?.accessMoment
+        let askedAt = SavedOrder.next()
         do {
             let channel = try await ticket.client.channelGetById(
                 path: .init(slug: ticket.slug, channelId: channelID)
@@ -57,11 +57,10 @@ public final class GroupAbout: Identifiable {
         } catch {
             guard directory.isSameSignIn(ticket) else { return }
             guard MessageFeed.closesChannel(error) else { return loadFailed = true }
-            // Only that feed: one made since has answers of its own. It knows whether this one is an old answer.
-            if directory.isCurrent(ticket), let feed, let access, !feed.noteRefused(askedAt: access) {
-                return loadFailed = true
-            }
-            isRefused = true
+            // Only that feed: one made since has answers of its own. Its next read tells how long the channel is closed.
+            guard directory.isCurrent(ticket), let feed else { return isRefused = true }
+            feed.noteRefused(askedAt: askedAt)
+            loadFailed = true
         }
     }
 

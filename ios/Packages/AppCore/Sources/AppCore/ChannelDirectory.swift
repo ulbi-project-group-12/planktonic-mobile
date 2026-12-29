@@ -538,16 +538,17 @@ public final class ChannelDirectory {
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
         feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
-        feed.onRefused = { [weak self] refusedAt in
+        feed.onRefused = { [weak self] refusal in
             guard let self else { return }
-            guard let refusedAt else {
+            guard let refusal else {
                 refused.remove(id)
                 unnamed[id] = nil
                 return
             }
             refused.insert(id)
-            // A list asked for after it is the newer news.
-            if namedAt[id] ?? 0 < refusedAt { unnamed[id] = max(unnamed[id] ?? 0, refusedAt) }
+            unnamed[id] = refusal.heard
+            // A list that was asked for later has named the channel: one more tells what holds now.
+            if namedAt[id] ?? 0 > refusal.asked { settleCounts() }
         }
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }

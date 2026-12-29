@@ -707,6 +707,8 @@ struct TaskPlaquesTests {
         #expect(world.plaques(2) == [])
         await world.hear(await world.server.make(from: 2, "New").created)
         #expect(world.plaques(2) == [])
+        // The feed's own check is refused as well.
+        await world.settle()
         await world.server.update { $0.channelRefusal = nil }
         await world.feed.loadLatest()
         #expect(world.plaques(2) == ["WEB-1 Fix it TODO", "WEB-2 New TODO"])
@@ -753,7 +755,7 @@ struct TaskPlaquesTests {
         await world.server.hold(.page)
         world.feed.noteRefused()
         await world.waits(.page)
-        world.feed.noteGranted(askedAt: world.feed.accessMoment)
+        world.feed.noteGranted(askedAt: SavedOrder.next())
         let seq = await world.server.addMessage()
         await world.hear(event("message:new", #"{"message":\#(await world.server.wire(seq))}"#))
         await world.hear(await world.server.make(from: seq).created)

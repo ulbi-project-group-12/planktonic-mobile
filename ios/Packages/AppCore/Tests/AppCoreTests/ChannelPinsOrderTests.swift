@@ -378,11 +378,31 @@ struct ChannelPinsOrderTests {
         #expect(world.shown == [3])
     }
 
+    /// Every refusal of a list is told to the closed channel, which must not lead to the next list.
+    @Test func listsRefusedOneAfterTheOtherEnd() async {
+        let world = await PinWorld()
+        let refusal = PinServer.Failure.answer(404, "channel.not_found")
+        await world.server.refusePages(404)
+        await world.server.fail(refusal, refusal, refusal, refusal, refusal, refusal, refusal, refusal)
+        world.pins.refetch()
+        await world.expectOut("list")
+        world.pins.refetch()
+        await world.expectOut("list", "list")
+        // A list that is out may be newer than a refusal of the feed: one more.
+        world.feed.noteRefused()
+        await world.expectOut("list", "list", "list")
+        let lists = await world.server.lists()
+        for _ in 0..<6 where await !world.server.out().isEmpty { await world.answer() }
+        await world.expectNoneOut()
+        #expect(await world.server.lists() == lists)
+        #expect(world.pins.pins == nil)
+    }
+
     @Test func aSecondRefusalOfTheChannelHidesPinsReadSince() async {
         let world = await PinWorld()
         await world.server.refusePages(404)
         // The page, then a reaction or a thread; the feed knows of the refusal both times.
-        for refuse in [{ _ = await $0.loadLatest() }, { _ = $0.noteRefused(askedAt: $0.accessMoment) }]
+        for refuse in [{ _ = await $0.loadLatest() }, { _ = $0.noteRefused(askedAt: SavedOrder.next()) }]
             as [@MainActor (MessageFeed) async -> Void] {
             await world.feed.loadLatest()
             await quiet()
@@ -424,21 +444,23 @@ struct ChannelPinsOrderTests {
         #expect(await eventually { await world.server.lists() == before + 8 })
     }
 
-    @Test func theFeedHearsOfEachRefusalOnce() async {
+    /// The feed's read tells each time whether the channel is closed by now, and stops with the tries of the pins.
+    @Test func theFeedHearsOfTheRefusalsUntilTheTriesAreOver() async {
         let world = await PinWorld()
         let refusal = PinServer.Failure.answer(403, "channel.forbidden")
-        await world.server.fail(refusal, refusal)
+        await world.server.fail(refusal, refusal, refusal, refusal)
         world.pins.refetch()
         for isLast in [false, true] {
-            // The feed hears of it and reads its rows again by itself. They come, so the list is worth another try.
-            var pages = await world.server.pages
             await world.expectOut("list")
-            await world.answer()
-            await world.expectOut("list")
-            #expect(await world.server.pages > pages)
-            await quiet()
-            // Still refused: that is no news.
-            pages = await world.server.pages
+            for _ in 0..<3 {
+                // The feed reads its rows again by itself. They come, so the list is worth another try.
+                let pages = await world.server.pages
+                await world.answer()
+                await world.expectOut("list")
+                #expect(await world.server.pages > pages)
+                await quiet()
+            }
+            let pages = await world.server.pages
             await world.answer()
             await world.expectNoneOut()
             #expect(await world.server.pages == pages)
@@ -449,7 +471,7 @@ struct ChannelPinsOrderTests {
             await world.answer()
             #expect(world.shown == [4, 3])
             if isLast { break }
-            await world.server.fail(refusal, refusal)
+            await world.server.fail(refusal, refusal, refusal, refusal)
             await world.store.handle(await world.server.pin(4))
         }
     }
@@ -528,7 +550,8 @@ struct ChannelPinsOrderTests {
         #expect(await eventually { await world.server.pages > pages })
     }
 
-    /// Replaced by a later read, which may fail: the refusal counts all the same.
+    /// Replaced by a later read, which may fail or have been answered before the access was lost: the refusal counts all
+    /// the same, until a read asked for after it.
     @Test func theRefusalOfAReplacedReadHides() async {
         for laterAnswers in [false, true] {
             let world = await PinWorld()
@@ -538,14 +561,15 @@ struct ChannelPinsOrderTests {
             await world.expectOut("list")
             world.pins.refetch()
             await world.expectOut("list", "list")
-            if laterAnswers {
-                await world.answer(1)
-                await world.answer(0)
-            } else {
+            if laterAnswers { await world.answer(1) }
+            await world.answer(0)
+            #expect(world.pins.pins == nil)
+            if !laterAnswers {
                 await world.answer(0)
                 #expect(world.pins.pins == nil)
-                await world.answer(0)
             }
+            await world.expectOut("list")
+            await world.answer(0)
             #expect(world.shown == [3])
             await world.expectQuiet()
         }
@@ -867,8 +891,8 @@ struct ChannelPinsOrderTests {
         await world.answer(0)
         #expect(world.pins.pins == nil)
         await world.expectOut("list")
-        // The feed is not asked: the connection has told it about the access already.
-        #expect(await world.server.pages == pages)
+        // The feed asks for its rows too.
+        #expect(await world.server.pages == pages + 1)
         await world.answer()
         #expect(world.shown == [3])
         await world.expectQuiet()
@@ -1255,7 +1279,8 @@ struct ChannelPinsOrderTests {
         await world.expectQuiet()
     }
 
-    @Test func anOldRefusalOfAPressHidesNothing() async {
+    /// UL-1076: the list was asked for after the press, but the access can have been lost after its answer.
+    @Test func anOldRefusalOfAPressHidesUntilTheNextList() async {
         let world = await PinWorld()
         await world.server.fail(.answer(404, "channel.not_found"))
         world.press(3, on: false)
@@ -1265,9 +1290,11 @@ struct ChannelPinsOrderTests {
         await world.answer(1)
         await world.answer(0)
         #expect(world.pins.notice == .unpinFailed)
-        #expect(world.shown == [3])
+        #expect(world.pins.pins == nil)
         #expect(!world.feed.accessRefused)
         await world.expectOut("list")
+        await world.answer()
+        #expect(world.shown == [3])
     }
 
     @Test func aRefusalAboutTheMessageHidesNothing() async {
@@ -1621,8 +1648,8 @@ private final class PinChaos {
     private var isUp = true
     private var quietUntil: ContinuousClock.Instant
     /// All of this feed and of nobody before it: where its requests begin, the last refusal, the last list that
-    /// came, and the newest request answered in full.
-    private var (begin, refused, landed, proved) = (0, -1, -1, -1)
+    /// came.
+    private var (begin, refused, landed) = (0, -1, -1)
     /// Presses whose answers were lost: since when, and the next press on the same message.
     private struct Lost {
         let seq: Int
@@ -1720,7 +1747,7 @@ private final class PinChaos {
     }
 
     private func enter() async {
-        (begin, refused, landed, proved) = (await server.asked.count, -1, -1, -1)
+        (begin, refused, landed) = (await server.asked.count, -1, -1)
         (lost, versions, gone, owesRead) = ([], [:], [], false)
         (succeeded, told, isHidden) = ([:], [:], false)
     }
@@ -1823,7 +1850,7 @@ private final class PinChaos {
             if isMine { owesRead = true }
         }
         var refuses = false
-        if case .answer(let status, _)? = request.failure, status == 404, isMine, index > proved {
+        if case .answer(let status, _)? = request.failure, status == 404, isMine {
             isHidden = true
             refuses = isCurrent
         }
@@ -1842,7 +1869,7 @@ private final class PinChaos {
             }
         }
         let (landedBefore, wasHidden) = (landed, isHidden)
-        if isCurrent, isList, request.failure == nil { (proved, landed, isHidden) = (index, index, false) }
+        if isCurrent, isList, request.failure == nil { (landed, isHidden) = (index, false) }
         if isMine, !isList {
             let seq = Int(parts[1])!
             let isMoot = index < succeeded[seq] ?? -1

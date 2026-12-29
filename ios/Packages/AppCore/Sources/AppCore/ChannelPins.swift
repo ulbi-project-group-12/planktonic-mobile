@@ -136,8 +136,8 @@ public final class ChannelPins {
     @ObservationIgnored private(set) var copies: [String: (message: FeedMessage, order: Int)] = [:]
     @ObservationIgnored private var copyCount = 0
     @ObservationIgnored private(set) var deleted: [String: Int] = [:]
-    /// When something was last forgotten to keep the three above small: an answer asked for before that may be older
-    /// than what was known.
+    /// When something was last forgotten to keep the three above small, or a refusal was heard: an answer asked for
+    /// before that may be older than what was known.
     @ObservationIgnored private var forgotAt = 0
     /// In the order they were made.
     @ObservationIgnored private var presses: [Press] = []
@@ -221,7 +221,7 @@ public final class ChannelPins {
 
     private func read() {
         isWanted = false
-        let (askedAt, access) = (SavedOrder.next(), feed?.accessMoment)
+        let askedAt = SavedOrder.next()
         // Its own task: the panel that asked may close.
         traffic.asked += 1
         let task = Task {
@@ -238,7 +238,7 @@ public final class ChannelPins {
                 let answer = try await client.pinsList(path: .init(channelId: channelID)).ok.body.json
                 land(answer.pins.compactMap(Self.pin), askedAt: askedAt)
             } catch {
-                fail(error, askedAt: askedAt, access: access)
+                fail(error, askedAt: askedAt)
             }
         }
         reading = Reading(askedAt: askedAt, task: task)
@@ -279,17 +279,17 @@ public final class ChannelPins {
         if isWanted { want() }
     }
 
-    private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
+    private func fail(_ error: any Error, askedAt: Int) {
         // Also of a read that another one has replaced.
         hold(after: error)
-        feed?.noteStillRefused(error, askedAt: access ?? [])
+        feed?.noteStillRefused(error, askedAt: askedAt)
         let isRefusal = ChannelDirectory.isRefusal(error)
         guard reading?.askedAt == askedAt else {
-            // The later one may fail, so the list goes now. It goes on, and brings the list back if it can.
-            if isRefusal, answeredAt < askedAt, pins != nil {
+            // The later one may have been answered before the access was lost, so the list goes now. One that is out goes
+            // on: its success asks for another one.
+            if isRefusal {
                 hide(WorkspaceFailure(error))
-                // An old answer changes nothing in the feed, so no page of its brings the list back.
-                if feed?.noteRefusedList(askedAt: access ?? []) == false { readAfterRefusal() }
+                hearOfRefusal(askedAt: askedAt)
             }
             // The pause is this channel's news too, also when the later one has ended already.
             if error.apiError?.status == 429 { want() }
@@ -297,7 +297,7 @@ public final class ChannelPins {
         }
         drop()
         if isRefusal {
-            refuse(WorkspaceFailure(error), access: access)
+            refuse(WorkspaceFailure(error), askedAt: askedAt)
         } else {
             loadFailure = WorkspaceFailure(error)
         }
@@ -330,18 +330,26 @@ public final class ChannelPins {
     /// Nothing shows until a read asked for from now on succeeds.
     private func hide(_ failure: WorkspaceFailure) {
         isRefused = true
+        forgotAt = SavedOrder.next()
         pins = nil
         loadFailure = failure
     }
 
-    /// The pins, or a press on them, were refused: the rest of the channel hears it once, and its own read decides.
-    private func refuse(_ failure: WorkspaceFailure, access: [Int]?) {
+    /// The pins, or a press on them, were refused: the rest of the channel hears it, and its own read decides.
+    private func refuse(_ failure: WorkspaceFailure, askedAt: Int) {
         let wasReading = reading != nil
         drop()
         hide(failure)
         tellLost()
-        let isOld = triesAfterRefusal == 0 && feed?.noteRefusedList(askedAt: access ?? []) == false
-        if wasReading || isOld { readAfterRefusal() }
+        hearOfRefusal(askedAt: askedAt)
+        if wasReading { readAfterRefusal() }
+    }
+
+    /// The feed's own read tells whether the channel is closed; when it is not, the pins try again.
+    /// One read more when something asked for later was let in: the refusal may be the older news.
+    private func hearOfRefusal(askedAt: Int) {
+        guard triesAfterRefusal < Self.triesLimit else { return }
+        if feed?.noteRefusedList(askedAt: askedAt, ofPins: true) == false || answeredAt > askedAt { readAfterRefusal() }
     }
 
     /// The server refused the channel to its feed, a mark, a reaction or a thread. Nobody knows here when that was
@@ -412,7 +420,6 @@ public final class ChannelPins {
         }
         for out in earlier where out.overtakenAt == nil { out.overtakenAt = press.at }
         presses.append(press)
-        let access = feed?.accessMoment
         // Its own task: it goes on when the screen is left.
         traffic.asked += 1
         await Task {
@@ -420,7 +427,7 @@ public final class ChannelPins {
             do {
                 done(press, try await send(press))
             } catch {
-                fail(press, error, access: access)
+                fail(press, error)
             }
         }.value
         await idle()
@@ -449,10 +456,10 @@ public final class ChannelPins {
         want()
     }
 
-    private func fail(_ press: Press, _ error: any Error, access: [Int]?) {
+    private func fail(_ press: Press, _ error: any Error) {
         hold(after: error)
         guard !retired else { return }
-        feed?.noteStillRefused(error, askedAt: access ?? [])
+        feed?.noteStillRefused(error, askedAt: press.at)
         let (status, code) = (error.apiError?.status, error.apiError?.code ?? "")
         if !error.neverLeft, status.map({ $0 >= 500 || $0 == 408 }) ?? true {
             // The server may have done it all the same.
@@ -466,8 +473,8 @@ public final class ChannelPins {
         case 403?, 404?:
             tell(press, press.failure)
             // Not a refusal of the account: that says nothing of the channel.
-            if answeredAt < press.at, MessageFeed.closesChannel(error) {
-                return refuse(WorkspaceFailure(error), access: access)
+            if MessageFeed.closesChannel(error) {
+                return refuse(WorkspaceFailure(error), askedAt: press.at)
             }
         default:
             tell(press, press.failure)

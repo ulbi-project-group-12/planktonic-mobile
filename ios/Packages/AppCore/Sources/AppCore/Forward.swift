@@ -171,7 +171,7 @@ extension ChannelDirectory {
         let moves = navigation.moves
         let lookup = navigation.beginOriginalLookup()
         let feed = keptFeed(original.channelID)
-        let access = feed?.accessMoment
+        let askedAt = SavedOrder.next()
         var seq: Int64?
         var outcome: OriginalOutcome = .unavailable
         do {
@@ -184,8 +184,8 @@ extension ChannelDirectory {
             let status = error.apiError?.status
             if status != 403, status != 404 {
                 outcome = .failed
-            } else if MessageFeed.closesChannel(error), isCurrent(ticket), let feed, let access {
-                feed.noteRefused(askedAt: access)
+            } else if MessageFeed.closesChannel(error), isCurrent(ticket) {
+                feed?.noteRefused(askedAt: askedAt)
             }
         }
         guard isCurrent(ticket), navigation.moves == moves, navigation.originalLookup == lookup else { return }
@@ -506,7 +506,7 @@ public final class ForwardMessage: Identifiable {
     private func findWhichIsGone(target: String, by deadline: ContinuousClock.Instant) async {
         sourceInDoubt = true
         let (client, channelID, messageID) = (ticket.client, feed.channelID, message.id)
-        let access = feed.accessMoment
+        let askedAt = SavedOrder.next()
         do {
             let copy = try await bounded(by: deadline) {
                 try await client.messagesList(
@@ -525,7 +525,7 @@ public final class ForwardMessage: Identifiable {
         } catch {
             // Also without the sheet: the feed is still there.
             let isClosed = directory.isCurrent(ticket) && MessageFeed.closesChannel(error)
-                && feed.noteRefused(askedAt: access)
+            if isClosed { feed.noteRefused(askedAt: askedAt) }
             guard isLive else { return }
             if error.apiError?.code == "message.not_found" {
                 originalGone = true

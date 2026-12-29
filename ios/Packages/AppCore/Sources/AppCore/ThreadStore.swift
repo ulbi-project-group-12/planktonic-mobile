@@ -367,7 +367,7 @@ public final class ThreadStore {
             reading = false
             heldChanges = [:]
         }
-        let (missesAtRequest, knownAtRequest, access) = (misses, newestKnown, feed?.accessMoment ?? [])
+        let (missesAtRequest, knownAtRequest, askedAt) = (misses, newestKnown, SavedOrder.next())
         let refusalsAtRequest = refusals
         do {
             let page = try await client.threadsList(
@@ -388,10 +388,10 @@ public final class ThreadStore {
         } catch {
             guard !retired, refusalsAtRequest == refusals else {
                 // Nothing of the thread is left to hide, but the channel may be closed for longer than was known.
-                if MessageFeed.closesChannel(error) { feed?.noteRefused(askedAt: access) }
+                if MessageFeed.closesChannel(error) { feed?.noteRefused(askedAt: askedAt) }
                 return
             }
-            fail(error, of: read, missed: missesAtRequest != misses, access: access)
+            fail(error, of: read, missed: missesAtRequest != misses, askedAt: askedAt)
         }
     }
 
@@ -443,17 +443,17 @@ public final class ThreadStore {
         }
     }
 
-    /// [missed]: a reconnect came since the request. [access]: when it went out.
-    private func fail(_ error: any Error, of read: Read, missed: Bool, access: [Int]) {
+    /// [missed]: a reconnect came since the request. [askedAt]: when it went out.
+    private func fail(_ error: any Error, of read: Read, missed: Bool, askedAt: Int) {
         if let api = error.apiError, api.status == 403 || api.status == 404 {
             clear()
             failure = .notAvailable
-            // An old answer hides the thread, but does not decide: it is asked for again.
-            if missed || feed?.decides(access) == false {
-                firstWanted = true
-            } else if MessageFeed.closesChannel(error) {
+            if MessageFeed.closesChannel(error) {
                 // Not only this message: the channel itself.
-                feed?.noteRefused(askedAt: access)
+                feed?.noteRefused(askedAt: askedAt)
+            } else if missed || feed?.grantedAt ?? 0 > askedAt {
+                // An old answer hides the thread, but does not decide: it is asked for again.
+                firstWanted = true
             }
         } else if root == nil {
             // The reconnect asks once more.
