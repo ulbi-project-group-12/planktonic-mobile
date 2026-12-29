@@ -23,6 +23,7 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.PasswordResetConfirmResponseRemaining
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -30,13 +31,17 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param status
+ * @param remaining
  */
 @Serializable
 
 data class PasswordResetConfirmResponse (
 
     @SerialName(value = "status")
-    val status: kotlin.String
+    val status: kotlin.String,
+
+    @SerialName(value = "remaining")
+    val remaining: PasswordResetConfirmResponseRemaining? = null
 
 ) {
 

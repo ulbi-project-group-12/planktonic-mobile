@@ -27,7 +27,7 @@ interface MessagesApi {
      *  - 400: The channel id or the body failed its contract, or a file cannot be attached (`message.attachment_invalid`)
      *  - 403: Sending to this channel is forbidden
      *  - 404: No such channel
-     *  - 409: clientMsgId was already used in another channel
+     *  - 409: clientMsgId was already used for another message
      *  - 429: Over the per-user send limit; `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param channelId 
@@ -63,7 +63,7 @@ interface MessagesApi {
      *  - 400: The ids or the body failed their contract
      *  - 403: Sending to the target is forbidden, or the message may not go there
      *  - 404: No such channel or message
-     *  - 409: clientMsgId was already used in another channel
+     *  - 409: clientMsgId was already used for another message
      *
      * @param channelId 
      * @param messageId 

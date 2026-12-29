@@ -315,7 +315,7 @@ public protocol APIProtocol: Sendable {
     func authPasskeyDelete(_ input: Operations.AuthPasskeyDelete.Input) async throws -> Operations.AuthPasskeyDelete.Output
     /// Reset the password with the emailed token
     ///
-    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled. The answer names the passkeys and linked accounts that remain.
     ///
     /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
     /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.
@@ -1723,7 +1723,7 @@ extension APIProtocol {
     }
     /// Reset the password with the emailed token
     ///
-    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled. The answer names the passkeys and linked accounts that remain.
     ///
     /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
     /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.

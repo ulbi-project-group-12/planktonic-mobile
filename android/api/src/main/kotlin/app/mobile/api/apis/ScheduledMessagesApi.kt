@@ -26,7 +26,7 @@ interface ScheduledMessagesApi {
      *  - 400: The channel id or the body failed its contract (validation.failed), or sendAt is not in the next year (scheduled_message.send_at_invalid)
      *  - 403: Sending to this channel is forbidden
      *  - 404: No such channel
-     *  - 409: clientMsgId was already used in another channel
+     *  - 409: clientMsgId was already used for another message
      *
      * @param channelId 
      * @param scheduledMessagesCreateRequest 
