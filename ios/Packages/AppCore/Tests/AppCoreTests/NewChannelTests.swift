@@ -52,6 +52,9 @@ private actor ChannelServer {
     private var late: [Post] = []
     private var holdsPosts = false
     private var gates: [Flag] = []
+    /// A refresh of the session waits for it.
+    let refresh = Flag()
+    private(set) var refreshes = 0
     private var listGate: Flag?
     private var listStatus = 200
     /// By slug and key: what the reader may do.
@@ -109,6 +112,11 @@ private actor ChannelServer {
     }
 
     func answer(_ path: String, _ authorization: String?, _ body: String) async -> (Int, String) {
+        if path == "/api/auth/refresh" {
+            refreshes += 1
+            await wait(refresh)
+            return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+        }
         let parts = path.split(separator: "/").map(String.init)
         guard parts.count >= 4, parts[1] == "workspaces" else { return (404, "{}") }
         let slug = parts[2]
@@ -495,6 +503,18 @@ struct NewChannelTests {
         #expect(sheet.access == .open && sheet.canSubmit)
     }
 
+    /// The lists do not know of the refusal: then the sheet says that nothing was created.
+    @Test(arguments: [403, 404])
+    func aRefusalTheListsDoNotKnowOfIsSaid(status: Int) async throws {
+        let world = await ChannelWorld()
+        await world.server.next(.refused(status))
+        let sheet = try world.sheet("new")
+        await sheet.submit()
+        #expect(sheet.access == .open && sheet.failure == .refused && !sheet.mayExist && sheet.canSubmit)
+        sheet.name = "newer"
+        #expect(sheet.failure == nil)
+    }
+
     /// A 404: nothing of the project shows in the chats, and tasks are not told of a project list.
     @Test func aProjectThatIsGoneShowsNothing() async throws {
         let world = await ChannelWorld()
@@ -608,6 +628,25 @@ struct NewChannelTests {
         #expect(sheet.found == nil && world.navigation.channelID == nil)
         await world.directory.load(workspace: "team")
         #expect(sheet.found?.name == "new")
+    }
+
+    /// Given up while the session was being refreshed: the request is not sent again with the new token.
+    @Test func nothingIsSentAgainAfterTheDeadline() async throws {
+        let world = await ChannelWorld()
+        await world.server.next(.refused(401))
+        let sheet = try world.sheet("new")
+        let press = Task { await sheet.submit() }
+        #expect(await until { await world.server.refreshes == 1 })
+        #expect(await until { world.clock.waiting == 1 })
+        world.clock.advance(by: .seconds(31))
+        await press.value
+        #expect(sheet.mayExist && sheet.canSubmit)
+        await world.server.refresh.raise()
+        #expect(await until { world.tokens.tokens?.accessToken == "a2" })
+        // Time enough for a second request.
+        for _ in 0..<10 { await world.directory.load(workspace: "team") }
+        #expect(await world.server.posts.count == 1)
+        #expect(world.rows() == ["general"])
     }
 
     /// Older channels of the name are nobody's answer: open, archived.
@@ -1152,6 +1191,29 @@ struct NewChannelTests {
         #expect(two.name == "new")
         two.name = "newer"
         #expect(try world.sheet().name == "newer")
+    }
+
+    /// The other window has not said it to its reader yet.
+    @Test func anErrorStaysInTheOtherWindow() async throws {
+        let world = await ChannelWorld()
+        let (one, two) = (try world.sheet("general"), try world.sheet("", in: 1))
+        await one.submit()
+        one.cancel()
+        #expect(two.failure == .nameTaken)
+        two.cancel()
+        #expect(try world.sheet().failure == nil)
+    }
+
+    @Test func openingTheFoundChannelLeavesTheErrorOfTheOtherWindow() async throws {
+        let world = await ChannelWorld()
+        await world.server.next(.answerLost())
+        let (one, two) = (try world.sheet("one"), try world.sheet("", in: 1))
+        await one.submit()
+        one.name = "general"
+        await one.submit()
+        #expect(one.openFound() && two.failure == .nameTaken && two.name == "general")
+        two.close()
+        #expect(try world.sheet().failure == nil)
     }
 
     // MARK: the list of channels

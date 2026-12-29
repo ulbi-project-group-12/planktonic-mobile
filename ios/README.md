@@ -168,7 +168,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   through later failures and typing. For it the project's channels must be read before a press, and the button waits.
 - A name is one in the whole workspace, whatever the case, archived channels and ones the reader cannot see included. So a
   409 is said at the name, and only after a lost answer the lists are read too. The issues of a 400 go to their field.
-- A 403 takes the "+" away and a 404 the whole project, until lists asked for later say otherwise. Only the chats, the
+- A 403 takes the "+" away and a 404 the whole project, until lists asked for later say otherwise. If they
+  still allow it, the sheet says that the channel could not be created. Only the chats, the
   search and the names go by it (`ChannelDirectory.chatProjects`): it is no list of projects, so tasks keep theirs.
 - The wait of a 429 holds for every project and for a sheet opened later. Of two waits the later end counts.
 - "Cancel" drops the text, unless it may have made a channel: the reader closes the sheet to look at the list then. A

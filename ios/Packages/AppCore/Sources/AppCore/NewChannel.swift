@@ -251,7 +251,10 @@ public final class NewChannel: Identifiable {
         return project.channelsAreRead ? .open : .loading
     }
 
-    public var failure: Failure? { creation.failure }
+    /// Not said while `access` says more: a 403 and a 404 are `refused` for the case that the lists still allow it.
+    public var failure: Failure? {
+        creation.failure == .refused && (access == .forbidden || access == .gone) ? nil : creation.failure
+    }
     /// After a 429, for every project.
     public var isResting: Bool { directory.channelCreations.isResting }
     /// The request is out, from this sheet or another one of the project.
@@ -285,8 +288,7 @@ public final class NewChannel: Identifiable {
     /// and finds the text again. The text of a sheet that another window shows too stays there.
     public func cancel() {
         guard canClose, isShown else { return }
-        closed = true
-        creation.failure = nil
+        leave()
         if creation.shown.isEmpty, creation.doubt == nil || creation.text.isEmpty {
             directory.channelCreations.remove(creation)
         }
@@ -295,9 +297,14 @@ public final class NewChannel: Identifiable {
     /// The sheet went away. Not by "Cancel", so the next one starts with its text; with its workspace gone, also with
     /// the reason of a refusal, which the reader may not have seen.
     public func close() {
-        let wasShown = isShown
+        if isShown { leave() }
         closed = true
-        if wasShown, creation.shown.isEmpty { creation.failure = nil }
+    }
+
+    /// The reader has seen the failure, unless another window goes on showing it.
+    private func leave() {
+        closed = true
+        if creation.shown.isEmpty { creation.failure = nil }
     }
 
     public func submit() async {
@@ -356,8 +363,12 @@ public final class NewChannel: Identifiable {
             creation.failure =
                 paths.contains("name") ? .nameRefused : paths.contains("description") ? .descriptionRefused : .refused
         // `access` says these two, until a list says otherwise.
-        case 403: if isHere { await directory.creationRefused(projectKey, .forbidden) }
-        case 404: if isHere { await directory.creationRefused(projectKey, .gone) }
+        case 403:
+            creation.failure = .refused
+            if isHere { await directory.creationRefused(projectKey, .forbidden) }
+        case 404:
+            creation.failure = .refused
+            if isHere { await directory.creationRefused(projectKey, .gone) }
         case 409: creation.failure = .nameTaken
         case 429: directory.channelCreations.rest(for: error.apiError?.limitedFor ?? .zero, clock)
         default: creation.failure = .refused
@@ -370,8 +381,7 @@ public final class NewChannel: Identifiable {
     /// it: any other may be in no channel, so the next sheet starts with it.
     public func openFound() -> Bool {
         guard isShown, !isSending, let found else { return false }
-        closed = true
-        creation.failure = nil
+        leave()
         let text = creation.text.trimmed
         if text == creation.doubt?.sent && ChannelCreation.Doubt.isSame(text.name, found.name) {
             directory.channelCreations.remove(creation)
