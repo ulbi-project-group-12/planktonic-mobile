@@ -347,9 +347,6 @@ class MessageRepository @Inject constructor(
     /** Written in this process and never asked to be sent: the server cannot have them yet, also after a sign-out. */
     private val neverSent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    /** On which the user pressed Send or Retry in this process, and which the server has not confirmed. */
-    private val pressedHere = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-
     /**
      * Settlements whose message rows have not arrived yet (`file:ready` is at most once), bounded like
      * the other waiting realtime state. Keys are lowercase file ids; no link or file byte is kept here.
@@ -400,6 +397,7 @@ class MessageRepository @Inject constructor(
 
     fun noteWriting(channelId: String) {
         written.merge(channelId.lowercase(), 1, Int::plus)
+        lostTexts.noteWriting(channelId)
     }
 
     /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */
@@ -1219,6 +1217,7 @@ class MessageRepository @Inject constructor(
     /** Converts a wire copy, whatever brought it: every tombstone is told to [reactions] and [plaques] here. */
     fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity {
         val row = withRememberedSettlements(message.toEntity())
+        lostTexts.hear(row.authorId, row.clientMsgId, row.body)
         if (row.deleted && row.id != null) {
             reactions.noteDeleted(row.channelId, row.id)
             plaques.noteDeleted(row.id)
@@ -1340,7 +1339,7 @@ class MessageRepository @Inject constructor(
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 neverSent += message.clientMsgId
-                pressedHere += message.clientMsgId
+                lostTexts.press(message.clientMsgId)
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
                 try {
                     scheduler.schedule(channelId)
@@ -1366,7 +1365,7 @@ class MessageRepository @Inject constructor(
             val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED && !it.hasInvalidFiles() } ?: return
             withContext(NonCancellable) {
                 dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
-                pressedHere += clientMsgId
+                lostTexts.press(clientMsgId)
                 scheduler.schedule(failed.channelId)
             }
         }
@@ -1526,9 +1525,6 @@ class MessageRepository @Inject constructor(
                 // Not once the session is over, not even to delete it: its author may be back, with the message as
                 // unsent and nothing to put in its place. [settleKept] finds it on the server.
                 val row = entityFromWire(saved)
-                pressedHere -= message.clientMsgId
-                // Deleted with the channel while the request was out.
-                lostTexts.close(listOf(message.clientMsgId))
                 if (isFirst) {
                     row.id?.let { reactions.noteNew(row.channelId, it) }
                     write { storeAnswer(row.copy(reactionsJson = NO_REACTIONS), askedAt = askedAt) }
@@ -1539,6 +1535,8 @@ class MessageRepository @Inject constructor(
             } catch (_: NotSentException) {
                 continue
             } catch (error: HttpException) {
+                // A clear no: as if it had not gone out.
+                if (isFirst && error.code() in 400..499 && error.code() != 408) neverSent += message.clientMsgId
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 noteLost(channelId, sentAt, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
@@ -1885,14 +1883,15 @@ class MessageRepository @Inject constructor(
     private suspend fun justSent(channelId: String, only: Set<String>?): List<LostText> {
         val signIn = signIns.current ?: return emptyList()
         return dao.unsent()
-            .filter { it.channelId == channelId && it.signInId == signIns.currentId && it.clientMsgId in pressedHere && (only == null || it.clientMsgId in only) }
-            .map { LostText(it.clientMsgId, channelId, rootId = null, signIn, it.body, hasFiles = it.attachments().isNotEmpty()) }
+            .filter { it.channelId == channelId && it.signInId == signIns.currentId && (only == null || it.clientMsgId in only) }
+            .map { LostText(it.clientMsgId, channelId, rootId = null, signIn, it.body, hasFiles = it.attachments().isNotEmpty(), mayBeSent = it.clientMsgId !in neverSent) }
     }
 
     /** These went with their channel. The mentions of a message become names again, as they were typed. */
     suspend fun tellLost(texts: List<LostText>) {
         if (texts.isEmpty()) return
-        pressedHere -= texts.mapTo(mutableSetOf()) { it.key }
+        // At once: its save may succeed while Room is asked for the names. A message heard of by then is not told, see [LostTexts.add].
+        lostTexts.add(texts.filter { it.isEdit })
         val ids = texts.filterNot { it.isEdit }.flatMap { mentionedUserIds(it.text) }.distinct()
         val people = try {
             if (ids.isEmpty()) emptyList() else dao.membersOf(ids).distinctBy { it.userId }.map { MentionCandidate(it.userId, it.name) }
@@ -1903,7 +1902,7 @@ class MessageRepository @Inject constructor(
             emptyList()
         }
         val named = withMentionLabels(people)
-        lostTexts.add(texts.map { if (it.isEdit) it else it.copy(text = decodeMentions(it.text, named).first) })
+        lostTexts.add(texts.filterNot { it.isEdit }.map { it.copy(text = decodeMentions(it.text, named).first) })
     }
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
@@ -2101,7 +2100,6 @@ class MessageRepository @Inject constructor(
                 threads.clear()
                 plaques.clear()
                 lostTexts.clear()
-                pressedHere.clear()
                 stored()
                 reactions.clear()
                 newestLive.clear()

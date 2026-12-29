@@ -10,6 +10,7 @@ import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.ThreadComposer
 import app.mobile.ui.feed.ThreadViewModel
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -584,6 +585,57 @@ class ThreadComposerTest {
         composers.removeChannel(base.channel)
         now()
         assertEquals(emptyList<String>(), told())
+    }
+
+    /** What is known of a reply that goes, and the server's copy closes the word (UL-1055). */
+    @Test
+    fun aReplyThatMayBeThereIsToldSo() = threadWorld {
+        val model = shown()
+        val told = { base.messages.lostTexts.all.value.map { it.text to it.mayBeSent } }
+        api.writes += FakeThreadsApi.Write(java.io.IOException("reset"), isDone = true)
+        send(model, "stored")
+        composers.removeChannel(base.channel, null, isLoss = true)
+        now()
+        assertEquals(listOf("stored" to true), told())
+        api.writes += FakeThreadsApi.Write(httpError(400))
+        send(model, "refused")
+        composers.removeChannel(base.channel, null, isLoss = true)
+        now()
+        assertEquals(listOf("stored" to true, "refused" to false), told())
+        reconnect()
+        assertEquals(listOf("refused" to false), told())
+    }
+
+    @Test
+    fun aReplyOnItsWayMayBeThere() = threadWorld {
+        val model = shown()
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        send(model, "on its way")
+        send(model, "behind it")
+        composers.removeChannel(base.channel, null, isLoss = true)
+        now()
+        assertEquals(listOf("on its way" to true, "behind it" to false), base.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
+        gate.complete(Unit)
+        settle()
+        assertEquals(listOf("behind it"), base.messages.lostTexts.all.value.map { it.text })
+    }
+
+    @Test
+    fun aReplysEditThatIsTakenAfterAllIsNotTold() = threadWorld {
+        api.put(serverReply(6, author = ME, body = "old"))
+        reconnect()
+        val model = shown()
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        edit(model, "old", "newer")
+        composers.removeChannel(base.channel, null, isLoss = true)
+        now()
+        assertEquals(listOf("newer" to true), base.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
+        gate.complete(Unit)
+        settle()
+        assertEquals("newer", api.replies[1]!!.last().body)
+        assertEquals(emptyList<String>(), base.messages.lostTexts.all.value.map { it.text })
     }
 
     /** Room fails over the change of the account: the names of the last one do not stay for the next. */

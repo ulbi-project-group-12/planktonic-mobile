@@ -129,6 +129,9 @@ class ThreadComposer internal constructor(
     private val work = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate + workJob)
     private var sender: Job? = null
 
+    /** The reply whose request is out. */
+    private var outgoing: String? = null
+
     /** Grows when everything here goes: a late answer is not for what is written since. */
     private var ends = 0
 
@@ -192,6 +195,7 @@ class ThreadComposer internal constructor(
         val author = signIns.last?.takeIf { it.signIn == signIn && signIns.current == signIn }?.userId ?: return false
         if (hasLeft()) return false
         messages.noteWriting(channelId)
+        messages.lostTexts.press(clientMsgId)
         writeUnsent { it + UnsentReply(clientMsgId, author, body, clock.now()) }
         sendWaiting()
         return true
@@ -201,6 +205,7 @@ class ThreadComposer internal constructor(
     fun retry(clientMsgId: String) {
         if (writtenState.value.unsent.none { it.clientMsgId == clientMsgId && it.status == MessageStatus.FAILED && !it.isFinal }) return
         messages.noteWriting(channelId)
+        messages.lostTexts.press(clientMsgId)
         writeUnsent { all -> all.map { if (it.clientMsgId == clientMsgId) it.copy(refused = false) else it } }
         sendWaiting()
     }
@@ -234,6 +239,7 @@ class ThreadComposer internal constructor(
 
     private suspend fun sendOne(reply: UnsentReply) {
         val place = place()
+        outgoing = reply.clientMsgId
         try {
             val copy = asking({ it.clientMsgId == reply.clientMsgId && it.authorId.equals(reply.authorId, ignoreCase = true) }) { asked ->
                 try {
@@ -250,7 +256,7 @@ class ThreadComposer internal constructor(
                 }
             } ?: return failAll()
             // First the server's copy, then the row goes: it is on screen all the time.
-            messages.lostTexts.close(listOf(reply.clientMsgId))
+            messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body)
             val stays = place == place()
             if (stays) threads.showOwn(rootId, copy)
             drop(reply.clientMsgId)
@@ -258,6 +264,8 @@ class ThreadComposer internal constructor(
         } catch (_: SignInChangedException) {
             // What is here goes with the sign-in.
             failAll()
+        } finally {
+            outgoing = null
         }
     }
 
@@ -439,6 +447,8 @@ class ThreadComposer internal constructor(
         answer = null
         val (result, copy) = change(edit.id, edit.seq, ReplyChange.Edit(body, edit.version)) { threads.update(channelId, rootId, edit.id, body, edit.version) }
         answer = copy
+        // Also when it went with its channel meanwhile.
+        if (result == ChangeResult.Done) messages.lostTexts.hear(edit.authorId, edit.clientMsgId, body)
         return result
     }
 
@@ -509,9 +519,9 @@ class ThreadComposer internal constructor(
     /** What the user has sent or saved here and the server has not confirmed; of it, what [only] names. */
     internal fun justSent(only: Set<String>?): List<LostText> {
         fun goes(name: String?) = only == null || name in only
-        val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body) }
+        val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body, mayBeSent = it.maybeStored || it.clientMsgId == outgoing) }
         val edit = editor.state.value?.takeIf { it.isUnsaved && goes(editName) }
-        return replies + listOfNotNull(edit?.let { LostText("edit:${it.key}", channelId, rootId, signIn, it.text, isEdit = true) })
+        return replies + listOfNotNull(edit?.lost(signIn, rootId))
     }
 
     /** The user is out of the channel: everything goes, or what [only] names. */
@@ -572,6 +582,7 @@ class ThreadComposers @Inject constructor(
 
     init {
         threads.onStored = { _, rootId, replies ->
+            replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body) }
             composers[rootId.lowercase()]?.let { composer ->
                 replies.forEach(composer::hear)
                 scope.launch(Dispatchers.Main.immediate) { replies.forEach(composer::noteStored) }

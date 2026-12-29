@@ -181,8 +181,8 @@ class ClosedChannelUiTest {
         compose.onNodeWithText("Try again").assertDoesNotExist()
     }
 
-    private fun lost(key: String, text: String = "text $key", hasFiles: Boolean = false, isEdit: Boolean = false) =
-        LostText(key, "$CHANNEL", rootId = null, signIn = 1, text, hasFiles, isEdit)
+    private fun lost(key: String, text: String = "text $key", hasFiles: Boolean = false, isEdit: Boolean = false, mayBeSent: Boolean = false) =
+        LostText(key, "$CHANNEL", rootId = null, signIn = 1, text, hasFiles, isEdit, mayBeSent)
 
     private fun clipboard() = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
         .getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text
@@ -198,6 +198,19 @@ class ClosedChannelUiTest {
         compose.onNodeWithText("Text copied.").assertIsDisplayed()
         compose.onNodeWithText("Close").performClick()
         assertEquals(listOf("a", "b", "c"), done)
+    }
+
+    /** Of a request without a clear answer nobody knows. */
+    @Test
+    fun whatMayHaveBeenSentIsSaidSo() {
+        ui = ui.copy(items = null, closure = ChannelClosure.LOST, lost = listOf(lost("a", mayBeSent = true)))
+        feed()
+        compose.onNodeWithText("1 message of yours may not have been sent.")
+            .assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        ui = ui.copy(lost = listOf(lost("a"), lost("b", hasFiles = true, mayBeSent = true), lost("c", mayBeSent = true), lost("d", isEdit = true, mayBeSent = true)))
+        compose.onNodeWithText(
+            "1 message of yours was not sent. 2 messages of yours may not have been sent. The attached files may not have been sent. Your edit may not have been saved.",
+        ).assertExists()
     }
 
     @Test
@@ -238,5 +251,7 @@ class ClosedChannelUiTest {
         ui = ui.copy(lost = listOf(lost("a"), lost("b")))
         compose.onNodeWithText("Не отправлены 2 ваших сообщения.").assertExists()
         compose.onNodeWithText("Скопировать мой текст").assertExists()
+        ui = ui.copy(lost = listOf(lost("a", hasFiles = true, mayBeSent = true), lost("b", mayBeSent = true), lost("c", isEdit = true, mayBeSent = true)))
+        compose.onNodeWithText("2 ваших сообщения, возможно, не отправлены. Прикреплённые файлы, возможно, не отправлены. Ваша правка, возможно, не сохранена.").assertExists()
     }
 }

@@ -5,6 +5,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.ThreadItems
 import app.mobile.chats.ThreadWork
 import app.mobile.data.Clock
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -150,8 +152,9 @@ class LostTextsTest {
         world.messages.send(world.channel, "on its way")
         world.scope.launch { world.messages.drain(world.channel) }
         settle()
+        drop()
         removed()
-        assertEquals(1, lost.size)
+        assertEquals(listOf(true), lost.map { it.mayBeSent })
         answer.complete(Unit)
         settle()
         assertEquals(emptyList<LostText>(), lost)
@@ -168,6 +171,216 @@ class LostTextsTest {
         assertEquals(emptyList<LostText>(), world.messages.lostTexts.all.value)
     }
 
+    private suspend fun Feed.leave() = GroupMembership(
+        SessionApi(world.channelsApi), SessionApi(world.channelsApi), world.sync, world.messages, world.tokens.signIns, EmptyCoroutineContext,
+    ).leave("team", world.channel).also { world.later(20_000) }
+
+    /** The leave's own event may come before its 204, or after it. */
+    @Test
+    fun anOwnLeaveTellsNothingWhicheverComesFirst() {
+        for (eventFirst in listOf(true, false)) feedTest {
+            world.api.createFailure = { IOException("offline") }
+            send("my text")
+            world.channelsApi.leave = {
+                drop()
+                if (eventFirst) removed()
+                assertEquals("not known yet", emptyList<LostText>(), lost)
+            }
+            world.channelsApi.byId = { throw noChannel() }
+            leave()
+            if (!eventFirst) removed()
+            assertTrue(unsent.isEmpty())
+            assertEquals("event first: $eventFirst", emptyList<LostText>(), world.messages.lostTexts.all.value)
+            world.departed.closed(world.departed.ids.value)
+            // Invited again: what goes now is a loss.
+            world.api.listFailure = null
+            world.api.accessAnswer = { null }
+            world.channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+            world.workspaces.refresh()
+            world.conversations.refresh("team")
+            world.connect()
+            world.api.createFailure = { IOException("offline") }
+            send("later")
+            assertEquals(listOf("later"), unsent)
+            removed()
+            assertEquals("event first: $eventFirst", listOf("later"), world.messages.lostTexts.all.value.map { it.text })
+        }
+    }
+
+    /** Its event may also come after the 204, while the rows are still there. */
+    @Test
+    fun whatGoesAfterTheAnswerIsPartOfTheLeave() {
+        val lost = LostTexts()
+        fun add(key: String) {
+            lost.press(key)
+            lost.add(listOf(LostText(key, "$CHANNEL", rootId = null, signIn = 1, key)))
+        }
+        lost.noteLeave("$CHANNEL")
+        lost.noteLeaveAnswer("$CHANNEL", isLeft = true)
+        add("before")
+        assertEquals(emptyList<LostText>(), lost.all.value)
+        lost.noteWriting("$CHANNEL")
+        add("later")
+        assertEquals(listOf("later"), lost.all.value.map { it.key })
+    }
+
+    /** Without a 204 the event was no sign of the leave. */
+    @Test
+    fun aLeaveThatWasNotTakenTellsTheLoss() {
+        for (eventFirst in listOf(true, false)) for (answer in listOf(noChannel(), IOException("reset"))) feedTest {
+            world.api.createFailure = { IOException("offline") }
+            send("my text")
+            world.channelsApi.leave = {
+                drop()
+                if (eventFirst) removed()
+                assertEquals(emptyList<LostText>(), lost)
+                throw answer
+            }
+            world.channelsApi.byId = { throw noChannel() }
+            leave()
+            if (!eventFirst) removed()
+            assertTrue(unsent.isEmpty())
+            assertEquals("event first: $eventFirst, $answer", listOf("my text"), world.messages.lostTexts.all.value.map { it.text })
+        }
+    }
+
+    /** What was told before the leave stays told. */
+    @Test
+    fun aLeaveTakesNoEarlierWord() = feedTest {
+        world.api.createFailure = { IOException("offline") }
+        send("my text")
+        removed()
+        assertEquals(1, lost.size)
+        world.channelsApi.leave = { assertEquals(1, world.messages.lostTexts.all.value.size) }
+        world.channelsApi.byId = { throw noChannel() }
+        leave()
+        assertEquals(1, world.messages.lostTexts.all.value.size)
+    }
+
+    /** Only what is known is said: a request without a clear answer may have been taken. */
+    @Test
+    fun whatMayHaveBeenSentIsToldSo() {
+        suspend fun Feed.told() = lost.map { it.text to it.mayBeSent }
+        feedTest {
+            world.messages.send(world.channel, "never left")
+            removed()
+            assertEquals(listOf("never left" to false), told())
+        }
+        feedTest {
+            drop()
+            send("refused")
+            assertEquals(listOf("refused" to false), told())
+        }
+        feedTest {
+            world.api.lostResponse = true
+            send("stored")
+            drop()
+            removed()
+            assertEquals(listOf("stored" to true), told())
+        }
+        feedTest {
+            world.api.lostResponse = true
+            send("stored")
+            // The refusal of the retry says nothing of the first request.
+            drop()
+            world.messages.drain(world.channel)
+            settle()
+            assertEquals(listOf("stored" to true), told())
+        }
+        feedTest {
+            world.api.createFailure = { httpError(408) }
+            send("no answer")
+            removed()
+            assertEquals(listOf("no answer" to true), told())
+        }
+        feedTest {
+            world.api.createFailure = { httpError(429) }
+            send("limited")
+            world.api.lostResponse = true
+            world.api.createFailure = null
+            world.messages.drain(world.channel)
+            settle()
+            drop()
+            removed()
+            assertEquals(listOf("limited" to true), told())
+        }
+    }
+
+    /** The channel is back, and its page has the message. */
+    @Test
+    fun theServersCopyClosesTheWord() = feedTest {
+        world.api.lostResponse = true
+        send("stored")
+        world.api.createFailure = { httpError(400) }
+        send("refused")
+        drop()
+        removed()
+        assertEquals(listOf("stored", "refused"), lost.map { it.text })
+        world.api.listFailure = null
+        world.api.accessAnswer = { null }
+        world.channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+        world.workspaces.refresh()
+        world.connect()
+        world.messages.refreshLatest(world.channel)
+        world.later(20_000)
+        assertEquals(ChannelClosure.OPEN, model.closure.value)
+        assertEquals(listOf("refused"), lost.map { it.text })
+    }
+
+    /** The copy is heard of while the names of the mentions are asked for: then there is nothing to tell. */
+    @Test
+    fun aCopyThatComesBeforeTheWordCountsToo() = feedTest {
+        world.api.lostResponse = true
+        send("stored")
+        val row = world.messageDao.messages.value.single { it.id == null }
+        val text = LostText(row.clientMsgId, world.channel, rootId = null, signIn = world.tokens.signIns.current!!, "stored", mayBeSent = true)
+        world.messages.entityFromWire(world.api.server.last())
+        world.messages.tellLost(listOf(text))
+        assertEquals(emptyList<LostText>(), lost)
+    }
+
+    /** The answer to the save was lost, and the feed is gone: the server's copy tells that it was taken. */
+    @Test
+    fun theServersCopyOfAnEditClosesItsWord() = feedTest {
+        val own = model.items.value!!.first { it.canEdit }
+        model.startEdit(own)
+        world.api.changeFailure = { IOException("reset") }
+        model.saveEdit(ComposerText("new words"))
+        settle()
+        drop()
+        removed()
+        world.later(20_000)
+        assertEquals(listOf("new words" to true), lost.map { it.text to it.mayBeSent })
+        model.viewModelScope.cancel()
+        val copy = world.api.server.last()
+        world.messages.entityFromWire(copy)
+        assertEquals("the old text", 1, world.messages.lostTexts.all.value.size)
+        world.messages.entityFromWire(copy.copy(body = "new words", version = 2))
+        assertEquals(emptyList<LostText>(), world.messages.lostTexts.all.value)
+    }
+
+    /** The server takes the save after the loss is certain, also when the feed is gone by then. */
+    @Test
+    fun anEditThatIsTakenAfterAllIsNotTold() {
+        for (closed in listOf(false, true)) feedTest {
+            val gate = CompletableDeferred<Unit>()
+            model.startEdit(model.items.value!!.first { it.canEdit })
+            world.api.changeFailure = { gate.await(); null }
+            assertTrue(model.saveEdit(ComposerText("new words")))
+            settle()
+            drop()
+            removed()
+            world.later(20_000)
+            assertEquals(ChannelClosure.LOST, model.closure.value)
+            assertEquals(listOf("new words" to true), lost.map { it.text to it.mayBeSent })
+            if (closed) model.open(idOf("channel:other").toString(), "other")
+            gate.complete(Unit)
+            world.later(20_000)
+            assertEquals("new words", world.api.server.last().body)
+            assertEquals("elsewhere: $closed", emptyList<LostText>(), world.messages.lostTexts.all.value)
+        }
+    }
+
     /** The threads are told which it is. */
     @Test
     fun theThreadsHearWhetherItIsALoss() = feedTest {
@@ -180,9 +393,9 @@ class LostTextsTest {
             }
         }
         val sync = RealtimeSync(world.messages, world.conversations, world.workspaces, world.tokens.signIns, world.scope, threadWork = threads)
-        for (cause in listOf(RealtimeSync.RemovalCause.LOSS, RealtimeSync.RemovalCause.REFUSAL, RealtimeSync.RemovalCause.CONFIRMED_LEAVE)) sync.removeMembership(world.channel, cause) { true }
+        for (cause in listOf(RealtimeSync.RemovalCause.LOSS, RealtimeSync.RemovalCause.REFUSAL, RealtimeSync.RemovalCause.LEAVE, RealtimeSync.RemovalCause.CONFIRMED_LEAVE)) sync.removeMembership(world.channel, cause) { true }
         sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(world.channel)))) })
-        assertEquals(listOf(true, true, false, true), heard)
+        assertEquals(listOf(true, true, true, false, true), heard)
     }
 
     @Test
@@ -211,6 +424,7 @@ class LostTextsTest {
         world.later(5_000)
         assertEquals(ChannelClosure.LOST, model.closure.value)
         assertEquals(listOf("new words" to true), lost.map { it.text to it.isEdit })
+        assertFalse("clearly refused", lost.single().mayBeSent)
         val keys = lost.map { it.key }
         model.closeLost(keys)
         // Away and back.

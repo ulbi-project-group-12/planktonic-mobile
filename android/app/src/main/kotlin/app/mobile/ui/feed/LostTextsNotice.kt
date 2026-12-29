@@ -33,7 +33,9 @@ internal fun LostTextsNotice(texts: List<LostText>, onClose: (keys: List<String>
     if (texts.isEmpty()) return
     val context = LocalContext.current
     var told by remember(texts) { mutableStateOf<Int?>(null) }
-    val messages = texts.count { !it.isEdit }
+    val (unclear, unsent) = texts.partition { it.mayBeSent }
+    val messages = unsent.count { !it.isEdit }
+    val maybe = unclear.count { !it.isEdit }
     val typed = texts.map { it.text }.filter { it.isNotBlank() }
     Card(modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
@@ -41,8 +43,10 @@ internal fun LostTextsNotice(texts: List<LostText>, onClose: (keys: List<String>
                 listOfNotNull(
                     stringResource(R.string.lost_texts_where).takeIf { isInList },
                     if (messages > 0) pluralStringResource(R.plurals.lost_texts_messages, messages, messages) else null,
-                    stringResource(R.string.lost_texts_files).takeIf { texts.any { it.hasFiles } },
-                    stringResource(R.string.lost_texts_edit).takeIf { texts.any { it.isEdit } },
+                    if (maybe > 0) pluralStringResource(R.plurals.lost_texts_messages_maybe, maybe, maybe) else null,
+                    stringResource(if (unclear.any { it.hasFiles }) R.string.lost_texts_files_maybe else R.string.lost_texts_files).takeIf { texts.any { it.hasFiles } },
+                    stringResource(R.string.lost_texts_edit).takeIf { unsent.any { it.isEdit } },
+                    stringResource(R.string.lost_texts_edit_maybe).takeIf { unclear.any { it.isEdit } },
                 ).joinToString(" "),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

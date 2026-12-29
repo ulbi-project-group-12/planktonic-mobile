@@ -26,6 +26,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import app.mobile.R
+import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.MentionPick
 import app.mobile.chats.encodeMentions
 import app.mobile.data.local.MessageEntity
@@ -101,6 +103,12 @@ data class MessageEdit(
 
     /** Save was pressed, and the server has not taken it: what is not typed since. */
     val isUnsaved: Boolean get() = saving || problem != null
+
+    /** For [LostTexts]. */
+    internal fun lost(signIn: Int, rootId: String?): LostText {
+        val mayBeSent = saving || problem?.unsure == true || body in sent
+        return LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true, mayBeSent = mayBeSent, savedBody = sent.lastOrNull() ?: body)
+    }
 
     fun with(field: ComposerText): MessageEdit = copy(
         text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,

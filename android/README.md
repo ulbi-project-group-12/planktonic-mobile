@@ -392,9 +392,11 @@ Versions without a path in their filter leave its links to the browser.
   - A refusal deletes nothing. What waits to be sent, drafts, files and an open edit are hidden, and the words say that they are kept.
     The place in the list and a history window stay in memory, so a reader comes back to the same message. A thread is read again.
   - A loss deletes what is unsent (UL-889). A message, a reply or an edit on which Send, Retry or Save was pressed in this process is told all
-    the same (`LostTexts`): "not sent" with "Copy my text", in the closed channel and thread, and over the chat list for whoever is elsewhere,
-    without the channel's name. In memory only, until it is closed, the sign-in ends or the server turns out to have the message. Files are
-    named, not copied. A leave tells nothing: it has asked.
+    the same (`LostTexts`), with "Copy my text", in the closed channel and thread, and over the chat list for whoever is elsewhere, without
+    the channel's name: "was not sent" when it never left or was clearly refused, "may not have been sent" when a request left without a clear
+    answer. In memory only, until it is closed, the sign-in ends or the server turns out to have it, whichever is heard first. Files are named,
+    not copied. A leave that ends with a 204 tells nothing. Its own `channel:removed` may come before that answer, so what goes meanwhile
+    waits for it, and is told when the answer is another one.
   - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
     said yes. So is a removed one that is refused afterwards: a page asked for in between may still bring rows. The sign-out clears them after

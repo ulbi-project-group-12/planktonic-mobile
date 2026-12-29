@@ -351,6 +351,12 @@
         <item quantity="one">%1$d message of yours was not sent.</item>
         <item quantity="other">%1$d messages of yours were not sent.</item>
     </plurals>
+    <plurals name="lost_texts_messages_maybe">
+        <item quantity="one">%1$d message of yours may not have been sent.</item>
+        <item quantity="other">%1$d messages of yours may not have been sent.</item>
+    </plurals>
+    <string name="lost_texts_files_maybe">The attached files may not have been sent.</string>
+    <string name="lost_texts_edit_maybe">Your edit may not have been saved.</string>
     <string name="lost_texts_files">The attached files were not sent.</string>
     <string name="lost_texts_edit">Your edit was not saved.</string>
     <string name="lost_texts_copy">Copy my text</string>

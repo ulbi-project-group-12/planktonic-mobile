@@ -12,6 +12,7 @@ import app.mobile.chats.ChannelReadTracker
 import app.mobile.chats.ChannelReadPosition
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.LostText
+import app.mobile.chats.LostTexts
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.HistoryWindow
 import app.mobile.chats.LiveMessage
@@ -757,16 +758,20 @@ class FeedViewModel @Inject constructor(
         restoreDrafts()
         viewModelScope.launch {
             // The edit stays here, but nobody gets back to it.
-            var told = 0
+            var told: MessageEdit? = null
             combine(closure, editor.state, ::Pair).collect { (closure, edit) ->
+                told?.let {
+                    val isOther = edit != null && edit.token != it.token
+                    val isBack = closure == ChannelClosure.OPEN && it.channelId.equals(channel.value, ignoreCase = true)
+                    // Saved after all, given up, or open again. One that another took the place of stays told.
+                    if (!isOther && (edit?.isUnsaved != true || isBack)) closeLost(listOf(LostTexts.editKey(it.authorId, it.clientMsgId))) else if (!isOther) return@let
+                    told = null
+                }
                 if (edit == null || !edit.channelId.equals(channel.value, ignoreCase = true)) return@collect
                 val signIn = tokens.session.value?.signIn ?: return@collect
-                if (closure == ChannelClosure.LOST && edit.isUnsaved && told != edit.token) {
-                    told = edit.token
-                    messages.tellLost(listOf(LostText("edit:${edit.key}", edit.channelId, rootId = null, signIn, edit.text, isEdit = true)))
-                } else if (closure == ChannelClosure.OPEN && told == edit.token) {
-                    told = 0
-                    closeLost(listOf("edit:${edit.key}"))
+                if (closure == ChannelClosure.LOST && edit.isUnsaved && told == null) {
+                    told = edit
+                    messages.tellLost(listOf(edit.lost(signIn, rootId = null)))
                 }
             }
         }

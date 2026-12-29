@@ -369,6 +369,14 @@
         <item quantity="many">Не отправлено %1$d ваших сообщений.</item>
         <item quantity="other">Не отправлено %1$d ваших сообщений.</item>
     </plurals>
+    <plurals name="lost_texts_messages_maybe">
+        <item quantity="one">%1$d ваше сообщение, возможно, не отправлено.</item>
+        <item quantity="few">%1$d ваших сообщения, возможно, не отправлены.</item>
+        <item quantity="many">%1$d ваших сообщений, возможно, не отправлено.</item>
+        <item quantity="other">%1$d ваших сообщений, возможно, не отправлено.</item>
+    </plurals>
+    <string name="lost_texts_files_maybe">Прикреплённые файлы, возможно, не отправлены.</string>
+    <string name="lost_texts_edit_maybe">Ваша правка, возможно, не сохранена.</string>
     <string name="lost_texts_files">Прикреплённые файлы не отправлены.</string>
     <string name="lost_texts_edit">Ваша правка не сохранена.</string>
     <string name="lost_texts_copy">Скопировать мой текст</string>
