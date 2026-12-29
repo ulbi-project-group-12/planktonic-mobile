@@ -29724,7 +29724,7 @@ public enum Operations {
     }
     /// Reset the password with the emailed token
     ///
-    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled. The answer names the passkeys and linked accounts that remain.
     ///
     /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
     /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.
@@ -39657,7 +39657,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// clientMsgId was already used in another channel
+            /// clientMsgId was already used for another message
             ///
             /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/post(Messages_create)/responses/409`.
             ///
@@ -42614,7 +42614,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// clientMsgId was already used in another channel
+            /// clientMsgId was already used for another message
             ///
             /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)/responses/409`.
             ///
@@ -52690,7 +52690,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// clientMsgId was already used in another channel
+            /// clientMsgId was already used for another message
             ///
             /// - Remark: Generated from `#/paths//api/channels/{channelId}/scheduled-messages/post(ScheduledMessages_create)/responses/409`.
             ///

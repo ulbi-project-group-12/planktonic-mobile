@@ -459,7 +459,7 @@
     },
     "/api/auth/password-reset/confirm": {
       "post": {
-        "description": "Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.",
+        "description": "Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled. The answer names the passkeys and linked accounts that remain.",
         "operationId": "Auth_confirmPasswordReset",
         "parameters": [],
         "requestBody": {
@@ -32604,7 +32604,7 @@
             }
           },
           "409": {
-            "description": "clientMsgId was already used in another channel",
+            "description": "clientMsgId was already used for another message",
             "content": {
               "application/json": {
                 "schema": {
@@ -33694,7 +33694,7 @@
             }
           },
           "409": {
-            "description": "clientMsgId was already used in another channel",
+            "description": "clientMsgId was already used for another message",
             "content": {
               "application/json": {
                 "schema": {
@@ -41001,7 +41001,7 @@
             }
           },
           "409": {
-            "description": "clientMsgId was already used in another channel",
+            "description": "clientMsgId was already used for another message",
             "content": {
               "application/json": {
                 "schema": {
@@ -54447,6 +54447,7 @@
           "scheduled_message.send_at_invalid",
           "scheduled_message.sending",
           "scheduled_message.expired",
+          "scheduled_message.already_sent",
           "file.not_found",
           "file.too_large",
           "file.upload_forbidden",
@@ -54504,6 +54505,28 @@
             "enum": [
               "password_reset"
             ]
+          },
+          "remaining": {
+            "description": "Other ways into the account that the reset did not change: the number of passkeys and the providers of the linked accounts.",
+            "type": "object",
+            "properties": {
+              "passkeys": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "linked": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "passkeys",
+              "linked"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

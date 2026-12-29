@@ -19,7 +19,7 @@ interface PasswordResetApi {
     /**
      * POST api/auth/password-reset/confirm
      * Reset the password with the emailed token
-     * Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
+     * Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled. The answer names the passkeys and linked accounts that remain.
      * Responses:
      *  - 200: Password reset; every session was revoked
      *  - 400: Password fails the policy

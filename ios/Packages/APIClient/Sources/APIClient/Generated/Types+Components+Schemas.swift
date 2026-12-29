@@ -964,6 +964,7 @@ extension Components {
             case scheduledMessage_sendAtInvalid = "scheduled_message.send_at_invalid"
             case scheduledMessage_sending = "scheduled_message.sending"
             case scheduledMessage_expired = "scheduled_message.expired"
+            case scheduledMessage_alreadySent = "scheduled_message.already_sent"
             case file_notFound = "file.not_found"
             case file_tooLarge = "file.too_large"
             case file_uploadForbidden = "file.upload_forbidden"
@@ -1566,16 +1567,51 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse`.
         public struct PasswordResetConfirmResponse: Codable, Hashable, Sendable {
+            /// Other ways into the account that the reset did not change: the number of passkeys and the providers of the linked accounts.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse/remaining`.
+            public struct RemainingPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse/remaining/linked`.
+                public var linked: [Swift.String]
+                /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse/remaining/passkeys`.
+                public var passkeys: Swift.Int
+                /// Creates a new `RemainingPayload`.
+                ///
+                /// - Parameters:
+                ///   - linked:
+                ///   - passkeys:
+                public init(
+                    linked: [Swift.String],
+                    passkeys: Swift.Int
+                ) {
+                    self.linked = linked
+                    self.passkeys = passkeys
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case linked
+                    case passkeys
+                }
+            }
+            /// Other ways into the account that the reset did not change: the number of passkeys and the providers of the linked accounts.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse/remaining`.
+            public var remaining: Components.Schemas.PasswordResetConfirmResponse.RemainingPayload?
             /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse/status`.
             public var status: Swift.String
             /// Creates a new `PasswordResetConfirmResponse`.
             ///
             /// - Parameters:
+            ///   - remaining: Other ways into the account that the reset did not change: the number of passkeys and the providers of the linked accounts.
             ///   - status:
-            public init(status: Swift.String) {
+            public init(
+                remaining: Components.Schemas.PasswordResetConfirmResponse.RemainingPayload? = nil,
+                status: Swift.String
+            ) {
+                self.remaining = remaining
                 self.status = status
             }
             public enum CodingKeys: String, CodingKey {
+                case remaining
                 case status
             }
         }

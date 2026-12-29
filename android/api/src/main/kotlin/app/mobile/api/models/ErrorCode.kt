@@ -706,6 +706,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "scheduled_message.expired")
     SCHEDULED_MESSAGE_PERIOD_EXPIRED("scheduled_message.expired"),
 
+    @SerialName(value = "scheduled_message.already_sent")
+    SCHEDULED_MESSAGE_PERIOD_ALREADY_SENT("scheduled_message.already_sent"),
+
     @SerialName(value = "file.not_found")
     FILE_PERIOD_NOT_FOUND("file.not_found"),
 

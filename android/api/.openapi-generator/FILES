@@ -316,6 +316,7 @@ src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsRp.kt
 src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsUser.kt
 src/main/kotlin/app/mobile/api/models/PasskeyRequestOptions.kt
 src/main/kotlin/app/mobile/api/models/PasswordResetConfirmResponse.kt
+src/main/kotlin/app/mobile/api/models/PasswordResetConfirmResponseRemaining.kt
 src/main/kotlin/app/mobile/api/models/PinsList200Response.kt
 src/main/kotlin/app/mobile/api/models/PinsList200ResponsePinsInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectAddMemberRequest.kt
