@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.Tokens
+import app.mobile.chats.ForwardKeys
 import app.mobile.chats.LiveMessageKind
 import app.mobile.data.local.ForwardedOriginal
 import app.mobile.ui.feed.ForwardFailure
@@ -410,6 +411,90 @@ class ForwardTest {
         runNow()
         assertEquals("m1", sheet?.preview)
         assertEquals(1, process.messagesApi.aroundIds.size)
+    }
+
+    @Test
+    fun aMessageOfAChannelThatWasClosedIsReadByTheNextProcessToo() {
+        for (isParked in listOf(false, true)) forwardTest {
+            process.messages.refreshLatest(source)
+            start()
+            if (isParked) process.currentWorkspace.set("other")
+            process.messages.noteRefused(source, process.messages.reactions.nextMoment())
+            runNow()
+            if (isParked) {
+                process.messages.askAccess(source)
+                runNow()
+                assertFalse(source in process.messages.closedChannels)
+            }
+            process.end()
+            assertEquals(0, process.messagesApi.aroundIds.size)
+            val hold = CompletableDeferred<Unit>()
+            process.messagesApi.afterAround = { hold.await() }
+            process.currentWorkspace.set("team")
+            process = process.reborn()
+            process.arrive()
+            test.advanceTimeBy(1_000)
+            runNow()
+            assertEquals("parked $isParked", ForwardHidden.UNCONFIRMED to null, sheet?.hidden to sheet?.preview)
+            hold.complete(Unit)
+            runNow()
+            assertEquals("m1" to 1, sheet?.preview to process.messagesApi.aroundIds.size)
+        }
+    }
+
+    /** None of the keys may go: the oldest pair could make a second copy after a restart. */
+    @Test
+    fun withTooManyPairsInDoubtOnlyThoseGoOutAgain() = forwardTest {
+        start()
+        model.pick("$DESIGN")
+        server.after = { IOException("reset") }
+        repeat(ForwardKeys.MAX_DOUBTS) { press(note = "note $it") }
+        assertEquals(ForwardKeys.MAX_DOUBTS, server.sent.size)
+        press(note = "one more")
+        assertEquals(listOf(ForwardFailure.TOO_MANY_DOUBTS, false, false), sheet!!.let { listOf(it.failure, it.canSubmit, it.otherMayExist) })
+        assertEquals("not sent", ForwardKeys.MAX_DOUBTS, server.sent.size)
+        assertTrue("${process.savedText().length}", process.savedText().length < 40 * 180 + 400)
+        process.end()
+        server.after = { null }
+        process = process.reborn()
+        process.arrive()
+        test.advanceUntilIdle()
+        press()
+        assertEquals("nor by the next process", ForwardKeys.MAX_DOUBTS, server.sent.size)
+        press(note = "note 0")
+        assertEquals(keys().first(), keys().last())
+        assertEquals(ForwardKeys.MAX_DOUBTS, server.copies.size)
+        assertNull(sheet)
+    }
+
+    @Test
+    fun theSheetCanBeUsedAgainAfterThirtySecondsWhateverRoomDoes() = forwardTest {
+        process.messages.refreshLatest(source)
+        start()
+        process.messagesApi.server.replaceAll { if (it.id == idOf("message:1")) it.copy(body = "edited", version = 2) else it }
+        // A write of Room is not given up with its caller.
+        process.messageDao.afterUpsert = { kotlinx.coroutines.awaitCancellation() }
+        refuse(404, "channel.not_found")
+        press(DESIGN)
+        assertTrue(sheet!!.sending)
+        test.advanceTimeBy(30_001)
+        runNow()
+        assertFalse(sheet!!.sending)
+        model.dismiss()
+        assertNull(sheet)
+    }
+
+    @Test
+    fun aCountThatRoomDoesNotTellHoldsNoSheet() = forwardTest {
+        start()
+        process.conversations.doubtCount("$SECRET")
+        process.conversationDao.beforeRows = { kotlinx.coroutines.awaitCancellation() }
+        val settling = test.launch { process.conversations.needsSettling("team") }
+        runNow()
+        refuse(404, "channel.not_found")
+        press(DESIGN)
+        assertEquals(false to ForwardFailure.TARGET_GONE, sheet!!.sending to failure)
+        settling.cancel()
     }
 
     @Test
@@ -926,6 +1011,15 @@ class ForwardTest {
         runNow()
         assertEquals("$CHANNEL" to 2L, taken()?.let { it.channelId to it.seq })
         assertNull(model.notice.value)
+    }
+
+    @Test
+    fun aDeletedOriginalIsGone() = forwardTest {
+        process.messagesApi.server.replaceAll { if (it.id == idOf("message:2")) it.copy(body = "", version = 2, deletedAt = gone) else it }
+        model.openOriginal(original)
+        runNow()
+        assertNull(taken())
+        assertTrue(model.notice.value is ForwardNotice.OriginalGone)
     }
 
     @Test

@@ -467,7 +467,7 @@ class FeedViewModel @Inject constructor(
                         presented.window.messages.forEach { unsentInWindow -= it.authorId to it.clientMsgId }
                         shownRows(rows, presented, unsentInWindow)
                     }
-                    val changing = confirmed.filter { own.showing(it) != null }.mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
+                    val changing = confirmed.filter(own::isPending).mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
                     val shown = confirmed.map(own::over).map { messages.withFileSettlements(it, settlements) }
                     val tracker = ensureReadTracker()
                     if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
@@ -996,6 +996,7 @@ class FeedViewModel @Inject constructor(
                     loadedItems = null
                     archivedState.value = false
                     takesReactionsState.value = false
+                    listedState.value = false
                     clearNavigationState()
                     changes.coroutineContext.cancelChildren()
                     noticeState.value = null
@@ -1158,6 +1159,7 @@ class FeedViewModel @Inject constructor(
         if (switching) {
             archivedState.value = false
             takesReactionsState.value = false
+            listedState.value = false
             roster.forget()
         }
         visitSignIn = tokens.session.value?.signIn

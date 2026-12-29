@@ -651,6 +651,7 @@ Versions without a path in their filter leave its links to the browser.
   deletion is on its way. The sheet offers what the web offers (`ForwardTargets.kt`). A target and a note, compared as the
   server keeps it, have one `clientMsgId` as long as the sheet lives, so a press after a lost answer makes no second copy;
   the keys in doubt, the note and the target are saved for the next process (`ForwardDrafts`), nothing of the message is.
+  No key in doubt is dropped: with 40 of them a new pair is refused, and those can still go out again.
   Only an answer that the server gives after it looked for the copy ends a doubt (`ForwardAnswer.endsDoubt`). The request
   goes through the `@SingleShot` client: a repeat by OkHttp itself could make "offline" a lie, and that client does not
   note the access of the channel in the path, which a refusal of the target would close. `channel.not_found` does not say

@@ -834,6 +834,7 @@
     <string name="forward_forbidden">Сообщение из закрытого канала или переписки нельзя переслать в открытый канал.</string>
     <string name="forward_target_gone">Выбранный канал вам недоступен.</string>
     <string name="forward_rate_limited">Слишком часто. Повторите через несколько секунд.</string>
+    <string name="forward_too_many_doubts">Слишком много попыток осталось без ясного ответа. Повторите одну из них: с тем же получателем и той же заметкой второй копии не будет.</string>
     <string name="forward_unconfirmed">Сообщение скрыто, пока канал не удастся проверить.</string>
     <string name="forward_done">Сообщение переслано</string>
     <string name="forward_mark">Переслано · %1$s</string>

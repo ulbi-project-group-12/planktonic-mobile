@@ -320,6 +320,7 @@ private fun failureText(failure: ForwardFailure): Int = when (failure) {
     ForwardFailure.SEND_FORBIDDEN -> R.string.forward_send_forbidden
     ForwardFailure.FORWARD_FORBIDDEN -> R.string.forward_forbidden
     ForwardFailure.TARGET_GONE -> R.string.forward_target_gone
+    ForwardFailure.TOO_MANY_DOUBTS -> R.string.forward_too_many_doubts
     ForwardFailure.RATE_LIMITED -> R.string.forward_rate_limited
     ForwardFailure.FAILED -> R.string.error_unavailable
 }

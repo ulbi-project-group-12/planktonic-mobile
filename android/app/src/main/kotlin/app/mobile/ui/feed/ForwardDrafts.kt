@@ -48,7 +48,6 @@ private data class SavedForward(
 class ForwardDrafts(private val savedState: SavedStateHandle, private val texts: SavedTexts) {
     private class Kept(val draft: ForwardDraft) {
         val beginning = NewTaskDrafts.beginning(draft.note, ForwardViewModel.NOTE_MAX)
-        val doubts = draft.doubts.takeLast(MAX_DOUBTS)
         val fits = beginning.length == draft.note.length
     }
 
@@ -66,7 +65,7 @@ class ForwardDrafts(private val savedState: SavedStateHandle, private val texts:
         if (released) return true
         val kept = Kept(draft)
         drafts[key] = kept
-        val length = kept.beginning.length + FIXED + kept.doubts.size * DOUBT
+        val length = kept.beginning.length + FIXED + draft.doubts.size * DOUBT
         texts.put(this to key, draft.note, length, least = length) { save() }
         return kept.fits
     }
@@ -98,7 +97,7 @@ class ForwardDrafts(private val savedState: SavedStateHandle, private val texts:
                 key.owner, key.slug, draft.channelId, draft.messageId,
                 note = kept.beginning,
                 target = draft.target,
-                doubts = kept.doubts,
+                doubts = draft.doubts,
                 cut = draft.cut || !kept.fits,
                 isGone = draft.isGone,
                 isDoubted = draft.isDoubted,
@@ -117,9 +116,6 @@ class ForwardDrafts(private val savedState: SavedStateHandle, private val texts:
 
     companion object {
         const val SAVED = "feed.forward"
-
-        /** Nobody loses that many answers in one sheet; the newest are kept. */
-        const val MAX_DOUBTS = 20
 
         /** The ids and the names of the fields, and those of one doubt, in characters. */
         private const val FIXED = 300

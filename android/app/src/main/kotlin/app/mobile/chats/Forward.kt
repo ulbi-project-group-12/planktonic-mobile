@@ -54,6 +54,9 @@ class ForwardKeys(former: List<ForwardDoubt> = emptyList()) {
     /** Another pair than [pair] got no clear answer. */
     fun hasOther(pair: ForwardPair?): Boolean = doubtful.any { it != pair }
 
+    /** No key more fits in the saved state, and one that is lost could make a second copy: only a pair in doubt goes out, with the key it has. */
+    fun hasNoRoomFor(pair: ForwardPair): Boolean = pair !in doubtful && doubtful.size >= MAX_DOUBTS
+
     /** No clear answer: the copy may exist. */
     fun doubt(pair: ForwardPair) {
         doubtful += pair
@@ -72,6 +75,11 @@ class ForwardKeys(former: List<ForwardDoubt> = emptyList()) {
     /** For the next process, with [sending], whose answer it will not hear. */
     fun saved(sending: ForwardPair?): List<ForwardDoubt> =
         (doubtful + setOfNotNull(sending)).mapNotNull { pair -> keys[pair]?.let { ForwardDoubt(pair, it) } }
+
+    companion object {
+        /** All of them are saved, in at most 7,200 characters a sheet (two bytes each). */
+        const val MAX_DOUBTS = 40
+    }
 }
 
 /** The copy that the server made. */

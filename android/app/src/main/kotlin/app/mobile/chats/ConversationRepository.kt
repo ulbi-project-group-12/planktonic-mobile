@@ -124,6 +124,7 @@ class ConversationRepository @Inject constructor(
     private var eventClock = 0L
 
     /** List requests in the order they started, and the newest one whose answer each workspace has. */
+    @Volatile
     private var listRequests = 0L
     private val answeredRequests = mutableMapOf<String, Long>()
 
@@ -234,8 +235,8 @@ class ConversationRepository @Inject constructor(
     private val listAnswersState = MutableStateFlow<Map<String, ListAnswer>>(emptyMap())
     val listAnswers: StateFlow<Map<String, ListAnswer>> = listAnswersState.asStateFlow()
 
-    /** The number of the last list request: only a list with a greater one was asked for after now. */
-    suspend fun listsAsked(): Long = unreadLock.withLock { listRequests }
+    /** The number of the last list request: only a list with a greater one was asked for after now. It waits for nothing: a read of Room may hold the lock. */
+    fun listsAsked(): Long = listRequests
 
     /** Whether a list of [slug] has been read and stored since the start or the sign-in: until then the stored one is old. */
     suspend fun hasListAnswer(slug: String): Boolean = unreadLock.withLock { slug in answeredRequests }

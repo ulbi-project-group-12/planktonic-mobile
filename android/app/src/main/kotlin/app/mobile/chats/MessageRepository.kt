@@ -240,6 +240,9 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
         return pending.firstOrNull { it.body == null } ?: pending.lastOrNull { it.version >= confirmed.version }
     }
 
+    /** An edit or a deletion of [row] has no answer yet, whether it shows or not. */
+    internal fun isPending(row: MessageEntity): Boolean = byMessage[keyOf(row)]?.pending?.isNotEmpty() == true
+
     private fun with(row: MessageEntity, entry: Entry?): OwnChanges =
         OwnChanges(if (entry == null) byMessage - keyOf(row) else byMessage + (keyOf(row) to entry))
 
@@ -1018,7 +1021,7 @@ class MessageRepository @Inject constructor(
 
     private val rereadsFlow = MutableSharedFlow<MessageEntity>(extraBufferCapacity = 64)
 
-    /** Messages of [readAgain], for the windows that Room knows nothing of. */
+    /** Messages of [readAgain] and [readById], for the windows that Room knows nothing of. */
     val rereads: SharedFlow<MessageEntity> = rereadsFlow
 
     /** From before a request: the channel's [failedCatchUps] and the [connection]. */
@@ -1621,7 +1624,10 @@ class MessageRepository @Inject constructor(
         val rows = if (isListed) readPage(channelId, isSingle = true, request).rows else messagesApi(request).messages.map(::entityFromWire)
         rows.firstOrNull { it.id.equals(messageId, ignoreCase = true) }?.also { row ->
             storeReread(channelId, listOf(row), removals)
-            write { answersFlow.tryEmit(row) }
+            write {
+                answersFlow.tryEmit(row)
+                rereadsFlow.tryEmit(row)
+            }
         }
     }
 

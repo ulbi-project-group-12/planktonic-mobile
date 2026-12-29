@@ -155,6 +155,7 @@ class ForwardSheetTest {
             ForwardFailure.SEND_FORBIDDEN to "You cannot send messages to this channel.",
             ForwardFailure.FORWARD_FORBIDDEN to "cannot be forwarded to a public channel.",
             ForwardFailure.TARGET_GONE to "The chosen channel is not available to you.",
+            ForwardFailure.TOO_MANY_DOUBTS to "Repeat one of them",
             ForwardFailure.RATE_LIMITED to "You are going too fast.",
         )) {
             state = state.copy(failure = failure)

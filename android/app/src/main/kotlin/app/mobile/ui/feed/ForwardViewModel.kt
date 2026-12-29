@@ -34,6 +34,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +81,9 @@ enum class ForwardFailure {
     FORWARD_FORBIDDEN,
     TARGET_GONE,
     RATE_LIMITED,
+
+    /** See [app.mobile.chats.ForwardKeys.hasNoRoomFor]. */
+    TOO_MANY_DOUBTS,
     FAILED,
 }
 
@@ -210,7 +214,7 @@ class ForwardViewModel @Inject constructor(
         val isLost: Boolean get() = isGone || copy?.deleted == true || messages.plaques.isDeleted(messageId)
 
         /** Until a read asked for from now on has the message, nothing of it may show. For the next process too. */
-        val isDoubted: Boolean get() = doubtedAt > provenAt || wasClosed || hidden == ForwardHidden.CHANNEL
+        val isDoubted: Boolean get() = doubtedAt > provenAt || wasClosed
 
         val hidden: ForwardHidden?
             get() = when {
@@ -241,6 +245,7 @@ class ForwardViewModel @Inject constructor(
         /** The warning of a lost answer stands whenever its target and note are the chosen ones, also after other presses. */
         fun shownFailure(target: ForwardTarget?, pair: ForwardPair?): ForwardFailure? {
             if (sending != null) return null
+            if (pair != null && keys.hasNoRoomFor(pair)) return ForwardFailure.TOO_MANY_DOUBTS
             // Newer lists offer it again: whether it can be read now is not known.
             if (pair == null || !keys.isDoubtful(pair)) return if (failure == ForwardFailure.TARGET_GONE && target != null) ForwardFailure.FAILED else failure
             if (hidden == ForwardHidden.CHANNEL || hidden == ForwardHidden.MESSAGE) return ForwardFailure.UNCLEAR_SOURCE_GONE
@@ -254,7 +259,7 @@ class ForwardViewModel @Inject constructor(
         }
 
         fun canSubmit(target: ForwardTarget?): Boolean =
-            sending == null && rest?.isActive != true && target != null && note.length <= NOTE_MAX && hidden.let { it == null || it == ForwardHidden.UNCONFIRMED }
+            pair()?.let(keys::hasNoRoomFor) != true && sending == null && rest?.isActive != true && target != null && note.length <= NOTE_MAX && hidden.let { it == null || it == ForwardHidden.UNCONFIRMED }
     }
 
     private val mutableState = MutableStateFlow<ForwardState?>(null)
@@ -389,14 +394,25 @@ class ForwardViewModel @Inject constructor(
                     open.doubtedAt = maxOf(open.doubtedAt, asked)
                     show(open)
                     askedAgain = ++open.moment
-                    source = forwards.read(open.place.signIn, open.channelId, open.messageId)
+                    source = readFor(open)
                 }
             }
             answered(open, pair, answer, asked, source, askedAgain)
         }
     }
 
-    private suspend fun answered(open: Sheet, pair: ForwardPair, answer: ForwardAnswer, asked: Int, source: FoundMessage?, askedAgain: Int) {
+    /** The write of the row into Room ends no sooner for a caller that gives up, so nobody waits for it past the time limit. */
+    private suspend fun readFor(open: Sheet): FoundMessage {
+        val reading = viewModelScope.async { forwards.read(open.place.signIn, open.channelId, open.messageId) }
+        try {
+            return reading.await()
+        } finally {
+            reading.cancel()
+        }
+    }
+
+    /** Nothing here waits: whatever the answer was, the sheet can be used again. */
+    private fun answered(open: Sheet, pair: ForwardPair, answer: ForwardAnswer, asked: Int, source: FoundMessage?, askedAgain: Int) {
         var refreshes = false
         when (answer) {
             is ForwardAnswer.Done -> {
@@ -473,7 +489,7 @@ class ForwardViewModel @Inject constructor(
         if (open.checking?.isActive == true || open.sending != null) return
         open.checking = viewModelScope.launch {
             val asked = ++open.moment
-            val answer = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { forwards.read(open.place.signIn, open.channelId, open.messageId) }
+            val answer = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { readFor(open) }
             if (open.place.signIn != signIns.current) return@launch
             open.checking = null
             noteSource(open, answer, asked)
@@ -643,7 +659,7 @@ class ForwardViewModel @Inject constructor(
             note = shown.note,
             sending = shown.sending != null,
             failure = shown.shownFailure(target, pair),
-            otherMayExist = shown.sending == null && shown.keys.hasOther(pair),
+            otherMayExist = shown.sending == null && shown.keys.hasOther(pair) && pair?.let(shown.keys::hasNoRoomFor) != true,
             canSubmit = shown.canSubmit(target),
             cut = shown.cut,
             keptInFull = kept,
@@ -692,8 +708,11 @@ class ForwardViewModel @Inject constructor(
         looking = viewModelScope.launch {
             val answer = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { forwards.find(now.signIn, original) }
             if (place.value != now || !openings.isNewest(wish)) return@launch
-            val seq = (answer as? FoundMessage.Here)?.row?.seq
+            val found = (answer as? FoundMessage.Here)?.row
+            val seq = found?.seq
             when {
+                // Its place is still in the feed, without what the reader wants to see.
+                found?.deleted == true -> noticeState.value = ForwardNotice.OriginalGone()
                 seq != null -> openings.offer(ChannelOpening(original.channelId, now.signIn, now.slug, wish, yields = true, seq = seq))
                 answer == FoundMessage.Gone || answer == FoundMessage.Refused || answer == FoundMessage.Missing -> noticeState.value = ForwardNotice.OriginalGone()
                 answer != FoundMessage.SignInEnded -> noticeState.value = ForwardNotice.OriginalFailed()
