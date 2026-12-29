@@ -7,7 +7,7 @@ private let listBody = #"[{"id":"0190f5c4-0000-7000-8000-000000000001","name":"T
 private let inviteToken = "invite-secret-token"
 
 private func freshDefaults() -> UserDefaults {
-    UserDefaults(suiteName: "workspace-tests-\(UUID().uuidString)")!
+    InMemoryDefaults()
 }
 
 private func signedIn() -> InMemoryTokenStore {

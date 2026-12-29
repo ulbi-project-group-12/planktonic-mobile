@@ -701,7 +701,7 @@ final class Device {
             tokens = DeviceTokens(device.keychain, life: life)
             let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
             self.api = api
-            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, draftStorage: drafts, uploadsRoot: device.uploadsRoot, clock: device.clock)
+            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, draftStorage: drafts, uploadsRoot: device.uploadsRoot, defaults: InMemoryDefaults(), clock: device.clock)
             self.session = session
             directory = ChannelDirectory(
                 client: api, outbox: { session.outbox },
