@@ -187,6 +187,8 @@ public final class SessionStore {
     private let attachmentsRoot: URL
     /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
     private let uploadsRoot: URL
+    /// Keeps the app's language (`ProfileLanguage.apply`).
+    private let defaults: UserDefaults
     private let clock: any PauseClock
     /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
     /// session is discarded instead of replacing that session's user.
@@ -204,7 +206,7 @@ public final class SessionStore {
     public init(
         client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
         draftStorage: (any DraftStorage)? = nil, attachmentsRoot: URL = AttachmentStore.defaultCacheRoot,
-        uploadsRoot: URL = UploadFiles.defaultRoot,
+        uploadsRoot: URL = UploadFiles.defaultRoot, defaults: UserDefaults = .standard,
         clock: any PauseClock = SystemPauseClock()
     ) {
         sessionClient = client
@@ -213,6 +215,7 @@ public final class SessionStore {
         self.draftStorage = draftStorage
         self.attachmentsRoot = attachmentsRoot
         self.uploadsRoot = uploadsRoot
+        self.defaults = defaults
         self.clock = clock
         state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
         noteSignIn()
@@ -587,7 +590,7 @@ public final class SessionStore {
         if let locale = me.locale {
             // A language this version does not know stays as it is, here and on the server: the
             // user chose it in a newer app or on the web.
-            if let language = ProfileLanguage(rawValue: locale) { ProfileLanguage.apply(language) }
+            if let language = ProfileLanguage(rawValue: locale) { ProfileLanguage.apply(language, defaults: defaults) }
         } else {
             // Accounts from before UL-451 have no saved language. Use the app's language once so
             // letters and pushes follow what the user is reading.
@@ -666,7 +669,7 @@ public final class SessionStore {
             CurrentUser(
                 id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
                 tz: answer.tz, locale: answer.locale))
-        ProfileLanguage.apply(language)
+        ProfileLanguage.apply(language, defaults: defaults)
     }
 
     /// Saves the editable profile fields (UL-712). Every argument left nil keeps its server value;
@@ -691,7 +694,7 @@ public final class SessionStore {
                     id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
                     tz: answer.tz, locale: answer.locale))
             if let saved = answer.locale, let language = ProfileLanguage(rawValue: saved) {
-                ProfileLanguage.apply(language)
+                ProfileLanguage.apply(language, defaults: defaults)
             }
         }
     }

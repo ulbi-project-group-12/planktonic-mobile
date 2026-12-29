@@ -1064,7 +1064,7 @@ struct LostChannelsTests {
             await device.app.realtime.handle(
                 SocketEvent(payload: #"["\#(sign.rawValue)",{"workspaceSlug":"team",\#(about)}]"#)!)
         case .invitation:
-            let defaults = try #require(UserDefaults(suiteName: "lost-\(UUID().uuidString)"))
+            let defaults = InMemoryDefaults()
             _ = await WorkspaceStore(client: device.app.api, defaults: defaults).accept(PendingInvite(token: "t"))
         case .uploadLink:
             let before = device.app.directory.membership(of: general)

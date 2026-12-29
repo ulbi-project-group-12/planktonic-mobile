@@ -75,9 +75,9 @@ private struct App {
         let authenticated = APIFactory.authenticatedClient(
             configuration: configuration, transport: transport, tokens: tokens,
             onSessionEnded: {}, onUpdateRequired: { _ in })
-        session = SessionStore(client: authenticated, tokens: tokens, clock: ManualClock())
+        session = SessionStore(client: authenticated, tokens: tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         workspaces = WorkspaceStore(
-            client: authenticated, defaults: UserDefaults(suiteName: "sign-in-tests-\(UUID().uuidString)")!)
+            client: authenticated, defaults: InMemoryDefaults())
         let session = session
         directory = ChannelDirectory(client: authenticated, outbox: { session.outbox }, clock: ManualClock())
     }
@@ -316,7 +316,7 @@ struct RequestSignInTests {
         }
         let store = WorkspaceStore(
             client: client(transport, InMemoryTokenStore(first)),
-            defaults: UserDefaults(suiteName: "sign-in-tests-\(UUID().uuidString)")!)
+            defaults: InMemoryDefaults())
         let write = Task { await store.create(name: "Mine", slug: "mine") }
         await asked.untilRaised()
         await store.load()
@@ -337,7 +337,7 @@ struct RequestSignInTests {
                 ? (201, #"{"id":"0190f5c4-0000-7000-8000-000000000003","name":"Mine","slug":"mine"}"#)
                 : (200, #"{"workspaceSlug":"mine","outcome":"joined"}"#)
         }
-        let defaults = UserDefaults(suiteName: "sign-in-tests-\(UUID().uuidString)")!
+        let defaults = InMemoryDefaults()
         let store = WorkspaceStore(client: client(transport, InMemoryTokenStore(first)), defaults: defaults)
         let write = Task {
             created

@@ -172,7 +172,7 @@ private struct ChannelWorld {
         let outbox = Outbox(client: session.current, accountID: me, clock: ManualClock())
         self.outbox = outbox
         directory = ChannelDirectory(client: session, outbox: { outbox }, clock: ManualClock())
-        let defaults = UserDefaults(suiteName: "channel-about-\(UUID().uuidString)")!
+        let defaults = InMemoryDefaults()
         defaults.set(current, forKey: "workspace.current")
         workspaces = WorkspaceStore(client: session, defaults: defaults)
     }
@@ -1655,7 +1655,7 @@ struct ChannelInvitationTests {
     private func aSignInOwnsTheLinkBeforeAnyScreenShows(early: Early) async throws {
         let world = ChannelWorld(signedIn: false)
         let api: SessionClient = client(MethodTransport(server: world.server), world.tokens)
-        let session = SessionStore(client: api, tokens: world.tokens, clock: ManualClock())
+        let session = SessionStore(client: api, tokens: world.tokens, defaults: InMemoryDefaults(), clock: ManualClock())
         session.onSignIn = { world.workspaces.claimChannelInvite() }
         let login = "POST /api/auth/login"
         let pair = (200, #"{"accessToken":"a1","refreshToken":"r1"}"#)
