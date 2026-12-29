@@ -252,6 +252,17 @@ class FakeSendScheduler : SendScheduler {
         resumed += channelId
     }
 
+    val scheduledReplies = mutableListOf<String>()
+    val resumedReplies = mutableListOf<String>()
+
+    override fun scheduleReplies(channelId: String) {
+        scheduledReplies += channelId
+    }
+
+    override fun resumeReplies(channelId: String) {
+        resumedReplies += channelId
+    }
+
     override fun cancelAll() {
         cancelled++
     }

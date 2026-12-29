@@ -109,7 +109,7 @@ class Drafts @Inject constructor(
     /** What was typed meanwhile wins. */
     private fun showStored() {
         fields.forEach { (key, field) -> if (field.draft.text.isEmpty()) stored(key)?.let(field::show) }
-        write()
+        flush()
     }
 
     val restoredReplies: StateFlow<RestoredReplies?> get() = ledger.restored

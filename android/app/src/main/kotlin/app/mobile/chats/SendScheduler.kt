@@ -6,6 +6,7 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -25,6 +26,11 @@ interface SendScheduler {
     /** For messages that may have no worker: one that is there already is left as it is. */
     fun resume(channelId: String)
 
+    /** The same two for the replies in the channel's threads (UL-1046). */
+    fun scheduleReplies(channelId: String)
+
+    fun resumeReplies(channelId: String)
+
     fun cancelAll()
 }
 
@@ -35,22 +41,29 @@ interface SendScheduler {
  * APPEND_OR_REPLACE rather than KEEP: with KEEP, a message written while a worker is finishing its
  * last pass would be left with no worker at all. An appended worker that finds nothing pending ends
  * at once.
+ *
+ * The replies of a channel have a chain of their own: their worker waits out a pause of the server and a slow disk, and no
+ * message waits behind it.
  */
 @Singleton
 class WorkManagerSendScheduler @Inject constructor(@ApplicationContext private val context: Context) : SendScheduler {
-    override fun schedule(channelId: String) = enqueue(channelId, ExistingWorkPolicy.APPEND_OR_REPLACE)
+    override fun schedule(channelId: String) = enqueue<SendMessagesWorker>("send:$channelId", channelId, ExistingWorkPolicy.APPEND_OR_REPLACE)
 
     // Reconnects would only lengthen a chain that waits for its next attempt.
-    override fun resume(channelId: String) = enqueue(channelId, ExistingWorkPolicy.KEEP)
+    override fun resume(channelId: String) = enqueue<SendMessagesWorker>("send:$channelId", channelId, ExistingWorkPolicy.KEEP)
 
-    private fun enqueue(channelId: String, policy: ExistingWorkPolicy) {
-        val request = OneTimeWorkRequestBuilder<SendMessagesWorker>()
+    override fun scheduleReplies(channelId: String) = enqueue<SendRepliesWorker>("replies:$channelId", channelId, ExistingWorkPolicy.APPEND_OR_REPLACE)
+
+    override fun resumeReplies(channelId: String) = enqueue<SendRepliesWorker>("replies:$channelId", channelId, ExistingWorkPolicy.KEEP)
+
+    private inline fun <reified W : ListenableWorker> enqueue(chain: String, channelId: String, policy: ExistingWorkPolicy) {
+        val request = OneTimeWorkRequestBuilder<W>()
             .setInputData(workDataOf(SendMessagesWorker.CHANNEL_ID to channelId))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_SECONDS, TimeUnit.SECONDS)
             .addTag(TAG)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("send:$channelId", policy, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(chain, policy, request)
     }
 
     override fun cancelAll() {
@@ -63,21 +76,20 @@ class WorkManagerSendScheduler @Inject constructor(@ApplicationContext private v
     }
 }
 
-/** Sends a channel's pending messages, and the replies in its threads; a network or server failure retries later. */
+/** Sends a channel's pending messages; a network or server failure retries later. */
 @HiltWorker
 class SendMessagesWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val messages: MessageRepository,
-    private val threads: ThreadWork,
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val channelId = inputData.getString(CHANNEL_ID) ?: return Result.success()
-        val last = runAttemptCount + 1 >= MAX_ATTEMPTS
-        // Neither waits for the other: a message that the server does not take now says nothing of a reply.
-        val results = listOf(messages.drain(channelId, last), threads.sendReplies(channelId, last))
         // Done also when it gave up, so a worker appended behind this one still runs.
-        return if (DrainResult.Retry in results) Result.retry() else Result.success()
+        return when (messages.drain(channelId, last = runAttemptCount + 1 >= MAX_ATTEMPTS)) {
+            DrainResult.Done -> Result.success()
+            DrainResult.Retry -> Result.retry()
+        }
     }
 
     companion object {
@@ -85,5 +97,21 @@ class SendMessagesWorker @AssistedInject constructor(
 
         /** With 10 s exponential backoff, about 20 minutes of trying before giving up. */
         const val MAX_ATTEMPTS = 8
+    }
+}
+
+/** Has [ThreadWork] send the replies of a channel that wait on the disk (UL-1046), with the attempts of [SendMessagesWorker]. */
+@HiltWorker
+class SendRepliesWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted params: WorkerParameters,
+    private val threads: ThreadWork,
+) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val channelId = inputData.getString(SendMessagesWorker.CHANNEL_ID) ?: return Result.success()
+        return when (threads.sendReplies(channelId, last = runAttemptCount + 1 >= SendMessagesWorker.MAX_ATTEMPTS)) {
+            DrainResult.Done -> Result.success()
+            DrainResult.Retry -> Result.retry()
+        }
     }
 }

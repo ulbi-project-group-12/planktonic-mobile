@@ -89,8 +89,12 @@ class StoredRepliesTest {
         isListed = true
         base.workspaceApi.projects = { listOf(project("CORE")) }
         base.channelsApi.channels = { if (isListed) listOf(channel("general", archivedAt = archivedAt).copy(id = CHANNEL)) else emptyList() }
-        test()
-        base.dao.draftFailure = null
+        try {
+            test()
+        } finally {
+            // Also when it failed: a write that is still refused would be repeated for ever.
+            base.dao.draftFailure = null
+        }
     }
 
     private fun ThreadWorld.rows() = base.dao.drafts.value
@@ -111,7 +115,7 @@ class StoredRepliesTest {
             api.heldWrite = CompletableDeferred()
             if (!isDone) api.writes += fate(IOException("lost"))
             first.send("one", "two")
-            assertEquals(1, first.scheduler.scheduled.distinct().size)
+            assertEquals(1, first.scheduler.scheduledReplies.distinct().size)
             first.end()
             api.heldWrite = null
 
@@ -312,7 +316,7 @@ class StoredRepliesTest {
         val gate = CompletableDeferred<Unit>()
         api.heldWrite = gate
         process.send("one")
-        assertEquals(listOf(base.channel), process.scheduler.scheduled)
+        assertEquals(listOf(base.channel), process.scheduler.scheduledReplies)
         val passes = List(2) { process.scope.async { process.composers.sendReplies(base.channel, last = true) } }
         settle()
         assertTrue(passes.all { it.isActive })
@@ -343,7 +347,39 @@ class StoredRepliesTest {
         base.dao.drafts.value = listOf(row("one", 1), row("two", 2, ReplyFailure.STOPPED).copy(channelId = "other"), kept)
         val next = Process(this)
         next.messages.resumeSending()
-        assertEquals(listOf(base.channel), next.scheduler.resumed)
+        assertEquals(listOf(base.channel), next.scheduler.resumedReplies)
+    }
+
+    /** Its last attempt found the disk unread: what is read later has the same answer, sent or "not sent". */
+    @Test
+    fun repliesReadAfterTheLastAttemptGetItsAnswer() {
+        for (isOnline in listOf(true, false)) world {
+            base.dao.drafts.value = listOf(row("one", 1), row("two", 2))
+            base.dao.draftFailure = IOException("busy")
+            if (!isOnline) base.channelsApi.channels = { throw IOException("offline") }
+            val next = Process(this)
+            assertEquals(DrainResult.Done, next.pass(last = true))
+            base.dao.draftFailure = null
+            settle()
+            assertEquals("online $isOnline", if (isOnline) emptyList() else listOf("one!", "two!"), next.lines())
+            assertEquals("online $isOnline", if (isOnline) listOf("one", "two") else emptyList(), bodies())
+            assertEquals("online $isOnline", next.unsent().associate { it.body to it.failure }, failures())
+        }
+    }
+
+    /** With attempts left they wait for the next one. */
+    @Test
+    fun repliesReadAfterAnEarlierAttemptWait() = world {
+        base.dao.drafts.value = listOf(row("one", 1))
+        base.dao.draftFailure = IOException("busy")
+        val next = Process(this)
+        assertEquals(DrainResult.Retry, next.pass())
+        base.dao.draftFailure = null
+        settle()
+        assertEquals(listOf("one…"), next.lines())
+        assertTrue(api.created.isEmpty())
+        assertEquals(DrainResult.Done, next.pass())
+        assertEquals(listOf("one"), bodies())
     }
 
     // The limit.
@@ -407,6 +443,43 @@ class StoredRepliesTest {
         // It is the person's: the next one has none.
         process.messages.onSignOut()
         assertEquals(0, process.messages.sendLimit.left(base.testTime))
+    }
+
+    /** It begins while the app looks whether the channel still takes replies. */
+    @Test
+    fun aLimitMetDuringTheLookAtTheChannelCounts() {
+        for (ms in listOf(60_000L, 4_000L)) world {
+            val process = Process(this)
+            val gate = CompletableDeferred<Unit>()
+            base.conversationDao.beforeObserveChannel = { gate.await() }
+            process.send("one")
+            process.messages.sendLimit.note(ms, base.testTime)
+            base.conversationDao.beforeObserveChannel = {}
+            gate.complete(Unit)
+            now()
+            assertTrue("$ms", api.created.isEmpty())
+            assertEquals("$ms", listOf(if (ms > SendLimit.SHORT_MS) "one!" else "one…"), process.lines())
+            base.testAdvance(ms)
+            assertEquals("$ms", if (ms > SendLimit.SHORT_MS) emptyList() else listOf("one"), bodies())
+        }
+    }
+
+    /** Room may refuse the end of a session: the limit is the person's all the same, and so is what is known of the channels. */
+    @Test
+    fun aSessionThatRoomCannotEndTakesItsLimitAlong() = world {
+        val process = Process(this)
+        base.api.listFailure = { IOException("offline") }
+        runCatching { process.messages.refreshLatest(base.channel) }
+        assertEquals(setOf(base.channel), process.messages.failing.value)
+        api.writes += fate(limited(60_000))
+        base.dao.draftFailure = IOException("full")
+        process.send("one")
+        base.tokens.signIns.change {
+            base.tokens.save(null)
+            assertTrue(runCatching { process.messages.onSignOut() }.isFailure)
+        }
+        assertEquals(0, process.messages.sendLimit.left(base.testTime))
+        assertTrue(process.messages.failing.value.isEmpty())
     }
 
     @Test
@@ -474,6 +547,25 @@ class StoredRepliesTest {
         assertEquals(listOf("new", "held"), bodies())
     }
 
+    /** The clock was set back and the disk is read late: one that fails meanwhile was sent after those it had, and stops none of them. */
+    @Test
+    fun aReplyStoppedBeforeTheDiskIsReadIsTheLastOne() = world {
+        base.dao.drafts.value = listOf(row("old", 100_000), row("older", 90_000))
+        base.dao.draftFailure = IOException("busy")
+        val first = Process(this)
+        api.writes += fate(IOException("offline"))
+        first.send("new")
+        base.dao.draftFailure = null
+        settle()
+        assertEquals(listOf("older…", "old…", "new!"), first.lines())
+        first.end()
+        val next = Process(this)
+        assertEquals(listOf("older…", "old…", "new!"), next.lines())
+        next.list()
+        assertEquals(listOf("older", "old"), bodies())
+        assertEquals(listOf("new!"), next.lines())
+    }
+
     // The end of a session and of a channel.
 
     /** As the messages: they come back to the same person as not sent, and none goes by itself. */
@@ -491,9 +583,9 @@ class StoredRepliesTest {
                 first.composers.onSignOut()
             }
             base.dao.draftFailure = null
-            first.scheduler.scheduled.clear()
+            first.scheduler.scheduledReplies.clear()
             settle()
-            assertTrue("no worker for it", first.scheduler.scheduled.isEmpty())
+            assertTrue("no worker for it", first.scheduler.scheduledReplies.isEmpty())
             first.end()
             val requests = api.created.size
             for (person in listOf("$ADA", "$ME")) {
@@ -596,7 +688,7 @@ class StoredRepliesTest {
 
     /**
      * Whatever happens, and wherever the process ends: the server has each text once at most and in the order sent as far as
-     * nothing was refused, nothing sent is lost, nothing goes before a list, and what is over never comes back.
+     * nothing was refused or sent before the disk was read, nothing sent is lost, nothing goes before a list, and what is over never comes back.
      */
     @Test
     fun anyOrderKeepsTheRules() {
@@ -609,14 +701,25 @@ class StoredRepliesTest {
             val sent = mutableListOf<String>()
             val over = mutableSetOf<String>()
             val refused = mutableSetOf<String>()
+            val early = mutableSetOf<String>()
+            val channels = base.channelsApi.channels
             val log = mutableListOf<String>()
+            fun restart() {
+                process.end()
+                // The clock may be set back meanwhile.
+                if (random.nextInt(3) == 0) now = random.nextLong(1, 100_000)
+                process = Process(this)
+                isNamed = false
+                hasPressed = false
+            }
+            fun text() = "text ${++count}".also { sent += it }
             repeat(25) {
-                val step = random.nextInt(11)
+                val step = random.nextInt(15)
                 log += "$step"
                 val requests = api.created.size
                 when (step) {
                     0, 1, 2 -> {
-                        val text = "text ${++count}"
+                        val text = text()
                         when (random.nextInt(8)) {
                             0 -> api.writes += fate(IOException("offline"))
                             1 -> api.writes += fate(IOException("answer lost"), isDone = true)
@@ -629,14 +732,11 @@ class StoredRepliesTest {
                             }
                         }
                         process.send(text)
-                        sent += text
                         hasPressed = true
                         if (api.heldWrite != null || random.nextInt(4) == 0) {
                             process.end()
                             api.heldWrite = null
-                            process = Process(this)
-                            isNamed = false
-                            hasPressed = false
+                            restart()
                         }
                         api.writes.clear()
                     }
@@ -650,12 +750,7 @@ class StoredRepliesTest {
                         now()
                         over += it.body
                     }
-                    5, 6 -> {
-                        process.end()
-                        process = Process(this)
-                        isNamed = false
-                        hasPressed = false
-                    }
+                    5, 6 -> restart()
                     7 -> {
                         process.list()
                         isNamed = true
@@ -673,17 +768,74 @@ class StoredRepliesTest {
                         base.dao.draftFailure = null
                         settle()
                     }
+                    11 -> {
+                        // Sent before the disk is read, which may take them before it gives what it has.
+                        base.dao.draftFailure = IOException("busy")
+                        restart()
+                        repeat(random.nextInt(1, 3)) {
+                            if (random.nextInt(3) == 0) api.writes += fate(IOException("offline"))
+                            if (random.nextBoolean()) base.dao.draftFailure = null
+                            process.send(text().also { early += it })
+                        }
+                        hasPressed = true
+                        api.writes.clear()
+                        base.dao.draftFailure = null
+                        settle()
+                    }
+                    12 -> {
+                        // A limit during the look at the channel.
+                        val gate = CompletableDeferred<Unit>()
+                        base.conversationDao.beforeObserveChannel = { gate.await() }
+                        process.send(text())
+                        hasPressed = true
+                        process.messages.sendLimit.note(random.nextLong(1, 20_000), base.testTime)
+                        base.conversationDao.beforeObserveChannel = {}
+                        gate.complete(Unit)
+                        now()
+                        assertEquals("seed $seed, $log: in the limit", requests, api.created.size)
+                    }
+                    13 -> {
+                        // The server ends the session, and Room refuses its last writes for a while.
+                        base.dao.draftFailure = IOException("full")
+                        if (random.nextBoolean()) api.writes += fate(IOException("answer lost"), isDone = random.nextBoolean())
+                        process.send(text())
+                        api.writes.clear()
+                        process.messages.sendLimit.note(60_000, base.testTime)
+                        base.tokens.signIns.change {
+                            base.tokens.save(null)
+                            runCatching { process.messages.onSignOut() }
+                            process.composers.onSignOut()
+                        }
+                        assertEquals("seed $seed, $log", 0, process.messages.sendLimit.left(base.testTime))
+                        base.dao.draftFailure = null
+                        settle()
+                        base.tokens.save(Tokens("access $count", "refresh"))
+                        base.tokens.noteUser("$ME")
+                        restart()
+                    }
+                    14 -> {
+                        // The last attempt of the worker finds the disk unread.
+                        base.dao.draftFailure = IOException("busy")
+                        restart()
+                        isNamed = random.nextBoolean()
+                        if (!isNamed) base.channelsApi.channels = { throw IOException("offline") }
+                        assertEquals("seed $seed, $log", DrainResult.Done, process.pass(last = true))
+                        base.channelsApi.channels = channels
+                        base.dao.draftFailure = null
+                        settle()
+                        assertTrue("seed $seed, $log: no answer", process.unsent().none { it.failure == null })
+                    }
                 }
                 refused += process.unsent().filter { it.failure == ReplyFailure.REFUSED }.map { it.body }
                 val there = "seed $seed, $log"
-                if (!isNamed && !hasPressed && step > 2) assertEquals("$there: no list yet", requests, api.created.size)
+                if (!isNamed && !hasPressed && step in 3..11) assertEquals("$there: no list yet", requests, api.created.size)
                 assertEquals(there, bodies().distinct(), bodies())
                 assertEquals("$there: one key each", api.created.distinct().size, api.created.map { it.first }.distinct().size)
                 val shown = process.unsent().map { it.body }
                 assertEquals("$there: lost", emptyList<String>(), sent - shown.toSet() - bodies().toSet() - over)
                 assertTrue("$there: came back", shown.none { it in over })
                 assertEquals("$there: order", sent.filter { it in shown }, shown)
-                val inOrder = bodies().filter { it !in refused }
+                val inOrder = bodies().filter { it !in refused && it !in early }
                 assertEquals("$there: order there", sent.filter { it in inOrder }, inOrder)
                 assertEquals(there, "", process.composer.draft.draft.text)
             }

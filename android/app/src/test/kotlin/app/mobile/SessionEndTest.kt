@@ -215,7 +215,7 @@ class SessionEndTest {
         val after = feed().filter { it.status != MessageStatus.SENT }
         assertEquals(before.map { it.clientMsgId to it.channelId }, after.map { it.clientMsgId to it.channelId })
         assertEquals(listOf(file), after.first().attachments())
-        assertEquals("nothing is sent by itself", emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed)
+        assertEquals("nothing is sent by itself", emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed + scheduler.scheduledReplies + scheduler.resumedReplies)
         assertEquals(0, rows("kept_messages"))
 
         messages.retry("$ME", after.first().clientMsgId)
@@ -460,7 +460,7 @@ class SessionEndTest {
         messages.drain(channel)
 
         assertEquals("only its author may send it", failed("of the last session"), unsent())
-        assertEquals(emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed)
+        assertEquals(emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed + scheduler.scheduledReplies + scheduler.resumedReplies)
     }
 
     /** Between the press and the first look at who is signed in; another person may be in by then. */

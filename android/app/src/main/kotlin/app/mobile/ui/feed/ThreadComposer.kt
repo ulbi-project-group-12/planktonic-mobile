@@ -362,6 +362,8 @@ class ThreadComposer internal constructor(
         while (true) {
             // Lost, archived or closed after the press; or a copy came during the pause.
             if (isLimited() || !takesReplies() || !isUnsent(reply)) return null
+            // Another thread or a message met one during that look.
+            if (limitLeft() > 0) continue
             try {
                 return threads.create(channelId, rootId, reply.clientMsgId, reply.body)
             } catch (error: HttpException) {
@@ -703,6 +705,9 @@ class ThreadComposers @Inject constructor(
     /** The user's replies that the server has shown before that, by `clientMsgId`, the deleted ones too: none of them is unsent. */
     private val heard = mutableMapOf<String, DraftKey>()
 
+    /** Channels whose last attempt found the disk unread, in lower case: what it brings gets that attempt's answer. */
+    private val overdue = mutableSetOf<String>()
+
     private val textsState = MutableStateFlow<Map<String, ThreadTexts>>(emptyMap())
 
     /** By the root's id. */
@@ -733,6 +738,8 @@ class ThreadComposers @Inject constructor(
                 over.forEach { drafts.replyIsOver(it.channelId, it.slot, it.id) }
                 unsent.groupBy { it.channelId to it.slot }.forEach { (thread, rows) -> of(thread.first, thread.second)?.restore(rows) }
                 heard.clear()
+                composers.values.filter { it.isHeld && it.channelId in overdue && !isOpen(it.channelId) }.forEach { it.giveUpHeld() }
+                overdue.clear()
                 restoredFor.value = restored.signIn
             }
         }
@@ -752,9 +759,8 @@ class ThreadComposers @Inject constructor(
             val signIn = signIns.current
             val isRead = withTimeoutOrNull(DISK_MS) { restoredFor.first { it == signIn } } != null
             fun all() = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
-            // The reply stays as it is on the disk, for the next start.
-            if (!isRead) return@withContext if (last) DrainResult.Done else DrainResult.Retry
-            if (all().any { it.isHeld }) {
+            if (!isRead && !last) return@withContext DrainResult.Retry
+            if (!isRead || all().any { it.isHeld }) {
                 val isConfirmed = try {
                     conversations.confirmNamed(channelId)
                 } catch (cancelled: CancellationException) {
@@ -766,6 +772,7 @@ class ThreadComposers @Inject constructor(
                 }
                 val isReady = isConfirmed && isOpen(channelId)
                 if (!isReady && !last) return@withContext DrainResult.Retry
+                if (restoredFor.value != signIn) overdue += channelId.lowercase()
                 all().filter { it.isHeld }.forEach { if (isReady) it.sendHeld() else it.giveUpHeld() }
             }
             all().forEach { it.awaitSending() }
@@ -832,6 +839,7 @@ class ThreadComposers @Inject constructor(
         val all = composers.values.toList()
         composers.clear()
         heard.clear()
+        overdue.clear()
         all.forEach { it.end(givesUp) }
         refresh()
     }

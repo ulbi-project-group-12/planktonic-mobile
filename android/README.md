@@ -776,9 +776,11 @@ Versions without a path in their filter leave its links to the browser.
     goes by itself, once and with the same key, after a list that this process read names the channel, which is not archived and not
     closed; it does not matter whether its thread is opened. One behind a stopped reply is stopped too. A failed one waits for the user:
     a stopped one goes with any Retry or new reply, a refused one with its own Retry, and after a 409 or in a deleted thread there is only Delete.
-  - `ThreadComposers` is the only sender. The worker of the send queue (`SendMessagesWorker`) is asked for with each such row; it starts
+  - `ThreadComposers` is the only sender. A worker (`SendRepliesWorker`) is asked for with each such row; it starts
     `ThreadComposers`, reads the list if there is none yet, and waits for the end, so a reply goes out with the app closed too and never twice at
-    a time. After its last attempt the reply says "not sent", and so does every reply of a session that the server ended.
+    a time. It has a chain of its own per channel, so no message waits behind a reply's pause. After its last attempt the reply says "not sent", also
+    one that the disk gave back only later, and so does every reply of a session that the server ended.
+  - The order of the replies is that of `sentAt`, which only grows, whatever the clock does. What was sent before the disk was read comes after all that it had.
   - What is typed before the disk was read wins over the stored text; a field nobody touched erases nothing. After a restart the caret is at the end.
   - A sign-out erases the drafts with the unsent messages; when Room fails, before anything is read at the next start. A session that the
     server ended keeps them 30 days for the same person. Nobody else sees or erases them.

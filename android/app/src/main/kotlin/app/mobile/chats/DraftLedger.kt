@@ -150,11 +150,14 @@ class DraftLedger @Inject constructor() {
     /** What became of the reply [id]; null: it is on its way again. False when that is known. */
     @Synchronized
     fun noteFailure(id: String, failure: ReplyFailure?): Boolean {
-        val row = unconfirmed[id]?.takeIf { it.failure != failure }?.copy(failure = failure) ?: return false
-        unconfirmed[id] = row
-        // The field may have a later text by now: only the first write takes its place.
-        replies[id] = DraftWrite(row.authorId, row.signInId, DraftKey(row.channelId, row.slot), row, replyId = id, ofField = replies[id]?.ofField == true)
+        rewrite(unconfirmed[id]?.takeIf { it.failure != failure }?.copy(failure = failure) ?: return false)
         return true
+    }
+
+    /** The field may have a later text by now: only the first write takes its place, see also [noteWritten]. */
+    private fun rewrite(row: DraftEntity) {
+        unconfirmed[row.id] = row
+        replies[row.id] = DraftWrite(row.authorId, row.signInId, DraftKey(row.channelId, row.slot), row, replyId = row.id, ofField = replies[row.id]?.ofField == true)
     }
 
     /** The next process has the reply [id] from the disk. */
@@ -194,7 +197,9 @@ class DraftLedger @Inject constructor() {
         }
         if (write.replyId != null) {
             if (write.replyId in unconfirmed) stored += write.replyId
-            if (replies[write.replyId] === write) replies -= write.replyId
+            val next = replies[write.replyId]
+            // It has taken the field's place: one that was asked for meanwhile must not do so again.
+            if (next === write) replies -= write.replyId else if (next?.row != null) replies[write.replyId] = DraftWrite(next.authorId, next.signInId, next.key, next.row, replyId = next.replyId, ofField = false)
             return
         }
         val slot = slots[write.key]?.takeIf { owner?.id == write.signInId } ?: return
@@ -221,13 +226,19 @@ class DraftLedger @Inject constructor() {
             val slot = slots[key]
             if (slot == null) slots[key] = Slot(Draft(row.id, row.text, picksOf(row), isRestored = true), row.id) else slot.onDisk = slot.onDisk ?: row.id
         }
+        // Those sent since the start come after all that the disk had, also when the clock was set back in between.
+        var last = sent.filter { it.id !in unconfirmed }.maxOfOrNull { it.sentAt ?: 0 } ?: 0
+        for (row in unconfirmed.values.sortedBy { it.sentAt }) {
+            last = maxOf(row.sentAt ?: 0, last + 1)
+            if (row.sentAt != last) rewrite(row.copy(sentAt = last))
+        }
+        lastSentAt = maxOf(lastSentAt, last)
         sent.forEach { unconfirmed.putIfAbsent(it.id, it) }
         stored += sent.map { it.id }
-        lastSentAt = maxOf(lastSentAt, sent.maxOfOrNull { it.sentAt ?: 0 } ?: 0)
         isRead = true
         publish()
         // At last: who hears of it looks at the drafts too.
-        restoredState.value = RestoredReplies(by.signIn, sent.sortedBy { it.sentAt })
+        restoredState.value = RestoredReplies(by.signIn, sent.map { unconfirmed.getValue(it.id) }.sortedBy { it.sentAt })
     }
 
     /** A damaged list costs the mentions, which become plain names, and not the text. */

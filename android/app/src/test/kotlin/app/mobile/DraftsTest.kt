@@ -499,6 +499,52 @@ class DraftsTest {
         }
     }
 
+    /** The mark comes while the reply is being written, together with the next text of the field: its own write is a later one. */
+    @Test
+    fun aMarkDuringTheFirstWriteLeavesWhatIsWrittenWithIt() = drafts {
+        val first = process()
+        first.reply.set(ComposerText("one"))
+        later()
+        val id = first.sendReply("one")
+        first.reply.set(ComposerText("next"))
+        dao.onDraftWrite = {
+            dao.onDraftWrite = {}
+            first.drafts.noteReplies(mapOf(id to ReplyFailure.STOPPED))
+        }
+        later(120_000)
+        assertEquals(mapOf("one" to ReplyFailure.STOPPED, "next" to null), dao.drafts.value.associate { it.text to it.failure })
+        first.end()
+        assertEquals("next", process().reply.draft.text)
+    }
+
+    /** The clock was set back, and the disk is read after the send, whether or not it has the new replies by then. */
+    @Test
+    fun repliesSentBeforeTheDiskIsReadComeAfterWhatItHad() = drafts {
+        for (isWritten in listOf(true, false)) {
+            dao.drafts.value = listOf(DraftEntity("$ME", channel, root, "stored", tokens.signIns.currentId!!, "stored", sentAt = now + 3_600_000))
+            dao.draftFailure = IOException("busy")
+            val first = process()
+            first.reply.set(ComposerText("one"))
+            first.sendReply("one")
+            first.sendReply("two")
+            first.reply.set(ComposerText("next"))
+            if (isWritten) {
+                dao.draftFailure = null
+                first.drafts.writeNow()
+                assertNull(first.drafts.restoredReplies.value)
+            }
+            dao.draftFailure = null
+            later(5_000)
+            first.drafts.replyAsNew(tokens.signIns.last!!, channel, root, "three", "three")
+            later(5_000)
+            first.end()
+            val next = process()
+            assertEquals("written $isWritten", listOf("stored", "one", "two", "three"), next.drafts.restoredReplies.value!!.rows.map { it.text })
+            assertEquals("written $isWritten", "next", next.reply.draft.text)
+            next.end()
+        }
+    }
+
     /** A failure that is told late brings nothing back: the reply is over, or went with its channel. */
     @Test
     fun aLateMarkBringsNoReplyBack() = drafts {
