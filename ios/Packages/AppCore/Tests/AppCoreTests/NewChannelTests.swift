@@ -1411,6 +1411,8 @@ struct NewChannelTests {
         var doubt: [String] = []
         /// By name: the ids of the project's channels when it was first asked for.
         var before: [String: Set<String>] = [:]
+        /// The name sent last.
+        var sent = ""
         var isSending = false
     }
 
@@ -1430,7 +1432,7 @@ struct NewChannelTests {
     /// Two windows, two workspaces, sign-ins, replaced shells, other people's channels and new names of theirs, lost, late and refused answers in any order.
     /// A press sends one request and nothing else sends any; a channel opens only by its own clear answer in a window
     /// whose reader wanted nothing since; what may exist stays said, and nothing older is offered for it.
-    @Test(arguments: 0..<60)
+    @Test(arguments: 0..<150)
     func anyOrderTellsTheTruth(seed: Int) async throws {
         var random = Seeded(state: UInt64(seed) &* 6151 &+ 3)
         let world = await ChannelWorld()
@@ -1498,11 +1500,11 @@ struct NewChannelTests {
             if !opens { #expect(now == shown) }
         }
 
-        for step in 0..<70 {
+        for step in 0..<400 {
             if let old = outs.first, step % 25 == 24 { try await answer(old) }
             let window = Int.random(in: 0...1, using: &random)
             let project = ["WEB", "API"].randomElement(using: &random)!
-            switch Int.random(in: 0..<27, using: &random) {
+            switch Int.random(in: 0..<30, using: &random) {
             case 0..<4:
                 guard projects[window] == nil else { continue }
                 let state = expected[place(project)] ?? Expected()
@@ -1530,7 +1532,7 @@ struct NewChannelTests {
                     continue
                 }
                 if !state.doubt.contains(state.text) { state.before[state.text] = ids(project) }
-                state.isSending = true
+                (state.isSending, state.sent) = (true, state.text)
                 expected[place(project)] = state
                 let press = Task { await sheet.submit() }
                 presses += 1
@@ -1556,6 +1558,26 @@ struct NewChannelTests {
                 await world.go(world.slug == "team" ? "other" : "team")
                 projects = [nil, nil]
                 for index in outs.indices { (outs[index].isWanted, outs[index].isListedOnly) = (false, true) }
+            case 27..<30:
+                // "Open it".
+                guard let sheet = world.sheets[window], let project = projects[window], !sheet.isSending,
+                    let found = sheet.found
+                else { continue }
+                var state = expected[place(project)] ?? Expected()
+                #expect(sheet.openFound() && world.windows[window].channelID == found.id)
+                wish(in: window)
+                state.doubt.removeAll { $0 == found.name }
+                state.before[found.name] = nil
+                for name in state.before.keys { state.before[name]?.insert(found.id) }
+                (world.sheets[window], projects[window]) = (nil, nil)
+                if state.text == state.sent, state.text == found.name {
+                    state.text = ""
+                    if state.doubt.isEmpty, projects[1 - window] == project {
+                        #expect(world.sheets[1 - window]?.isDone == true)
+                        (world.sheets[1 - window], projects[1 - window]) = (nil, nil)
+                    }
+                }
+                expected[place(project)] = state
             case 24:
                 world.replaceShells()
                 projects = [nil, nil]
@@ -1563,8 +1585,8 @@ struct NewChannelTests {
                     (outs[index].isWanted, outs[index].isListedOnly, outs[index].isWithoutShell) = (false, true, true)
                 }
             case 25, 26:
-                // Somebody gives an older channel a name that may be in doubt.
-                let name = ["one", "two", "three", "four"].randomElement(using: &random)! + "-\(Int.random(in: 0..<6, using: &random))"
+                // Somebody gives a channel a name that is in doubt.
+                guard let name = expected[place(project)]?.doubt.randomElement(using: &random) else { continue }
                 let channels = await world.server.channels.filter { $0.slug == world.slug }
                 guard !channels.contains(where: { $0.name == name }), let id = channels.randomElement(using: &random)?.id
                 else { continue }
