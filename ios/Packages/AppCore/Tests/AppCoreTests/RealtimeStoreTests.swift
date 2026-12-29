@@ -146,7 +146,7 @@ struct RealtimeStoreTests {
 
     @Test func eventsTheAppDoesNotShowYetAreIgnored() async {
         let (store, _, feed) = await openChannel(server())
-        // Server events the app has no screen for yet (typing), and an
+        // Server events that are not handled here (typing: `arrived`), and an
         // argument of an unexpected shape: the feed stays as it was.
         await store.handle(event("typing", #"{"channelId":"\#(channel)","userId":"\#(grace)"}"#))
         await store.handle(event("pin:added", #"{"channelId":"\#(channel)","messageId":"x"}"#))

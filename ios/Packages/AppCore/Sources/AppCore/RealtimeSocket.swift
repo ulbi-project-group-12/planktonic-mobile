@@ -58,7 +58,7 @@ private final class URLSessionWebSocketConnection: WebSocketConnection, @uncheck
 
 /// A Socket.IO client for the api's realtime channel (UL-506, packages/contracts/src/realtime.ts),
 /// written for this app instead of a third-party package: WebSocket transport only, the default
-/// namespace, server-to-client events only.
+/// namespace. The server sends the events; the app has one of its own, `typing` (`emit`).
 ///
 /// - Handshake: Engine.IO `open` (ping interval and timeout), then CONNECT with `{"token": …}`.
 ///   The server answers CONNECT (rooms joined) or CONNECT_ERROR with a code.
@@ -93,6 +93,9 @@ public actor RealtimeSocket {
         /// After every CONNECT: the moment to catch up on what was missed.
         public var connected: @Sendable () async -> Void
         public var event: @Sendable (SocketEvent) async -> Void
+        /// The same event the moment it comes, before those in the queue of `event`. Short work only: the
+        /// connection waits for it.
+        public var arrived: @Sendable (SocketEvent) async -> Void
 
         public init(
             token: @escaping @Sendable () async -> String?,
@@ -100,7 +103,8 @@ public actor RealtimeSocket {
             status: @escaping @Sendable (Status) async -> Void,
             lost: @escaping @Sendable () async -> Void = {},
             connected: @escaping @Sendable () async -> Void,
-            event: @escaping @Sendable (SocketEvent) async -> Void
+            event: @escaping @Sendable (SocketEvent) async -> Void,
+            arrived: @escaping @Sendable (SocketEvent) async -> Void = { _ in }
         ) {
             self.token = token
             self.refreshToken = refreshToken
@@ -108,6 +112,7 @@ public actor RealtimeSocket {
             self.lost = lost
             self.connected = connected
             self.event = event
+            self.arrived = arrived
         }
     }
 
@@ -173,7 +178,12 @@ public actor RealtimeSocket {
     private var deliveries: AsyncStream<Delivery>.Continuation?
     /// Bumped on every start and stop: a loop from before only cleans up after itself.
     private var generation = 0
-    private var current: (any WebSocketConnection)?
+    private var current: (any WebSocketConnection)? {
+        didSet { emission = nil }
+    }
+    /// The emit that is out on `current`, by its number.
+    private var emission: Int?
+    private var emissions = 0
     private var everConnected = false
     public private(set) var status: Status = .stopped
 
@@ -208,6 +218,25 @@ public actor RealtimeSocket {
         // A `stop` or another `reconnect` ran while the old socket was closing: it decides.
         guard mine == generation else { return }
         start()
+    }
+
+    /// Sends an event on the connection of now, without an ack. False: it was not sent. It is never kept for later
+    /// or for another connection, and while one is out another is not sent, so nothing piles up on a connection that
+    /// is dying. [isWanted] is asked last.
+    public func emit(
+        _ name: String, _ argument: some Encodable & Sendable, if isWanted: @Sendable () async -> Bool = { true }
+    ) async -> Bool {
+        guard status == .connected, let connection = current, emission == nil,
+            let payload = SocketEvent.payload(name, argument)
+        else { return false }
+        emissions += 1
+        let mine = emissions
+        emission = mine
+        defer { if emission == mine { emission = nil } }
+        // The connection may end during the question.
+        guard await isWanted(), emission == mine else { return false }
+        let packet = SocketIOPacket.event(namespace: "/", id: nil, payload: payload)
+        return (try? await connection.send(EngineIOPacket.message(packet.encoded).encoded)) != nil
     }
 
     private enum Delivery: Sendable {
@@ -345,7 +374,10 @@ public actor RealtimeSocket {
                     case .disconnect(namespace: "/")?:
                         return .lost
                     case .event(namespace: "/", let id, let payload)?:
-                        if let event = SocketEvent(payload: payload) { deliveries?.yield(.event(event)) }
+                        if let event = SocketEvent(payload: payload) {
+                            deliveries?.yield(.event(event))
+                            await hooks.arrived(event)
+                        }
                         if let id {
                             try await connection.send(
                                 EngineIOPacket.message(SocketIOPacket.ack(namespace: "/", id: id, payload: "[]").encoded).encoded)

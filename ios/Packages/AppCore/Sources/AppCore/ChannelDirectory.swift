@@ -104,6 +104,10 @@ public final class ChannelDirectory {
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
 
+    /// What tells the server that the user types in a channel, over the connection of now; nil: there is none.
+    /// `RealtimeStore` sets it. Taken at the key press.
+    @ObservationIgnored var typingSender: @MainActor (_ channelID: String) -> SendTyping? = { _ in nil }
+
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
@@ -570,7 +574,7 @@ public final class ChannelDirectory {
     /// listed again before the socket is back.
     func noteDisconnected() {
         disconnected = true
-        stopFollowingPresence()
+        eventsStopped()
         lostChannels.noteDisconnected()
         for feed in feeds.values { feed.noteDisconnected() }
     }
@@ -595,10 +599,11 @@ public final class ChannelDirectory {
         if followsPresence { presence?.retry() }
     }
 
-    /// The events stopped.
-    func stopFollowingPresence() {
+    /// The events stopped: nobody is known to be online, or to type.
+    func eventsStopped() {
         followsPresence = false
         presence?.disconnected()
+        for feed in feeds.values { feed.typing.clear() }
     }
 
     /// The server says that the reader is not in the workspace.
@@ -716,6 +721,11 @@ public final class ChannelDirectory {
         !isArchived(id) && !conversations.contains { $0.id.lowercased() == id && !$0.isGroup && !$0.active }
     }
 
+    /// Whether the server would pass on that the user types in [feed].
+    func takesTyping(_ feed: MessageFeed) -> Bool {
+        composerBlock(for: feed) == nil && allowsReactions(feed.channelID)
+    }
+
     /// Why nothing can be written in a channel now.
     public enum ComposerBlock: Equatable, Sendable {
         /// No list names the channel, or it is closed to the user (`MessageFeed.isClosed`).
@@ -736,7 +746,7 @@ public final class ChannelDirectory {
         of feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
     ) -> MessageFeed.SendOutcome {
         guard composerBlock(for: feed) == nil, feed.changes.edit == nil else { return .refused }
-        return feed.sendDraft(evenIfNotStored: reviewed == feed.reviewedDraft)
+        return noting(feed.sendDraft(evenIfNotStored: reviewed == feed.reviewedDraft), in: feed)
     }
 
     /// Sends the draft of a thread in [feed], unless its composer is closed. [evenIfNotStored]: as in `sendDraft`.
@@ -744,7 +754,13 @@ public final class ChannelDirectory {
         of thread: ThreadComposer, in feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
     ) -> MessageFeed.SendOutcome {
         guard composerBlock(for: feed) == nil else { return .refused }
-        return thread.send(evenIfNotStored: reviewed == thread.reviewedDraft)
+        return noting(thread.send(evenIfNotStored: reviewed == thread.reviewedDraft), in: feed)
+    }
+
+    /// After a sent message the next letter is another one's first.
+    private func noting(_ outcome: MessageFeed.SendOutcome, in feed: MessageFeed) -> MessageFeed.SendOutcome {
+        if case .queued = outcome { feed.typing.sent() }
+        return outcome
     }
 
     /// Retry of a failed message of [feed], or of a [thread] in it. Not in a closed composer: the channel may
