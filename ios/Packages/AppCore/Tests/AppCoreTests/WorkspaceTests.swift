@@ -169,3 +169,48 @@ struct InviteLinkTests {
         #expect(AppDestination(url: URL(string: "https://app.example.com:8443/invite/abc")!, host: "app.example.com") == .home)
     }
 }
+
+/// Lists of workspaces that wait for the test, each with what was true when it was asked for.
+private actor HeldLists {
+    private var body = "[]"
+    private var gates: [Flag] = []
+    private var holds = false
+    var asked: Int { gates.count }
+
+    func set(_ body: String, holds: Bool) { (self.body, self.holds) = (body, holds) }
+    func release(_ index: Int) async { await gates[index].raise() }
+
+    func answer() async -> (Int, String) {
+        let (answer, gate) = (body, Flag())
+        gates.append(gate)
+        if holds { await gate.untilRaised() }
+        return (200, answer)
+    }
+}
+
+@MainActor
+struct WorkspaceSearchTests {
+    /// Team was joined, and its load is under way; the search for a refused link's workspace has an older list. The
+    /// load is asked again rather than dropped: nobody else would ask, and the screen would say "no workspace yet".
+    @Test(arguments: [false, true])
+    func aLoadThatIsOlderThanASearchIsAskedAgain(isFirst: Bool) async {
+        let lists = HeldLists()
+        let store = WorkspaceStore(
+            client: client(ScriptedTransport { _, _, _ in await lists.answer() }, signedIn()), defaults: freshDefaults())
+        if !isFirst { await store.load() }
+        let start = await lists.asked
+        await lists.set(isFirst ? "[]" : listBody, holds: true)
+        let load = Task { await store.load() }
+        #expect(await until { await lists.asked == start + 1 })
+        let search = Task { await store.find("side") }
+        #expect(await until { await lists.asked == start + 2 })
+        await lists.set(listBody, holds: false)
+        await lists.release(start + 1)
+        #expect(await search.value == (isFirst ? .workspaceNotFound : nil))
+        await lists.release(start)
+        await load.value
+        #expect(await lists.asked == start + 3)
+        #expect(store.workspaces.map(\.slug) == ["team", "side"])
+        #expect(store.current?.slug == (isFirst ? "team" : "team"))
+    }
+}

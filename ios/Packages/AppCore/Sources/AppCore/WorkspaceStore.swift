@@ -213,19 +213,29 @@ public final class WorkspaceStore {
 
     /// Loads the list and settles the current workspace.
     public func load() async {
+        // An answer that is only older than a search is asked for again: the search's list may itself be from
+        // before a workspace was joined, and nobody else would ask.
+        while await loadOnce() {}
+    }
+
+    /// True when the answer was dropped for that reason alone.
+    private func loadOnce() async -> Bool {
         generation += 1
         let started = generation
         do {
             let list = try await client.workspaceList().ok.body.json
-            guard started == generation, started > outdated else { return }
+            guard started == generation else { return false }
+            guard started > outdated else { return !Task.isCancelled }
             workspaces = list.map { Workspace(id: $0.id, name: $0.name, slug: $0.slug) }
             loaded = true
             loadFailure = nil
             settleCurrent()
         } catch {
-            guard started == generation, started > outdated else { return }
+            guard started == generation else { return false }
+            guard started > outdated else { return !Task.isCancelled }
             loadFailure = WorkspaceFailure(error)
         }
+        return false
     }
 
     /// Looks for [slug] in a new list and adds only that workspace, joined since the last one. The rest waits
