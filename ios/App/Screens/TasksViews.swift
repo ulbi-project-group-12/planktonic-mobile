@@ -535,7 +535,7 @@ struct NewTaskSheet: View {
         .onChange(of: model.block) { _, block in
             if let block { AccessibilityNotification.Announcement(String(localized: text(block))).post() }
         }
-        .onChange(of: model.failure) { _, failure in
+        .onChange(of: model.shownFailure) { _, failure in
             if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
         }
         .onChange(of: model.notice, initial: true) { _, notice in
@@ -548,7 +548,7 @@ struct NewTaskSheet: View {
         VStack(spacing: 8) {
             if let block = model.block { Text(text(block)).foregroundStyle(.red) }
             if let one = model.notice { notice(one) }
-            if model.block == nil, let failure = model.failure { Text(text(failure)).foregroundStyle(.red) }
+            if let failure = model.shownFailure { Text(text(failure)).foregroundStyle(.red) }
             if let key = model.earlierKey {
                 Button("Open \(key)") {
                     Task {
@@ -650,7 +650,7 @@ struct NewTaskSheet: View {
         case .forbidden: "You cannot create or edit tasks in this project."
         case .projectGone: "Project not found"
         case .refused: "Couldn\u{2019}t create the task"
-        case .offline: "No connection. Check the network and try again."
+        case .offline, .notOpenedOffline: "No connection. Check the network and try again."
         case .notOpened: "Couldn\u{2019}t open the task. Try again."
         }
     }

@@ -56,8 +56,6 @@ public final class TaskLedger {
     /// By project key and by task key: a project key has no "-".
     private var losses: [String: Loss] = [:]
     @ObservationIgnored private(set) var moment = 0
-    /// How often the reader came into a project.
-    @ObservationIgnored private(set) var returns = 0
     @ObservationIgnored private let channels = NSHashTable<ChannelTasks>.weakObjects()
 
     init() {}
@@ -140,7 +138,6 @@ public final class TaskLedger {
 
     /// The reader came into a project: messages may have tasks that no page brought before.
     func regained() {
-        returns += 1
         for channel in channels.allObjects { channel.feed?.rereadAllTasks() }
     }
 

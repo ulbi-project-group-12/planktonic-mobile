@@ -286,9 +286,13 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   not available.
 - The form can be typed in while the POST is out. What was typed since is not in the task: the sheet stays with it
   and names the task. A task whose project was lost meanwhile is not shown, and the sheet says that it may exist.
-- The text that was sent comes back in the next form of the same list or message when a task may exist, when the sheet went with
-  its workspace before the answer. So does the text on the sheet after "Open", since it is in no task. Closed by the reader
-  after a clear answer, it is gone.
+- The next form of the same list or message starts with one text (`TaskCreation.draft`): the text of a form that
+  went before the reader could learn what became of it, or, after "Open", the text on the sheet, since it is in no
+  task. It is told by the key it was sent under, so a form whose text was settled long ago cannot put it over a later
+  one. It goes when the reader is told that a task was made of it. Of two such forms the last one that closed counts.
+  Closed by the reader after a clear answer, a text is gone. A refusal that came with the form gone brings the text
+  back, without its reason.
+- The words of a message stay hidden with a closed channel also when they come back after the message was edited.
 - An event, a list or a task that looks the same ends no doubt: none of them says which request made a task.
 - **Task from message** (UL-642): "Create task" in the menu of a stored message of an active channel (not in a
   thread). It is the same `NewTask` and goes the same way, with three differences. The project can be picked

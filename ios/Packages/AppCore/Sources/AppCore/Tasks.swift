@@ -220,6 +220,7 @@ public final class TaskStore {
     @ObservationIgnored private var shown: [UUID: (window: UUID, route: TaskRoute)] = [:]
     /// Grows when a project is lost: what was asked before says nothing about it any more.
     @ObservationIgnored private var epochs: [String: Int] = [:]
+    @ObservationIgnored private var returns: [String: Int] = [:]
     @ObservationIgnored private var reading: [Read: Task<Void, Never>] = [:]
     @ObservationIgnored private var wanted: Set<Read> = []
     @ObservationIgnored private var retired = false
@@ -429,6 +430,7 @@ public final class TaskStore {
             let project = changed.projectKey
             // Out of the project: its tasks show again only if the server still hands them out.
             if event.name == "project:removed" { return askAnew(project) }
+            returns[project, default: 0] += 1
             unsaved.ledger.regained()
             read(project)
         default:
@@ -483,6 +485,9 @@ public final class TaskStore {
     private func isSame(_ projectKey: String, _ epoch: Int) -> Bool { isLive && self.epoch(of: projectKey) == epoch }
 
     func epoch(of projectKey: String) -> Int { epochs[projectKey] ?? 0 }
+
+    /// How often the reader was let into the project.
+    func returns(to projectKey: String) -> Int { returns[projectKey] ?? 0 }
 
     /// What was lost so far, to tell later whether an answer is older than a loss.
     func losses(of projectKey: String) -> (epoch: Int, count: Int) { (epoch(of: projectKey), lossCount) }
@@ -671,8 +676,22 @@ struct NewTaskContent: Equatable, Sendable {
 @MainActor
 final class TaskCreation {
     let attempt = CreateAttempt<NewTaskContent>()
-    /// What the next form starts with: sent or kept by one that went, and not known to be made.
-    var draft: NewTaskContent?
+    /// A text, and the key it was last sent under; nil when it was not sent.
+    struct Draft {
+        let content: NewTaskContent
+        var key: String?
+    }
+
+    /// What the next form starts with; the last one kept counts.
+    ///
+    /// Kept by a form that goes, if the reader has yet to learn what became of the text it sent last or took from
+    /// here (`CreateAttempt.isOpen`), and by "Open", for the text that is in no task. The next form takes it out.
+    /// Dropped when the reader is told that a task was made of this very text.
+    var draft: Draft?
+    /// The words of the message that its forms have started with, trimmed. After an edit of the message a draft
+    /// can bring the older ones back.
+    var messageTitles: Set<String> = []
+    var messageDetails: Set<String> = []
 }
 
 /// The "New task" sheet of one project.
@@ -705,6 +724,7 @@ public final class NewTask: Identifiable {
         case offline
         /// The earlier task could not be read now.
         case notOpened
+        case notOpenedOffline
         /// `task.source_message_forbidden`: the reader cannot read the message, or it is deleted.
         case sourceGone
         /// The message's channel was archived: as the menu there, nothing is made from it any more.
@@ -714,8 +734,8 @@ public final class NewTask: Identifiable {
         fileprivate var isOfProject: Bool {
             switch self {
             case .projectRequired, .forbidden, .projectGone, .refused: true
-            case .titleRequired, .titleTooLong, .descriptionTooLong, .offline, .notOpened, .sourceGone,
-                .channelArchived:
+            case .titleRequired, .titleTooLong, .descriptionTooLong, .offline, .notOpened, .notOpenedOffline,
+                .sourceGone, .channelArchived:
                 false
             }
         }
@@ -741,7 +761,6 @@ public final class NewTask: Identifiable {
         let directory: ChannelDirectory
         let feed: MessageFeed
         let message: FeedMessage
-        let draft: (title: String, details: String)
 
         /// Why nothing may be made from it now, by the newest copy the feed has had, also when it shows another
         /// part of the history.
@@ -767,10 +786,8 @@ public final class NewTask: Identifiable {
     private var isDone = false
     /// The POST of this form is out.
     private var isPosting = false
-    /// An answer came when the reader could not see it here any more.
-    private var isUntold = false
     /// What this form sent last, or the one before it.
-    private var sent: NewTaskContent?
+    private var sent: TaskCreation.Draft?
     private let creation: TaskCreation
     /// This stay of the form on screen, for `attempt`.
     private let opening: Int
@@ -799,7 +816,9 @@ public final class NewTask: Identifiable {
         creation = store.unsaved.creation("message:\(message.id.lowercased())")
         opening = creation.attempt.open()
         let draft = taskDraft(fromMessage: message.body)
-        source = Source(directory: directory, feed: feed, message: message, draft: draft)
+        source = Source(directory: directory, feed: feed, message: message)
+        creation.messageTitles.insert(draft.title.trimmedAsOnServer)
+        creation.messageDetails.insert(draft.details.trimmedAsOnServer)
         feed.hold(message)
         picked = directory.forwardPlace(of: feed.channelID)?.projectKey
         (title, details) = draft
@@ -808,9 +827,11 @@ public final class NewTask: Identifiable {
 
     /// The form starts with what an earlier one left. It is trimmed: words that are here already stay as they are.
     private func takeDraft() {
-        guard let draft = creation.draft else { return }
+        guard let kept = creation.draft else { return }
         creation.draft = nil
-        sent = draft
+        sent = kept
+        if let key = kept.key { attempt.isShownAgain(key) }
+        let draft = kept.content
         if source != nil { picked = draft.projectKey.isEmpty ? nil : draft.projectKey }
         if title.trimmedAsOnServer != draft.title { title = draft.title }
         if details.trimmedAsOnServer != draft.details { details = draft.details }
@@ -843,8 +864,20 @@ public final class NewTask: Identifiable {
     public var block: Failure? { attempt.unanswered.isEmpty ? source?.block : nil }
 
     /// The channel is closed, and the text is still the message's. What the reader has written stays.
-    public var hidesTitle: Bool { source.map { $0.feed.isClosed && title == $0.draft.title } ?? false }
-    public var hidesDetails: Bool { source.map { $0.feed.isClosed && details == $0.draft.details } ?? false }
+    public var hidesTitle: Bool {
+        source?.feed.isClosed == true && creation.messageTitles.contains(title.trimmedAsOnServer)
+    }
+    public var hidesDetails: Bool {
+        source?.feed.isClosed == true && creation.messageDetails.contains(details.trimmedAsOnServer)
+    }
+
+    /// `block` says already why nothing is created. It says nothing about "Open".
+    public var shownFailure: Failure? {
+        switch failure {
+        case .notOpened, .notOpenedOffline: failure
+        default: block == nil ? failure : nil
+        }
+    }
 
     /// A press is under way: the project and the texts of a message's task stay as they are.
     public var isLocked: Bool { source != nil && submitting }
@@ -886,8 +919,11 @@ public final class NewTask: Identifiable {
     /// The sheet went away: a late answer opens nothing. What may exist, or was not told, is for the next one.
     public func close() {
         closed = true
-        if !isDone, let sent, isPosting || isUntold || !attempt.unanswered.isEmpty { creation.draft = sent }
-        if !isUntold { attempt.close(opening) }
+        if !isDone, let sent, let key = sent.key, attempt.isOpen(key) {
+            creation.draft = sent
+        } else {
+            attempt.close(opening)
+        }
     }
 
     /// On screen, in the workspace it was opened in.
@@ -909,8 +945,8 @@ public final class NewTask: Identifiable {
         let moves = navigation.moves
         let losses = store.losses(of: projectKey)
         let asked = store.unsaved.ledger.tick()
-        sent = content
-        (submitting, isPosting, isUntold) = (true, true, false)
+        sent = TaskCreation.Draft(content: content, key: sending.key)
+        (submitting, isPosting) = (true, true)
         defer { (submitting, isPosting) = (false, false) }
         let route: TaskRoute
         do {
@@ -923,23 +959,24 @@ public final class NewTask: Identifiable {
                 if let source { source.feed.noteTask(made.key, madeFrom: source.message.id, asked: asked) }
                 store.unsaved.ledger.settle()
             }
-            isUntold = !isShown(in: navigation)
-            let isTold = isKept && !isUntold
+            let isTold = isKept && isShown(in: navigation)
             // What was typed since is not in that task: the form stays with it.
             let stays = self.content != content
             isDone = isTold && !stays
-            if isTold, creation.draft == content { creation.draft = nil }
+            if isTold, creation.draft?.content == content { creation.draft = nil }
             attempt.made(
                 made.key, by: sending, isShown: isTold, keeper: stays ? opening : nil, now: clock.now)
             guard isDone else { return false }
         } catch {
             let outcome = CreateFailure(error, keyUsed: "task.client_request_id_reused", naming: "taskKey")
-            // That one exists, and somebody is told: no form starts with it again.
-            if case .keyUsed = outcome, let draft = creation.draft, draft != content, attempt.unanswered.contains(draft) {
+            // When only the draft can be the one that exists, somebody is told, and no form starts with it again.
+            // It was not this content, unless the task cannot be read.
+            if case .keyUsed(let made) = outcome, let draft = creation.draft?.content, draft != content,
+                attempt.unanswered.filter({ made == nil || $0 != content }) == [draft]
+            {
                 creation.draft = nil
             }
-            isUntold = !isShown(in: navigation)
-            attempt.failed(outcome, sending, isShown: !isUntold, now: clock.now)
+            attempt.failed(outcome, sending, isShown: isShown(in: navigation), now: clock.now)
             guard store.isLive else { return false }
             switch outcome {
             case .keyUsed: break
@@ -985,23 +1022,25 @@ public final class NewTask: Identifiable {
         let route = TaskRoute(projectKey: String(key.prefix { $0 != "-" }), taskKey: key)
         if store.server(route) == nil {
             let moves = navigation.moves
-            let returns = store.unsaved.ledger.returns
+            let returns = store.returns(to: route.projectKey)
             let read = store.readNamed(route)
             _ = try? await inTime(Task { await read.value })
             guard isShown(in: navigation), earlierKey == key, navigation.moves == moves else { return false }
             guard store.server(route) != nil else {
                 let refusal = store.cards[route.taskKey]?.failure
                 // Let into a project since the question: the refusal may be the older news.
-                if refusal?.isLoss == true, store.unsaved.ledger.returns == returns {
+                if refusal?.isLoss == true, store.returns(to: route.projectKey) == returns {
                     attempt.earlierIsGone()
                 } else {
-                    failure = refusal == .offline ? .offline : .notOpened
+                    failure = refusal == .offline ? .notOpenedOffline : .notOpened
                 }
                 return false
             }
         }
         let content = content
-        if content != earlier.content, !content.title.isEmpty || !content.details.isEmpty { creation.draft = content }
+        if content != earlier.content, !content.title.isEmpty || !content.details.isEmpty {
+            creation.draft = TaskCreation.Draft(content: content)
+        }
         // As after a creation: a tap on the sheet while it goes makes nothing.
         isDone = true
         navigation.open(task: route)

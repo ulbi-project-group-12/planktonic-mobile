@@ -69,6 +69,8 @@ final class CreateAttempt<Content: Equatable & Sendable> {
     private(set) var unanswered: [Content] = []
     private var earlier: Earlier?
     @ObservationIgnored private var key: String?
+    /// The key of an answer that nobody was there to be told of.
+    @ObservationIgnored private var untold: String?
     @ObservationIgnored private var openings = 0
     @ObservationIgnored private var sends = 0
 
@@ -98,6 +100,14 @@ final class CreateAttempt<Content: Equatable & Sendable> {
         !earlier.isTold || opening <= earlier.openings
     }
 
+    /// Whether the reader has yet to learn what became of the content sent under [key].
+    func isOpen(_ key: String) -> Bool {
+        key == untold || key == self.key && (isSending || !unanswered.isEmpty)
+    }
+
+    /// The content sent under [key] is in a form again.
+    func isShownAgain(_ key: String) { if untold == key { untold = nil } }
+
     /// The reader was told of it, but it cannot be read any more.
     func earlierIsGone() { earlier?.id = nil }
 
@@ -112,6 +122,7 @@ final class CreateAttempt<Content: Equatable & Sendable> {
         }
         let key = (unanswered.isEmpty ? nil : key) ?? ClientMessageID.make()
         self.key = key
+        untold = nil
         earlier = nil
         isSending = true
         sends += 1
@@ -133,6 +144,7 @@ final class CreateAttempt<Content: Equatable & Sendable> {
 
     func failed(_ failure: CreateFailure, _ sending: Sending, isShown: Bool, now: ContinuousClock.Instant) {
         guard finish(sending) else { return }
+        if !isShown { untold = sending.key }
         switch failure {
         // The earlier ones may still have been made.
         case .refused: break
@@ -161,5 +173,6 @@ final class CreateAttempt<Content: Equatable & Sendable> {
         unanswered = []
         earlier = nil
         key = nil
+        untold = nil
     }
 }

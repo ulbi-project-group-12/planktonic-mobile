@@ -1074,6 +1074,25 @@ struct GroupOnceTests {
 struct CreateAttemptTests {
     private let now = ContinuousClock.now
 
+    /// Until the reader knows, or a form shows the content again; not after `clear`.
+    @Test func aKeyIsOpenUntilTheReaderIsTold() throws {
+        let attempt = CreateAttempt<String>()
+        let form = attempt.open()
+        let first = try #require(attempt.begin("a", in: form, now: now))
+        #expect(attempt.isOpen(first.key))
+        attempt.failed(.refused, first, isShown: true, now: now)
+        #expect(!attempt.isOpen(first.key))
+        let second = try #require(attempt.begin("a", in: form, now: now))
+        attempt.failed(.refused, second, isShown: false, now: now)
+        #expect(attempt.isOpen(second.key) && !attempt.isOpen(first.key))
+        attempt.isShownAgain(second.key)
+        #expect(!attempt.isOpen(second.key))
+        let third = try #require(attempt.begin("a", in: form, now: now))
+        attempt.failed(.refused, third, isShown: false, now: now)
+        attempt.clear()
+        #expect(!attempt.isOpen(third.key))
+    }
+
     @Test func aLateAnswerAfterClearChangesNothing() throws {
         let attempt = CreateAttempt<String>()
         let form = attempt.open()

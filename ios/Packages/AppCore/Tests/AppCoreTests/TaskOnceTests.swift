@@ -281,6 +281,18 @@ private final class OnceWorld {
         await hear(isIn ? "project:added" : "project:removed", #"{"workspaceSlug":"team","projectKey":"\#(project)"}"#)
     }
 
+    /// Somebody edits the message, whose text was "Fix".
+    func editMessage(_ body: String, version: Int = 2) async {
+        let edited = KeyedServer.message().replacingOccurrences(of: #""body":"Fix""#, with: #""body":"\#(body)""#)
+            .replacingOccurrences(of: #""version":1"#, with: #""version":\#(version)"#)
+        await hear("message:updated", #"{"message":\#(edited)}"#)
+    }
+
+    func archive() async {
+        await server.archive()
+        await directory.reload()
+    }
+
     func deleteMessage() async {
         await server.deleteMessage()
         await hear("message:deleted", #"{"message":\#(KeyedServer.message(deletedAt: #""2026-12-10T10:05:00.000Z""#))}"#)
@@ -651,7 +663,7 @@ struct TaskOnceTests {
     @Test func theEndOfASignInDropsWhatIsKept() {
         let unsaved = UnsavedTasks(signIn: 1)
         let kept = unsaved.creation("list")
-        kept.draft = NewTaskContent(projectKey: "WEB", title: "Fix", details: "")
+        kept.draft = TaskCreation.Draft(content: NewTaskContent(projectKey: "WEB", title: "Fix", details: ""))
         #expect(unsaved.creation("list") === kept)
         unsaved.clear()
         #expect(unsaved.creation("list") !== kept && unsaved.creation("list").draft == nil)
@@ -676,7 +688,8 @@ struct TaskOnceTests {
     }
 
     /// Without any workspace the window has gone to no other one, and nobody is told all the same.
-    @Test func anAnswerWithoutAWorkspaceIsForTheNextForm() async throws {
+    @Test(arguments: [(true, true), (true, false), (false, true)])
+    func anAnswerWithoutAWorkspaceIsForTheNextForm(isToldToTheWindow: Bool, isRetired: Bool) async throws {
         let world = await OnceWorld()
         let form = world.form("Fix")
         await world.server.next(.answerLost())
@@ -685,10 +698,10 @@ struct TaskOnceTests {
         await world.server.holdPosts()
         let press = Task { await world.pressLater(form) }
         #expect(await until { await world.keys.count == 2 })
-        world.navigation.shows(workspace: nil)
-        world.directory.leaveWorkspace()
+        if isToldToTheWindow { world.navigation.shows(workspace: nil) }
+        if isRetired { world.directory.leaveWorkspace() }
         await world.server.releasePosts()
-        _ = await press.value
+        #expect(await press.value == false)
         form.close()
         await world.go("team")
         let next = world.form()
@@ -756,6 +769,215 @@ struct TaskOnceTests {
     }
 
     // MARK: from a message
+
+    /// X was lost and its form closed; Z, from another window, is the one that was made; W finds Z.
+    @Test func aTextThatWasNotMadeComesBack() async throws {
+        let world = await OnceWorld()
+        let (form, other) = (world.form("X"), world.form("Z"))
+        await world.server.next(.late, .answerLost())
+        await world.press(form)
+        form.close()
+        await world.pressLater(other)
+        other.title = "W"
+        await world.pressLater(other)
+        #expect(other.notice == .earlierExists("WEB-1"))
+        #expect(await world.server.tasks.map(\.post.title) == ["Z"])
+        #expect(world.form().title == "X")
+    }
+
+    /// The same, and the 409 names nothing: it may be the text of the press itself that was made.
+    @Test func aTextThatMayNotBeTheHiddenTaskComesBack() async throws {
+        let world = await OnceWorld()
+        let (form, other) = (world.form("X"), world.form("Z"))
+        await world.server.next(.late, .answerLost())
+        await world.press(form)
+        form.close()
+        await world.pressLater(other)
+        await world.server.hide("WEB-1")
+        await world.pressLater(other)
+        #expect(other.notice == .earlierHidden)
+        #expect(world.form().title == "X")
+    }
+
+    /// The task of the second text was made, and that says that the first one was not.
+    @Test func aTextFromBeforeTheTaskThatWasMadeComesBack() async throws {
+        let world = await OnceWorld()
+        let (form, other) = (world.form("X"), world.form("Z"))
+        await world.server.next(.late)
+        await world.press(form)
+        form.close()
+        #expect(await world.pressLater(other))
+        #expect(world.form().title == "X")
+    }
+
+    /// The form that took the text over goes too before the answer to the first one.
+    @Test(arguments: Away.allCases)
+    func aTextTakenOverMeanwhileComesBack(away: Away) async throws {
+        let world = await OnceWorld()
+        let form = world.form("Fix")
+        if away == .found {
+            await world.server.next(.answerLost())
+            await world.press(form)
+            form.title = "Later"
+        }
+        if away == .lost { await world.server.next(.answerLost()) }
+        if away == .refused { await world.server.next(.refused(403)) }
+        let before = await world.keys.count
+        await world.server.holdPosts()
+        let press = Task { await world.pressLater(form) }
+        #expect(await until { await world.keys.count == before + 1 })
+        await world.go("other", from: form)
+        await world.go("team")
+        let second = world.form()
+        #expect(second.title == (away == .found ? "Later" : "Fix") && second.isCreating)
+        await world.go("other", from: second)
+        await world.server.releasePosts()
+        _ = await press.value
+        await world.go("team")
+        #expect(world.form().title == (away == .found ? "Later" : "Fix"))
+    }
+
+    /// The answer comes while the form that took the text over is on screen. It says nothing there of a refusal.
+    @Test func aRefusalUnderTheNextFormKeepsTheText() async throws {
+        let world = await OnceWorld()
+        let form = world.form("Fix")
+        await world.server.next(.refused(403))
+        await world.server.holdPosts()
+        let press = Task { await world.press(form) }
+        #expect(await until { await world.keys.count == 1 })
+        await world.go("other", from: form)
+        await world.go("team")
+        let second = world.form()
+        await world.server.releasePosts()
+        _ = await press.value
+        #expect(second.canSubmit)
+        second.close()
+        let third = world.form()
+        #expect(third.title == "Fix")
+        third.close()
+        #expect(world.form().title.isEmpty)
+    }
+
+    /// "Later" was refused with a 409 that nobody saw, and the form that took it over opens the first task.
+    @Test func theTextAfterOpenIsNotReplacedByTheOneTakenOver() async throws {
+        let world = await OnceWorld()
+        let form = world.form("Fix")
+        await world.server.next(.answerLost())
+        await world.press(form)
+        form.title = "Later"
+        await world.server.holdPosts()
+        let press = Task { await world.pressLater(form) }
+        #expect(await until { await world.keys.count == 2 })
+        await world.go("other", from: form)
+        await world.go("team")
+        let second = world.form()
+        await world.server.releasePosts()
+        _ = await press.value
+        #expect(second.title == "Later" && second.notice == .earlierExists("WEB-1"))
+        second.title = "Third"
+        #expect(await second.openEarlier(in: world.navigation))
+        second.close()
+        #expect(world.form().title == "Third")
+    }
+
+    /// Two refusals that nobody saw, and a form opened between the two closings: it takes over the first text only.
+    @Test func aTextTakenOverLeavesTheOtherOne() async throws {
+        let world = await OnceWorld()
+        let forms = [world.form("X"), world.form("Z")]
+        await world.server.next(.refused(403), .refused(403))
+        for (index, form) in forms.enumerated() {
+            await world.server.holdPosts()
+            let press = Task { await world.pressLater(form) }
+            #expect(await until { await world.keys.count == index + 1 })
+            world.navigation.shows(workspace: "other")
+            await world.server.releasePosts()
+            _ = await press.value
+            if index == 0 { form.close() }
+            world.navigation.shows(workspace: "team")
+        }
+        #expect(world.form().title == "X")
+        forms[1].close()
+        #expect(world.form().title == "Z")
+    }
+
+    /// The first window's text is known to be made, by another window. It is no text to come back.
+    @Test func anOlderFormDoesNotReplaceALaterText() async throws {
+        let world = await OnceWorld()
+        let (form, other) = (world.form("A"), world.form("A"))
+        await world.server.next(.answerLost())
+        await world.press(form)
+        #expect(await world.pressLater(other))
+        let third = world.form("C")
+        await world.server.next(.answerLost())
+        await world.pressLater(third)
+        third.close()
+        form.close()
+        #expect(world.form().title == "C")
+    }
+
+    /// A form whose task was made and named does not put that text over one that is in doubt.
+    @Test func aMadeTextDoesNotReplaceOneInDoubt() async throws {
+        let world = await OnceWorld()
+        await world.server.holdPosts()
+        let form = world.form("X")
+        let press = Task { await world.press(form) }
+        #expect(await until { await world.keys.count == 1 })
+        form.title = "Later"
+        await world.server.releasePosts()
+        #expect(await press.value == false)
+        #expect(form.notice == .earlierExists("WEB-1"))
+        let other = world.form("Z")
+        await world.server.next(.answerLost())
+        await world.pressLater(other)
+        other.close()
+        form.close()
+        #expect(world.form().title == "Z")
+    }
+
+    /// The text that comes back may be the one the message had before an edit: it is the message's all the same.
+    @Test func theWordsOfAnEditedMessageAreHidden() async throws {
+        let world = await OnceWorld()
+        let form = try await world.messageForm()
+        await world.server.next(.answerLost())
+        await world.press(form)
+        form.close()
+        await world.editMessage("Other")
+        let next = try await world.messageForm()
+        #expect(next.title == "Fix" && next.details == "Fix")
+        #expect(!next.hidesTitle && !next.hidesDetails)
+        world.directory.feed(for: channel, authorID: me)?.noteRefused()
+        #expect(next.hidesTitle && next.hidesDetails)
+    }
+
+    /// Through two edits and "Open": the field that the reader has written stays, the other one goes.
+    @Test(arguments: [true, false])
+    func onlyTheReadersWordsStay(writesTitle: Bool) async throws {
+        let world = await OnceWorld()
+        try await world.messageForm().close()
+        await world.editMessage("Old ")
+        let form = try await world.messageForm()
+        #expect(form.details == "Old ")
+        await world.server.next(.answerLost())
+        await world.press(form)
+        if writesTitle { form.title = "Mine" } else { form.details = "Mine" }
+        await world.pressLater(form)
+        #expect(form.notice == .earlierExists("WEB-1"))
+        #expect(await form.openEarlier(in: world.navigation))
+        form.close()
+        await world.editMessage("Other", version: 3)
+        let second = try await world.messageForm()
+        await world.server.next(.answerLost())
+        await world.pressLater(second)
+        second.close()
+        await world.editMessage("Third", version: 4)
+        let last = try await world.messageForm()
+        #expect(last.title == (writesTitle ? "Mine" : "Old") && last.details == (writesTitle ? "Old" : "Mine"))
+        world.directory.feed(for: channel, authorID: me)?.noteRefused()
+        #expect(last.hidesTitle == !writesTitle && last.hidesDetails == writesTitle)
+        last.title += " "
+        last.details += " "
+        #expect(last.hidesTitle == !writesTitle && last.hidesDetails == writesTitle)
+    }
 
     @Test func theRepeatFromAMessageKeepsTheReaderThere() async throws {
         let world = await OnceWorld()
@@ -940,7 +1162,7 @@ struct TaskOnceTests {
         #expect(form.title == "Later" && form.canSubmit)
     }
 
-    @Test(arguments: [(408, NewTask.Failure.notOpened), (429, .notOpened), (500, .notOpened), (599, .offline), (598, .offline)])
+    @Test(arguments: [(408, NewTask.Failure.notOpened), (429, .notOpened), (500, .notOpened), (599, .notOpenedOffline), (598, .notOpenedOffline)])
     func anyOtherFailureKeepsTheTask(status: Int, failure: NewTask.Failure) async throws {
         let world = await OnceWorld()
         let form = await found(world)
@@ -949,6 +1171,34 @@ struct TaskOnceTests {
         #expect(form.failure == failure && form.notice == .earlierExists("WEB-1"))
         await world.server.answerCard(nil)
         #expect(await form.openEarlier(in: world.navigation))
+    }
+
+    /// A channel archived meanwhile stops a creation, and a failure of it is not said beside that. "Open" is still
+    /// offered, and says why it did not open.
+    @Test func aFailureToOpenIsSaidInAnArchivedChannel() async throws {
+        let world = await OnceWorld()
+        let form = try await world.messageForm()
+        await world.server.next(.answerLost(), .answered)
+        await world.press(form)
+        form.title = "Later"
+        await world.pressLater(form)
+        await world.store.readList("WEB").value
+        await world.archive()
+        #expect(form.block == .channelArchived && form.earlierKey == "WEB-1")
+        world.store.takeAway(first, .taskGone)
+        await world.server.answerCard(500)
+        #expect(await form.openEarlier(in: world.navigation) == false)
+        #expect(form.shownFailure == .notOpened)
+    }
+
+    @Test func aFailureToCreateIsNotSaidBesideTheBlock() async throws {
+        let world = await OnceWorld()
+        let form = try await world.messageForm()
+        await world.server.next(.refused(403))
+        await world.press(form)
+        #expect(form.shownFailure == .forbidden)
+        await world.archive()
+        #expect(form.block == .channelArchived && form.shownFailure == nil)
     }
 
     @Test func aQuestionWithoutAnAnswerEnds() async throws {
@@ -966,7 +1216,8 @@ struct TaskOnceTests {
     }
 
     /// Out of the project and in it again while the question was out: the refusal is the older news.
-    @Test func aRefusalFromBeforeAReturnDecidesNothing() async throws {
+    @Test(arguments: ["WEB", "OPS"])
+    func aRefusalFromBeforeAReturnDecidesNothing(project: String) async throws {
         let world = await OnceWorld()
         let form = await found(world)
         await world.server.answerCard(404)
@@ -974,10 +1225,12 @@ struct TaskOnceTests {
         let gate = await world.server.holdCard()
         let open = Task { await form.openEarlier(in: world.navigation) }
         await gate.arrived.untilRaised()
-        await world.membership("WEB", true)
+        await world.membership(project, true)
         await gate.release.raise()
         #expect(await open.value == false)
-        #expect(form.earlierKey == "WEB-1" && form.failure == .notOpened)
+        // Another project says nothing about this one.
+        #expect(form.earlierKey == (project == "WEB" ? "WEB-1" : nil))
+        #expect(form.failure == (project == "WEB" ? .notOpened : nil))
     }
 
     /// The project was lost while the question was out: its good answer opens nothing.
@@ -1054,6 +1307,14 @@ struct TaskOnceTests {
         var isSending = false
     }
 
+    /// What the next form should start with. Not certain: it may be known to be made.
+    private struct Text {
+        let title: String
+        let project: String
+        let key: String?
+        var isCertain = true
+    }
+
     private struct Out {
         let index: Int
         let place: String
@@ -1079,14 +1340,45 @@ struct TaskOnceTests {
         var outs: [Out] = []
         var told: Set<String> = []
         var seenKeys: Set<String> = []
+        // The text of each form that was sent, by it or by the one it took it from.
+        var texts: [ObjectIdentifier: Text] = [:]
+        var next: [String: Text] = [:]
+        // Keys whose answer nobody saw, and no form has started with their text since.
+        var untold: Set<String> = []
+        var messageWords: Set<String> = ["Fix"]
         func place(_ form: NewTask) -> String { "\(signIn)/\(slug)/\(form.isFromMessage ? "message" : "list")" }
 
-        func closeForms() {
-            for form in forms { form?.close() }
-            forms = [nil, nil]
+        func close(_ window: Int) {
+            guard let form = forms[window] else { return }
+            let state = expected[place(form)] ?? Expected()
+            if let text = texts[ObjectIdentifier(form)], let key = text.key,
+                untold.contains(key) || key == state.key && (state.isInDoubt || state.isSending)
+            {
+                next[place(form)] = text
+            }
+            form.close()
+            forms[window] = nil
         }
+        func closeForms() { for window in 0...1 { close(window) } }
+        /// A form starts with the text it should, and with nothing else.
         func open(isMessage: Bool) async throws -> NewTask {
-            isMessage && slug == "team" ? try await world.messageForm() : world.form()
+            let form = isMessage && slug == "team" ? try await world.messageForm() : world.form()
+            // One that went may have had the same address.
+            texts[ObjectIdentifier(form)] = nil
+            if let text = next.removeValue(forKey: place(form)) {
+                if text.isCertain || form.title == text.title {
+                    #expect(form.title == text.title && form.projectKey == text.project, "seed \(seed) \(form.title) \(form.projectKey ?? "-") not \(text)")
+                    texts[ObjectIdentifier(form)] = text
+                    if let key = text.key { untold.remove(key) }
+                    return form
+                }
+            }
+            #expect(form.isFromMessage ? messageWords.contains(form.title) : form.title.isEmpty, "seed \(seed)")
+            return form
+        }
+        /// The reader is told of the task made of [post]: its text need not come back.
+        func settle(_ post: KeyedServer.Post, in place: String) {
+            if next[place]?.title == post.title, next[place]?.project == post.project { next[place]?.isCertain = false }
         }
         func answer(_ out: Out) async {
             outs.removeAll { $0.index == out.index }
@@ -1111,6 +1403,8 @@ struct TaskOnceTests {
                     // Told now, or by the next form.
                     told.insert(before.key)
                     state.isInDoubt = false
+                    if !isLive { untold.insert(post.key!) }
+                    settle(before.post, in: out.place)
                     if isLive {
                         let shown: [NewTask.Notice] = isHidden ? [.earlierHidden] : [.earlierExists(before.key), .sameExists(before.key)]
                         #expect(shown.contains { $0 == out.form.notice }, "seed \(seed)")
@@ -1119,6 +1413,7 @@ struct TaskOnceTests {
                     let key = await world.server.tasks.first { $0.post.author == post.author && $0.post.key == post.key }!.key
                     told.insert(key)
                     state.isInDoubt = false
+                    settle(post, in: out.place)
                     hasEnded = holds
                     if holds { forms = forms.map { $0 === out.form ? nil : $0 } } else {
                         #expect(out.form.notice == .earlierExists(key), "seed \(seed)")
@@ -1126,7 +1421,7 @@ struct TaskOnceTests {
                 } else {
                     state.isInDoubt = true
                 }
-            case .refused, .neverLeft: break
+            case .refused, .neverLeft: if !isLive { untold.insert(post.key!) }
             case .answerLost, .late, .unreadable: state.isInDoubt = true
             }
             #expect(isDone == hasEnded, "seed \(seed)")
@@ -1134,16 +1429,17 @@ struct TaskOnceTests {
             expected[out.place] = state
         }
 
+        var version = 1
         for step in 0..<80 {
             // Before the 30 seconds are over: that end has its own test.
             if let old = outs.first(where: { step - $0.step > 20 }) { await answer(old) }
             let window = Int.random(in: 0...1, using: &random)
-            switch Int.random(in: 0..<24, using: &random) {
+            switch Int.random(in: 0..<25, using: &random) {
             case 0..<3:
-                forms[window]?.close()
+                close(window)
                 forms[window] = try await open(isMessage: chance(2))
                 if chance(2) { forms[window]?.title = "A" }
-            case 3..<6: forms[window]?.title = ["A", "B"].randomElement(using: &random)!
+            case 3..<6: forms[window]?.title = ["A", "B", "C"].randomElement(using: &random)!
             case 6: forms[window]?.pick(["WEB", "OPS"].randomElement(using: &random)!)
             case 7..<13:
                 guard let form = forms[window], !form.title.isEmpty else { continue }
@@ -1162,15 +1458,18 @@ struct TaskOnceTests {
                 let key = try #require(await world.keys[count])
                 if state.isInDoubt { #expect(key == state.key) } else { #expect(!seenKeys.contains(key)) }
                 seenKeys.insert(key)
+                if let old = state.key { untold.remove(old) }
+                texts[ObjectIdentifier(form)] = Text(title: form.title, project: form.projectKey!, key: key)
                 expected[place(form)] = Expected(key: key, isInDoubt: state.isInDoubt, isSending: true)
                 outs.append(Out(index: count, place: place(form), form: form, task: presses[0], step: step))
             case 13..<18:
                 if let out = outs.randomElement(using: &random) { await answer(out) }
             case 18: await world.server.deliverLate()
             case 19:
-                slug = slug == "team" ? "other" : "team"
-                world.navigation.shows(workspace: slug)
+                let new = slug == "team" ? "other" : "team"
+                world.navigation.shows(workspace: new)
                 closeForms()
+                slug = new
                 await world.go(slug)
             case 20:
                 if chance(2), let key = await world.made.randomElement(using: &random) { await world.server.hide(key) }
@@ -1179,11 +1478,23 @@ struct TaskOnceTests {
                 let isHidden = await world.server.isHidden(key)
                 if await form.openEarlier(in: world.navigation) {
                     #expect(world.navigation.tasksPath.last?.taskKey == key)
+                    let made = await world.server.tasks.first { $0.key == key }!.post
+                    if !form.title.isEmpty {
+                        let text = Text(title: form.title, project: form.projectKey!, key: nil)
+                        if made.title != text.title || made.project != text.project { next[place(form)] = text } else {
+                            settle(made, in: place(form))
+                        }
+                    }
                     form.close()
                     forms[window] = nil
                 } else {
                     #expect(isHidden && form.notice == .earlierHidden, "seed \(seed)")
                 }
+            case 23:
+                guard slug == "team" else { continue }
+                version += 1
+                messageWords.insert("M\(version)")
+                await world.editMessage("M\(version)", version: version)
             default:
                 guard chance(3) else { continue }
                 closeForms()
@@ -1199,8 +1510,12 @@ struct TaskOnceTests {
         }
         // And the key does find it.
         await world.server.releasePosts()
+        world.directory.feed(for: channel, authorID: me)?.noteRefused()
+        for case let form? in forms where form.isFromMessage {
+            #expect(form.hidesTitle == messageWords.contains(form.title), "seed \(seed)")
+        }
         closeForms()
-        let last = world.form()
+        let last = try await open(isMessage: false)
         if let state = expected[place(last)], state.isInDoubt {
             #expect(!last.title.isEmpty && last.notice != nil)
             let count = await world.keys.count
