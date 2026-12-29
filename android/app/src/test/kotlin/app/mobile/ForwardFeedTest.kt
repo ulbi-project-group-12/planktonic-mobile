@@ -4,6 +4,7 @@ import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.chats.LiveMessageKind
 import app.mobile.data.local.ForwardedOriginal
 import app.mobile.data.local.forwarded
+import app.mobile.ui.feed.ComposerText
 import java.time.OffsetDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,8 @@ class ForwardFeedTest {
     fun aMessageWithAChangeOnItsWayWaits() = feedTest { world ->
         val answer = CompletableDeferred<Unit>()
         world.api.beforeChange = { answer.await() }
-        world.feed.delete(world.item(1))
+        world.feed.startEdit(world.item(1))
+        assertTrue(world.feed.saveEdit(ComposerText("edited")))
         testScheduler.runCurrent()
         assertFalse(world.item(1).canForward)
         assertTrue(world.item(2).canForward)

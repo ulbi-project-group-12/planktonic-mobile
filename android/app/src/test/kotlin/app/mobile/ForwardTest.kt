@@ -145,6 +145,7 @@ class ForwardTest {
         start()
         press(DESIGN, "x".repeat(ForwardViewModel.NOTE_MAX + 1))
         assertTrue(sheet!!.noteTooLong)
+        assertFalse(sheet!!.canSubmit)
         assertEquals(0, server.sent.size)
         press(note = "x".repeat(ForwardViewModel.NOTE_MAX))
         assertEquals(1, server.sent.size)
@@ -154,16 +155,19 @@ class ForwardTest {
 
     @Test
     fun aLostAnswerSaysThatTheMessageMayHaveBeenForwardedAndTheSamePairKeepsItsKey() = forwardTest {
-        start()
         for (error in listOf(IOException("reset"), httpError(500), httpError(502), httpError(408), IllegalStateException("not readable"))) {
-            lose(error)
-            press(DESIGN, "a")
-            assertEquals(ForwardFailure.UNCLEAR, failure)
+            start()
+            val before = server.sent.size
+            repeat(2) {
+                lose(error)
+                press(DESIGN, "a")
+                assertEquals("$error", ForwardFailure.UNCLEAR, failure)
+            }
+            press(note = " a\n")
+            assertEquals("one key", 1, keys().drop(before).toSet().size)
+            assertNull(sheet)
         }
-        press(note = " a\n")
-        assertEquals("one key", 1, keys().toSet().size)
-        assertEquals("one copy", 1, server.copies.size)
-        assertNull(sheet)
+        assertEquals("one copy a sheet", 5, server.copies.size)
     }
 
     @Test
@@ -333,6 +337,46 @@ class ForwardTest {
         process.messages.refreshLatest(source)
         runNow()
         assertEquals("read again", sheet?.preview)
+    }
+
+    /** A copy from before the deletion may carry its version. */
+    @Test
+    fun aDeletedRowInRoomIsNotUndoneByACopyOfTheSameVersion() = forwardTest {
+        process.messages.refreshLatest(source)
+        start()
+        process.messageDao.messages.value = process.messageDao.messages.value.map { if (it.seq == 1L) it.copy(deleted = true, body = "", version = 2) else it }
+        runNow()
+        assertEquals(ForwardHidden.MESSAGE, sheet?.hidden)
+        val same = process.messages.entityFromWire(serverMessage(1).copy(body = "back?", version = 2))
+        process.messageDao.messages.value = process.messageDao.messages.value.map { if (it.seq == 1L) same else it }
+        runNow()
+        assertEquals(ForwardHidden.MESSAGE to null, sheet?.hidden to sheet?.preview)
+    }
+
+    @Test
+    fun aSheetThatWasPutAwayEndsWithTheSignIn() = forwardTest {
+        val before = process.conversationDao.rows.subscriptionCount.value
+        start()
+        model.updateNote("note")
+        assertTrue(process.conversationDao.rows.subscriptionCount.value > before)
+        process.currentWorkspace.set("other")
+        runNow()
+        process.signOut()
+        runNow()
+        assertEquals("nothing follows it any more", before, process.conversationDao.rows.subscriptionCount.value)
+        assertEquals("", process.savedText())
+    }
+
+    @Test
+    fun theNextProcessWipesTheNoteOfAnotherAccount() = forwardTest {
+        start()
+        model.updateNote("note")
+        process.end()
+        assertTrue("note" in process.savedText())
+        process.tokens.save(null)
+        process.tokens.save(Tokens("b", "b"))
+        process = process.reborn()
+        assertEquals("", process.savedText())
     }
 
     @Test
@@ -606,6 +650,7 @@ class ForwardTest {
         runNow()
         done.complete(Unit)
         runNow()
+        assertNull("told elsewhere", model.notice.value)
         process.currentWorkspace.set("team")
         runNow()
         assertNull(sheet)

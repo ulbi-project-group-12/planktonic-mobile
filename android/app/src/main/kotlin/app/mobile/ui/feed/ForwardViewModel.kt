@@ -323,8 +323,6 @@ class ForwardViewModel @Inject constructor(
             // Room says in a moment whether the channel is here, and what is offered: until then a sheet would only blink.
             withTimeoutOrNull(OPENING_MS) { started.isListed.await() }
             opening = null
-            // The sign-in may have ended a moment ago: nobody would erase what is kept from now on.
-            if (signIns.currentId != owner || place.value != now) return@launch stop(started)
             sheet = started
             show(started)
         }.also { job -> job.invokeOnCompletion { if (it is CancellationException) stop(started) } }
@@ -396,7 +394,6 @@ class ForwardViewModel @Inject constructor(
     }
 
     private suspend fun answered(open: Sheet, pair: ForwardPair, answer: ForwardAnswer, asked: Int, source: FoundMessage?, askedAgain: Int) {
-        if (open.place.signIn != signIns.current) return
         var refreshes = false
         when (answer) {
             is ForwardAnswer.Done -> {
@@ -528,7 +525,7 @@ class ForwardViewModel @Inject constructor(
         opened.following += viewModelScope.launch {
             // The feed may have had the message without Room. Once: then it is for "Try again".
             withTimeoutOrNull(OPENING_MS) { opened.isListed.await() }
-            if (opened.copy == null && opened.hidden == ForwardHidden.UNCONFIRMED) readSource(opened)
+            if (opened.hidden == ForwardHidden.UNCONFIRMED) readSource(opened)
         }
     }
 

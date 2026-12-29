@@ -1398,8 +1398,7 @@ internal fun MessageContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     } else {
-        // A message forwarded without a note has no text of its own.
-        if (item.forwarded == null || item.body.isNotBlank()) Markdown(item.body, mentions = mentions)
+        Markdown(item.body, mentions = mentions)
         item.forwarded?.let { ForwardedCard(it, mentions, onOpenOriginal?.let { open -> { open(it) } }) }
         MessageAttachments(
             item.attachments,
