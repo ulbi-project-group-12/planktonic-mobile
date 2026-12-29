@@ -913,8 +913,12 @@ class FeedViewModel @Inject constructor(
                     noteConnectionChange()
                     now.first?.let { id ->
                         rereadChannelLater(id)
-                        // The removal took all of it.
-                        viewModelScope.launch { if (retrying { messages.seqRange(id) } == null) fetchLatest(id) }
+                        // The removal took all of it. Room may fail for long: by then this may be nobody's to read.
+                        viewModelScope.launch {
+                            fun isWanted() = tokens.session.value?.signIn == now.third && channel.value == id && !isClosed()
+                            val isEmpty = retrying(::isWanted) { isWanted() && messages.seqRange(id) == null }
+                            if (isEmpty && isWanted()) fetchLatest(id)
+                        }
                     }
                     checkVisibleLater()
                     noteCaughtUp()

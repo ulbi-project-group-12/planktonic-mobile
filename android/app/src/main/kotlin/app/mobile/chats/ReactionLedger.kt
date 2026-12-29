@@ -362,6 +362,8 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         val known = refusals[channelId]?.takeIf { !it.over }
         if (known != null) {
             known.at = maxOf(known.at, askedAt)
+            // A page asked for between the removal and this may still bring rows: the next process has to know.
+            known.isRemoval = false
             return@change false
         }
         forgetChannel(channelId)

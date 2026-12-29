@@ -256,8 +256,14 @@ class RealtimeSync @Inject constructor(
             if (!asked.add(channelId)) return@collect
             scope.launch {
                 try {
-                    val answer = messages.askAccess(channelId)
-                    if (answer == ChannelAnswer.Lost || answer == ChannelAnswer.Refused) lostChannels.askSoon(channelId)
+                    signIns.boundOr(Unit) {
+                        when (val answer = messages.askAccess(channelId)) {
+                            ChannelAnswer.Lost, ChannelAnswer.Refused -> lostChannels.askSoon(channelId)
+                            // The limit is the user's: the loop keeps to it, other presses do not.
+                            is ChannelAnswer.Limited -> with(lostChannels) { limitAfterPress(answer.retryAfterMs) }
+                            else -> Unit
+                        }
+                    }
                 } catch (_: SignInChangedException) {
                 } finally {
                     asked -= channelId

@@ -384,6 +384,7 @@ Versions without a path in their filter leave its links to the browser.
   - `ReactionLedger` alone decides, by the moments at which requests were asked, never by the order of the answers: a refusal closes
     unless a read asked for later has worked, and only a read of the messages asked for after the newest refusal opens. `ClosedChannels`
     tells the screens. No list opens a channel, but one that names it is a reason to ask at once. Name and content come back together.
+    Rows of "Saved" that are read while the channel is closed are kept, and show when it opens.
   - 429, 5xx, 408 and no network close nothing, nor do the codes `message.*`, `pin.*`, `auth.*`, `impersonation.*` and `platform.*`
     (`isChannelRefusal`). A refusal of pins, members or saved ones closes only their part; the messages are then read once, and that decides.
     A refused read mark closes; a refused write closes only with `channel.not_found`.
@@ -395,10 +396,11 @@ Versions without a path in their filter leave its links to the browser.
     named, not copied. A leave tells nothing: it has asked.
   - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
-    said yes. The sign-out clears them after the rows.
+    said yes. So is a removed one that is refused afterwards: a page asked for in between may still bring rows. The sign-out clears them after
+    the rows.
   - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A list
     that keeps naming a refused channel does not shorten that a second time. "Try again" goes out at once, also in the time of a 429, one at
-    a time for each channel. When a channel opens that no list has, one list is read for all of them.
+    a time for each channel; a 429 that it hears holds the loop. When a channel opens that no list has, one list is read for all of them.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

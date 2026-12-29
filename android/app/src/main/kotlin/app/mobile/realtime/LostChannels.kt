@@ -301,6 +301,11 @@ internal class LostChannels(
         }
     }
 
+    /** One without a time makes a wait that has begun no longer: presses are not held back, and any number of them may hear it. */
+    suspend fun SignedIn.limitAfterPress(named: Long?) {
+        if (named != null || synchronized(pauses) { limit == null }) limit(named)
+    }
+
     private suspend fun askOnceConnected() {
         connected.first { it }
         ask()

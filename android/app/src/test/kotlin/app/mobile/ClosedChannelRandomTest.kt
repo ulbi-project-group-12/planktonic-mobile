@@ -88,9 +88,11 @@ class ClosedChannelRandomTest {
         var clock = 0
         val refusedAt = mutableMapOf<UUID, Int>()
         val readAt = mutableMapOf<UUID, Int>()
-        val certain = mutableSetOf<UUID>()
 
-        private suspend fun <T> answer(channelId: UUID, isRead: Boolean = true, block: suspend () -> T): T {
+        /** When the newest word that a channel is gone was asked for, or came by itself: only that may take what was written before it. */
+        val lostAt = mutableMapOf<UUID, Int>()
+
+        private suspend fun <T> answer(channelId: UUID, isRead: Boolean = true, isQuestion: Boolean = false, block: suspend () -> T): T {
             val at = ++clock
             val signIn = tokens.signIns.current
             val app = process
@@ -101,6 +103,7 @@ class ClosedChannelRandomTest {
             // Of another sign-in, or of a process that has ended.
             if (signIn == tokens.signIns.current && app === process) {
                 if (isRefusal && at >= (readAt[channelId] ?: 0)) refusedAt.merge(channelId, at, ::maxOf)
+                if (isRefusal && isQuestion) lostAt.merge(channelId, at, ::maxOf)
                 if (failure == null && isRead && at > (refusedAt[channelId] ?: 0)) readAt.merge(channelId, at, ::maxOf)
             }
             if (failure != null) throw failure
@@ -111,7 +114,7 @@ class ClosedChannelRandomTest {
         val api = object : MessagesApi by fake {
             override suspend fun messagesList(channelId: UUID, afterSeq: String?, beforeSeq: String?, aroundSeq: String?, aroundMessageId: UUID?, limit: String?): MessagesList200Response {
                 if (limit == "1") questions++
-                return answer(channelId) { fake.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
+                return answer(channelId, isQuestion = limit == "1") { fake.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
             }
 
             override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner =
@@ -209,7 +212,7 @@ class ClosedChannelRandomTest {
         suspend fun hearRemoval(id: UUID) {
             // Any page that was asked for before proves nothing.
             refusedAt[id] = ++clock
-            certain += id
+            lostAt[id] = clock
             process.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive("$id")) }) })
         }
 
@@ -226,6 +229,7 @@ class ClosedChannelRandomTest {
         val random = world.random
         val log = mutableListOf<String>()
         val sent = mutableMapOf<String, UUID>()
+        val sentAt = mutableMapOf<String, Int>()
         try {
             world.start()
             world.process.conversations.refresh("team")
@@ -253,6 +257,7 @@ class ClosedChannelRandomTest {
                         val text = "text $step"
                         log += "$text to ${world.ids.indexOf(id)}"
                         sent[text] = id
+                        sentAt[text] = ++world.clock
                         world.process.messages.send("$id", text)
                     }
                     else -> if (random.nextInt(3) == 0) {
@@ -285,7 +290,7 @@ class ClosedChannelRandomTest {
                 assertTrue("$where\n$shown", shown.containsAll((1..3).map { "$each $it" }))
                 val texts = world.rows(each).map { it.body } + world.fake.server.map { it.body }
                 val missing = sent.filterValues { it == each }.keys - texts.toSet()
-                assertTrue("$where\n$missing", missing.isEmpty() || world.process.messages.removals("$each") > 0 || each in world.certain || "restart" in log)
+                assertEquals("$where\nof ${world.ids.indexOf(each)}", emptyList<String>(), missing.filter { sentAt.getValue(it) > (world.lostAt[each] ?: 0) })
             }
             // Another account finds nothing closed.
             world.readable -= world.ids.toSet()

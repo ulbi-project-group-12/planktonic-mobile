@@ -407,6 +407,24 @@ class SavedListTest {
         assertEquals(next + 3, server.asked.size)
     }
 
+    /** The server may list what it lets nobody read yet: only a read of the messages opens a channel. */
+    @Test
+    fun aListAskedAfterARefusalDoesNotShowTheRowsOfAClosedChannel() = savedWorld {
+        saves(1, 101)
+        // No newer refusal, after which the list would be asked for again.
+        api.accessAnswer = { IOException("offline") }
+        messages.noteRefused(channel, messages.reactions.nextMoment())
+        openList()
+        assertEquals(listOf(101L), rows())
+        assertTrue(list!!.hidesClosed)
+        val asked = server.asked.size
+        messages.refreshLatest(channel)
+        now()
+        assertEquals(listOf(101L, 1L), rows())
+        assertFalse(list!!.hidesClosed)
+        assertEquals("they were kept", asked, server.asked.size)
+    }
+
     /** The feed's own reads go through, and the ledger knows it. */
     @Test
     fun aRefusalOfTheSavesAloneHidesTheRowsUntilTheListIsReadAgain() = savedWorld {
@@ -860,8 +878,13 @@ class SavedListTest {
                 open()
                 open(DM)
                 openList()
+                // The list of chats names what the reader is in again, and that is asked about.
+                workspaceApi.projects = { listOf(project("CORE")) }
+                channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL), channel("direct").copy(id = DM)) }
                 disconnect()
                 connect()
+                later(1_000)
+                assertEquals(text(), emptySet<String>(), messages.closedChannels.ids.value)
                 while (list!!.hasOlder) {
                     saved.loadOlder()
                     now()

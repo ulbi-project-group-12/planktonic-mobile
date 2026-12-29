@@ -471,9 +471,12 @@ class SavedRepository @Inject constructor(
         return isRefused
     }
 
-    /** The feed's own read decides whether the channel is lost. */
+    /** The feed's own read decides whether the channel is lost. One asked for since may have done so already, and then nobody else tells. */
     private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) =
-        signIns.boundOr(Unit, signIn) { messages.askAfterRefusal(channelId, askedAt) }
+        signIns.boundOr(Unit, signIn) {
+            messages.askAfterRefusal(channelId, askedAt)
+            write { change {} }
+        }
 
     /**
      * After a 429 no read goes out by itself before the server's time, or after a pause that grows. What the reader
@@ -761,7 +764,8 @@ class SavedRepository @Inject constructor(
                 slug = slug,
                 entries = this.rows?.values?.filter { row ->
                     val channel = channel(row.entry.message.channelId)
-                    row.at > bar(channel) && evidence(channel, row.entry.messageId, row)?.saved != false
+                    // Kept while the channel is closed: a list is no read of its messages, which alone opens it.
+                    row.at > bar(channel) && !ledger.isRefused(channel.id) && evidence(channel, row.entry.messageId, row)?.saved != false
                 }?.map { row -> row.entry.copy(isRemoving = writes[row.entry.messageId]?.wish == false) }
                     ?.sortedWith(compareByDescending<SavedEntry> { it.savedAt }.thenByDescending { it.messageId }),
                 loading = reading?.isOlder == false || isWanted || isAsked,

@@ -135,6 +135,24 @@ class ChannelMembersTest {
         assertTrue("Ada" in names.orEmpty())
     }
 
+    /** The closed set does not change when the screen comes to a channel that is in it. */
+    @Test
+    fun aChannelThatIsClosedBeforeTheScreenIsReadWhenItOpens() = runTest {
+        val other = idOf("other").toString()
+        viewModel.start("team", other)
+        runCurrent()
+        assertTrue("Ada" in names.orEmpty())
+        ledger.refuse(channelId.toString(), ledger.nextMoment())
+        runCurrent()
+        assertTrue("another one was closed", "Ada" in names.orEmpty())
+        start()
+        assertNull("nobody of the one before", state.roster)
+        ledger.take(channelId.toString(), emptyList(), ledger.asking())
+        runCurrent()
+        assertTrue("Ada" in names.orEmpty())
+        viewModel.stop()
+    }
+
     @Test
     fun anAdminSeesPeopleCandidatesAndInvitationsWithTheirLinks() = runTest {
         start()

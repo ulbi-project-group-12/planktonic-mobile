@@ -205,6 +205,46 @@ class ClosedChannelTest {
         assertTrue(isOpen)
     }
 
+    /** The limit is the user's, whoever hears of it: the loop waits it out too. */
+    @Test
+    fun theLoopKeepsToTheTimeThatAPressWasTold() {
+        for (named in listOf(true, false)) feedTest {
+            refuses { httpError(403) }
+            read()
+            val asked = questions
+            api.accessAnswer = { httpError(429, if (named) """{"retryAfterSeconds":1800}""" else "{}") }
+            repeat(3) {
+                world.messages.closedChannels.retry(world.channel)
+                world.now()
+            }
+            assertEquals("each press goes out", asked + 3, questions)
+            allows()
+            world.later(if (named) 1_700_000 else 9_000)
+            assertEquals(asked + 3, questions)
+            assertTrue(isClosed)
+            world.later(if (named) 110_000 else 2_000)
+            assertTrue("no longer than that", isOpen)
+        }
+    }
+
+    /** Room fails while the feed that opened looks for its rows, and another account signs in. */
+    @Test
+    fun whatAnOpenedFeedStillLooksForIsNotReadForTheNextAccount() = feedTest(main = StandardTestDispatcher()) {
+        refuses { httpError(403) }
+        world.remove()
+        assertTrue(isClosed)
+        allows()
+        world.messageDao.beforeSeqs = { throw IOException("disk") }
+        read()
+        assertEquals(ChannelClosure.OPEN, model.closure.value)
+        world.signOut()
+        world.signIn("next")
+        world.messageDao.beforeSeqs = {}
+        val reads = api.listArgs.size
+        world.later(60_000)
+        assertEquals(reads, api.listArgs.size)
+    }
+
     /** A reader of old messages comes back to the same ones; what waits to be sent is there again. */
     @Test
     fun theWindowAndTheTextAreThereAgain() = feedTest(count = 99, at = 40) {
@@ -392,6 +432,19 @@ class ClosedChannelTest {
         assertFalse("a" in closed)
         preferences.restart()
         assertEquals(emptySet<String>(), ClosedChannels(preferences.file("closed")).ids.value)
+    }
+
+    /** A page asked for before the refusal, but after the removal, may still bring its messages. */
+    @Test
+    fun aRemovedChannelThatIsRefusedAfterwardsStaysClosed() {
+        val preferences = FakePreferences()
+        val ledger = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
+        ledger.forget(listOf("a"))
+        val old = ledger.asking()
+        ledger.refuse("a", ledger.nextMoment())
+        ledger.take("a", emptyList(), old)
+        preferences.restart()
+        assertTrue("a" in ClosedChannels(preferences.file("closed")))
     }
 
     @Test

@@ -18,11 +18,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -86,7 +86,8 @@ class ChannelMembersViewModel @Inject constructor(
     val state: StateFlow<ChannelMembersState> = mutableState.asStateFlow()
 
     private var slug = ""
-    private var channelId = ""
+    private val shownId = MutableStateFlow("")
+    private var channelId by shownId::value
     private var readJob: Job? = null
     private var changeJob: Job? = null
     private var watchJob: Job? = null
@@ -117,8 +118,11 @@ class ChannelMembersViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            var wasClosed = false
-            closedChannels.ids.map { channelId in closedChannels }.distinctUntilChanged().collect { isClosed ->
+            var last = "" to false
+            combine(shownId, closedChannels.ids) { id, _ -> id to (id in closedChannels) }.distinctUntilChanged().collect { now ->
+                val (id, isClosed) = now
+                val wasClosed = last == id to true
+                last = now
                 if (isClosed) {
                     readJob?.cancel()
                     doubt = null
@@ -127,7 +131,6 @@ class ChannelMembersViewModel @Inject constructor(
                 } else if (wasClosed && watchJob != null) {
                     load()
                 }
-                wasClosed = isClosed
             }
         }
     }

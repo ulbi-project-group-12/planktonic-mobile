@@ -360,9 +360,12 @@ class PinRepository @Inject constructor(
         if (isNews) noteRefused(channelId, signIn, reading.at)
     }
 
-    /** The feed's own read decides whether the channel is lost, and the [watcher] hears of it. */
+    /** The feed's own read decides whether the channel is lost. One asked for since may have done so already, and then the [watcher] hears nothing. */
     private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) =
-        signIns.boundOr(Unit, signIn) { messages.askAfterRefusal(channelId, askedAt) }
+        signIns.boundOr(Unit, signIn) {
+            messages.askAfterRefusal(channelId, askedAt)
+            write { synchronized(lock) { if (channelId == this@PinRepository.channelId) checkChannel() } }
+        }
 
     /**
      * Under [lock]: after a 429, of a list or of a write, no list is asked for before the server's time, whatever the
