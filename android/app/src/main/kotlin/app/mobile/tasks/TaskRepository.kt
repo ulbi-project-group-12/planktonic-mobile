@@ -437,6 +437,10 @@ class WorkspaceTaskStore internal constructor(
     private val taskLosses = mutableMapOf<String, Int>()
     private var lossCount = 0
 
+    /** The number of the last read of a card that was refused, in the order of asking. */
+    private val cardRefusals = mutableMapOf<String, Int>()
+    private var cardAsks = 0
+
     /** How often the reader was let into each project. */
     private val returns = mutableMapOf<String, Int>()
     private var retired = false
@@ -465,6 +469,12 @@ class WorkspaceTaskStore internal constructor(
     fun epoch(projectKey: String): Int = synchronized(lock) { epochs[projectKey] ?: 0 }
 
     fun losses(projectKey: String): TaskLosses = synchronized(lock) { TaskLosses(epochs[projectKey] ?: 0, lossCount) }
+
+    /** How many reads of cards were asked so far. */
+    fun cardsAsked(): Int = synchronized(lock) { cardAsks }
+
+    /** Whether a read of this card that was asked after the first [asked] ones was refused. */
+    fun isCardRefused(route: TaskRoute, asked: Int): Boolean = synchronized(lock) { (cardRefusals[route.taskKey] ?: 0) > asked }
 
     fun returns(projectKey: String): Int = synchronized(lock) { returns[projectKey] ?: 0 }
 
@@ -799,7 +809,7 @@ class WorkspaceTaskStore internal constructor(
     private suspend fun performCard(route: TaskRoute) {
         if (!isLive) return
         val epoch = epoch(route.projectKey)
-        val losses = synchronized(lock) { lossCount }
+        val (losses, ask) = synchronized(lock) { lossCount to ++cardAsks }
         val askedAt = plaques.asking()
         try {
             val answer = signIns.bound(place.signIn) {
@@ -847,8 +857,9 @@ class WorkspaceTaskStore internal constructor(
                 signIns.bound(place.signIn) {
                     write {
                         synchronized(lock) {
+                            val failure = TaskFailure.of(error)
+                            if (failure.isLoss) cardRefusals[route.taskKey] = ask
                             if (isSameLocked(route.projectKey, epoch)) {
-                                val failure = TaskFailure.of(error)
                                 val value = mutableState.value
                                 when {
                                     failure == TaskFailure.TASK_GONE -> {

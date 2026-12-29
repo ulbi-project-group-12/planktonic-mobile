@@ -502,6 +502,117 @@ class TaskOnceTest {
         assertEquals(listOf("one", false, NewTaskNotice.MayExist), next.newTask.value?.run { listOf(title, mayExist, notice) })
     }
 
+    /** What the next process says of the text, once its sheet is opened; the saved state is that of [window]. */
+    private suspend fun World.afterTheProcess(window: SavedStateHandle = process.saved): List<Any?>? {
+        val saved = SavedStateHandle(window.keys().associateWith { window.get<Any?>(it) })
+        process.end()
+        val next = TasksProcess(scope.testScheduler, process.tokens, saved, process.currentWorkspace, conversationDao = process.conversationDao, messageDao = process.messageDao)
+        server.serve(next.taskApi)
+        next.currentWorkspace.set("team")
+        scope.arrive(next)
+        assertNull("nothing comes up by itself", next.sheet)
+        open(next.viewModel)
+        return next.sheet?.run { listOf(title, mayExist) }.also { next.end() }
+    }
+
+    /** The one of a message that is opened without a word typed. */
+    private val World.untouched get() = if (form == Form.LIST) "" else "of the message"
+
+    /** The system took the window only, and the new one is in another workspace: the closed text there is still in doubt. */
+    @Test
+    fun aRestoredWindowKeepsTheDoubtOfAClosedText() = once {
+        server.fates += KeyedTasks.Fate.ANSWER_LOST
+        type("one")
+        press()
+        to("other")
+        val saved = process.savedNow()
+        val next = process.window(saved)
+        scope.advanceUntilIdle()
+        assertNull(next.newTask.value)
+        assertEquals(listOf("one", true), afterTheProcess(saved))
+    }
+
+    /** The sheet was on its way, and the reader went elsewhere. */
+    @Test
+    fun aSheetThatIsGivenUpKeepsTheDoubt() {
+        for (isOut in listOf(false, true)) once(Form.MESSAGE) {
+            if (isOut) server.gate = CompletableDeferred() else server.fates += KeyedTasks.Fate.ANSWER_LOST
+            type("one")
+            press()
+            to("other")
+            to("team")
+            process.conversationDao.beforeObserveChannel = { awaitCancellation() }
+            open()
+            assertNull(sheet)
+            model.leaveMessages()
+            process.conversationDao.beforeObserveChannel = {}
+            assertEquals(listOf("one", true), afterTheProcess())
+        }
+    }
+
+    @Test
+    fun aTaskThatNobodySawIsInDoubtInTheNextProcess() = once {
+        type("one")
+        press()
+        assertNull(sheet)
+        assertEquals(1, server.made.size)
+        assertEquals(listOf("one", true), afterTheProcess())
+    }
+
+    @Test
+    fun aTaskThatWasSeenLeavesNothingBehind() = once {
+        type("one")
+        press()
+        assertEquals("WEB-1", shown())
+        assertEquals("", process.savedText())
+        assertEquals(listOf(untouched, false), afterTheProcess())
+    }
+
+    /** The sheet was opened again before the shell came to the task: it stays, and says which task there is. */
+    @Test
+    fun anOpenSheetStaysWhenItsTaskIsSeen() = once {
+        type("one")
+        press()
+        open()
+        process.shell()
+        scope.runCurrent()
+        assertEquals(listOf("one", false), sheet?.run { listOf(title, hasDoubt) })
+        assertTrue("it is saved", "one" in process.savedText())
+    }
+
+    /** What was typed since is in no task: it stays, and only its doubt goes with that of the key. */
+    @Test
+    fun aTextTypedSinceStaysWhenTheTaskIsSeen() = once {
+        type("one")
+        press()
+        open()
+        type("two")
+        server.gate = CompletableDeferred()
+        press()
+        model.dismissNewTask()
+        assertNull(sheet)
+        process.shell()
+        assertEquals(listOf("two", false), afterTheProcess())
+    }
+
+    /** A newer request has its own key: that the first task was seen says nothing of it. */
+    @Test
+    fun theDoubtOfANewerRequestStaysWhenTheFirstTaskIsSeen() = once {
+        type("one")
+        press()
+        open()
+        type("two")
+        press()
+        assertEquals(NewTaskNotice.EarlierExists("WEB-1"), notice)
+        waitForGuard()
+        server.gate = CompletableDeferred()
+        press()
+        assertEquals(2, server.keys.size)
+        model.dismissNewTask()
+        process.shell()
+        assertEquals(listOf("two", true), afterTheProcess())
+    }
+
     // What the reader has not seen is in doubt
 
     /** The answer and the change come together: whichever is first by a few steps, a task nobody was shown is found by the next press. */
@@ -887,6 +998,29 @@ class TaskOnceTest {
         model.openEarlierTask()
         scope.runCurrent()
         assertEquals(listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED_OFFLINE), sheet?.run { listOf(notice, failure) })
+    }
+
+    /** The same while that read is still out: the order of asking decides, not that of the answers. */
+    @Test
+    fun aRefusalAskedForBeforeThePressSaysNothing() {
+        for (isRefusedAgain in listOf(false, true)) once {
+            reusedAndNotHere()
+            val gates = List(2) { CompletableDeferred<Unit>() }
+            var asked = 0
+            process.taskApi.byKey = { _, _, _ -> gates[asked++].await(); throw httpError(404) }
+            process.tasks.readCard("team", app.mobile.tasks.TaskRoute("WEB", "WEB-1"))
+            scope.runCurrent()
+            model.openEarlierTask()
+            scope.runCurrent()
+            gates[0].complete(Unit)
+            scope.runCurrent()
+            assertEquals(2, asked)
+            assertEquals(true, model.ui.value.tasks.cards["WEB-1"]?.failure?.isLoss)
+            if (isRefusedAgain) gates[1].complete(Unit) else scope.advanceTimeBy(30_001)
+            scope.runCurrent()
+            val expected = if (isRefusedAgain) listOf(NewTaskNotice.EarlierHidden, null) else listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED)
+            assertEquals(expected, sheet?.run { listOf(notice, failure) })
+        }
     }
 
     /** The refusal can be from before the reader was let in again. */

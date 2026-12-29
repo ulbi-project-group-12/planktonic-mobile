@@ -353,6 +353,49 @@ class TaskFromMessageTest {
         }
     }
 
+    /** A repeat may find the task of a message that is gone, but a text that nobody sees is not sent at all (UL-1063). */
+    @Test
+    fun aRepeatThatWaitsForATokenDoesNotLeaveWithAHiddenText() = runTest {
+        val hidden = listOf("lost", "lost for Room only", "lost while Room fails")
+        for (way in listOf("nothing", "deleted", "archived") + hidden) {
+            val process = opened(process())
+            process.taskApi.create = { _, _, _ -> throw IOException("reset") }
+            press(process)
+            assertEquals(way, true, process.sheet?.hasDoubt)
+            val token = CompletableDeferred<Unit>()
+            var left = 0
+            process.taskApi.create = { _, key, request ->
+                val asked = askedNow()
+                token.await()
+                asked.ensureMayLeave()
+                left++
+                task(project = key, title = request.title)
+            }
+            press(process)
+            assertEquals(way, true, process.sheet?.submitting)
+            when (way) {
+                "deleted" -> process.tasks.plaques.noteDeleted(source.messageId)
+                "archived" -> process.conversationDao.rows.value = process.conversationDao.rows.value.map { it.copy(archived = true) }
+                "lost" -> process.channelIsGone()
+                "lost for Room only" -> process.conversationDao.rows.value = process.conversationDao.rows.value.filter { it.id != source.channelId }
+                "lost while Room fails" -> {
+                    // The sheet is gone, and hears nothing more itself.
+                    process.currentWorkspace.set("other")
+                    runCurrent()
+                    process.conversationDao.beforeObserveChannel = { throw IOException("disk") }
+                    process.tasks.plaques.refuse(listOf(source.channelId))
+                }
+            }
+            token.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(way, if (way in hidden) 0 else 1, left)
+            if (process.currentWorkspace.slug.value == "team" && way in hidden) {
+                assertEquals(way, listOf("Fix it", NewTaskFailure.SOURCE_GONE, true, false), process.sheet?.run { listOf(title, failure, hasDoubt, submitting) })
+            }
+            process.end()
+        }
+    }
+
     @Test
     fun aRefusalKeepsTheTextAndSaysWhy() = runTest {
         val table = listOf(

@@ -244,15 +244,18 @@ class NewTaskController(
     private fun isSourceGone(): Boolean =
         source != null && (mutableState.value.isSourceGone || tasks.plaques.isDeleted(source.messageId) || tasks.plaques.isRefused(source.channelId))
 
+    /** A text that nobody sees is never sent. Nor is anything made from a message that is gone, but a repeat may find what was. */
+    private fun isBarred(isRepeat: Boolean): Boolean =
+        source != null && (mutableState.value.isHidden || tasks.plaques.isRefused(source.channelId) || (!isRepeat && isSourceGone()))
+
     /**
-     * Asked in one step with the request's departure, and once more after a wait for a new token: a task is made neither
-     * from a message that is gone nor in a project that was lost. That of no message leaves as it always did. A repeat
-     * ([isRepeat]) asks for a task that may exist, whatever became of the message.
+     * Asked in one step with the request's departure, and once more after a wait for a new token: see [isBarred], and
+     * nothing is made in a project that was lost. That of no message leaves as it always did.
      */
     private suspend fun mayLeave(projectKey: String, since: TaskLosses, isRepeat: Boolean): Boolean {
         if (source == null) return true
         sourceNow()?.let(::noteSource)
-        return (isRepeat || !isSourceGone()) && store.epoch(projectKey) == since.epoch
+        return !isBarred(isRepeat) && store.epoch(projectKey) == since.epoch
     }
 
     private val isShown: Boolean get() = !closed && isOnScreen()
@@ -340,7 +343,7 @@ class NewTaskController(
         // What became of the message is for its channel to say.
         if (isOfSource) tasks.plaques.doubt(source.channelId)
         val failure = when {
-            error is NotSentException -> if (!isRepeat && isSourceGone()) NewTaskFailure.SOURCE_GONE else NewTaskFailure.PROJECT_GONE
+            error is NotSentException -> if (isBarred(isRepeat)) NewTaskFailure.SOURCE_GONE else NewTaskFailure.PROJECT_GONE
             isOfSource -> NewTaskFailure.SOURCE_GONE
             status == null -> NewTaskFailure.OFFLINE
             status == 403 -> NewTaskFailure.FORBIDDEN
@@ -363,12 +366,13 @@ class NewTaskController(
         try {
             if (store.state.value.server(route) == null) {
                 val returns = store.returns(route.projectKey)
+                val asked = store.cardsAsked()
                 withTimeoutOrNull(deadlineMs) { store.readNamed(route)?.join() }
                 if (!isShown) return false
                 if (store.state.value.server(route) == null) {
                     val refusal = store.state.value.cards[route.taskKey]?.failure
-                    // Let into the project since the question: the refusal may be the older news.
-                    if (refusal?.isLoss == true && store.returns(route.projectKey) == returns) attempt.earlierIsGone(id)
+                    // The answer to a read from before the press says nothing. Let into the project since: the refusal may be the older news.
+                    if (refusal?.isLoss == true && store.isCardRefused(route, asked) && store.returns(route.projectKey) == returns) attempt.earlierIsGone(id)
                     else change { it.copy(failure = if (refusal == TaskFailure.OFFLINE) NewTaskFailure.NOT_OPENED_OFFLINE else NewTaskFailure.NOT_OPENED) }
                     return false
                 }
@@ -384,7 +388,7 @@ class NewTaskController(
         val state = mutableState.value
         val content = state.content
         val failure = when {
-            isSourceGone() && (state.isHidden || !state.hasDoubt) -> NewTaskFailure.SOURCE_GONE
+            isBarred(isRepeat = state.hasDoubt) -> NewTaskFailure.SOURCE_GONE
             state.projectKey == null -> NewTaskFailure.PROJECT_REQUIRED
             content.title.isEmpty() -> NewTaskFailure.TITLE_REQUIRED
             content.title.length > TITLE_MAX -> NewTaskFailure.TITLE_TOO_LONG

@@ -176,6 +176,7 @@ Versions without a path in their filter leave its links to the browser.
     something else: the sheet offers "Open WEB-7", or says that it is unavailable, and only another press, not within 500 ms, makes a
     separate one with a new key. "Open" asks for the task itself when it is not here, and only a 403 or 404 makes it unavailable.
     An answer that nobody saw counts as a lost one: the sheet or the workspace was left, or the shell never came to the task.
+    Until it did, the text is kept with its doubt, also for the next process.
   - The key ends with the process. The text comes back with "may have been created before the app closed": a press then can make a
     second task, and the reader is sent to the list. Nothing looks for a task with the same text any more.
   - What the sheet has to say is above its button, which does not move, and scrolls where there is little room (`ui/Notices.kt`,

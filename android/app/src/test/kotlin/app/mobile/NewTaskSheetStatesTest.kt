@@ -80,10 +80,14 @@ class TasksProcess(
     val realtime = FakeRealtime()
     private val clock = clock
     private val screens = mutableMapOf<TasksViewModel, Job>()
+    private val windows = mutableListOf<TasksViewModel>()
     val viewModel = window(saved)
 
     /** Another window of the app in this process, with its own view model. */
-    fun window(saved: SavedStateHandle) = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, SavedTexts().takeIf { saved !== this.saved } ?: savedTexts, clock, messages).also(::show)
+    fun window(saved: SavedStateHandle) = TasksViewModel(workspaces, conversations, projects, tasks, tokens.signIns, realtime, saved, SavedTexts().takeIf { saved !== this.saved } ?: savedTexts, clock, messages).also {
+        windows += it
+        show(it)
+    }
 
     /** The window is on screen, as each is at first, or the app goes to the background with it. */
     fun show(viewModel: TasksViewModel = this.viewModel) {
@@ -118,7 +122,7 @@ class TasksProcess(
 
     /** Nothing of this process runs any more. */
     fun end() {
-        viewModel.viewModelScope.cancel()
+        windows.forEach { it.viewModelScope.cancel() }
         appScope.cancel()
     }
 
@@ -325,6 +329,19 @@ class NewTaskSheetStatesTest {
         assertEquals(key, drafts.openIn("one", "team"))
     }
 
+    /** A text that is in a task by the word of the server takes no room from those that are in none. */
+    @Test
+    fun aMadeTextIsTheFirstToGo() {
+        val drafts = NewTaskDrafts(SavedStateHandle(), SavedTexts())
+        fun key(number: Int) = NewTaskKey("one", "team", "P$number")
+        repeat(NewTaskDrafts.MAX_DRAFTS) { drafts.put(key(it), NewTaskState("text $it"), open = false) }
+        drafts.made(key(5), NewTaskState("text 5"))
+        drafts.put(key(10), NewTaskState("text 10"), open = true)
+        assertEquals((0..10) - 5, (0..10).filter { drafts.find(key(it)) != null })
+        drafts.put(key(11), NewTaskState("text 11"), open = true)
+        assertEquals("then the oldest", (1..11) - 5, (0..11).filter { drafts.find(key(it)) != null })
+    }
+
     @Test
     fun savedStateThatCannotBeReadIsAnEmptyOne() = runTest {
         val next = TasksProcess(testScheduler, saved = SavedStateHandle(mapOf(NewTaskDrafts.SAVED to "{broken")))
@@ -412,6 +429,7 @@ class NewTaskSheetStatesTest {
 
         assertEquals(listOf("CORE"), next.taskApi.createCalls.map { it.second })
         assertNull(next.sheet)
+        next.shell()
         assertEquals("", next.savedText())
     }
 

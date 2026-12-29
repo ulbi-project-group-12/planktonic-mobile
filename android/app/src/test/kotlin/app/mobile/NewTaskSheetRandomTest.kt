@@ -56,7 +56,7 @@ class NewTaskSheetRandomTest {
             var accounts = 0
             val sent = mutableListOf<String>()
             /** What each key made; the next process knows none, and says so. */
-            val keys = mutableMapOf<UUID, Pair<Slot, String>>()
+            val keys = mutableMapOf<UUID, Triple<Slot, String, Int>>()
             val unsure = mutableSetOf<String>()
             /** What each sheet must still have. */
             val texts = mutableMapOf<Slot, String>()
@@ -76,23 +76,23 @@ class NewTaskSheetRandomTest {
                     sent += request.title
                     val slot = Slot(slug, key)
                     // It arrives, or not, whatever becomes of the phone.
+                    val id = request.clientRequestId!!.value!!
                     val arrival = server.async {
                         delay(random.nextLong(0, 40))
                         when {
                             slot in refused -> null
-                            request.clientRequestId!!.value in keys -> keys.getValue(request.clientRequestId!!.value!!).let { made ->
-                                if (made == slot to request.title) rows.getValue(slot).indexOf(request.title) + 1 else REUSED
-                            }
+                            id in keys -> keys.getValue(id).let { (place, title, number) -> if (place == slot && title == request.title) number else REUSED }
                             random.nextInt(6) == 0 -> -1
                             else -> {
-                                keys[request.clientRequestId!!.value!!] = slot to request.title
-                                rows.getOrPut(slot) { mutableListOf() }.apply { add(request.title) }.size
+                                val number = rows.getOrPut(slot) { mutableListOf() }.apply { add(request.title) }.size
+                                keys[id] = Triple(slot, request.title, number)
+                                number
                             }
                         }
                     }
                     val number = arrival.await() ?: throw httpError(403)
                     delay(if (random.nextInt(5) == 0) 40_000 else random.nextLong(0, 40))
-                    if (number == REUSED) throw httpError(409, """{"code":"task.client_request_id_reused","taskKey":"$key-${rows.getValue(slot).indexOf(keys.getValue(request.clientRequestId!!.value!!).second) + 1}"}""")
+                    if (number == REUSED) throw httpError(409, """{"code":"task.client_request_id_reused","taskKey":"${keys.getValue(id).let { (place, _, made) -> "${place.project}-$made" }}"}""")
                     if (number < 0 || random.nextInt(4) == 0) throw IOException("reset")
                     task(project = key, number = number, title = request.title, description = "")
                 }

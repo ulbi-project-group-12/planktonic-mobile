@@ -400,7 +400,7 @@ class TasksViewModel @Inject constructor(
         val given = opening ?: return
         opening = null
         given.jobs.forEach(Job::cancel)
-        drafts.find(given.key)?.let { drafts.put(given.key, it, open = false) }
+        drafts.park(given.key)
     }
 
     /** The reader goes to another tab or screen: a sheet on its way does not come over it. One that is there stays. */
@@ -455,6 +455,7 @@ class TasksViewModel @Inject constructor(
 
     fun openMadeTask() {
         val route = madeTaskState.value ?: return
+        madeTaskShown()
         forgetMadeTask()
         openTask(route.projectKey, route.taskKey)
     }
@@ -467,11 +468,26 @@ class TasksViewModel @Inject constructor(
         val pressed = sheet ?: return
         viewModelScope.launch {
             val isDone = pressed.controller.submit { route, onScreen ->
-                if (pressed.key.source == null) openTask(route.projectKey, route.taskKey, onScreen) else tellOfMadeTask(pressed.stay, route, onScreen)
+                val made = pressed.controller.state.value
+                val seen = {
+                    onScreen()
+                    forgetMade(pressed, made)
+                }
+                if (pressed.key.source == null) openTask(route.projectKey, route.taskKey, seen) else tellOfMadeTask(pressed.stay, route, seen)
             }
-            if (isDone && sheet === pressed) discardNewTask(pressed)
+            if (!isDone || sheet !== pressed) return@launch
+            closeSheet()
+            drafts.made(pressed.key, pressed.controller.state.value)
         }
     }
+
+    /** The task made of [made] is on screen. A sheet that is open by now follows that itself, and a newer request has its own doubt. */
+    private fun forgetMade(pressed: Sheet, made: NewTaskState) {
+        if (sheet?.key == pressed.key) return
+        if (attempt(pressed.stay, pressed.key).state.value.unanswered.isEmpty()) drafts.shown(pressed.key, made)
+    }
+
+    private fun attempt(stay: Stay, key: NewTaskKey) = tasks.attempt(stay.signIn, stay.slug, NewTaskController.formOf(key.projectKey, key.source))
 
     /** "Open WEB-7": the task that was made earlier. What the form holds beside it is in no task, and waits for the next sheet. */
     fun openEarlierTask() {
@@ -499,7 +515,7 @@ class TasksViewModel @Inject constructor(
      * that a press asks for that very task.
      */
     private fun kept(current: Stay, key: NewTaskKey): NewTaskState? = drafts.find(key)
-        ?: tasks.attempt(current.signIn, current.slug, NewTaskController.formOf(key.projectKey, key.source)).state.value.unanswered.lastOrNull()
+        ?: attempt(current, key).state.value.unanswered.lastOrNull()
             ?.let { NewTaskState(it.title, it.details, projectKey = it.projectKey) }
 
     /** [fresh] is what a sheet without a kept text starts with, [sourceState] what is known of its message. */

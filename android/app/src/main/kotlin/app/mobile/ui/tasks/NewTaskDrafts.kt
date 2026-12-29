@@ -41,7 +41,8 @@ private data class SavedNewTask(
  * they take [MAX_TOTAL] characters of it at most, so that parked tasks do not push unsent messages out. The beginning of
  * every text is saved, and counted before anything else; what is left goes to the rest of the texts changed last. A text that is saved only by its
  * beginning has a mark, so what could not be kept is told and never just missing. That a task may exist is saved with the text:
- * the next process does not have the key of its request, see [NewTaskState.mayExist]. On the main thread only.
+ * the next process does not have the key of its request, see [NewTaskState.mayExist]. That is forgotten only when the reader
+ * has seen what became of the request or puts the text away, and with the text itself. On the main thread only.
  */
 class NewTaskDrafts(
     private val savedState: SavedStateHandle,
@@ -52,7 +53,8 @@ class NewTaskDrafts(
 ) {
     constructor(savedState: SavedStateHandle, texts: SavedTexts) : this(savedState, TaskTextRoom(texts))
 
-    private class Draft(val state: NewTaskState, val open: Boolean) {
+    /** [isMade]: the server has answered that its task exists, and the reader has not seen that yet. */
+    private class Draft(val state: NewTaskState, val open: Boolean, val isMade: Boolean = false) {
         val text = state.title to state.details
         val title = beginning(state.title, TITLE_BEGINNING)
         val details = beginning(state.details, DETAILS_BEGINNING)
@@ -81,16 +83,38 @@ class NewTaskDrafts(
         drafts.entries.lastOrNull { (key, draft) -> draft.open && key.owner == owner && key.slug == slug }?.key
 
     /** Keeps [state]; false when the saved state has no room for all of it. */
-    fun put(key: NewTaskKey, state: NewTaskState, open: Boolean): Boolean {
+    fun put(key: NewTaskKey, state: NewTaskState, open: Boolean): Boolean = put(key, Draft(state, open))
+
+    /** The sheet on its way to the screen is given up: nothing else changes, and what is in doubt stays so. */
+    fun park(key: NewTaskKey) {
+        drafts[key]?.let { put(key, Draft(it.state, open = false, it.isMade)) }
+    }
+
+    /**
+     * The task was made of [state], and is not on screen yet: until [shown] the text waits with its doubt, for a process that
+     * ends before that. When there are too many texts it is the first to go: it is in a task.
+     */
+    fun made(key: NewTaskKey, state: NewTaskState) {
+        put(key, Draft(state, open = false, isMade = true))
+    }
+
+    /** The reader sees what became of everything asked for under [key]. A text other than the [made] one was typed since, and stays. */
+    fun shown(key: NewTaskKey, made: NewTaskState) {
+        val draft = drafts[key] ?: return
+        if (draft.state.content == made.content) remove(key)
+        else put(key, Draft(draft.state.copy(hasDoubt = false, submitting = false), draft.open))
+    }
+
+    private fun put(key: NewTaskKey, draft: Draft): Boolean {
+        val state = draft.state
         if (released) return true
-        if (!open && state.title.isBlank() && state.details.isBlank() && !state.isDoubtful) {
+        if (!draft.open && state.title.isBlank() && state.details.isBlank() && !state.isDoubtful) {
             remove(key)
             return true
         }
-        val draft = Draft(state, open)
         val former = drafts[key]
         if (former == null) {
-            while (drafts.size >= MAX_DRAFTS) remove(drafts.keys.first())
+            while (drafts.size >= MAX_DRAFTS) remove(drafts.entries.firstOrNull { it.value.isMade }?.key ?: drafts.keys.first())
         } else if (former.text != draft.text) {
             // Only another text is a change: one that was looked at is no newer than the others.
             drafts.remove(key)
@@ -154,7 +178,14 @@ class NewTaskDrafts(
 
     private val NewTaskState.isDoubtful: Boolean get() = mayExist || hasDoubt || submitting
 
-    private fun restored(saved: SavedNewTask) = NewTaskState(saved.title, saved.details, mayExist = saved.mayExist && (saved.process == null || saved.process != process), cut = saved.cut, projectKey = saved.picked, seeksProject = saved.seeksProject)
+    /** While the process that knows the key lives, the doubt is its to tell, see [find]. It is still saved for the next one. */
+    private fun restored(saved: SavedNewTask): NewTaskState {
+        val isKnown = saved.process != null && saved.process == process
+        return NewTaskState(
+            saved.title, saved.details, mayExist = saved.mayExist && !isKnown, hasDoubt = saved.mayExist && isKnown,
+            cut = saved.cut, projectKey = saved.picked, seeksProject = saved.seeksProject,
+        )
+    }
 
     companion object {
         const val SAVED = "tasks.newTask"
