@@ -15,3 +15,24 @@ public struct SystemPauseClock: PauseClock {
         try? await ContinuousClock().sleep(until: deadline)
     }
 }
+
+extension PauseClock {
+    /// What [work] says within [limit], else a timeout. The work itself goes on.
+    @MainActor
+    func result<Value: Sendable, Failure>(
+        of work: Task<Value, Failure>, within limit: Duration
+    ) async throws -> Value {
+        let end = now + limit
+        let timer = Task { await pause(until: end) }
+        defer { timer.cancel() }
+        // The first of the two; the other one's word is dropped.
+        let (answers, answer) = AsyncStream<Result<Value, any Error>>.makeStream()
+        Task { answer.yield((await work.result).mapError { $0 }) }
+        Task {
+            await timer.value
+            answer.yield(.failure(URLError(.timedOut)))
+        }
+        for await first in answers { return try first.get() }
+        throw URLError(.timedOut)
+    }
+}

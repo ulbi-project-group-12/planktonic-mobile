@@ -10,6 +10,8 @@ public struct APIError: Error, Equatable, Sendable {
     public let code: String?
     /// `code` of the first validation issue of a 400, e.g. `auth.password_too_short`.
     public let issueCode: String?
+    /// The fields that the validation issues of a 400 name, e.g. `name`.
+    let issuePaths: [String]
     /// Seconds to wait after a 429. The routes with their own limits send `retryAfterSeconds`, the
     /// general limit (`request.rate_limited`) sends `retryAfterMs`.
     public let retryAfterSeconds: Int?
@@ -24,11 +26,12 @@ public struct APIError: Error, Equatable, Sendable {
 
     public init(
         status: Int, code: String? = nil, issueCode: String? = nil, retryAfterSeconds: Int? = nil,
-        twoFactorTicket: String? = nil
+        twoFactorTicket: String? = nil, issuePaths: [String] = []
     ) {
         self.status = status
         self.code = code
         self.issueCode = issueCode
+        self.issuePaths = issuePaths
         self.retryAfterSeconds = retryAfterSeconds
         retryAfter = retryAfterSeconds.map(Double.init)
         self.twoFactorTicket = twoFactorTicket
@@ -38,7 +41,9 @@ public struct APIError: Error, Equatable, Sendable {
     private init(status: Int, json: [String: Any], retryAfter: Double?, conflictBody: Data?) {
         self.status = status
         code = json["code"] as? String
-        issueCode = (json["issues"] as? [[String: Any]])?.first?["code"] as? String
+        let issues = json["issues"] as? [[String: Any]] ?? []
+        issueCode = issues.first?["code"] as? String
+        issuePaths = issues.compactMap { $0["path"] as? String }
         retryAfterSeconds = retryAfter.flatMap(Self.believableSeconds)
         self.retryAfter = retryAfter
         twoFactorTicket = json["twoFactorTicket"] as? String

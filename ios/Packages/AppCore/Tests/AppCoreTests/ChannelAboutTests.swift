@@ -1431,7 +1431,8 @@ struct ChannelInvitationTests {
         _ = try await write(.file, world)
         await gate.release.raise()
         await work.value
-        #expect(await world.server.sent.contains { $0.hasPrefix("POST") } == false)
+        // The file that was attached sends a POST of its own.
+        #expect(await world.server.sent.contains { $0.hasPrefix("POST") && $0.hasSuffix("/accept") } == false)
         #expect(model.losing.count == 1)
         #expect(world.workspaces.currentSlug == "team")
     }
@@ -1472,7 +1473,7 @@ struct ChannelInvitationTests {
         (200, "[\(slugs.map { #"{"id":"\#($0)","name":"\#($0)","slug":"\#($0)"}"# }.joined(separator: ","))]")
     }
 
-    /// Asked for before the search, answered after it: the search knows better.
+    /// Asked for before the search, answered after it: the search knows better, and the load is asked again.
     @Test(arguments: [false, true])
     func anOlderListDoesNotUndoTheFoundWorkspace(failed: Bool) async throws {
         let world = ChannelWorld()
@@ -1481,7 +1482,7 @@ struct ChannelInvitationTests {
         let old = await world.server.hold("GET \(workspacesPath)")
         let load = Task { await world.workspaces.load() }
         await old.arrived.untilRaised()
-        await world.server.set("GET \(workspacesPath)", list("late"))
+        await world.server.set("GET \(workspacesPath)", list("team", "side", "late"))
         let lateAccept = "POST /api/workspaces/late/channels/\(secret)/invites/\(inviteID)/accept"
         await world.server.set(lateAccept, accepted)
         let accept = await world.server.hold(lateAccept)

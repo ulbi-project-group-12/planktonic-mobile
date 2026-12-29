@@ -689,7 +689,7 @@ struct PasswordResetScreenTests {
     @Test func theUpdateScreenLeavesTheLinkToTheBrowser() throws {
         let root = try Self.source("RootView")
         let start = try #require(root.range(of: "UpdateRequiredView(requirement: requirement)"))
-        let end = try #require(root.range(of: "} else if let reset = session.passwordReset"))
+        let end = try #require(root.range(of: "case .reset(let reset):"))
         let update = root[start.upperBound..<end.lowerBound]
         #expect(update.contains("scenePhase == .active ? session.resetLinkForBrowser : nil, initial: true"))
         #expect(update.contains("session.leaveResetLinkToBrowser"))

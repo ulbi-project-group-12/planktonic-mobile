@@ -242,7 +242,7 @@ private struct SearchFiltersSheet: View {
                 Section {
                     Picker("Project", selection: projectSelection) {
                         Text("Any project").tag(nil as String?)
-                        ForEach(directory.projects) { project in
+                        ForEach(directory.chatProjects) { project in
                             Text(verbatim: project.name).tag(project.id as String?)
                         }
                     }

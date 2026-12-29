@@ -76,25 +76,11 @@ struct MadeTaskBanner: View {
 
     var body: some View {
         if let route = navigation.madeTask(in: store) {
-            HStack(spacing: 12) {
-                Text("Task \(route.taskKey) created").font(.subheadline)
-                Button("Open") { navigation.open(task: route) }.fontWeight(.semibold)
-                Button {
-                    navigation.madeTask = nil
-                } label: {
-                    Image(systemName: "xmark").font(.footnote).foregroundStyle(.secondary)
-                }
-                .accessibilityLabel("Close")
+            MadeBanner(text: "Task \(route.taskKey) created") {
+                navigation.open(task: route)
+            } onClose: {
+                navigation.madeTask = nil
             }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 48)
-            .background(.regularMaterial, in: .capsule)
-            .shadow(radius: 8, y: 2)
-            // Under the navigation bar.
-            .padding(.top, 52)
-            .padding(.horizontal)
-            .accessibilityElement(children: .contain)
             .task(id: route) {
                 AccessibilityNotification.Announcement(String(localized: "Task \(route.taskKey) created")).post()
                 guard !voiceOver, (try? await Task.sleep(for: .seconds(8))) != nil else { return }
@@ -103,5 +89,30 @@ struct MadeTaskBanner: View {
             // Not shown any more, and it does not come back with the project.
             .onDisappear { if navigation.madeTask == route { navigation.madeTask = nil } }
         }
+    }
+}
+
+/// A plaque over the window: something was made, and can be opened.
+struct MadeBanner: View {
+    let text: LocalizedStringKey
+    let onOpen: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(text).font(.subheadline).lineLimit(2)
+            Button("Open", action: onOpen).fontWeight(.semibold)
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.footnote).foregroundStyle(.secondary)
+            }
+            .accessibilityLabel("Close")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .background(.regularMaterial, in: .capsule)
+        .shadow(radius: 8, y: 2)
+        .padding(.horizontal)
+        .accessibilityElement(children: .contain)
     }
 }
