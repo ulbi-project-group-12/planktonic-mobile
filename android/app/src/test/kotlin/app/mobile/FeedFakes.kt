@@ -615,6 +615,8 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     override suspend fun draftIds(channelId: String, signIn: String, author: String?) =
         drafts.value.filter { it.channelId == channelId && (it.signInId == signIn || it.authorId == author) }.map { it.id }
 
+    override suspend fun draftChannels(author: String) = drafts(author).map { it.channelId }.distinct()
+
     override suspend fun draftOwners() = drafts.value.map { DraftOwner(it.authorId, it.signInId) }.distinct()
 
     override suspend fun putDraft(draft: DraftEntity) = writeDrafts { all ->

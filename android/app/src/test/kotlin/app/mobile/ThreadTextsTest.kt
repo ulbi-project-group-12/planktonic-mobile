@@ -5,6 +5,7 @@ import app.mobile.auth.SecretFile
 import app.mobile.auth.SessionApi
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadRemovals
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedItem
@@ -89,8 +90,14 @@ class ThreadTextsTest {
         base.dao.draftFailure = IOException("busy").takeIf { refuses }
         val scope = CoroutineScope(SupervisorJob() + base.scope.coroutineContext.minusKey(Job)).also { process = it }
         val messages = MessageRepository(base.dao, SessionApi(base.api), SessionApi(base.workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), { 2L }, base.tokens.signIns)
+        nextMessages = messages
         return ThreadComposers(threads, messages, base.conversations, base.tokens.signIns, { 2L }, scope, removals).also { now() }
     }
+
+    private lateinit var nextMessages: MessageRepository
+
+    @Suppress("UnusedReceiverParameter")
+    private fun ThreadComposers.messages() = nextMessages
 
     private fun ThreadWorld.rows() = base.dao.drafts.value
 
@@ -390,6 +397,85 @@ class ThreadTextsTest {
         val removed = nextProcess(removals = ThreadRemovals().also { it.note(base.channel, setOf("n")) })
         ThreadTextsViewModel(removed, SavedTexts(), SavedStateHandle(mapOf(key to old)))
         assertEquals("a loss took it", "", removed.open(base.channel, rootId)!!.draft.draft.text)
+    }
+
+    /** That saved state may come back with each process until a new one is saved: whatever is known of the field since is newer. */
+    @Test
+    fun theDraftOfTheSavedStateWaitsForTheDisk() = threadWorld {
+        val signIn = base.tokens.signIns.currentId!!
+        val old = """{"signIn":"$signIn","channelId":"${base.channel}","rootId":"$rootId","draft":{"text":"old","picks":[],"start":1,"end":1},"draftName":"n"}"""
+        fun row(text: String, sentAt: Long? = null) = DraftEntity("$ME", base.channel, rootId, "d", signIn, text, sentAt = sentAt)
+        val cases = mapOf<String, Pair<List<DraftEntity>, suspend (ThreadComposers) -> Unit>>(
+            "old" to (emptyList<DraftEntity>() to {}),
+            "newer" to (listOf(row("newer")) to {}),
+            "typed" to (listOf(row("newer")) to { it.open(base.channel, rootId)!!.draft.set(ComposerText("typed")) }),
+            "" to (emptyList<DraftEntity>() to { next -> next.open(base.channel, rootId)!!.draft.run { set(ComposerText("typed")); set(ComposerText()) } }),
+            " removed" to (emptyList<DraftEntity>() to { it.messages().removeChannels(listOf(base.channel)) }),
+            " sent" to (listOf(row("old", sentAt = 1)) to {}),
+        )
+        for ((case, given) in cases) {
+            val (disk, meanwhile) = given
+            base.dao.drafts.value = disk
+            val next = nextProcess(refuses = true)
+            val state = SavedStateHandle(mapOf("thread:$rootId" to old))
+            ThreadTextsViewModel(next, SavedTexts(), state)
+            settle()
+            val before = next.open(base.channel, rootId)!!.draft.draft.text to state.keys().size
+            meanwhile(next)
+            // Before anything can fail: a disk that refuses for ever is asked for ever.
+            base.dao.draftFailure = null
+            assertEquals("$case: the process may end before the disk is read", "" to 1, before)
+            settle()
+            val expected = case.takeUnless { it.startsWith(" ") }.orEmpty()
+            assertEquals(case, expected, next.open(base.channel, rootId)!!.draft.draft.text)
+            assertEquals(case, listOfNotNull(expected.ifEmpty { null }), rows().filter { it.sentAt == null }.map { it.text })
+            assertTrue("$case: once", state.keys().isEmpty())
+        }
+    }
+
+    /** The disk could not be read until the thread was: also when that is closed again, and when the reply is deleted by then. */
+    @Test
+    fun aReplyThatAReadBroughtBeforeTheDiskIsNotUnsent() = threadWorld {
+        for (isMarked in listOf(true, false)) for (isDeleted in listOf(true, false)) for (isWrittenIn in listOf(true, false)) {
+            val case = "marked $isMarked, deleted $isDeleted, written in $isWrittenIn"
+            base.dao.drafts.value = emptyList()
+            val first = nextProcess().open(base.channel, rootId)!!
+            first.draft.set(ComposerText(case))
+            settle()
+            if (!isMarked) base.dao.draftFailure = IOException("full")
+            api.heldWrite = CompletableDeferred()
+            first.send(first.draft.take())
+            now()
+            api.heldWrite = null
+            val hasMark = rows().single().sentAt != null
+            base.dao.draftFailure = null
+            assertEquals(case, isMarked, hasMark)
+
+            val next = nextProcess(refuses = true)
+            if (isWrittenIn) next.open(base.channel, rootId)
+            if (isDeleted) api.replies.getValue(1).run { set(lastIndex, last().copy(body = "", deletedAt = last().createdAt)) }
+            threads.open(base.channel, rootId)!!.also { settle() }.let(threads::close)
+            val before = rows().size
+            base.dao.draftFailure = null
+            assertEquals(case, 1, before)
+            settle()
+            assertTrue(case, next.items.value.isEmpty() && rows().isEmpty())
+            val composer = next.open(base.channel, rootId)!!
+            assertEquals(case, "" to emptyList<Any>(), composer.draft.draft.text to composer.written.value.unsent)
+        }
+    }
+
+    @Test
+    fun theSameKeyOfSomebodyElseIsAnotherReply() = threadWorld {
+        val key = "0190a6f2-7c4e-7a10-8b2a-0123456789ab"
+        base.dao.drafts.value = listOf(DraftEntity("$ME", base.channel, rootId, key, base.tokens.signIns.currentId!!, "mine", sentAt = 1))
+        val next = nextProcess(refuses = true)
+        api.put(serverReply(4, ADA).copy(clientMsgId = java.util.UUID.fromString(key)))
+        threads.open(base.channel, rootId)
+        settle()
+        base.dao.draftFailure = null
+        settle()
+        assertEquals(listOf("mine"), next.open(base.channel, rootId)!!.written.value.unsent.map { it.body })
     }
 
     /** A session that the server ends keeps the draft for its author; a sign-out does not. */

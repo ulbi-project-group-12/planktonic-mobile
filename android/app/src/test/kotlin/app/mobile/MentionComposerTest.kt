@@ -16,6 +16,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.EditProblem
@@ -31,9 +32,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -246,6 +249,33 @@ class MentionComposerTest {
         advanceUntilIdle()
         assertEquals(listOf("@Ann hi"), stored())
     }
+
+    /** The system gives the same saved state again until a new one is saved, and what is on the disk by then is newer. */
+    private fun adoptedOver(disk: String?, expected: String) = runTest {
+        val signIn = tokens.session.value!!.signInId
+        dao.drafts.value = listOfNotNull(disk?.let { DraftEntity("$ME", channel, "", "d", signIn, it) })
+        dao.draftFailure = IOException("busy")
+        val state = SavedStateHandle(mapOf(FeedViewModel.SAVED_DRAFTS to """{"signIn":"$signIn","drafts":{"$channel":{"text":"old","picks":[],"start":1,"end":1}}}"""))
+        var saved = 0
+        // By itself: a disk that refuses for ever is asked for ever.
+        backgroundScope.launch {
+            delay(10_000)
+            saved = state.keys().size
+            dao.draftFailure = null
+        }
+        val model = opened(state)
+        advanceTimeBy(120_000)
+        assertEquals("the process may end before the disk is read", 1, saved)
+        assertEquals(expected, model.composer(channel).draft.text)
+        assertEquals(listOf(expected), stored())
+        assertTrue(state.keys().isEmpty())
+    }
+
+    @Test
+    fun aDraftOfTheSavedStateWaitsForTheDisk() = adoptedOver(disk = null, expected = "old")
+
+    @Test
+    fun aNewerDraftOnTheDiskWinsOverTheSavedState() = adoptedOver(disk = "newer", expected = "newer")
 
     @Test
     fun aFeedThatIsClosedWritesItsDraftAtOnce() = runTest {

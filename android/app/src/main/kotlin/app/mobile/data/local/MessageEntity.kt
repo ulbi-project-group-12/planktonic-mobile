@@ -417,6 +417,10 @@ abstract class MessageDao {
     @Query("SELECT id FROM drafts WHERE channelId = :channelId AND (signInId = :signIn OR authorId = :author)")
     abstract suspend fun draftIds(channelId: String, signIn: String, author: String?): List<String>
 
+    /** The channels with a draft or an unconfirmed reply of [author], in lower case. */
+    @Query("SELECT DISTINCT channelId FROM drafts WHERE authorId = :author")
+    abstract suspend fun draftChannels(author: String): List<String>
+
     @Query("SELECT DISTINCT authorId, signInId FROM drafts")
     abstract suspend fun draftOwners(): List<DraftOwner>
 

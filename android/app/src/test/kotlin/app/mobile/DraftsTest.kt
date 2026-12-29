@@ -19,6 +19,7 @@ import app.mobile.push.PushRegistrar
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.Drafts
+import app.mobile.ui.feed.SavedText
 import app.mobile.ui.feed.ThreadComposers
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -442,6 +443,69 @@ class DraftsTest {
         first.drafts.replyIsOver(channel, root, id)
         first.messages.readDrafts()
         assertEquals(emptyList<DraftEntity>(), first.drafts.restoredReplies.value!!.rows)
+    }
+
+    /** From the saved state of an older version, while the disk cannot be read. */
+    @Test
+    fun aLossThatNamesAWaitingDraftTakesItAndASessionThatEndsToo() = drafts {
+        for (end in listOf("named", "not named", "ended")) {
+            dao.drafts.value = emptyList()
+            dao.draftFailure = IOException("busy")
+            val first = process()
+            first.drafts.adopt(SavedText("old", emptyList(), 1, 1), channel)
+            assertEquals(1, first.drafts.waiting.value.size)
+            val ledger = first.messages.drafts
+            val names = ledger.idsIn(channel, "$ME")
+            assertEquals(1, names.size)
+            when (end) {
+                "named" -> ledger.noteRemoved(channel, "$ME", names)
+                "not named" -> ledger.noteRemoved(channel, "$ME", setOf("other"))
+                else -> {
+                    first.endSession()
+                    signIn("$ME")
+                }
+            }
+            dao.draftFailure = null
+            later(120_000)
+            assertEquals(end, if (end == "not named") mapOf(channel to "old") else emptyMap(), stored())
+            assertTrue(first.drafts.waiting.value.isEmpty())
+            first.end()
+        }
+    }
+
+    /** At once, so that the saved state does not have it for the next process either. */
+    @Test
+    fun aFieldThatWasTypedInWantsNoDraftOfTheSavedState() = drafts {
+        for (isTypedFirst in listOf(true, false)) {
+            dao.draftFailure = IOException("busy")
+            val first = process()
+            fun type() = first.type("typed").also { first.type("") }
+            if (isTypedFirst) type()
+            first.drafts.adopt(SavedText("old", emptyList(), 1, 1), channel)
+            if (!isTypedFirst) type()
+            val waiting = first.drafts.waiting.value
+            dao.draftFailure = null
+            assertTrue("$isTypedFirst", waiting.isEmpty())
+            later(120_000)
+            assertTrue(stored().isEmpty())
+            assertEquals("", first.field.draft.text)
+            first.end()
+        }
+    }
+
+    /** Written late, a reply still takes the place of its own draft and not of the next one. */
+    @Test
+    fun aReplyWrittenLateLeavesWhatWasTypedSince() = drafts {
+        val first = process()
+        first.reply.set(ComposerText("one"))
+        later()
+        dao.draftFailure = IOException("full")
+        first.sendReply("one")
+        first.reply.set(ComposerText("next"))
+        later()
+        dao.draftFailure = null
+        later(120_000)
+        assertEquals(mapOf("one" to true, "next" to false), dao.drafts.value.associate { it.text to (it.sentAt != null) })
     }
 
     @Test
@@ -963,8 +1027,8 @@ class DraftsTest {
         assertTrue(unsent.texts)
         assertEquals(dao.drafts.value.mapTo(mutableSetOf()) { it.id }, unsent.names)
         assertTrue("and no other channel's", !membership.observeUnsent("$ADA").first()!!.texts)
-        // It is no reason to ask the server about the channel.
-        assertTrue(rooms.composers.items.value.isEmpty() && next.messages.storedChannels().isEmpty())
+        assertTrue("nothing is written in this process", rooms.composers.items.value.isEmpty())
+        assertEquals("but if no list has the channel, the server is asked", setOf(channel), next.messages.storedChannels())
     }
 
     // Any order.

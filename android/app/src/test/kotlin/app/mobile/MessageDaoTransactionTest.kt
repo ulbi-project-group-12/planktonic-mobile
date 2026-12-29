@@ -213,6 +213,8 @@ class MessageDaoTransactionTest {
     fun aDeletedChannelTakesTheDraftsOfAnEarlierSignInOfTheUser() = runBlocking {
         listOf(draft("d1", signIn = "before"), draft("d2", slot = "m1", signIn = "before"), draft("d3", author = "bob", signIn = "before")).forEach { dao.upsertDraft(it) }
         assertEquals(setOf("d1", "d2"), dao.draftIds("general", "now", "ada").toSet())
+        assertEquals(listOf("general"), dao.draftChannels("ada"))
+        assertEquals(emptyList<String>(), dao.draftChannels("eve"))
         dao.deleteChannel("general", "now", "ada", 5, only = setOf("d1", "d3"))
         assertEquals("only what is named", listOf("d2", "d3"), draftIds())
         dao.deleteChannel("general", "now", "ada", 5)

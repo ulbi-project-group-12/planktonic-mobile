@@ -33,6 +33,7 @@ import app.mobile.chats.SendResult
 import app.mobile.chats.SeqRange
 import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.UnreadAboveCounter
+import app.mobile.chats.draftKey
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
 import app.mobile.chats.hasInvalidFiles
@@ -2568,13 +2569,20 @@ class FeedViewModel @Inject constructor(
     }
 
     private fun adoptDrafts() {
-        val saved = savedState.remove<String>(SAVED_DRAFTS) ?: return
+        val saved = savedState.get<String>(SAVED_DRAFTS) ?: return
         val old = try {
             Json.decodeFromString(SavedDrafts.serializer(), saved)
         } catch (_: IllegalArgumentException) {
-            return
+            null
         }
-        if (old.signIn == tokens.session.value?.signInId) old.drafts.forEach { (id, text) -> drafts.adopt(text, id) }
+        if (old != null && old.signIn == tokens.session.value?.signInId) old.drafts.forEach { (id, text) -> drafts.adopt(text, id) }
+        viewModelScope.launch {
+            drafts.waiting.collect { waiting ->
+                val rest = old?.drafts.orEmpty().filterKeys { draftKey(it) in waiting }
+                if (old == null || rest.isEmpty()) savedState.remove<String>(SAVED_DRAFTS)
+                else savedState[SAVED_DRAFTS] = Json.encodeToString(SavedDrafts.serializer(), old.copy(drafts = rest))
+            }
+        }
     }
 
     /** What the user sent must be stored even when the screen goes; in the order of the taps, as on the main thread. */

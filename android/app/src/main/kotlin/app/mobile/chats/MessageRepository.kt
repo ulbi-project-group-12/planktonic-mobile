@@ -2008,12 +2008,13 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * The channels with anything of them on the device, those with [attached] files too. Without those where a message
+     * The channels with anything of them on the device, the user's drafts and those with [attached] files too. Without those where a message
      * of another sign-in waits to be put aside, since Room failed at that ([onStart]): they can wait for it (UL-876).
      */
     suspend fun storedChannels(attached: Set<String> = emptySet()): Set<String> {
         val signIn = signIns.currentId ?: return emptySet()
-        return (dao.storedChannels() + attached).toSet().without(dao.channelsWithUnsentOfOthers(signIn))
+        val typed = signIns.user.value?.let { dao.draftChannels(it) }.orEmpty()
+        return (dao.storedChannels() + attached + typed).toSet().without(dao.channelsWithUnsentOfOthers(signIn))
     }
 
     /** Whether any message of the channel is on the device, sent or not. */

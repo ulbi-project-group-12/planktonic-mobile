@@ -1,7 +1,5 @@
 package app.mobile.ui.feed
 
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import app.mobile.auth.LastSignIn
 import app.mobile.auth.SignIns
 import app.mobile.chats.DraftKey
@@ -109,7 +107,11 @@ class Drafts @Inject constructor(
             delay(pause)
             pause = longer(pause)
         }
-        // What was typed meanwhile wins.
+        showStored()
+    }
+
+    /** What was typed meanwhile wins. */
+    private fun showStored() {
         fields.forEach { (key, field) -> if (field.draft.text.isEmpty()) stored(key)?.let(field::show) }
         write()
     }
@@ -134,9 +136,22 @@ class Drafts @Inject constructor(
         write()
     }
 
-    /** A draft from the saved state, where an older version of the app had it: the update to this one may come in between. */
+    /**
+     * A draft from the saved state, where an older version of the app had it: the update to this one may come in between. It
+     * shows once the disk is read, if that has nothing newer. As long as it is [waiting] it has to stay in the saved state.
+     */
     internal fun adopt(saved: SavedText, channelId: String, rootId: String = "") {
-        field(channelId, rootId).let { if (it.draft.text.isEmpty()) it.set(ComposerText(TextFieldValue(saved.text, TextRange(saved.text.length)), saved.picks)) }
+        ledger.adopt(author ?: return, draftKey(channelId, rootId), saved.text, saved.picks, clock.now())
+        showStored()
+    }
+
+    val waiting: StateFlow<Set<DraftKey>> get() = ledger.waiting
+
+    /** What the field has was sent before the process ended. The field may not show it yet. */
+    fun forget(key: DraftKey) {
+        ledger.type(author ?: return, key, "", emptyList(), clock.now())
+        fields[key]?.show(ComposerText())
+        write()
     }
 
     /** What is not written yet, now. */

@@ -59,6 +59,9 @@ class DraftLedger @Inject constructor() {
     /** By the id of a reply: what the disk does not know of it yet. */
     private val replies = linkedMapOf<String, DraftWrite>()
 
+    /** From the saved state of an older version, for as long as nobody knows whether the disk has something newer. */
+    private val saved = mutableMapOf<DraftKey, Draft>()
+
     /** The disk was read for [owner]. */
     private var isRead = false
 
@@ -73,6 +76,11 @@ class DraftLedger @Inject constructor() {
     /** The replies that the disk had at the read; null before it. */
     val restored: StateFlow<RestoredReplies?> = restoredState.asStateFlow()
 
+    private val waitingState = MutableStateFlow(emptySet<DraftKey>())
+
+    /** The fields whose draft of [adopt] waits for the read. */
+    val waiting: StateFlow<Set<DraftKey>> = waitingState.asStateFlow()
+
     /** Null also when it was not read yet. */
     @Synchronized
     fun of(key: DraftKey): Draft? = slots[key]?.draft
@@ -81,12 +89,31 @@ class DraftLedger @Inject constructor() {
     @Synchronized
     fun type(by: LastSignIn, key: DraftKey, text: String, picks: List<MentionPick>, now: Long) {
         enter(by, now)
+        saved -= key
         val slot = slots.getOrPut(key, ::Slot)
         slot.draft = if (text.isBlank()) null else Draft(slot.draft?.takeUnless { it.isRestored }?.id ?: Uuid7.generate(now).toString(), text, picks)
         slot.taken = null
         slot.isDirty = true
         slot.version += 1
         publish()
+    }
+
+    /**
+     * A draft from the saved state of an older version. The system may give that again to each process until a new one is
+     * saved, so whatever is known of the field since then is newer: what the disk has, what was typed, a removal.
+     */
+    @Synchronized
+    fun adopt(by: LastSignIn, key: DraftKey, text: String, picks: List<MentionPick>, now: Long) {
+        enter(by, now)
+        if (text.isBlank() || key in slots) return
+        saved[key] = Draft(Uuid7.generate(now).toString(), text, picks)
+        if (isRead) takeSaved()
+        publish()
+    }
+
+    private fun takeSaved() {
+        for ((key, draft) in saved) if (key !in slots) slots[key] = Slot(draft).apply { isDirty = true }
+        saved.clear()
     }
 
     /** The field is emptied to be sent. Unless the send says otherwise with [claim], that empties it on the disk too. */
@@ -185,14 +212,18 @@ class DraftLedger @Inject constructor() {
     fun noteRead(by: LastSignIn, rows: List<DraftEntity>, now: Long) {
         enter(by, now)
         val (sent, typed) = rows.filterNot { it.id in replies }.partition { it.sentAt != null }
-        restoredState.value = RestoredReplies(by.signIn, sent.sortedBy { it.sentAt })
         for (row in typed) {
             val key = DraftKey(row.channelId, row.slot)
             val slot = slots[key]
             if (slot == null) slots[key] = Slot(Draft(row.id, row.text, picksOf(row), isRestored = true), row.id) else slot.onDisk = slot.onDisk ?: row.id
         }
         isRead = true
+        // It went out as that reply.
+        sent.forEach { saved -= DraftKey(it.channelId, it.slot) }
+        takeSaved()
         publish()
+        // At last: who hears of it looks at the drafts too.
+        restoredState.value = RestoredReplies(by.signIn, sent.sortedBy { it.sentAt })
     }
 
     /** A damaged list costs the mentions, which become plain names, and not the text. */
@@ -205,7 +236,7 @@ class DraftLedger @Inject constructor() {
     /** What memory has in the channel, also of an earlier sign-in of [author] that could not write it. */
     @Synchronized
     fun idsIn(channelId: String, author: String?): Set<String> =
-        namesState.value.byChannel[channelId.lowercase()].orEmpty() + former.filter { it.isIn(channelId, author) }.mapNotNull { it.row?.id }
+        namesState.value.byChannel[channelId.lowercase()].orEmpty() + saved.filterKeys { it.channelId == channelId.lowercase() }.values.map { it.id } + former.filter { it.isIn(channelId, author) }.mapNotNull { it.row?.id }
 
     private fun DraftWrite.isIn(channelId: String, author: String?) = authorId == author && key.channelId == channelId.lowercase()
 
@@ -217,6 +248,7 @@ class DraftLedger @Inject constructor() {
     fun noteRemoved(channelId: String, author: String?, only: Set<String>?) {
         former = former.filterNot { it.isIn(channelId, author) && it.row != null && (only == null || it.row.id in only) }
         replies.entries.removeAll { (id, write) -> write.key.channelId == channelId.lowercase() && (only == null || id in only) }
+        saved.entries.removeAll { (key, draft) -> key.channelId == channelId.lowercase() && (only == null || draft.id in only) }
         slots.entries.removeAll { (key, slot) ->
             if (key.channelId != channelId.lowercase()) return@removeAll false
             if (only == null) return@removeAll true
@@ -241,6 +273,8 @@ class DraftLedger @Inject constructor() {
         owner = null
         slots.clear()
         replies.clear()
+        saved.clear()
+        waitingState.value = emptySet()
         restoredState.value = null
         isRead = false
         namesState.value = DraftNames()
@@ -254,6 +288,7 @@ class DraftLedger @Inject constructor() {
     private fun publish() {
         val byChannel = slots.entries.filter { it.value.draft != null }.groupBy({ it.key.channelId }, { it.value.draft!!.id }).mapValues { it.value.toSet() }
         namesState.value = DraftNames(byChannel, isRead)
+        waitingState.value = saved.keys.toSet()
     }
 
     internal companion object {

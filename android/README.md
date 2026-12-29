@@ -361,7 +361,7 @@ Versions without a path in their filter leave its links to the browser.
   its note is held: no read or list drops it, since the server may not have come to the leave yet.
 - **Channels lost without the event** (UL-889): the user can be removed while the phone is offline or the app closed, and
   `channel:removed` never comes. `LostChannels` asks the server about every channel that has something on the device
-  (messages, a loaded feed, attached files) and is in no stored list, or whose feed the server refuses, which on a
+  (messages, a loaded feed, the user's drafts, attached files) and is in no stored list, or whose feed the server refuses, which on a
   connect also finds those of a workspace that is not open. These are only reasons to ask: the answer to a read of the
   channel itself (its messages, `limit=1`) decides, and only a 404 `channel.not_found` or a 403 with a `channel.` code
   is a loss. Nothing is asked because of a list that failed or that an earlier process stored, nor before the first list
@@ -768,7 +768,7 @@ Versions without a path in their filter leave its links to the browser.
   - The message goes into Room and its draft out of it in one transaction, so a process that ends at any point leaves one of the two.
     A refused message gives its text back, also when the chat is closed. 
   - A reply goes out with the id of its draft as `clientMsgId`, and its row stays, marked with `sentAt`, until the server has the reply or the
-    user deletes it. The next process shows it as "not sent": Retry sends it with the same key, a read that has the copy removes it, and it
+    user deletes it. The next process shows it as "not sent": Retry sends it with the same key, a read that has the copy removes it, also one from before the disk was read, and it
     never goes by itself. When the disk refused the mark, the text is back in the field and still has the key; once
     changed, it is another reply.
   - What is typed before the disk was read wins over the stored text; a field nobody touched erases nothing. After a restart the caret is at the end.
@@ -777,6 +777,8 @@ Versions without a path in their filter leave its links to the browser.
   - A leave or a removal deletes those of the channel and its threads in the transaction of its messages, with those
     that an earlier sign-in of the same person left and that were not read back yet. A channel that is archived, closed or only
     missing from a list keeps them.
+  - Drafts that an older version had in the saved state move into the table once it has been read, where it has nothing newer. Until then they stay
+    in the saved state.
   - Open edits and chosen files are not in the table.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:

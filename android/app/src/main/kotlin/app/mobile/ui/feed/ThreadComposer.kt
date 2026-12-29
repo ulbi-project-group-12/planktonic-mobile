@@ -2,6 +2,7 @@ package app.mobile.ui.feed
 
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DraftKey
 import app.mobile.chats.LostText
 import app.mobile.chats.LostTexts
 import app.mobile.chats.MessageRepository
@@ -10,6 +11,7 @@ import app.mobile.chats.ThreadRemovals
 import app.mobile.chats.ThreadReply
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
+import app.mobile.chats.draftKey
 import app.mobile.chats.isChannelRefusal
 import app.mobile.auth.LastSignIn
 import app.mobile.auth.SignInChangedException
@@ -608,23 +610,43 @@ class ThreadComposers @Inject constructor(
     private val itemsState = MutableStateFlow<Map<String, ThreadItems>>(emptyMap())
     override val items: StateFlow<Map<String, ThreadItems>> = itemsState.asStateFlow()
 
+    /** See [Drafts.waiting]. */
+    internal val waitingDrafts: StateFlow<Set<DraftKey>> get() = drafts.waiting
+
+    /** Whose replies are back from the disk. */
+    private var restoredFor: Int? = null
+
+    /** The user's replies that the server has shown before that, by `clientMsgId`, the deleted ones too: none of them is unsent. */
+    private val heard = mutableMapOf<String, DraftKey>()
+
     private val textsState = MutableStateFlow<Map<String, ThreadTexts>>(emptyMap())
 
     /** By the root's id. */
     internal val texts: StateFlow<Map<String, ThreadTexts>> = textsState.asStateFlow()
 
     init {
-        threads.onStored = { _, rootId, replies ->
+        threads.onStored = { channelId, rootId, replies ->
             replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body, it.version) }
-            composers[rootId.lowercase()]?.let { composer ->
-                replies.forEach(composer::hear)
-                scope.launch(Dispatchers.Main.immediate) { replies.forEach(composer::noteStored) }
+            composers[rootId.lowercase()]?.let { replies.forEach(it::hear) }
+            val signIn = signIns.current
+            scope.launch(Dispatchers.Main.immediate) {
+                if (signIn != signIns.current) return@launch
+                val user = signIns.user.value
+                if (restoredFor != signIn) replies.filter { user == null || it.authorId.equals(user, ignoreCase = true) }.forEach { heard[it.clientMsgId] = draftKey(channelId, rootId) }
+                composers[rootId.lowercase()]?.let { replies.forEach(it::noteStored) }
             }
         }
         scope.launch(Dispatchers.Main.immediate) {
             drafts.restoredReplies.collect { restored ->
+                restoredFor = restored?.signIn
+                if (restored == null || restored.signIn != signIns.current) return@collect
+                // Its mark could not be written, as in [ThreadComposer.noteStored].
+                heard.forEach { (id, key) -> if (drafts.idOf(key.channelId, key.slot) == id) drafts.forget(key) }
                 // The oldest first at last: each goes to the front.
-                restored?.takeIf { it.signIn == signIns.current }?.rows?.asReversed()?.forEach { of(it.channelId, it.slot)?.restore(it) }
+                restored.rows.asReversed().forEach { row ->
+                    if (row.id in heard) drafts.replyIsOver(row.channelId, row.slot, row.id) else of(row.channelId, row.slot)?.restore(row)
+                }
+                heard.clear()
             }
         }
     }
@@ -688,6 +710,7 @@ class ThreadComposers @Inject constructor(
     private suspend fun end(givesUp: Boolean) = withContext(Dispatchers.Main.immediate) {
         val all = composers.values.toList()
         composers.clear()
+        heard.clear()
         all.forEach { it.end(givesUp) }
         refresh()
     }
