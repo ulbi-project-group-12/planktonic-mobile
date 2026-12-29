@@ -1024,7 +1024,7 @@ public final class NewTask: Identifiable {
             let moves = navigation.moves
             let returns = store.returns(to: route.projectKey)
             let read = store.readNamed(route)
-            _ = try? await inTime(Task { await read.value })
+            _ = try? await clock.result(of: read, within: Self.deadline)
             guard isShown(in: navigation), earlierKey == key, navigation.moves == moves else { return false }
             guard store.server(route) != nil else {
                 let refusal = store.cards[route.taskKey]?.failure
@@ -1074,24 +1074,7 @@ public final class NewTask: Identifiable {
             }
         }
         defer { post.cancel() }
-        return try await inTime(post)
-    }
-
-    /// What [work] says within `deadline`, else a timeout. The work itself goes on.
-    private func inTime<Value: Sendable, Failure>(_ work: Task<Value, Failure>) async throws -> Value {
-        let clock = clock
-        let end = clock.now + Self.deadline
-        let timer = Task { await clock.pause(until: end) }
-        defer { timer.cancel() }
-        // The first of the two; the other one's word is dropped.
-        let (answers, answer) = AsyncStream<Result<Value, any Error>>.makeStream()
-        Task { answer.yield((await work.result).mapError { $0 }) }
-        Task {
-            await timer.value
-            answer.yield(.failure(URLError(.timedOut)))
-        }
-        for await first in answers { return try first.get() }
-        throw URLError(.timedOut)
+        return try await clock.result(of: post, within: Self.deadline)
     }
 }
 
