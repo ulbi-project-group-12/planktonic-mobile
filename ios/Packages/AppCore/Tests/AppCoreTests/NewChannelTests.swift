@@ -226,7 +226,7 @@ private final class ChannelWorld {
     let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
     let clock = ManualClock()
     let directory: ChannelDirectory
-    let windows = [AppNavigation(), AppNavigation()]
+    private(set) var windows = [AppNavigation(), AppNavigation()]
     var sheets: [NewChannel?] = [nil, nil]
     private(set) var slug = "team"
 
@@ -258,6 +258,15 @@ private final class ChannelWorld {
         for window in windows { window.shows(workspace: slug) }
         for sheet in sheets { sheet?.close() }
         sheets = [nil, nil]
+    }
+
+    /// A password-reset link: another screen instead of the shells, and new shells once it is done.
+    func replaceShells() {
+        for window in windows { window.isOnScreen = false }
+        for sheet in sheets { sheet?.close() }
+        sheets = [nil, nil]
+        windows = [AppNavigation(), AppNavigation()]
+        for window in windows { window.shows(workspace: slug) }
     }
 
     func go(_ slug: String) async {
@@ -819,6 +828,56 @@ struct NewChannelTests {
         #expect(next.found?.name == "two")
     }
 
+    /// "two" is found and opened with its own text, and "one" may still exist.
+    @Test func openingTheChannelSentLastKeepsTheDoubtOfAnEarlierOne() async throws {
+        let world = await ChannelWorld()
+        await world.server.next(.late, .answerLost())
+        let sheet = try world.sheet("one")
+        await sheet.submit()
+        sheet.name = "two"
+        await sheet.submit()
+        #expect(sheet.found?.name == "two" && sheet.openFound())
+        let next = try world.sheet()
+        #expect(next.name.isEmpty && next.mayExist && next.found == nil)
+        await world.server.deliverLate()
+        await world.directory.load(workspace: "team")
+        #expect(next.found?.name == "one")
+    }
+
+    /// A channel that was there at the press for "two", and not at the one for "one", is given that name later.
+    @Test func eachNameHasTheChannelsFromBeforeItsPress() async throws {
+        let world = await ChannelWorld()
+        await world.server.next(.late, .late)
+        let sheet = try world.sheet("one")
+        await sheet.submit()
+        let id = await world.server.add("general 2")
+        await world.directory.load(workspace: "team")
+        sheet.name = "two"
+        await sheet.submit()
+        await world.server.change(id) { $0.name = "two" }
+        await world.directory.load(workspace: "team")
+        #expect(world.rows() == ["general", "two"] && sheet.mayExist && sheet.found == nil)
+        // Under the first name it may be the answer.
+        await world.server.change(id) { $0.name = "one" }
+        await world.directory.load(workspace: "team")
+        #expect(sheet.found?.name == "one")
+    }
+
+    /// The channel that was opened is known: another name does not make it an answer again.
+    @Test func anOpenedChannelIsNotNamedAgain() async throws {
+        let world = await ChannelWorld()
+        await world.server.next(.late, .answerLost())
+        let sheet = try world.sheet("one")
+        await sheet.submit()
+        sheet.name = "two"
+        await sheet.submit()
+        #expect(sheet.openFound())
+        await world.server.change(try await world.id("two")) { $0.name = "one" }
+        await world.directory.load(workspace: "team")
+        let next = try world.sheet()
+        #expect(next.mayExist && next.found == nil)
+    }
+
     @Test func aFoundChannelGoesWithItsProject() async throws {
         let world = await ChannelWorld()
         await world.server.next(.answerLost())
@@ -1040,7 +1099,7 @@ struct NewChannelTests {
 
     // MARK: lost before the answer
 
-    enum Loss: CaseIterable { case event, list, project }
+    enum Loss: CaseIterable { case event, list, project, channels }
 
     /// A loss heard of after the press is newer than the 201.
     @Test(arguments: Loss.allCases)
@@ -1053,6 +1112,7 @@ struct NewChannelTests {
         case .event: world.directory.forget(channels: [id])
         case .list: await world.server.change(id) { $0.isHidden = true }
         case .project: await world.server.takeAway("team/WEB")
+        case .channels: await world.server.missChannels("team/WEB")
         }
         if loss != .event { await world.directory.load(workspace: "team") }
         await world.server.set(listStatus: 500)
@@ -1072,6 +1132,30 @@ struct NewChannelTests {
         }
         await world.answer(press, as: .refused(201, #"{"id":"\#(id)","name":"new","description":"","type":"PUBLIC","archivedAt":null}"#))
         #expect(world.navigation.channelID == id)
+    }
+
+    /// The channels of the project were refused before the new one was ever listed: the project is on its way out.
+    @Test func aChannelOfAProjectWithoutAListIsNotOpened() async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        await world.server.missChannels("team/WEB")
+        await world.directory.load(workspace: "team")
+        await world.server.set(listStatus: 500)
+        await world.answer(press)
+        #expect(world.navigation.channelID == nil && world.made() == nil && world.rows().isEmpty)
+    }
+
+    /// Not read yet is another matter: the first lists are on their way, and have the channel.
+    @Test func aProjectThatIsNotReadYetKeepsItsNewChannel() async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        await world.go("other")
+        await world.server.set(listStatus: 500)
+        await world.go("team")
+        #expect(world.directory.chatProjects.isEmpty)
+        await world.server.set(listStatus: 200)
+        await world.answer(press)
+        #expect(world.made() == "new" && world.rows() == ["general", "new"])
     }
 
     /// The project went before the channel was ever listed.
@@ -1170,6 +1254,78 @@ struct NewChannelTests {
         #expect(await world.server.posts.isEmpty)
     }
 
+    // MARK: the shell is replaced
+
+    /// Nobody is left to be told: the next sheet names the channel.
+    @Test func anAnswerWithoutAShellIsForTheNextSheet() async throws {
+        let world = await ChannelWorld()
+        let old = world.navigation
+        let press = await world.pressed(try world.sheet("new"))
+        world.replaceShells()
+        await world.answer(press)
+        #expect(old.channelID == nil && old.madeChannel(in: world.directory) == nil)
+        #expect(world.navigation.channelID == nil && world.made() == nil && world.rows() == ["general", "new"])
+        let next = try world.sheet()
+        #expect(next.mayExist && next.found?.name == "new" && next.canSubmit)
+        #expect(next.openFound())
+        #expect(world.navigation.channelID == (try await world.id("new")))
+        #expect(try world.sheet().name.isEmpty)
+    }
+
+    /// Taken by a workspace switch before that: no sheet was there to notice.
+    @Test func anAnswerWithoutAShellAfterASwitchIsForTheNextSheet() async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        await world.go("other")
+        await world.go("team")
+        world.replaceShells()
+        await world.answer(press)
+        #expect(try world.sheet().found?.name == "new")
+    }
+
+    @Test func theSheetOfTheNewShellGetsTheAnswer() async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        world.replaceShells()
+        let back = try world.sheet()
+        #expect(back.isSending)
+        await world.answer(press)
+        #expect(back.isDone)
+        #expect(world.navigation.channelID == (try await world.id("new")))
+    }
+
+    /// Only the window of the press was closed: the other one shows the sheet, and is told.
+    @Test func theOtherWindowIsToldWhenThePressLostItsShell() async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        let other = try world.sheet("", in: 1)
+        world.navigation.isOnScreen = false
+        await world.answer(press)
+        #expect(other.isDone && world.made(in: 1) == "new" && world.windows[1].channelID == nil)
+        #expect(try !world.sheet("", in: 1).mayExist)
+    }
+
+    /// Lost as well: there is nothing to name.
+    @Test func aLostChannelWithoutAShellIsNotNamed() async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        let id = await world.server.add("new")
+        world.directory.forget(channels: [id])
+        world.replaceShells()
+        await world.server.set(listStatus: 500)
+        await world.answer(press, as: .refused(201, #"{"id":"\#(id)","name":"new","description":"","type":"PUBLIC","archivedAt":null}"#))
+        let next = try world.sheet()
+        #expect(!next.mayExist && next.name.isEmpty)
+    }
+
+    @Test func aSheetWithoutItsShellSendsNothing() async throws {
+        let world = await ChannelWorld()
+        let sheet = try world.sheet("new")
+        world.navigation.isOnScreen = false
+        await sheet.submit()
+        #expect(await world.server.posts.isEmpty)
+    }
+
     // MARK: two windows
 
     @Test func theChannelOpensInTheWindowOfThePress() async throws {
@@ -1252,9 +1408,9 @@ struct NewChannelTests {
     /// What must be true of one project of one sign-in, kept apart from the code.
     private struct Expected {
         var text = ""
-        /// Name, and the ids of the project's channels when it was first asked for.
         var doubt: [String] = []
-        var before: Set<String> = []
+        /// By name: the ids of the project's channels when it was first asked for.
+        var before: [String: Set<String>] = [:]
         var isSending = false
     }
 
@@ -1267,9 +1423,11 @@ struct NewChannelTests {
         /// The window's sheet has the reader's newest wish.
         var isWanted = true
         var isListedOnly = false
+        /// The shells of its window have been replaced since.
+        var isWithoutShell = false
     }
 
-    /// Two windows, two workspaces, sign-ins, other people's channels, lost, late and refused answers in any order.
+    /// Two windows, two workspaces, sign-ins, replaced shells, other people's channels and new names of theirs, lost, late and refused answers in any order.
     /// A press sends one request and nothing else sends any; a channel opens only by its own clear answer in a window
     /// whose reader wanted nothing since; what may exist stays said, and nothing older is offered for it.
     @Test(arguments: 0..<60)
@@ -1314,6 +1472,9 @@ struct NewChannelTests {
             state.isSending = false
             var opens = false
             switch fate {
+            case .answered where !isTaken && out.isWithoutShell && world.slug == out.place.split(separator: "/")[1]
+                && !projects.contains(where: { $0.map(place) == out.place }):
+                if !state.doubt.contains(out.name) { state.doubt.append(out.name) }
             case .answered where !isTaken:
                 state = Expected()
                 opens = out.isWanted && world.slug == out.place.split(separator: "/")[1]
@@ -1332,7 +1493,7 @@ struct NewChannelTests {
                 if !state.doubt.contains(out.name) { state.doubt.append(out.name) }
             default: break
             }
-            if state.doubt.isEmpty { state.before = [] }
+            state.before = state.before.filter { state.doubt.contains($0.key) }
             expected[out.place] = state
             if !opens { #expect(now == shown) }
         }
@@ -1341,7 +1502,7 @@ struct NewChannelTests {
             if let old = outs.first, step % 25 == 24 { try await answer(old) }
             let window = Int.random(in: 0...1, using: &random)
             let project = ["WEB", "API"].randomElement(using: &random)!
-            switch Int.random(in: 0..<24, using: &random) {
+            switch Int.random(in: 0..<27, using: &random) {
             case 0..<4:
                 guard projects[window] == nil else { continue }
                 let state = expected[place(project)] ?? Expected()
@@ -1368,20 +1529,16 @@ struct NewChannelTests {
                     #expect(await world.server.posts.count == presses)
                     continue
                 }
-                let known = ids(project)
-                if state.doubt.isEmpty { state.before = known }
-                if !state.doubt.contains(state.text) {
-                    let named = await world.server.channels.filter { $0.name == state.text }.map(\.id)
-                    state.before.formUnion(known.intersection(named))
-                }
+                if !state.doubt.contains(state.text) { state.before[state.text] = ids(project) }
                 state.isSending = true
                 expected[place(project)] = state
-                let both = [Task { await sheet.submit() }, Task { await sheet.submit() }]
-                await both[1].value
+                let press = Task { await sheet.submit() }
                 presses += 1
                 #expect(await until { await world.server.posts.count == presses })
+                // The second press of a double one, once the first is out: it would wait for its answer otherwise.
+                await sheet.submit()
                 outs.append(
-                    Out(index: presses - 1, place: place(project), name: state.text, press: both[0], window: window))
+                    Out(index: presses - 1, place: place(project), name: state.text, press: press, window: window))
             case 14..<18:
                 if let out = outs.randomElement(using: &random) { try await answer(out) }
             case 18: await world.server.deliverLate()
@@ -1399,6 +1556,20 @@ struct NewChannelTests {
                 await world.go(world.slug == "team" ? "other" : "team")
                 projects = [nil, nil]
                 for index in outs.indices { (outs[index].isWanted, outs[index].isListedOnly) = (false, true) }
+            case 24:
+                world.replaceShells()
+                projects = [nil, nil]
+                for index in outs.indices {
+                    (outs[index].isWanted, outs[index].isListedOnly, outs[index].isWithoutShell) = (false, true, true)
+                }
+            case 25, 26:
+                // Somebody gives an older channel a name that may be in doubt.
+                let name = ["one", "two", "three", "four"].randomElement(using: &random)! + "-\(Int.random(in: 0..<6, using: &random))"
+                let channels = await world.server.channels.filter { $0.slug == world.slug }
+                guard !channels.contains(where: { $0.name == name }), let id = channels.randomElement(using: &random)?.id
+                else { continue }
+                await world.server.change(id) { $0.name = name }
+                await world.directory.load(workspace: world.slug)
             case 22:
                 guard let sheet = world.sheets[window], let project = projects[window], !sheet.isSending else { continue }
                 let state = expected[place(project)] ?? Expected()
@@ -1424,7 +1595,7 @@ struct NewChannelTests {
                 #expect(sheet.name == state.text && sheet.isSending == state.isSending)
                 #expect(sheet.mayExist == !state.doubt.isEmpty)
                 let row = world.directory.projects.first { $0.key == project }?.channels.first {
-                    state.doubt.contains($0.name) && !state.before.contains($0.id)
+                    state.doubt.contains($0.name) && state.before[$0.name]?.contains($0.id) == false
                 }
                 #expect(sheet.found?.id == row?.id)
             }

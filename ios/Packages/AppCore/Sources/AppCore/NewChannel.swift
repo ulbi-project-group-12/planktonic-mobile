@@ -32,14 +32,19 @@ final class ChannelCreation {
 
     /// The requests without a clear answer.
     struct Doubt: Equatable {
-        /// The names sent.
-        var names: [String]
-        /// The channels that none of them made: those of the project before the first, archived ones too.
-        var before: Set<String>
+        struct Asked: Equatable {
+            let name: String
+            /// The channels that no request for the name made: all of the project before the first, archived ones too.
+            var before: Set<String>
+        }
+
+        var asked: [Asked]
         /// What was sent last.
         var sent: Text
 
-        func has(_ name: String) -> Bool { names.contains { Self.isSame($0, name) } }
+        func mayHaveMade(_ channel: ChannelSummary) -> Bool {
+            asked.contains { Self.isSame($0.name, channel.name) && !$0.before.contains(channel.id.lowercased()) }
+        }
 
         static func isSame(_ one: String, _ other: String) -> Bool { one.lowercased() == other.lowercased() }
     }
@@ -63,12 +68,9 @@ final class ChannelCreation {
 
     /// One more request, while the project has [channels].
     func begin(_ sent: Text, among channels: [ChannelSummary]) {
-        let ids = { (channels: [ChannelSummary]) in Set(channels.map { $0.id.lowercased() }) }
-        var next = doubt ?? Doubt(names: [], before: ids(channels), sent: sent)
-        if !next.has(sent.name) {
-            // Nobody asked for this name from here until now.
-            next.before.formUnion(ids(channels.filter { Doubt.isSame($0.name, sent.name) }))
-            next.names.append(sent.name)
+        var next = doubt ?? Doubt(asked: [], sent: sent)
+        if !next.asked.contains(where: { Doubt.isSame($0.name, sent.name) }) {
+            next.asked.append(.init(name: sent.name, before: Set(channels.map { $0.id.lowercased() })))
         }
         next.sent = sent
         sending = next
@@ -81,9 +83,10 @@ final class ChannelCreation {
 
     /// The reader has gone to [channel], which one of the requests may have made.
     func settle(_ channel: ChannelSummary) {
-        doubt?.names.removeAll { Doubt.isSame($0, channel.name) }
-        doubt?.before.insert(channel.id.lowercased())
-        if doubt?.names.isEmpty == true { doubt = nil }
+        guard var rest = doubt else { return }
+        rest.asked.removeAll { Doubt.isSame($0.name, channel.name) }
+        for index in rest.asked.indices { rest.asked[index].before.insert(channel.id.lowercased()) }
+        doubt = rest.asked.isEmpty ? nil : rest
     }
 }
 
@@ -271,12 +274,12 @@ public final class NewChannel: Identifiable {
     public var found: ChannelSummary? {
         guard let doubt = creation.doubt else { return nil }
         return project?.channels.first {
-            doubt.has($0.name) && !doubt.before.contains($0.id.lowercased()) && !directory.hidesName($0.id)
+            doubt.mayHaveMade($0) && !directory.hidesName($0.id)
         }
     }
 
     var isShown: Bool {
-        !closed && directory.isSameSignIn(ticket) && !navigation.hasLeft(workspace: ticket.slug)
+        !closed && navigation.isOnScreen && directory.isSameSignIn(ticket) && !navigation.hasLeft(workspace: ticket.slug)
     }
 
     /// The sheet opened. A project whose channels could not be read with it is asked for once more.
@@ -319,7 +322,6 @@ public final class NewChannel: Identifiable {
         do {
             let made = try await create(sent)
             guard directory.isSameSignIn(ticket) else { return }
-            creation.end(isLost: false)
             await opened(made, after: removals)
         } catch {
             let isLost = CreateFailure(error, keyUsed: "", naming: "") == .lost
@@ -335,11 +337,17 @@ public final class NewChannel: Identifiable {
     private func opened(_ made: ChannelSummary, after removals: Int) async {
         let opener = creation.opener ?? self
         let others = creation.shown.filter { $0 !== opener }
-        directory.channelCreations.remove(creation)
-        creation.isDone = true
+        let isListed = isHere && directory.noteCreated(made, in: projectKey, after: removals)
+        // The shell of the press has gone, and nobody else can be told: as good as lost, so the next sheet names it.
+        let isUntold = isListed && !opener.navigation.isOnScreen && others.isEmpty
+        creation.end(isLost: isUntold)
+        if !isUntold {
+            directory.channelCreations.remove(creation)
+            creation.isDone = true
+        }
         // Shown again, that workspace reads its lists.
         guard isHere else { return }
-        if directory.noteCreated(made, in: projectKey, after: removals) {
+        if isListed, !isUntold {
             if opener.place == opener.navigation.place {
                 opener.navigation.open(channel: made.id)
             } else {
@@ -383,11 +391,14 @@ public final class NewChannel: Identifiable {
         guard isShown, !isSending, let found else { return false }
         leave()
         let text = creation.text.trimmed
-        if text == creation.doubt?.sent && ChannelCreation.Doubt.isSame(text.name, found.name) {
+        let isSent = text == creation.doubt?.sent && ChannelCreation.Doubt.isSame(text.name, found.name)
+        creation.settle(found)
+        if isSent, mayExist {
+            // Other names are still in doubt.
+            creation.text = .init()
+        } else if isSent {
             directory.channelCreations.remove(creation)
             creation.isDone = true
-        } else {
-            creation.settle(found)
         }
         navigation.open(channel: found.id)
         return true

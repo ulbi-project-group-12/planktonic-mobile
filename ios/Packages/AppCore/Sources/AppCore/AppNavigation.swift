@@ -98,6 +98,10 @@ public final class AppNavigation {
     /// Differs once the reader wanted something else.
     var place: [Int] { [moves, wishes] }
 
+    /// False once the shell has gone: another screen took its place, like the one of a password-reset link, or the
+    /// window was closed. A new shell has a navigation of its own, so what is said to this one reaches nobody.
+    @ObservationIgnored public var isOnScreen = true
+
     /// An opened link: its sheet shows once the present one has gone.
     public func noteWish() { wishes += 1 }
 

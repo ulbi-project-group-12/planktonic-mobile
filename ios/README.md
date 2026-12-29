@@ -160,11 +160,12 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - A 201 lists the channel and opens it at once; the lists are read behind it. If the reader wanted something else
   since the press (another channel, tab, sheet, link or workspace; `AppNavigation.place`), it is not opened: a
   banner says "Channel … created" and offers it, once no sheet covers the window and while a list has the channel. With
-  another workspace on screen nothing is said. A `channel:removed`, a list that lacks the channel again or a lost
+  another workspace on screen nothing is said. If the shell of the press has gone (a password-reset link takes its
+  place) and no other window shows the sheet, the answer counts as lost, and the next sheet names the channel. A `channel:removed`, a list that lacks the channel again or a lost
   project heard after the press is newer than the 201: then it is neither listed nor opened.
 - **After a lost answer** (a time-out, 408, 5xx, an unreadable answer) nobody can know what was made. The sheet says that
   the channel may exist, the lists are read once, and an open channel of this project with a name that was sent, which
-  the project did not have before the press, is named with "Open it". It is never opened by itself. This stays true
+  the project did not have, under any name, before the first press for it, is named with "Open it". It is never opened by itself. This stays true
   through later failures and typing. For it the project's channels must be read before a press, and the button waits.
 - A name is one in the whole workspace, whatever the case, archived channels and ones the reader cannot see included. So a
   409 is said at the name, and only after a lost answer the lists are read too. The issues of a 400 go to their field.
@@ -172,7 +173,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   still allow it, the sheet says that the channel could not be created. Only the chats, the
   search and the names go by it (`ChannelDirectory.chatProjects`): it is no list of projects, so tasks keep theirs.
 - The wait of a 429 holds for every project and for a sheet opened later. Of two waits the later end counts.
-- "Cancel" drops the text, unless it may have made a channel: the reader closes the sheet to look at the list then. A
+- "Cancel" drops the text, unless it may have made a channel (the reader closes the sheet to look at the list then) or
+  another window still shows the sheet of the project, which has the same text. A
   sheet that is swiped away or goes with its workspace leaves its text to the next one, and so does "Open it" if the
   text on the sheet is not the one that was sent for that channel. A sign-out drops everything.
 - No event tells of a new channel: other devices see it with their next list.

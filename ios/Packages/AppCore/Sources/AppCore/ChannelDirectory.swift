@@ -1243,13 +1243,13 @@ public final class ChannelDirectory {
     /// the lists with nothing awaited in between, so that no answer from before takes it away again.
     ///
     /// False when it is lost already: removed after the removal numbered [removals], in a list and then in none, or
-    /// its project is gone.
+    /// its project is gone. Among loaded lists, a project whose channels are not read had them refused with a 404.
     func noteCreated(_ channel: ChannelSummary, in projectKey: String, after removals: Int) -> Bool {
         let id = channel.id.lowercased()
         guard isRemoved(id) ? lastRemoval(of: id) <= removals : !unavailable.contains(id) else { return false }
         // Their first answer will have it.
         guard loadedSlug == workspaceSlug else { return true }
-        guard refusedCreations[projectKey] != .gone, let index = projects.firstIndex(where: { $0.key == projectKey })
+        guard refusedCreations[projectKey] != .gone, let index = projects.firstIndex(where: { $0.key == projectKey && $0.channelsAreRead })
         else { return false }
         makeAvailable(id)
         guard projectChannel(id) == nil else { return true }

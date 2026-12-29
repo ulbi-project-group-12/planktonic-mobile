@@ -53,12 +53,16 @@ struct MainShell: View {
             }
         }
         .background {
-            WindowEnd { [weak session, weak directory, id = navigation.windowID] in
+            WindowEnd { [weak session, weak directory, weak navigation, id = navigation.windowID] in
+                navigation?.isOnScreen = false
                 session?.attachments?.windowClosed(id)
                 directory?.windowClosed(id)
                 session?.quietTime?.windowClosed(id)
             }
         }
+        // Another screen can take the place of this one, with a request still out.
+        .onAppear { navigation.isOnScreen = true }
+        .onDisappear { navigation.isOnScreen = false }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
         .focusedSceneValue(\.appNavigation, navigation)
         .task {
