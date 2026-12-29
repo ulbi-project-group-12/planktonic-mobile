@@ -68,12 +68,24 @@ private actor KeyedServer {
         await gates[index].raise()
     }
     private var decided: [Int: Fate] = [:]
-    private var listGate: (arrived: Flag, release: Flag)?
-    private(set) var listReads = 0
-    /// Holds the next read of the groups.
-    func holdList() -> (arrived: Flag, release: Flag) {
+    private var channelGate: (arrived: Flag, release: Flag)?
+    private var inactive: Set<String> = []
+    func deactivate(_ id: String) { inactive.insert(id) }
+    private var opensMessages = false
+    func openMessages() { opensMessages = true }
+    private(set) var channelReads = 0
+    /// Instead of what is true.
+    var channelAnswer: (Int, String)?
+    func answerChannel(_ status: Int, code: String? = nil) {
+        channelAnswer = (status, #"{"statusCode":\#(status),"code":"\#(code ?? "")","message":"No"}"#)
+    }
+    /// Groups the lists do not name yet.
+    private var unlisted: Set<String> = []
+    func hideFromLists(_ id: String) { unlisted.insert(id) }
+    /// Holds the next read of a group itself: its answer is of the moment it was asked.
+    func holdChannel() -> (arrived: Flag, release: Flag) {
         let gate = (arrived: Flag(), release: Flag())
-        listGate = gate
+        channelGate = gate
         return gate
     }
     func leave(_ id: String) {
@@ -87,6 +99,7 @@ private actor KeyedServer {
 
     func answer(_ path: String, _ authorization: String?, _ body: String) async -> (Int, String) {
         let parts = path.split(separator: "/").map(String.init)
+        if opensMessages, path.contains("/messages") { return (200, #"{"messages":[],"hasMore":false}"#) }
         guard parts.count >= 4, parts[1] == "workspaces" else { return (404, "{}") }
         let slug = parts[2]
         let author = authorization ?? ""
@@ -100,19 +113,32 @@ private actor KeyedServer {
             let key = body.firstMatch(of: /"clientRequestId":"([^"]+)"/).map { String($0.1) }
             return await take(Post(slug: slug, author: author, key: key, people: Set(ids)))
         case "group-conversations":
-            listReads += 1
-            if let gate = listGate {
-                listGate = nil
-                await gate.arrived.raise()
-                await gate.release.untilRaised()
-            }
             guard listStatus == 200 else { return (listStatus, "{}") }
-            let rows = groups.filter { $0.slug == slug && $0.author == author && !$0.isLeft }.map { group in
+            let rows = groups.filter { $0.slug == slug && $0.author == author && !$0.isLeft && !unlisted.contains($0.id) }.map { group in
                 let people = group.people.sorted().map { #"{"userId":"\#($0)","name":"\#(names[$0] ?? "?")","active":true}"# }
                 return #"{"channelId":"\#(group.id)","participants":[\#(people.joined(separator: ","))],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
             }
             return (200, "[\(rows.joined(separator: ","))]")
         case "direct-messages", "projects": return (200, "[]")
+        case "channels" where parts.count == 5:
+            channelReads += 1
+            var answer = (404, #"{"statusCode":404,"code":"channel.not_found","message":"No"}"#)
+            if let group = groups.first(where: { $0.id == parts[4] && $0.author == author && !$0.isLeft }) {
+                let people = group.people.sorted().map {
+                    #"{"userId":"\#($0)","name":"\#(names[$0] ?? "?")","active":\#(!inactive.contains($0))}"#
+                }
+                answer = (
+                    200,
+                    #"{"id":"\#(group.id)","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[\#(people.joined(separator: ","))]}"#
+                )
+            }
+            answer = channelAnswer ?? answer
+            if let gate = channelGate {
+                channelGate = nil
+                await gate.arrived.raise()
+                await gate.release.untilRaised()
+            }
+            return answer
         default: return (404, "{}")
         }
     }
@@ -186,8 +212,9 @@ private struct OnceWorld {
     init() {
         let server = server
         let transport = ScriptedTransport { await server.answer($0, $1, $2) }
-        directory = ChannelDirectory(
-            client: client(LossyTransport(base: transport), tokens), outbox: { nil }, clock: ManualClock())
+        let session: SessionClient = client(LossyTransport(base: transport), tokens)
+        let outbox = Outbox(client: session.current, accountID: me, clock: ManualClock())
+        directory = ChannelDirectory(client: session, outbox: { outbox }, clock: ManualClock())
     }
 
     func sheet(_ picked: [String] = []) async throws -> NewConversation {
@@ -646,35 +673,173 @@ struct GroupOnceTests {
         #expect(await world.made.count == 1)
     }
 
-    private enum Found: CaseIterable { case listedLater, goneSince, listFails }
+    /// A sheet that says a group exists which no list names. The people of the group are known from the choice.
+    private func unlisted(_ world: OnceWorld) async throws -> (sheet: NewConversation, id: String) {
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.late)
+        await world.press(sheet)
+        await world.server.deliverLate()
+        let id = try #require(await world.made.first)
+        await world.server.hideFromLists(id)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        #expect(sheet.notices == [.earlierExists])
+        #expect(sheet.earlierNames == "Grace, Linus")
+        #expect(world.directory.conversation(for: id) == nil)
+        return (sheet, id)
+    }
 
-    @Test(arguments: Found.allCases)
-    private func openingTheFoundGroupReadsTheListFirst(found: Found) async throws {
+    /// A list can lack a group that exists: the group itself is asked, and opens with its people.
+    @Test func aGroupNoListNamesIsOpenedAllTheSame() async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        var closings = 0
+        await sheet.openEarlier(in: world.navigation) { closings += 1 }
+        #expect(world.navigation.channelID == id)
+        #expect(closings == 1)
+        #expect(world.directory.conversation(for: id)?.people == ["Grace", "Linus"])
+        #expect(world.directory.conversation(for: id)?.isGroup == true)
+        #expect(await world.server.channelReads == 1)
+    }
+
+    /// As in the lists: who left the workspace is named, and nobody can mention them.
+    @Test func whoIsInTheGroupIsAsTheServerSays() async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        await world.server.deactivate(linus)
+        await sheet.openEarlier(in: world.navigation)
+        #expect(world.directory.conversation(for: id)?.people == ["Grace", "Linus"])
+        #expect(world.directory.conversation(for: id)?.active == true)
+        #expect(world.directory.feed(for: id, authorID: me)?.mentionCandidates.map(\.userId) == [grace])
+    }
+
+    @Test(arguments: [(404, "channel.not_found"), (403, "channel.forbidden")])
+    func onlyARefusalOfTheGroupItselfSaysItIsGone(status: Int, code: String) async throws {
+        let world = OnceWorld()
+        let (sheet, _) = try await unlisted(world)
+        await world.server.answerChannel(status, code: code)
+        await sheet.openEarlier(in: world.navigation)
+        #expect(sheet.notices == [.earlierLeft])
+        #expect(sheet.earlierGroupID == nil)
+        #expect(world.navigation.channelID == nil)
+    }
+
+    @Test(arguments: [408, 429, 500, 599, 598])
+    func anyOtherFailureKeepsTheGroup(status: Int) async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        await world.server.answerChannel(status)
+        await sheet.openEarlier(in: world.navigation)
+        #expect(sheet.notices == [.earlierExists, status > 500 ? .offline : .unavailable])
+        #expect(sheet.earlierGroupID == id)
+        #expect(world.navigation.channelID == nil)
+        #expect(!sheet.submitting)
+        #expect(await world.server.channelReads == 1)
+    }
+
+    /// `channel:removed` was heard, and the row is still there: the lists were not read since, or failed.
+    @Test(arguments: [true, false])
+    func aRemovedGroupIsNotOpenedFromItsOldRow(isGone: Bool) async throws {
         let world = OnceWorld()
         let sheet = try await world.sheet([grace, linus])
         await world.server.next(.answerLost())
-        await world.server.set(listStatus: 500)
         await world.press(sheet)
         sheet.toggle(mary)
         await world.pressLater(sheet)
         let id = try #require(sheet.earlierGroupID)
-        // Known from the choice, not from the list.
+        if isGone { await world.server.leave(id) }
+        world.directory.forget(channels: [id])
+        #expect(world.directory.conversation(for: id) != nil)
+        await sheet.openEarlier(in: world.navigation)
+        // Or the reader is back already.
+        #expect(world.navigation.channelID == (isGone ? nil : id))
+        #expect(world.directory.hidesName(id) == isGone)
+        if isGone { #expect(sheet.notices == [.earlierLeft]) }
+    }
+
+    /// The answer is older than the removal, or says nothing.
+    @Test(arguments: [200, 500])
+    func aRemovalDuringTheReadWins(status: Int) async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        if status != 200 { await world.server.answerChannel(status) }
+        let read = await world.server.holdChannel()
+        let open = Task { await sheet.openEarlier(in: world.navigation) }
+        await read.arrived.untilRaised()
+        world.directory.forget(channels: [id])
+        await read.release.raise()
+        await open.value
+        #expect(sheet.notices == [.earlierLeft])
+        #expect(world.navigation.channelID == nil)
+    }
+
+    /// A failure that comes with the sheet's workspace gone is nobody's news.
+    @Test func aLateFailureOfTheReadSaysNothing() async throws {
+        let world = OnceWorld()
+        let (sheet, _) = try await unlisted(world)
+        await world.server.answerChannel(500)
+        let read = await world.server.holdChannel()
+        let open = Task { await sheet.openEarlier(in: world.navigation) }
+        await read.arrived.untilRaised()
+        world.screen.slug = "other"
+        await read.release.raise()
+        await open.value
+        #expect(sheet.notices == [.earlierExists])
+    }
+
+    /// Which of two choices exists is known from the list only, and a closed group shows nothing of it.
+    @Test func aRemovedGroupNamesNobody() async throws {
+        let world = OnceWorld()
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost(), .late)
+        await world.press(sheet)
+        sheet.toggle(linus)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        sheet.toggle(linus)
+        await world.pressLater(sheet)
+        let id = try #require(sheet.earlierGroupID)
         #expect(sheet.earlierNames == "Grace, Linus")
-        if found != .listFails { await world.server.set(listStatus: 200) }
-        if found == .goneSince { await world.server.leave(id) }
-        var closings = 0
-        await sheet.openEarlier(in: world.navigation) { closings += 1 }
-        #expect(world.navigation.channelID == (found == .listedLater ? id : nil))
-        #expect(closings == (found == .listedLater ? 1 : 0))
-        switch found {
-        case .listedLater: break
-        case .goneSince: #expect(sheet.notices == [.earlierLeft])
-        case .listFails:
-            #expect(sheet.notices == [.earlierExists, .unavailable])
-            #expect(sheet.earlierGroupID == id)
-        }
-        #expect(!sheet.submitting)
-        #expect(await world.keys.count == 2)
+        world.directory.forget(channels: [id])
+        #expect(sheet.earlierNames == nil)
+    }
+
+    /// The refusal is older than the reader's return.
+    @Test func aRefusalFromBeforeAReturnDecidesNothing() async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        await world.server.answerChannel(404, code: "channel.not_found")
+        let read = await world.server.holdChannel()
+        let open = Task { await sheet.openEarlier(in: world.navigation) }
+        await read.arrived.untilRaised()
+        world.directory.noteSeen([id])
+        await read.release.raise()
+        await open.value
+        #expect(sheet.notices == [.earlierExists])
+        #expect(sheet.earlierGroupID == id)
+        #expect(world.navigation.channelID == nil)
+    }
+
+    /// A feed the server refused before is asked again: the group answers now.
+    @Test func aGroupWithARefusedFeedIsAskedFirst() async throws {
+        let world = OnceWorld()
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost())
+        await world.press(sheet)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        let id = try #require(sheet.earlierGroupID)
+        let feed = try #require(world.directory.feed(for: id, authorID: me))
+        // This server has no messages yet: a refusal.
+        await feed.retryOpen()
+        #expect(world.directory.isClosed(id))
+        // The names are the person's own choice, not what the closed group shows.
+        #expect(sheet.earlierNames == "Grace, Linus")
+        await world.server.openMessages()
+        await sheet.openEarlier(in: world.navigation)
+        #expect(await world.server.channelReads == 1)
+        #expect(world.navigation.channelID == id)
+        #expect(!world.directory.isClosed(id))
     }
 
     /// A tap on "Create group" while the sheet is going.
@@ -694,92 +859,16 @@ struct GroupOnceTests {
         #expect(await world.keys.count == 2)
     }
 
-    /// A sheet that says a group exists which no list has named yet.
-    private func unlisted(_ world: OnceWorld) async throws -> NewConversation {
-        let sheet = try await world.sheet([grace, linus])
-        await world.server.next(.answerLost())
-        await world.server.set(listStatus: 500)
-        await world.press(sheet)
-        sheet.toggle(mary)
-        await world.pressLater(sheet)
-        await world.server.set(listStatus: 200)
-        return sheet
-    }
-
-    /// A live event reloads the lists while "Open" reads them: nothing has failed.
-    @Test func aReloadThatOvertakesTheReadIsNoFailure() async throws {
-        let world = OnceWorld()
-        let sheet = try await unlisted(world)
-        let id = try #require(sheet.earlierGroupID)
-        let mine = await world.server.holdList()
-        let open = Task { await sheet.openEarlier(in: world.navigation) }
-        await mine.arrived.untilRaised()
-        let live = await world.server.holdList()
-        let reload = Task { await world.directory.load(workspace: "team") }
-        await live.arrived.untilRaised()
-        await mine.release.raise()
-        await open.value
-        #expect(sheet.notices == [])
-        #expect(world.navigation.channelID == id)
-        await live.release.raise()
-        _ = await reload.value
-    }
-
-    /// Overtaken again, it gives up without a word of failure, and the button stays.
-    @Test func aReadOvertakenTwiceSaysNothingUntrue() async throws {
-        let world = OnceWorld()
-        let sheet = try await unlisted(world)
-        var gate = await world.server.holdList()
-        let reads = await world.server.listReads
-        let open = Task { await sheet.openEarlier(in: world.navigation) }
-        var reloads: [(Task<Bool, Never>, Flag)] = []
-        for _ in 0..<2 {
-            await gate.arrived.untilRaised()
-            let live = await world.server.holdList()
-            let reload = Task { await world.directory.load(workspace: "team") }
-            await live.arrived.untilRaised()
-            reloads.append((reload, live.release))
-            let mine = gate.release
-            gate = await world.server.holdList()
-            await mine.raise()
-        }
-        await open.value
-        #expect(sheet.notices == [.earlierExists])
-        #expect(sheet.earlierGroupID != nil && !sheet.submitting)
-        #expect(world.navigation.channelID == nil)
-        #expect(await world.server.listReads == reads + 4)
-        for (reload, release) in reloads {
-            await release.raise()
-            _ = await reload.value
-        }
-    }
-
-    @Test func aListThatFailsIsReadOnce() async throws {
-        let world = OnceWorld()
-        let sheet = try await unlisted(world)
-        await world.server.set(listStatus: 429)
-        let reads = await world.server.listReads
-        await sheet.openEarlier(in: world.navigation)
-        #expect(sheet.notices == [.earlierExists, .unavailable])
-        #expect(await world.server.listReads == reads + 1)
-    }
-
     private enum Overtaken: CaseIterable { case closed, otherWorkspace, signedOut, wentElsewhere }
 
     @Test(arguments: Overtaken.allCases)
     private func anOpenOvertakenOpensNothing(by: Overtaken) async throws {
         let world = OnceWorld()
-        let sheet = try await world.sheet([grace, linus])
-        await world.server.next(.answerLost())
-        await world.server.set(listStatus: 500)
-        await world.press(sheet)
-        sheet.toggle(mary)
-        await world.pressLater(sheet)
-        await world.server.set(listStatus: 200)
+        let (sheet, _) = try await unlisted(world)
         var closings = 0
-        let list = await world.server.holdList()
+        let read = await world.server.holdChannel()
         let open = Task { await sheet.openEarlier(in: world.navigation) { closings += 1 } }
-        await list.arrived.untilRaised()
+        await read.arrived.untilRaised()
         #expect(sheet.submitting && !sheet.canSubmit)
         #expect(await world.press(sheet) == false)
         switch by {
@@ -788,7 +877,7 @@ struct GroupOnceTests {
         case .signedOut: world.signOut()
         case .wentElsewhere: world.navigation.section = .tasks
         }
-        await list.release.raise()
+        await read.release.raise()
         await open.value
         #expect(world.navigation.channelID == nil)
         #expect(closings == 0)

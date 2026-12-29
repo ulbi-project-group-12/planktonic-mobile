@@ -137,7 +137,7 @@ public final class NewConversation: Identifiable {
         guard let earlier, let id = earlier.id else { return nil }
         let made = earlier.content ?? []
         let names =
-            directory.conversation(for: id)?.people
+            (directory.hidesName(id) ? nil : directory.conversation(for: id)?.people)
             ?? (people ?? []).filter { made.contains($0.id.lowercased()) }.map(\.name)
         let short = names.prefix(3).joined(separator: ", ")
         guard !short.isEmpty else { return nil }
@@ -269,27 +269,40 @@ public final class NewConversation: Identifiable {
     }
 
     /// The button of a notice that a group exists already. [closing] takes the sheet away.
+    ///
+    /// A listed group opens at once. One that no list names, or that is closed here, is asked for itself: a list
+    /// can lack a group that exists, and a row can outlive a removal. Only its refusal or a removal heard
+    /// meanwhile says that the reader is out.
     public func openEarlier(in navigation: AppNavigation, closing: () -> Void = {}) async {
         guard isLive, !submitting, let id = earlier?.id else { return }
         submitting = true
         defer { submitting = false }
         failure = nil
-        let moves = navigation.moves
-        var reads = 0
-        while directory.conversation(for: id) == nil {
-            let asked = directory.listsAsked
-            let isRead = await directory.load(workspace: ticket.slug)
-            reads += 1
-            guard isLive, earlier?.id == id, navigation.moves == moves else { return }
-            if directory.conversation(for: id) != nil { break }
-            guard !isRead else { return attempt.earlierIsGone() }
-            // A later load, for a live event say, took this one's place: nothing has failed. Read once more,
-            // not for ever: two windows could keep overtaking each other.
-            guard directory.listsAsked > asked + 1 else {
-                failure = directory.loadFailure == .offline ? .offline : .unavailable
+        if directory.conversation(for: id) == nil || !directory.reaches(id) {
+            let moves = navigation.moves
+            let removals = directory.removalCount
+            let seen = directory.sightings.count(in: id)
+            do {
+                let group = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: id)).ok.body.json
+                // A feed that was refused opens only by a read of its own.
+                if isLive { await directory.reopen(id) }
+                guard isLive, earlier?.id == id, navigation.moves == moves else { return }
+                guard !directory.isRemoved(id, after: removals) else { return attempt.earlierIsGone() }
+                let people = group.groupParticipants ?? []
+                directory.noteOpened(
+                    Conversation(id: id, people: people.map(\.name), isGroup: true, active: people.contains(where: \.active)),
+                    members: people.filter(\.active).map { MentionCandidate(userId: $0.userId, name: $0.name) })
+            } catch {
+                guard isLive, earlier?.id == id else { return }
+                if directory.isRemoved(id, after: removals) { return attempt.earlierIsGone() }
+                guard MessageFeed.closesChannel(error) else {
+                    failure = error.isOffline ? .offline : .unavailable
+                    return
+                }
+                // Let in since the question: the refusal is the older news, and the button is still there.
+                if directory.sightings.count(in: id) == seen { attempt.earlierIsGone() }
                 return
             }
-            guard reads < 2 else { return }
         }
         // As after a creation: a tap on the sheet while it goes makes nothing.
         isDone = true

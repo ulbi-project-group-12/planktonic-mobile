@@ -111,6 +111,10 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   offers "Open conversation", or says that the reader has left it (`channelId: null`). Only another press, with a
   new key, makes a separate group; one within 500 ms of the answer is taken for a double tap. Nothing is ever
   sent without a press. If the sheet was gone, the next one says it.
+- "Open conversation" opens a listed group at once. One that no list names, or that is closed here, is asked for
+  itself (`GET …/channels/:id`) and opens with the people of the answer. Only its refusal, or a `channel:removed`
+  heard meanwhile, says that the reader is out; a list that lacks the group does not. After any other failure
+  the button stays.
 - After a lost answer the sheet says that the group may exist, with other words once other people are ticked. An
   api from before UL-1038 ignores the key and makes a second group; the app cannot tell, so the words promise
   no more than "should" and "may".
