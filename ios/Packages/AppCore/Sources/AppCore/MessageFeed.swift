@@ -2083,7 +2083,6 @@ public final class MessageFeed: ComposerDraft {
         for thread in threads.values { thread.noteChannelBack() }
         uploads.noteChannelBack()
         if visits > 0 { refreshRight() }
-        if loadedOnce { Task { await loadNames() } }
         checkEnd()
         unsent.noteReopened(channelID)
     }
@@ -2829,7 +2828,7 @@ public final class MessageFeed: ComposerDraft {
         saved.refetch()
     }
 
-    /// Asked again when the channel is back, if it was closed to this request.
+    /// Asked again by the next load when the channel was closed to this request.
     private func loadNames() async {
         guard !isConversation, !namesRequested, !accessRefused, namesRefusals < Self.namesTries else { return }
         namesRequested = true
