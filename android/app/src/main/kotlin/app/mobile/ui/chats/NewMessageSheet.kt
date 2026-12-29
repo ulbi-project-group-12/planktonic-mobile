@@ -28,11 +28,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -43,6 +45,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.mobile.R
 import app.mobile.chats.OpenResult
 
@@ -90,19 +93,35 @@ fun NewMessageContent(
     onOpenEarlier: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-        Text(
-            stringResource(R.string.new_message),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
-        )
-        when (state) {
-            NewMessageState.Loading -> Centered { CircularProgressIndicator() }
-            NewMessageState.Failed -> Centered {
-                Text(stringResource(R.string.error_offline), color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+        // Weighted, so that the button is measured first: it has its full height in a window of any height.
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            Text(
+                stringResource(R.string.new_message),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
+            )
+            when (state) {
+                NewMessageState.Loading -> Centered { CircularProgressIndicator() }
+                NewMessageState.Failed -> Centered {
+                    Text(stringResource(R.string.error_offline), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                }
+                is NewMessageState.Ready -> People(state, onToggle, onSearch, onOpenEarlier)
             }
-            is NewMessageState.Ready -> People(state, onToggle, onSearch, onSubmit, onOpenEarlier)
         }
+        if (state is NewMessageState.Ready && state.members.isNotEmpty()) SubmitButton(state, onSubmit)
+    }
+}
+
+@Composable
+private fun SubmitButton(state: NewMessageState.Ready, onSubmit: () -> Unit) {
+    Button(onClick = onSubmit, enabled = state.canSubmit, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+        val label = when {
+            state.creating || (state.isGroup && state.waits) -> R.string.new_message_creating
+            state.isGroup -> R.string.new_message_create_group
+            else -> R.string.new_message_send
+        }
+        Text(stringResource(label))
     }
 }
 
@@ -111,24 +130,50 @@ private fun ColumnScope.People(
     state: NewMessageState.Ready,
     onToggle: (String) -> Unit,
     onSearch: (String) -> Unit,
-    onSubmit: () -> Unit,
     onOpenEarlier: () -> Unit,
 ) {
     if (state.members.isEmpty()) {
-        Notices(state, onOpenEarlier)
+        Notices(state, onOpenEarlier, Modifier.weight(1f, fill = false))
         Centered { Text(stringResource(R.string.new_message_nobody), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         return
     }
-    OutlinedTextField(
-        value = state.query,
-        onValueChange = onSearch,
-        label = { Text(stringResource(R.string.new_message_search)) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-    )
+    val hasNotices = state.hasNotices
+    Layout(
+        content = {
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = onSearch,
+                label = { Text(stringResource(R.string.new_message_search)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            )
+            PeopleList(state, onToggle)
+            // Above the button, which stands at the bottom of the sheet: it does not move under the finger.
+            Notices(state, onOpenEarlier, hint = stringResource(R.string.new_message_group_hint, GROUP_MAX_OTHERS))
+        },
+        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+    ) { (search, people, notices), constraints ->
+        val loose = constraints.copy(minHeight = 0)
+        val searchPart = search.measure(loose)
+        val room = (constraints.maxHeight - searchPart.height).coerceAtLeast(0)
+        // One person stays in sight, and one line of what the user has to know, which scrolls. The line goes first.
+        val onePerson = maxOf(56.dp.roundToPx(), 16.dp.roundToPx() + 24.sp.roundToPx())
+        val oneLine = if (hasNotices) 8.dp.roundToPx() + 20.sp.roundToPx() else 0
+        val forNotices = maxOf(room - onePerson, oneLine).coerceIn(0, minOf(room, 240.dp.roundToPx()))
+        val noticesPart = notices.measure(loose.copy(maxHeight = forNotices))
+        val peoplePart = people.measure(loose.copy(maxHeight = room - noticesPart.height))
+        layout(constraints.maxWidth, searchPart.height + peoplePart.height + noticesPart.height) {
+            searchPart.placeRelative(0, 0)
+            peoplePart.placeRelative(0, searchPart.height)
+            noticesPart.placeRelative(0, searchPart.height + peoplePart.height)
+        }
+    }
+}
+
+@Composable
+private fun PeopleList(state: NewMessageState.Ready, onToggle: (String) -> Unit) {
     val shown = state.shown
-    // The list takes what is left, so the button below it stays on screen over a keyboard.
-    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 480.dp)) {
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
         if (shown.isEmpty()) {
             item(key = "none") { Centered { Text(stringResource(R.string.new_message_not_found)) } }
         }
@@ -142,34 +187,31 @@ private fun ColumnScope.People(
             )
         }
     }
-    Text(
-        stringResource(R.string.new_message_group_hint, GROUP_MAX_OTHERS),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-    )
-    // Above the button, which stands at the bottom of the sheet: it does not move under the finger.
-    Notices(state, onOpenEarlier)
-    Button(onClick = onSubmit, enabled = state.canSubmit, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-        val label = when {
-            state.creating || (state.isGroup && state.waits) -> R.string.new_message_creating
-            state.isGroup -> R.string.new_message_create_group
-            else -> R.string.new_message_send
-        }
-        Text(stringResource(label))
-    }
 }
 
-/** What is known of the groups asked for before, and what went wrong now. A long text at a large size scrolls. */
+private val NewMessageState.Ready.hasNotices: Boolean get() = hasDoubt || notice != null || failed != null
+
+/**
+ * What went wrong now, what is known of the groups asked for before, and the [hint]. It scrolls where there is no room for all
+ * of it, and starts from the top with each new text.
+ */
 @Composable
-private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit) {
+private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, modifier: Modifier = Modifier, hint: String? = null) {
     val notice = state.notice
     val isDoubt = notice == GroupNotice.MayExist || notice == GroupNotice.EarlierMayExist
-    if (!state.hasDoubt && notice == null && state.failed == null) return
+    val scroll = rememberScrollState()
+    LaunchedEffect(notice, state.failed) { scroll.scrollTo(0) }
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        state.failed?.let {
+            Text(
+                stringResource(openErrorText(it)),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         if (state.hasDoubt) {
             // Both take their room, seen or not: the rows above stay where they are while people are ticked.
             Box {
@@ -181,13 +223,7 @@ private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit) {
         if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
             OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
         }
-        state.failed?.let {
-            Text(
-                stringResource(openErrorText(it)),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        }
+        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -14,11 +14,14 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
@@ -68,6 +71,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -149,6 +153,81 @@ class GroupConversationUiTest {
         assertEquals(button, show(plain.copy(notice = GroupNotice.EarlierExists("Ada, Alan"), failed = OpenResult.Offline)), 0.5f)
         assertTrue(top("Open conversation") < button)
     }
+
+    /** Whatever is said, the button keeps its height and place, and all of the words can be reached (UL-1061). */
+    private fun everythingFits(fontScale: Float) {
+        val people = List(12) { Member("$it", "Person $it") }
+        val plain = NewMessageState.Ready(people, picked = setOf("0", "1"))
+        val state = mutableStateOf(plain)
+        var opened = 0
+        // A sheet is a window of its own: it takes the size of the text from the configuration only.
+        RuntimeEnvironment.setFontScale(fontScale)
+        compose.setContent {
+            NewMessageSheet(state.value, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = {}, onOpenEarlier = { opened++ })
+        }
+        val density = compose.density.density
+        val window = RuntimeEnvironment.getApplication().resources.configuration.screenHeightDp
+        fun button() = compose.onNodeWithText("Create group").fetchSemanticsNode().let { it.boundsInRoot to it.size.height / density }
+        val (bounds, height) = button()
+        val title = compose.onNodeWithText("New message").fetchSemanticsNode().size.height / density
+        assertEquals("the size of the text is used: $title", fontScale > 1f, title > 40f)
+        assertTrue("$height", height >= 40f * minOf(fontScale, 1.2f))
+        assertEquals("nothing of it is cut", height, bounds.height / density, 0.5f)
+        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.CollectionInfo).and(hasScrollToIndexAction()))
+        val doubt = "The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another."
+        val cases = listOf(
+            plain to "Choose two to 49 people from this workspace.",
+            plain.copy(notice = GroupNotice.EarlierExists("Person 0, Person 1")) to "Open conversation",
+            plain.copy(notice = GroupNotice.EarlierExists("Person 0, Person 1"), failed = OpenResult.Offline) to "Open conversation",
+            plain.copy(hasDoubt = true, notice = GroupNotice.MayExist) to doubt,
+            plain.copy(failed = OpenResult.GroupRefused) to compose.text(R.string.new_message_group_failed),
+        )
+        for ((next, last) in cases) {
+            state.value = next
+            compose.waitForIdle()
+            val where = "$window dp x $fontScale, ${next.notice} ${next.failed}"
+            val now = button()
+            assertEquals(where, bounds, now.first)
+            assertEquals(where, height, now.second, 0.5f)
+            val rows = list.fetchSemanticsNode().boundsInRoot.height / density
+            // A whole row; most of one in the lowest window with large text.
+            assertTrue("$where: list $rows", rows >= if (fontScale > 1f && window == 360) 40f else 55.5f)
+            if (next.failed != null) {
+                val error = compose.onNodeWithText(compose.text(if (next.failed == OpenResult.Offline) R.string.error_offline else R.string.new_message_group_failed))
+                assertTrue("$where: a line of the error is seen at once", error.fetchSemanticsNode().boundsInRoot.height / density >= if (fontScale > 1f) 33f else 19.5f)
+            }
+            val words = compose.onNodeWithText(last).performScrollTo()
+            assertTrue(where, words.fetchSemanticsNode().boundsInRoot.let { it.height > 0 && it.bottom <= bounds.top + 0.5f })
+            if (last == "Open conversation") {
+                val before = opened
+                words.performClick()
+                assertEquals(where, before + 1, opened)
+            }
+        }
+    }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun everythingFitsAt360() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun everythingFitsAt360WithLargeText() = everythingFits(2f)
+
+    @Test @Config(qualifiers = "w800dp-h387dp-land") fun everythingFitsAt387() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w800dp-h387dp-land") fun everythingFitsAt387WithLargeText() = everythingFits(2f)
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land") fun everythingFitsAt411() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land") fun everythingFitsAt411WithLargeText() = everythingFits(2f)
+
+    /** Narrow and low, as a split screen: the words take more lines. */
+    @Test @Config(qualifiers = "w360dp-h360dp") fun everythingFitsInASplitScreen() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w360dp-h360dp") fun everythingFitsInASplitScreenWithLargeText() = everythingFits(2f)
+
+    @Test @Config(qualifiers = "w411dp-h891dp") fun everythingFitsInATallWindow() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w411dp-h891dp") fun everythingFitsInATallWindowWithLargeText() = everythingFits(2f)
+
+    private fun ComposeContentTestRule.text(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
 
     @Test
     fun anEarlierGroupIsOpenedByItsOwnButton() {
