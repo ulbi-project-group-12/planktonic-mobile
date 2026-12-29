@@ -33,13 +33,25 @@ public struct ProjectChannels: Equatable, Identifiable, Sendable {
     public let channels: [ChannelSummary]
     /// The reader is a member of the project (the web's "member projects").
     public let canCreateChannel: Bool
+    /// False when the server had no list of its channels: `channels` is empty then, and says nothing.
+    public let channelsAreRead: Bool
 
-    public init(id: String, key: String, name: String, channels: [ChannelSummary], canCreateChannel: Bool = false) {
+    public init(
+        id: String, key: String, name: String, channels: [ChannelSummary], canCreateChannel: Bool = false,
+        channelsAreRead: Bool = true
+    ) {
         self.canCreateChannel = canCreateChannel
+        self.channelsAreRead = channelsAreRead
         self.id = id
         self.key = key
         self.name = name
         self.channels = channels
+    }
+
+    func with(channels: [ChannelSummary]? = nil, canCreateChannel: Bool? = nil) -> ProjectChannels {
+        ProjectChannels(
+            id: id, key: key, name: name, channels: channels ?? self.channels,
+            canCreateChannel: canCreateChannel ?? self.canCreateChannel, channelsAreRead: channelsAreRead)
     }
 }
 
@@ -74,7 +86,13 @@ public struct Conversation: Equatable, Identifiable, Sendable {
 @MainActor
 @Observable
 public final class ChannelDirectory {
+    /// As the last list has them.
     public private(set) var projects: [ProjectChannels] = []
+    /// What a refused creation of a channel (UL-618) says of its project, by key, until a list asked for since.
+    private var refusedCreations: [String: CreationRefusal] = [:]
+    enum CreationRefusal { case forbidden, gone }
+    /// The new channels of this sign-in, by project. They outlive the sheet, which goes with its workspace.
+    let channelCreations = ChannelCreations()
     /// Project channels the search filter offers, including archived ones, by project id.
     /// Archived channels stay out of `projects` but remain searchable while the user may read them.
     public private(set) var filterChannels: [String: [ChannelSummary]] = [:]
@@ -211,7 +229,7 @@ public final class ChannelDirectory {
     }
 
     public var isEmpty: Bool {
-        projects.allSatisfy(\.channels.isEmpty) && conversations.isEmpty
+        chatProjects.allSatisfy(\.channels.isEmpty) && conversations.isEmpty
     }
 
     /// The name to show for a channel or conversation id, if it is listed. An archived channel is
@@ -292,7 +310,7 @@ public final class ChannelDirectory {
 
             let projectsOutcome = await projectList
             let channelsOutcome = await outcome(of: started, askedAt) { try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int).self
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int, isRead: Bool).self
             ) { group in
                 for (index, project) in try projectsOutcome.get().0.enumerated() {
                     group.addTask {
@@ -306,16 +324,16 @@ public final class ChannelDirectory {
                             return (
                                 index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
                                 filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState),
-                                askedAt: askedAt, answeredAt: answeredAt)
+                                askedAt: askedAt, answeredAt: answeredAt, isRead: true)
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [], filter: [], states: [], askedAt: askedAt, answeredAt: await self.noteAnswer())
+                            return (index: index, summaries: [], archived: [], filter: [], states: [], askedAt: askedAt, answeredAt: await self.noteAnswer(), isRead: false)
                         }
                     }
                 }
-                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int)] = [:]
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int, isRead: Bool)] = [:]
                 for try await result in group {
-                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.askedAt, result.answeredAt)
+                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.askedAt, result.answeredAt, result.isRead)
                 }
                 return byIndex
             } }
@@ -325,7 +343,8 @@ public final class ChannelDirectory {
             let loadedProjects = listed.enumerated().map { index, project in
                 ProjectChannels(
                     id: project.id, key: project.key, name: project.name,
-                    channels: (channels[index]?.summaries ?? []).map(\.0), canCreateChannel: project.canCreateChannel)
+                    channels: (channels[index]?.summaries ?? []).map(\.0), canCreateChannel: project.canCreateChannel,
+                    channelsAreRead: channels[index]?.isRead ?? false)
             }
             var unread: [String: ChannelUnread] = [:]
             var archived: Set<String> = []
@@ -398,6 +417,8 @@ public final class ChannelDirectory {
             let listedNow = Set(channelsForFilter.values.joined().map(\.id) + loadedConversations.map(\.id))
             filterChannels = channelsForFilter
             projects = loadedProjects
+            // This load is the newest, so it was asked for after every refusal: see `creationRefused`.
+            refusedCreations = [:]
             conversations = loadedConversations
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
@@ -626,7 +647,16 @@ public final class ChannelDirectory {
     /// read of its own.
     public func hidesName(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
-        return removed.contains(id) || unnamed[id] != nil
+        return removed.contains(id) || unnamed[id] != nil || isInGoneProject(id)
+    }
+
+    /// A creation found the project of the channel gone, and no list was read since.
+    private func isInGoneProject(_ id: String) -> Bool {
+        refusedCreations.contains { key, refusal in
+            refusal == .gone && projects.contains { project in
+                project.key == key && filterChannels[project.id]?.contains { $0.id.lowercased() == id } == true
+            }
+        }
     }
 
     /// The entries of "Saved" that may show. nil: nothing is loaded.
@@ -785,7 +815,7 @@ public final class ChannelDirectory {
 
     /// Every unread badge of the workspace together, for the app icon badge.
     public var totalUnreadCount: Int {
-        projects.reduce(0) { total, project in
+        chatProjects.reduce(0) { total, project in
             total + project.channels.reduce(0) { $0 + ($1.unreadCount ?? 0) }
         } + conversations.reduce(0) { $0 + ($1.unreadCount ?? 0) }
     }
@@ -956,10 +986,7 @@ public final class ChannelDirectory {
                 changed = true
             }
             if changed {
-                let project = projects[projectIndex]
-                projects[projectIndex] = ProjectChannels(
-                    id: project.id, key: project.key, name: project.name, channels: channels,
-                    canCreateChannel: project.canCreateChannel)
+                projects[projectIndex] = projects[projectIndex].with(channels: channels)
             }
         }
         for index in conversations.indices where conversations[index].id.lowercased() == id {
@@ -1181,6 +1208,58 @@ public final class ChannelDirectory {
         listSources[id] = opened.isGroup ? .groups : .directMessages
     }
 
+    /// The projects as the chats show them: `projects` without what a refused creation has denied since. Only the
+    /// chats: the refusal is no list of projects, so tasks go by `projects`.
+    public var chatProjects: [ProjectChannels] {
+        guard !refusedCreations.isEmpty else { return projects }
+        return projects.compactMap { project in
+            switch refusedCreations[project.key] {
+            case nil: project
+            case .forbidden: project.with(canCreateChannel: false)
+            case .gone: nil
+            }
+        }
+    }
+
+    /// The server refused to make a channel in a project of the workspace on screen: what it said counts until lists
+    /// asked for from now on. The load starts here and at once, which drops every answer asked for earlier.
+    func creationRefused(_ projectKey: String, _ refusal: CreationRefusal) async {
+        refusedCreations[projectKey] = refusal
+        await reload()
+    }
+
+    /// The channels of a project that may be named, archived ones too.
+    func knownChannels(of projectKey: String) -> [ChannelSummary] {
+        chatProjects.first { $0.key == projectKey }.flatMap { filterChannels[$0.id] } ?? []
+    }
+
+    /// An open channel of a project is in the list, and its name may show.
+    func lists(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return !hidesName(id) && projects.contains { $0.channels.contains { $0.id.lowercased() == id } }
+    }
+
+    /// A channel the server just made (UL-618), in the workspace on screen: it is listed at once. The caller reloads
+    /// the lists with nothing awaited in between, so that no answer from before takes it away again.
+    ///
+    /// False when it is lost already: removed after the removal numbered [removals], in a list and then in none, or
+    /// its project is gone.
+    func noteCreated(_ channel: ChannelSummary, in projectKey: String, after removals: Int) -> Bool {
+        let id = channel.id.lowercased()
+        guard isRemoved(id) ? lastRemoval(of: id) <= removals : !unavailable.contains(id) else { return false }
+        // Their first answer will have it.
+        guard loadedSlug == workspaceSlug else { return true }
+        guard refusedCreations[projectKey] != .gone, let index = projects.firstIndex(where: { $0.key == projectKey })
+        else { return false }
+        makeAvailable(id)
+        guard projectChannel(id) == nil else { return true }
+        let project = projects[index]
+        projects[index] = project.with(channels: project.channels + [channel])
+        filterChannels[project.id, default: []].append(channel)
+        listSources[id] = .project(project.id)
+        return true
+    }
+
     /// What tells one membership of a channel from the next on this device: a removal, a list that has
     /// the channel again, what the reader wrote, sent, retried or attached, and an answer or an event from
     /// inside that shows them in. The server's events for a return itself (after a rejoin of the workspace, or
@@ -1273,10 +1352,7 @@ public final class ChannelDirectory {
         conversations.removeAll { $0.id.lowercased() == id }
         projects = projects.map { project in
             guard project.channels.contains(where: { $0.id.lowercased() == id }) else { return project }
-            return ProjectChannels(
-                id: project.id, key: project.key, name: project.name,
-                channels: project.channels.filter { $0.id.lowercased() != id },
-                canCreateChannel: project.canCreateChannel)
+            return project.with(channels: project.channels.filter { $0.id.lowercased() != id })
         }
     }
 
@@ -1305,6 +1381,7 @@ public final class ChannelDirectory {
         unsavedTasks = [:]
         for kept in groupAttempts.values { kept.attempt.clear() }
         groupAttempts = [:]
+        channelCreations.clear()
     }
 
     /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the

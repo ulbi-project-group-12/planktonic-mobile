@@ -319,7 +319,7 @@ struct APIErrorTests {
             APIError(status: 401, body: body)
                 == APIError(
                     status: 401, code: "auth.two_factor_required", issueCode: "auth.password_too_short",
-                    retryAfterSeconds: 30, twoFactorTicket: "t1"))
+                    retryAfterSeconds: 30, twoFactorTicket: "t1", issuePaths: ["password"]))
         #expect(APIError(status: 502, body: Data("<html>".utf8)) == APIError(status: 502))
     }
 

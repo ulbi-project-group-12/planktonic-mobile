@@ -49,12 +49,16 @@ public final class AppNavigation {
     /// Tells this window from the app's others.
     public let windowID = UUID()
     public var section: AppSection = .chats {
-        didSet { if section != oldValue { moves += 1 } }
+        didSet {
+            if section != oldValue { moves += 1 }
+            madeChannelIsOpen()
+        }
     }
     /// The open channel of the current workspace; nil shows the channel list.
     public var channelID: String? {
         didSet {
             if channelID != oldValue { moves += 1 }
+            madeChannelIsOpen()
             if let thread, channelID?.caseInsensitiveCompare(thread.channelID) != .orderedSame { closeThread() }
         }
     }
@@ -87,6 +91,51 @@ public final class AppNavigation {
     /// Counts the changes of the section, channel, thread and task, and every channel or message opened,
     /// also in the channel on screen: a late answer can tell that the reader went elsewhere.
     private(set) var moves = 0
+    /// Counts what the reader asked for that is no move yet: a sheet that waits for the one on screen, and
+    /// another workspace, also when they are back in the first one.
+    private var wishes = 0
+
+    /// Differs once the reader wanted something else.
+    var place: [Int] { [moves, wishes] }
+
+    /// An opened link: its sheet shows once the present one has gone.
+    public func noteWish() { wishes += 1 }
+
+    /// A channel that was created while the reader went on to something else (UL-618): it is told of, not opened.
+    private var madeChannel: MadeChannel?
+
+    func tell(_ made: MadeChannel) {
+        if !keepsOpen(channel: made.id) { madeChannel = made }
+    }
+
+    /// What the window tells of: while a list names the channel, and not under a sheet.
+    public func madeChannel(in directory: ChannelDirectory) -> MadeChannel? {
+        guard !feedIsCovered, let madeChannel, directory.lists(madeChannel.id) else { return nil }
+        return madeChannel
+    }
+
+    /// Changes with what `noteMadeChannel` has to hear of.
+    public func madeChannelListing(in directory: ChannelDirectory) -> [String: Bool] {
+        madeChannel.map { [$0.id: directory.lists($0.id)] } ?? [:]
+    }
+
+    /// The channel to be told of is in the lists of [directory], or is not. Lost again, it does not come back.
+    public func noteMadeChannel(in directory: ChannelDirectory) {
+        guard let made = madeChannel else { return }
+        if directory.lists(made.id) {
+            madeChannel?.wasListed = true
+        } else if made.wasListed {
+            madeChannel = nil
+        }
+    }
+
+    public func closeMadeChannel(_ id: String) { if madeChannel?.id == id { madeChannel = nil } }
+
+    /// The reader is there, by whatever way.
+    private func madeChannelIsOpen() {
+        if let madeChannel, keepsOpen(channel: madeChannel.id) { self.madeChannel = nil }
+    }
+
     /// The message being forwarded (UL-607): its sheet stands over the window.
     public var forwarding: ForwardMessage?
     /// The task being made from a message (UL-642): the same.
@@ -117,7 +166,9 @@ public final class AppNavigation {
         showsOriginalOutcome = true
     }
     /// ⌘K: jump to a channel.
-    public var showsChannelSwitcher = false
+    public var showsChannelSwitcher = false {
+        didSet { if showsChannelSwitcher, !oldValue { wishes += 1 } }
+    }
     /// ⌘N: bumped on each request for a new message; the composer (UL-505) follows it.
     public private(set) var composeRequests = 0
     /// A new message needs a workspace; the toolbar button and ⌘N follow this.
@@ -240,6 +291,8 @@ public final class AppNavigation {
         forwarding = nil
         makingTask = nil
         madeTask = nil
+        madeChannel = nil
+        wishes += 1
         showsOriginalOutcome = false
     }
 
