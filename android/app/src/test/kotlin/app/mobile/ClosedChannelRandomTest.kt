@@ -23,6 +23,7 @@ import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -158,7 +159,10 @@ class ClosedChannelRandomTest {
 
         /** The event of a leave comes before its answer. */
         var isEventFirst = false
-        val channelsApi = FakeChannelsApi().apply {
+
+        /** The user is added again before the leave is through. */
+        var isBackAtOnce = false
+        val channelsApi: FakeChannelsApi = FakeChannelsApi().apply {
             leave = { id ->
                 trouble?.let { throw it() }
                 if (id !in readable) throw noChannel()
@@ -166,6 +170,10 @@ class ClosedChannelRandomTest {
                 lostAt[id] = ++clock
                 left += rows(id).filter { it.id == null }.map { it.body }
                 if (isEventFirst) hearRemoval(id)
+                if (isBackAtOnce) {
+                    readable += id
+                    process.conversations.refresh("team")
+                }
             }
             byId = { id ->
                 trouble?.let { throw it() }
@@ -277,10 +285,13 @@ class ClosedChannelRandomTest {
         }
 
         /** Returns when all of it is over. */
-        suspend fun leave(id: UUID, isEventFirst: Boolean): LeaveResult {
+        suspend fun leave(id: UUID, isEventFirst: Boolean, isBackAtOnce: Boolean = false): LeaveResult {
             this.isEventFirst = isEventFirst
+            this.isBackAtOnce = isBackAtOnce
             val result = process.scope.async { process.membership.leave("team", "$id") }
             while (!result.isCompleted) later(100)
+            // It took nothing: a later loss is another matter.
+            if (isBackAtOnce) left -= rows(id).map { it.body }.toSet()
             if (id !in readable && !isEventFirst) hearRemoval(id)
             process.departed.closed(process.departed.ids.value)
             return result.await()
@@ -299,6 +310,8 @@ class ClosedChannelRandomTest {
     private var leaves = 0
     private var gone = 0
     private var repeats = 0
+    private var returns = 0
+    private var edits = 0
 
     private fun run(seed: Int) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -323,7 +336,7 @@ class ClosedChannelRandomTest {
             var open = world.ids[0]
             repeat(40) { step ->
                 val id = world.ids.random(random)
-                when (random.nextInt(19)) {
+                when (random.nextInt(21)) {
                     0, 1 -> { log += "out ${world.ids.indexOf(id)}"; world.readable -= id }
                     2, 3 -> { log += "in ${world.ids.indexOf(id)}"; world.readable += id }
                     4 -> { log += "read"; world.process.scope.launch { runCatching { world.process.messages.refreshLatest("$id") } } }
@@ -349,8 +362,6 @@ class ClosedChannelRandomTest {
                         val isNoted = world.process.removals.of("$id")?.only != null
                         send(id, "later text $step")
                         world.mendDeletion()
-                        // The next occasion to ask.
-                        world.connect()
                         suspend fun has(text: String) = world.rows(id).any { it.body == text }
                         var seconds = 0
                         while (isNoted && has("text $step") && seconds++ < 1_200) world.later(1_000)
@@ -361,6 +372,41 @@ class ClosedChannelRandomTest {
                             assertTrue("$where\nit took what was written later", has("later text $step"))
                             assertTrue("$where\nwithout a word", "text $step" in world.told)
                             assertFalse("$where\ntold, but it is still here", "later text $step" in world.told)
+                        }
+                    }
+                    // Left and back at once with a text that waits, then a loss.
+                    18 -> if (world.trouble == null && id in world.readable && id != open) {
+                        world.trouble = { IOException("offline") }
+                        send(id, "text $step")
+                        world.later(5_000)
+                        world.trouble = null
+                        val result = world.leave(id, isEventFirst = false, isBackAtOnce = true)
+                        log += "leave ${world.ids.indexOf(id)}, back at once, $result; out"
+                        if (result == LeaveResult.FAILED) returns++
+                        world.readable -= id
+                        world.process.scope.launch { runCatching { world.process.messages.refreshLatest("$id") } }
+                        world.later(30_000)
+                    }
+                    // A save without an answer, a loss, then a leave that the server refuses.
+                    19 -> if (world.trouble == null && open in world.readable) {
+                        send(open, "own $step")
+                        world.later(20_000)
+                        val own = world.process.feed.items.value.orEmpty().firstOrNull { it.canEdit }
+                        if (own != null && world.process.feed.editing.value == null) {
+                            log += "edit in ${world.ids.indexOf(open)}, out, leave"
+                            world.fake.changeFailure = { IOException("reset") }
+                            world.process.feed.startEdit(own)
+                            world.process.feed.saveEdit(ComposerText("edit $step"))
+                            world.later(1_000)
+                            world.readable -= open
+                            world.process.scope.launch { runCatching { world.process.messages.refreshLatest("$open") } }
+                            world.later(random.nextLong(0, 30_000))
+                            world.leave(open, isEventFirst = false)
+                            world.fake.changeFailure = null
+                            edits++
+                            val told = world.process.messages.lostTexts.all.value.map { it.text }
+                            assertTrue("seed $seed step $step\n${log.joinToString("\n")}\nedit not told", "edit $step" in told)
+                            world.process.feed.open("$open")
                         }
                     }
                     15, 16 -> if (world.trouble == null) {
@@ -448,7 +494,7 @@ class ClosedChannelRandomTest {
     @Test
     fun whatIsLostNeverShowsAndWhatIsBackDoes() {
         (1..150).forEach(::run)
-        assertTrue("$leaves leaves, $gone told, $repeats repeated", leaves > 30 && gone > 30 && repeats > 30)
+        assertTrue("$leaves leaves, $returns returns, $edits edits, $gone told, $repeats repeated", listOf(leaves, returns, edits, gone, repeats).all { it > 30 })
     }
 
     /** Many at once: the lists are read once for all of them at a connect and at each step of the loop, never by each. */

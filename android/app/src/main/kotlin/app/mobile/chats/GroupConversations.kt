@@ -241,7 +241,10 @@ class GroupMembership(
             ask()
             left = delete()
         }
-        if (!left && inGroup == true) stays()
+        if (!left && inGroup == true) {
+            stays()
+            messages.lostTexts.noteBack(channelId)
+        }
         return if (!left) LeaveResult.FAILED else if (closesChat) LeaveResult.LEFT else LeaveResult.OUT
     }
 

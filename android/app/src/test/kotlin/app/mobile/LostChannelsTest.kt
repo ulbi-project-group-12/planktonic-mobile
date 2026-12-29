@@ -1221,6 +1221,25 @@ class LostChannelsTest {
         }
     }
 
+    /** Nothing else happens: the growing pauses repeat it (UL-1055). */
+    @Test
+    fun aDeletionThatRoomRefusesIsRepeatedByItself() = runLostTest {
+        val app = loaded()
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        serverSaysOut()
+        messageDao.deleteChannelFailure = IOException("disk full")
+        app.conversations.refresh("team")
+        advanceTimeBy(3_600_000)
+        assertEquals(3, stored().size)
+        questions.clear()
+        advanceTimeBy(3_600_000)
+        assertEquals("every ten minutes in the end", 6, questions.size)
+        messageDao.deleteChannelFailure = null
+        advanceTimeBy(600_001)
+        assertGone(app)
+    }
+
     /** The later answer is about the access, not about what the first deletion was to take. */
     @Test
     fun aRepeatedDeletionTakesOnlyWhatTheFirstOneWasToTake() {

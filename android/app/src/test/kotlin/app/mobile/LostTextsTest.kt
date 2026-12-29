@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.GroupMembership
+import app.mobile.chats.LeaveResult
 import app.mobile.chats.LostText
 import app.mobile.chats.LostTexts
 import app.mobile.chats.ThreadItems
@@ -219,7 +220,7 @@ class LostTextsTest {
         lost.noteLeaveAnswer("$CHANNEL", isLeft = true)
         add("before")
         assertEquals(emptyList<LostText>(), lost.all.value)
-        lost.noteWriting("$CHANNEL")
+        lost.noteBack("$CHANNEL")
         add("later")
         assertEquals(listOf("later"), lost.all.value.map { it.key })
     }
@@ -242,6 +243,80 @@ class LostTextsTest {
             assertTrue(unsent.isEmpty())
             assertEquals("event first: $eventFirst, $answer", listOf("my text"), world.messages.lostTexts.all.value.map { it.text })
         }
+    }
+
+    /** A 204, but the group is read as "in" at once: the leave has failed, and what goes later is a loss of its own. */
+    @Test
+    fun aLeaveThatEndsInTheGroupIsNoPartOfALaterLoss() = feedTest {
+        world.api.createFailure = { IOException("offline") }
+        send("my text")
+        world.channelsApi.leave = { world.conversations.refresh("team") }
+        world.channelsApi.byId = { channelDetails(id = it) }
+        assertEquals(LeaveResult.FAILED, leave())
+        assertEquals(listOf("my text"), unsent)
+        drop()
+        removed()
+        assertTrue(unsent.isEmpty())
+        assertEquals(listOf("my text"), world.messages.lostTexts.all.value.map { it.text })
+    }
+
+    /** After the 204 a list has the group again and nobody can say more; the background question then says "in". */
+    @Test
+    fun aLeaveThatTheLoopFindsToBeInTheGroupIsNoPartOfALaterLoss() = feedTest {
+        world.api.createFailure = { IOException("offline") }
+        send("my text")
+        world.channelsApi.leave = { world.conversations.refresh("team") }
+        world.channelsApi.byId = { throw IOException("offline") }
+        assertEquals(LeaveResult.FAILED, leave())
+        world.connect()
+        world.later(20_000)
+        assertEquals(listOf("my text"), unsent)
+        drop()
+        removed()
+        assertTrue(unsent.isEmpty())
+        assertEquals(listOf("my text"), world.messages.lostTexts.all.value.map { it.text })
+    }
+
+    /** The answer of a leave that is not a 204 closes the chat and its editor: the word stays, as that of a message does. */
+    @Test
+    fun aLeaveWithoutA204TakesNoWordOfAnEdit() {
+        for (isTold in listOf(true, false)) feedTest {
+            world.api.createFailure = { IOException("offline") }
+            send("my text")
+            world.api.changeFailure = { IOException("reset") }
+            model.startEdit(model.items.value!!.first { it.canEdit })
+            model.saveEdit(ComposerText("new words"))
+            settle()
+            if (isTold) {
+                drop()
+                removed()
+                world.later(20_000)
+                assertEquals(setOf("my text", "new words"), lost.map { it.text }.toSet())
+            }
+            world.channelsApi.leave = {
+                drop()
+                throw noChannel()
+            }
+            world.channelsApi.byId = { throw noChannel() }
+            leave()
+            assertEquals("the editor closes", null, model.editing.value)
+            assertEquals("told before: $isTold", listOf("my text", "new words"), world.messages.lostTexts.all.value.map { it.text }.sorted())
+        }
+    }
+
+    /** The user agreed to lose it, saved or not. */
+    @Test
+    fun aLeaveTellsNoEdit() = feedTest {
+        world.api.changeFailure = { IOException("reset") }
+        model.startEdit(model.items.value!!.first { it.canEdit })
+        model.saveEdit(ComposerText("new words"))
+        settle()
+        world.channelsApi.leave = { drop() }
+        world.channelsApi.byId = { throw noChannel() }
+        leave()
+        removed()
+        assertEquals(null, model.editing.value)
+        assertEquals(emptyList<LostText>(), world.messages.lostTexts.all.value)
     }
 
     /** What was told before the leave stays told. */

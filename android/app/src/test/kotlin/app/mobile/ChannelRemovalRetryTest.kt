@@ -217,9 +217,9 @@ class ChannelRemovalRetryTest {
         assertTrue(stored().isEmpty())
     }
 
-    /** One question for each time something may have changed: a Room that keeps failing is no loop. */
+    /** One question for each time something may have changed, and one after each of the growing pauses (UL-1055): never a tight loop. */
     @Test
-    fun aRoomThatKeepsFailingIsAskedOnceForEachList() = runRetryTest {
+    fun aRoomThatKeepsFailingIsAskedForEachListAndAfterGrowingPauses() = runRetryTest {
         val app = process()
         app.lostWithoutDeletion()
         app.sync.onState(ConnectionState.CONNECTED)
@@ -227,10 +227,12 @@ class ChannelRemovalRetryTest {
         val before = questions()
 
         app.conversations.refresh("team")
+        runCurrent()
+        assertEquals("the list", before + 1, questions())
         testScheduler.advanceTimeBy(600_000)
         runCurrent()
 
-        assertEquals(before + 1, questions())
+        assertEquals("after 80, 160 and 320 seconds: it had failed before", before + 4, questions())
         assertEquals(3, stored().size)
         assertNotNull(app.removals.of(lost))
     }

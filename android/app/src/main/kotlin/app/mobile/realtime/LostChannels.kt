@@ -49,7 +49,8 @@ import kotlinx.coroutines.launch
  * were not asked for longest. The channel waits [FIRST_PAUSE_MS] first and [LONGEST_PAUSE_MS] at most; a connect ends
  * that wait. One that can be read waits [LONGEST_PAUSE_MS], unless a list has had it since or it is noted again; when it is
  * refused again in that time, it goes on with the growing pauses. The
- * end of a wait is an occasion too, while connected. When Room fails the next occasion tries again. After a 429
+ * end of a wait is an occasion too, while connected. When Room fails the next occasion tries again,
+ * and the end of such a pause is one. After a 429
  * nothing is asked before the server's time.
  */
 internal class LostChannels(
@@ -185,6 +186,7 @@ internal class LostChannels(
                 }
                 if (answer == ChannelAnswer.Readable && note != null) {
                     removals.drop(note)
+                    messages.lostTexts.noteBack(candidate.id)
                     messages.doubt(candidate.id)
                 }
                 pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable)
@@ -196,7 +198,8 @@ internal class LostChannels(
             } catch (ended: SignInChangedException) {
                 throw ended
             } catch (_: Exception) {
-                // Room failed, for the next occasion: the channel is noted if its deletion had begun.
+                // Room failed: the channel is noted if its deletion had begun. The next occasion tries again, the end of a pause at the latest.
+                pause(candidate.id, asked.listings, readable = false, isOver = true)
             }
         }
         synchronized(pauses) { asking = null }
@@ -265,13 +268,13 @@ internal class LostChannels(
         return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
-    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean, removal: Boolean = false) = write {
+    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean, removal: Boolean = false, isOver: Boolean = false) = write {
         val key = channelId.lowercase()
         synchronized(pauses) {
             val last = pauses[key]
             val refusals = last?.let { if (it.readable) it.refusals else it.length } ?: 0
             val isFirm = !readable && last != null && !last.readable && (last.isFirm || !last.over && (last.removal || last.listings != listings))
-            start(key, Pause(if (readable) LONGEST_PAUSE_MS else longer(refusals), listings, readable, refusals, removal, isFirm))
+            start(key, Pause(if (readable) LONGEST_PAUSE_MS else longer(refusals), listings, readable, refusals, removal, isFirm).also { it.over = isOver })
         }
     }
 

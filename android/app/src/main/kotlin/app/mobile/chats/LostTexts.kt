@@ -33,7 +33,7 @@ data class LostText(
  * so. In memory only, and for the sign-in that wrote them. One that the server turns out to have goes, whichever comes first.
  *
  * What goes while the user leaves the channel waits for the answer to that: the leave's own `channel:removed` may come before
- * it, and is no loss. After a 204 nothing is told, until the user writes there again.
+ * it, and is no loss. After a 204 nothing is told, until the user is back or writes there again.
  */
 @Singleton
 class LostTexts @Inject constructor() {
@@ -98,8 +98,8 @@ class LostTexts @Inject constructor() {
         if (isLeft) texts = texts - waiting.toSet()
     }
 
-    /** The user writes in the channel: what goes from now on is no part of a leave that is done. */
-    fun noteWriting(channelId: String): Unit = synchronized(this) { leaves.remove(channelId.lowercase(), Leave.DONE) }
+    /** The user is in the channel, as the server says or by writing there: what goes from now on is no part of a leave that is done. */
+    fun noteBack(channelId: String): Unit = synchronized(this) { leaves.remove(channelId.lowercase(), Leave.DONE) }
 
     fun clear() = change {
         texts = emptyList()

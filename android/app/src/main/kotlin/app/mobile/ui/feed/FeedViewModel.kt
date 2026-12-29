@@ -537,6 +537,13 @@ class FeedViewModel @Inject constructor(
 
     fun closeLost(keys: List<String>) = messages.lostTexts.close(keys)
 
+    private suspend fun tellLost(edit: MessageEdit) {
+        if (!edit.isUnsaved || edit.token == toldEdit) return
+        val signIn = tokens.session.value?.signIn ?: return
+        toldEdit = edit.token
+        messages.tellLost(listOf(edit.lost(signIn, rootId = null)))
+    }
+
     private fun isClosed(): Boolean = channel.value?.let { it in messages.closedChannels } == true
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
@@ -754,24 +761,20 @@ class FeedViewModel @Inject constructor(
     private var watchedSlug: String? = null
     private var watchedSignIn: Int? = null
 
+    /** The token of the edit that was told as lost: once, also when the user has closed that. */
+    private var toldEdit = 0
+
     init {
         restoreDrafts()
         viewModelScope.launch {
-            // The edit stays here, but nobody gets back to it.
-            var told: MessageEdit? = null
+            // The edit stays here, but nobody gets back to it. A word about one that is not here any more stays, as that about a message.
             combine(closure, editor.state, ::Pair).collect { (closure, edit) ->
-                told?.let {
-                    val isOther = edit != null && edit.token != it.token
-                    val isBack = closure == ChannelClosure.OPEN && it.channelId.equals(channel.value, ignoreCase = true)
-                    // Saved after all, given up, or open again. One that another took the place of stays told.
-                    if (!isOther && (edit?.isUnsaved != true || isBack)) closeLost(listOf(LostTexts.editKey(it.authorId, it.clientMsgId))) else if (!isOther) return@let
-                    told = null
-                }
                 if (edit == null || !edit.channelId.equals(channel.value, ignoreCase = true)) return@collect
-                val signIn = tokens.session.value?.signIn ?: return@collect
-                if (closure == ChannelClosure.LOST && edit.isUnsaved && told == null) {
-                    told = edit
-                    messages.tellLost(listOf(edit.lost(signIn, rootId = null)))
+                if (closure == ChannelClosure.LOST) {
+                    tellLost(edit)
+                } else if (closure == ChannelClosure.OPEN && edit.token == toldEdit) {
+                    toldEdit = 0
+                    closeLost(listOf(LostTexts.editKey(edit.authorId, edit.clientMsgId)))
                 }
             }
         }
@@ -780,7 +783,11 @@ class FeedViewModel @Inject constructor(
             messages.left.collect { left ->
                 left.forEach { leaves.merge(it.lowercase(), 1, Int::plus) }
                 left.forEach { composers[it.lowercase()]?.set(ComposerText()) }
-                if (left.any { it.equals(editing.value?.channelId, ignoreCase = true) }) editor.close()
+                editing.value?.takeIf { edit -> left.any { it.equals(edit.channelId, ignoreCase = true) } }?.let { edit ->
+                    // Not after a 204, see [LostTexts].
+                    tellLost(edit)
+                    editor.close()
+                }
             }
         }
         viewModelScope.launch {

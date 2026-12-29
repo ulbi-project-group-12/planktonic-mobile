@@ -396,12 +396,14 @@ Versions without a path in their filter leave its links to the browser.
     the channel's name: "was not sent" when it never left or was clearly refused, "may not have been sent" when a request left without a clear
     answer. In memory only, until it is closed, the sign-in ends or the server turns out to have it, whichever is heard first. Files are named,
     not copied. A leave that ends with a 204 tells nothing. Its own `channel:removed` may come before that answer, so what goes meanwhile
-    waits for it, and is told when the answer is another one.
+    waits for it, and is told when the answer is another one. A leave that ends with the user in the group is over: a later loss is told.
+    What was told stays told when the user leaves afterwards.
   - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
     said yes. So is a removed one that is refused afterwards: a page asked for in between may still bring rows. The sign-out clears them after
     the rows.
-  - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A list
+  - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A deletion that Room
+    refuses is repeated in the same rhythm. A list
     that keeps naming a refused channel does not shorten that a second time. "Try again" goes out at once, also in the time of a 429, one at
     a time for each channel; a 429 that it hears holds the loop. When a channel opens that no list has, one list is read for all of them.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
