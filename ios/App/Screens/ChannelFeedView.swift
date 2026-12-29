@@ -98,7 +98,7 @@ private struct FeedContent: View {
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
     @State private var pinsOpen: ChannelBound<Bool>?
-    @State private var saveFailed = false
+    @State private var saveFailure: SavedFailure?
     /// A failed message the device could neither delete nor mark as never to send (UL-822).
     @State private var discardFailed = false
     /// Nor could the device note that it is not to be sent.
@@ -148,9 +148,7 @@ private struct FeedContent: View {
                 feed.giveUpJump(to: seq)
             }
         }
-        .alert("Couldn't update your saved messages. Try again.", isPresented: $saveFailed) {
-            Button("OK", role: .cancel) {}
-        }
+        .modifier(SavedFailureAlert(failure: $saveFailure, failed: "Couldn't update your saved messages. Try again."))
         .alert("Couldn't delete the message from this device.", isPresented: $discardFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -446,7 +444,7 @@ private struct FeedContent: View {
         } message: {
             MessageRow(
                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
-                pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
+                pinned: feed.pins.isPinned(message.id), saved: feed.saved.mark(of: message.id) == true,
                 attachments: attachments, window: navigation.windowID,
                 openImage: { openImage($0, of: message) },
                 download: { download($0) },
@@ -497,7 +495,7 @@ private struct FeedContent: View {
     private func hideEverything() {
         closeEndedViewer()
         composing = false
-        (downloadFailed, saveFailed) = (false, false)
+        (downloadFailed, saveFailure) = (false, nil)
         // A reader who had it open is told.
         if feed.loadedOnce, onScreen { announce(String(localized: "This channel is not available to you.")) }
     }
@@ -697,16 +695,19 @@ private struct FeedContent: View {
         }
     }
 
-    /// The web's rules (UL-250): save or remove a delivered, living message of an active channel.
+    /// The web's rules (UL-250): save or remove a delivered, living message of an active channel. Both are offered
+    /// while it is not known whether it is saved.
     @ViewBuilder private func saveMenuItems(for message: FeedMessage) -> some View {
         if message.delivery == .sent, message.deletedAt == nil, !archived {
-            if feed.saved.isSaved(message.id) {
-                Button { setSaved(false, message) } label: {
-                    Label("Remove from saved", systemImage: "bookmark.slash")
-                }
-            } else {
+            let mark = feed.saved.mark(of: message.id)
+            if mark != true {
                 Button { setSaved(true, message) } label: {
                     Label("Add to saved", systemImage: "bookmark")
+                }
+            }
+            if mark != false {
+                Button { setSaved(false, message) } label: {
+                    Label("Remove from saved", systemImage: "bookmark.slash")
                 }
             }
         }
@@ -770,7 +771,8 @@ private struct FeedContent: View {
             do {
                 try await feed.saved.setSaved(saved, messageID: message.id)
             } catch {
-                if opening?.shown != nil { saveFailed = true }
+                // A sign-out or another workspace is no failure.
+                if opening?.shown != nil, let failure = error as? SavedFailure { saveFailure = failure }
             }
         }
     }

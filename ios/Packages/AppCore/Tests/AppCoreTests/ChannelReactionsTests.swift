@@ -995,7 +995,8 @@ struct ChannelReactionsTests {
         await world.waits()
         await world.feed.loadLatest()
         if gone { await world.server.refusePages(404, "channel.not_found") }
-        await world.server.hold { $0.hasPrefix("GET") }
+        // The saved marks are read again too.
+        await world.server.hold { $0.hasPrefix("GET") && !$0.contains("/saved-messages") }
         await world.server.releaseOne()
         await world.waits()
         #expect(world.chips(3) == "👍1")
@@ -1196,7 +1197,8 @@ struct ChannelReactionsTests {
 
     @Test func anAnswerTellsTheMarksOfAnUnreadRowAlsoAfterAnEvent() async {
         let world = await worldWithUnreadRows { await $0.react(ada, "🚀", on: 4) }
-        await world.server.hold { _ in true }
+        // The saved marks are read again by now too.
+        await world.server.hold { !$0.contains("/saved-messages") }
         world.tap("👍", 4)
         await world.waits(2)
         await world.hear(world.server.react(grace, "🎉", on: 4))

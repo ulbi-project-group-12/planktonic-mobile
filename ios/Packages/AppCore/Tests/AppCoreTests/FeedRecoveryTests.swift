@@ -169,6 +169,10 @@ private actor Server: ClientTransport {
             read(through: min(seq, newest))
             return (200, #"{"channelId":"\#(channel)","lastReadSeq":"\#(pointer)","unreadCount":\#(unread),"mentionCount":0}"#)
         }
+        if path.hasSuffix("/saved-messages") {
+            return (200, #"{"messageIds":[\#(saves ? "\"\(messageID(2))\"" : "")]}"#)
+        }
+        if path.hasSuffix("/saved") { return (204, "") }
         if path.contains("/replies") {
             func number(_ name: String) -> Int? {
                 path.components(separatedBy: name + "=").dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) }
@@ -595,7 +599,7 @@ struct FeedRecoveryTests {
         await feed.loadLatest()
         let pages = await world.server.pages
         // Refused pins make the feed read its rows again.
-        #expect(feed.noteRefusedPins(askedAt: feed.accessMoment))
+        #expect(feed.noteRefusedList(askedAt: feed.accessMoment))
         await world.pass(seconds: 38)
         #expect(await world.server.pages == pages)
         #expect(await world.pass(upTo: 5) { await world.server.pages > pages })
@@ -2946,12 +2950,139 @@ struct ClosedChannelScreensTests {
         await world.server.fail("/BE/channels", .unavailable)
         await close(world)
         #expect(world.directory.shown(list) == [] && world.directory.savedNote(list) == .allHidden)
-        #expect(list.items?.count == 1 && list.hasMore == more)
+        #expect(list.hasMore == more)
         // The next look at the feed would be refused again, after the list.
         await world.server.heal()
         await world.server.set(readable: true)
         await world.directory.load(workspace: "team")
         #expect(world.directory.shown(list)?.count == 1 && world.directory.savedNote(list) == nil)
+    }
+
+    /// A refusal of any request of the feed hides the marks, and its return reads them again. A removal takes them away.
+    @Test func theSavedMarksFollowTheChannel() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let saved = await world.open().saved
+        try await savedEventually { saved.isSaved(messageID(2)) }
+        let list = try #require(world.directory.savedMessages())
+        await list.load()
+        // The list, asked for since, has the row again; its channel is still closed.
+        let page = await world.server.hold("/api/workspaces/team/saved-messages")
+        await close(world)
+        #expect(saved.mark(of: messageID(2)) == nil && list.items == [] && world.directory.savedNote(list) == .allHidden)
+        try await savedEventually { await page.reached.raised == 1 }
+        await page.release.raise()
+        try await savedEventually { list.items?.count == 1 && list.refused.isEmpty }
+        #expect(saved.mark(of: messageID(3)) == nil)
+        await open(world)
+        try await savedEventually { saved.isSaved(messageID(2)) }
+
+        await world.server.set(readable: false, listed: false)
+        await world.removed()
+        #expect(saved.mark(of: messageID(2)) == nil && list.items == [])
+    }
+
+    /// The marks alone are refused: the feed reads by itself, and stays open.
+    @Test func aRefusalOfTheSavedMarksIsCheckedByTheFeed() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        let pages = await world.server.pages
+        await world.server.fail("\(channel)/saved-messages", .missing, times: 1)
+        feed.saved.refetch()
+        try await savedEventually { await world.server.pages > pages }
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        #expect(!feed.isClosed)
+        // Refused again and again: the feed hears of it once.
+        await quiet(rounds: 4)
+        let before = await world.server.pages
+        await world.server.fail("\(channel)/saved-messages", .missing)
+        feed.saved.refetch()
+        await quiet()
+        #expect(await world.server.pages == before + 1)
+        #expect(!feed.isClosed && feed.saved.mark(of: messageID(2)) == nil)
+    }
+
+    /// A request of the feed is refused after a later page was let in. The rows wait for the next page, the marks go.
+    @Test func aLateRefusalOfTheFeedIsCheckedByTheMarks() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        let old = feed.accessMoment
+        await feed.loadLatest()
+        #expect(!feed.noteRefused(askedAt: old))
+        #expect(feed.saved.mark(of: messageID(2)) == nil && !feed.isClosed)
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+    }
+
+    /// The first "Saved" list lacks a message that the feed marks: the marks are read again.
+    @Test func theFirstSavedListChecksTheMarksOfTheFeed() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false, empty: true)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        func asked() async -> Int { await world.server.asked.count { $0.hasSuffix("\(channel)/saved-messages") } }
+        let before = await asked()
+        await world.directory.savedMessages()?.load()
+        try await savedEventually { await asked() == before + 1 }
+    }
+
+    /// A save is answered after ids that were asked for later and lack it. The reader has left by then: the ids are read
+    /// all the same, or the mark would stay unknown.
+    @Test func aDoubtfulPressIsLookedUpOffScreenToo() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        let answer = await world.server.hold("\(messageID(3))/saved")
+        let press = Task { try await feed.saved.setSaved(true, messageID: messageID(3)) }
+        try await savedEventually { await answer.reached.raised == 1 }
+        await feed.saved.load()
+        feed.endVisit(leaving: true, on: world.screen)
+        await answer.release.raise()
+        try await press.value
+        #expect(feed.saved.mark(of: messageID(3)) == false)
+    }
+
+    /// Off screen the marks are not read again before the feed is back, and a pause of the server is for all of one
+    /// sign-in: the marks and the list.
+    @Test func savedMarksWaitForTheScreenAndForTheServer() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let feed = await world.open()
+        let list = try #require(world.directory.savedMessages())
+        await list.load()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        func asked() async -> Int { await world.server.asked.count { $0.hasSuffix("\(channel)/saved-messages") } }
+        func lists() async -> Int { await world.server.asked.count { $0.contains("team/saved-messages") } }
+        feed.endVisit(leaving: false, on: world.screen)
+        var before = await asked()
+        try await feed.saved.setSaved(true, messageID: messageID(3))
+        await quiet(rounds: 4)
+        #expect(await asked() == before)
+        // An answer that is lost off screen is asked for all the same.
+        await world.server.fail("/saved$", .unavailable, times: 1)
+        try? await feed.saved.setSaved(true, messageID: messageID(3))
+        #expect(await asked() == before + 1)
+        try await feed.saved.setSaved(true, messageID: messageID(3))
+        #expect(await feed.returnToVisit(unread: nil, on: world.screen))
+        try await savedEventually { await asked() == before + 2 }
+
+        await quiet(rounds: 4)
+        await world.server.fail("\(channel)/saved-messages", .limited, times: 1)
+        feed.saved.refetch()
+        try await savedEventually { feed.saved.loadFailure != nil }
+        before = await lists()
+        list.refetch()
+        await quiet(rounds: 4)
+        #expect(await lists() == before)
+        // The pause goes with the sign-in.
+        world.directory.reset()
+        await world.directory.load(workspace: "team")
+        await world.open()
+        try await savedEventually { world.feed.saved.isSaved(messageID(2)) }
     }
 
     /// "Try again" after a removal: only the lists know that the reader is in again.

@@ -180,6 +180,8 @@ public final class ChannelDirectory {
     /// Saved-mark stores by channel id, lowercased. They outlive individual feeds: the Saved
     /// screen and every incarnation of a channel's feed share one per-message write queue.
     @ObservationIgnored private var savedStores: [String: ChannelSavedMessages] = [:]
+    /// Of the sign-in, like the server's limit.
+    @ObservationIgnored private var savedPause = ListsPause()
     /// Unread counters by channel id, lowercased: the server's answers and the live events.
     @ObservationIgnored private var ledgers: [String: UnreadLedger] = [:]
     /// Counts handled messages, so a list answer knows which came after its request.
@@ -674,7 +676,7 @@ public final class ChannelDirectory {
     /// can bring some is offered (with hidden ones the reader is told all the same).
     public func savedNote(_ list: SavedMessagesList) -> SavedNote? {
         guard let items = list.items, shown(list)?.isEmpty == true else { return nil }
-        if !items.isEmpty { return .allHidden }
+        if !items.isEmpty || !list.refused.isEmpty { return .allHidden }
         return list.hasMore || list.loadFailure != nil ? nil : .nothingSaved
     }
 
@@ -710,8 +712,9 @@ public final class ChannelDirectory {
         let id = channelID.lowercased()
         if let store = savedStores[id] { return store }
         let store = ChannelSavedMessages(
-            client: client, channelID: id,
-            onWriteSettled: { [weak self] _ in self?.savedMessagesList?.savedWriteSettled() })
+            client: client, channelID: id, clock: clock, pause: savedPause,
+            onWriteSettled: { [weak self] _ in self?.savedMessagesList?.savedWriteSettled() },
+            onAccess: { [weak self] isOpen in self?.savedMessagesList?.noteAccess(id, isOpen: isOpen) })
         savedStores[id] = store
         return store
     }
@@ -723,11 +726,11 @@ public final class ChannelDirectory {
         if let savedMessagesList { return savedMessagesList }
         let client = client
         let list = SavedMessagesList(
-            client: client, workspaceSlug: workspaceSlug,
+            client: client, workspaceSlug: workspaceSlug, clock: clock, pause: savedPause,
             channelSaves: { [weak self] channelID in
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
-            }, seen: noteSeen)
+            }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
         savedMessagesList = list
         return list
     }
@@ -1023,6 +1026,7 @@ public final class ChannelDirectory {
             unavailable.insert(id)
             let feed = feeds.removeValue(forKey: id)
             refused.remove(id)
+            savedStores[id]?.noteRemoved()
             (unnamed[id], namedAt[id]) = (nil, nil)
             // Suspended first: a channel the reader lost gets no last read mark.
             feed?.suspend()
@@ -1376,6 +1380,7 @@ public final class ChannelDirectory {
     /// Signed out.
     public func reset() {
         leaveWorkspace()
+        savedPause = ListsPause()
         lostBeforeProfile = []
         for kept in unsavedTasks.values { kept.clear() }
         unsavedTasks = [:]

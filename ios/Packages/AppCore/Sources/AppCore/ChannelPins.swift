@@ -22,16 +22,33 @@ public struct ChannelPin: Equatable, Identifiable, Sendable {
     }
 }
 
-/// How long the server wants no lists of pins after a 429 (UL-1050). The limit is the user's, so the feeds of one
-/// sign-in share it through their `Outbox`.
+/// How long the server wants no lists of pins, or of saved messages, after a 429 (UL-1050, UL-1057). The limit is the
+/// user's: the feeds of one sign-in share the one of the pins through their `Outbox`, and `ChannelDirectory` keeps the
+/// one of the saved messages.
 @MainActor
-final class PinsPause {
+final class ListsPause {
     private var until: ContinuousClock.Instant?
+
+    /// The server's whole time, but never so short that lists would be asked for one after the other. False: not a 429.
+    @discardableResult
+    func hold(after error: any Error, on clock: any PauseClock) -> Bool {
+        guard let api = error.apiError, api.status == 429 else { return false }
+        hold(until: clock.now + max(api.limitedFor, .seconds(1)))
+        return true
+    }
 
     func hold(until time: ContinuousClock.Instant) { until = max(time, until ?? time) }
 
     func end(after now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
         until.flatMap { $0 > now ? $0 : nil }
+    }
+
+    /// [action] at its end as it is now. It has to look again: another 429 can have made it longer.
+    func whenOver(_ clock: any PauseClock, _ action: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+        Task {
+            if let end = end(after: clock.now) { await clock.pause(until: end) }
+            if !Task.isCancelled { action() }
+        }
     }
 }
 
@@ -103,7 +120,7 @@ public final class ChannelPins {
     public let channelID: String
     private let client: Client
     @ObservationIgnored private weak var feed: MessageFeed?
-    @ObservationIgnored private var pause = PinsPause()
+    @ObservationIgnored private var pause = ListsPause()
     @ObservationIgnored private var clock: any PauseClock
     @ObservationIgnored private var reading: Reading?
     /// One more read once `reading` has ended or the pause is over.
@@ -143,7 +160,7 @@ public final class ChannelPins {
     }
 
     /// The feed these pins belong to: refusals of either count for both.
-    func attach(to feed: MessageFeed?, pause: PinsPause) { (self.feed, self.pause) = (feed, pause) }
+    func attach(to feed: MessageFeed?, pause: ListsPause) { (self.feed, self.pause) = (feed, pause) }
 
     /// Ids of the pinned messages, for the row mark and the Pin/Unpin menu choice.
     public var pinnedIDs: Set<String> {
@@ -272,7 +289,7 @@ public final class ChannelPins {
             if isRefusal, answeredAt < askedAt, pins != nil {
                 hide(WorkspaceFailure(error))
                 // An old answer changes nothing in the feed, so no page of its brings the list back.
-                if feed?.noteRefusedPins(askedAt: access ?? []) == false { readAfterRefusal() }
+                if feed?.noteRefusedList(askedAt: access ?? []) == false { readAfterRefusal() }
             }
             // The pause is this channel's news too, also when the later one has ended already.
             if error.apiError?.status == 429 { want() }
@@ -291,9 +308,7 @@ public final class ChannelPins {
 
     /// The server's whole time after a 429, of a list or of a press.
     private func hold(after error: any Error) {
-        guard let api = error.apiError, api.status == 429 else { return }
-        // Never so short that lists would be asked for one after the other.
-        pause.hold(until: clock.now + max(api.limitedFor, .seconds(1)))
+        guard pause.hold(after: error, on: clock) else { return }
         // The list that would tell is far off now, unless it is out already.
         tellLost(after: reading?.askedAt ?? 0)
     }
@@ -325,7 +340,7 @@ public final class ChannelPins {
         drop()
         hide(failure)
         tellLost()
-        let isOld = triesAfterRefusal == 0 && feed?.noteRefusedPins(askedAt: access ?? []) == false
+        let isOld = triesAfterRefusal == 0 && feed?.noteRefusedList(askedAt: access ?? []) == false
         if wasReading || isOld { readAfterRefusal() }
     }
 

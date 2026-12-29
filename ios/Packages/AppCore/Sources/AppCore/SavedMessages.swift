@@ -15,205 +15,383 @@ enum SavedOrder {
     }
 }
 
-/// Which messages of one open channel the user saved for themself (UL-250), behind the feed rows'
-/// marks and the Save / Remove menu choice. A save is personal, so no socket event carries it:
-/// opening the channel and every settled write fetch the ids again, as the web does on focus.
+/// Why a press on "Add to saved" or "Remove from saved" did not go through.
+public enum SavedFailure: Error, Equatable {
+    case failed
+    case messageNotFound
+    /// The answer was lost, and no read has told what became of it.
+    case unclear
+}
+
+/// Which messages of one channel the user saved for themself (UL-250), behind the feed rows' marks and the menu. A
+/// save is personal, so no socket event carries it: the ids are read when the channel opens, after a reconnect and
+/// after every press.
+///
+/// The order of asking decides (`SavedOrder`, UL-1057). What is not known is a state of its own (`mark`). When a 403
+/// or 404 of the channel is heard, all that is known goes, whichever was asked for first: the server may have answered
+/// the later one before the access was lost. Only a read asked for from then on shows it again. One request is out for a message, and
+/// the last wish goes after it. After a 429 no ids are asked for before the server's time, but a press still goes out.
 @MainActor
 @Observable
 public final class ChannelSavedMessages {
-    /// The saved ids the feed shows: the server's set with the user's unsettled choices on top;
-    /// nil until the first successful load.
-    public private(set) var ids: Set<String>?
+    /// What is known of one message besides the ids. [saved]: nil after a lost answer, and while two answers disagree.
+    private struct Word {
+        let at: Int
+        let saved: Bool?
+        /// The removal was answered: its row does not come back for the moment until a read tells.
+        var hidesRow = false
+    }
+
+    private struct Press {
+        let wish: Bool
+        let at: Int
+        let end: CheckedContinuation<Void, any Error>
+    }
+
+    /// The request of a message that is out, or whose answer was lost, with the presses it is for.
+    private struct Write {
+        var wish: Bool
+        var sent: Bool
+        var at = 0
+        /// A read asked for later tells what became of it.
+        var lostAt: Int?
+        var presses: [Press]
+    }
+
     public private(set) var loadFailure: WorkspaceFailure?
-
     public let channelID: String
-    private let client: Client
-    /// An answer read before a newer load or a write never replaces what they set.
-    private var loadGeneration = 0
-    /// What the server confirmed: the last list, plus every write that succeeded since. A failed
-    /// write falls back to this, never to an earlier optimistic choice.
-    @ObservationIgnored private var confirmed: Set<String>?
-    /// Writes that succeeded while no list has loaded: the rest of the set is unknown, but these
-    /// messages are known, until a list loads.
-    @ObservationIgnored private var known: [String: Bool] = [:]
-    /// The latest choice per message whose writes have not all settled.
-    @ObservationIgnored private var choices: [String: Bool] = [:]
-    /// Writes not settled yet: a list read meanwhile may predate them, so it is not applied and
-    /// the last write to settle fetches again.
-    @ObservationIgnored private var pendingWrites = 0
-    /// Messages whose queue still runs and whose mark it has already taken off on the server, with
-    /// the moment of that. A failed write behind it leaves this state, whoever sent the one that
-    /// succeeded, unless a later read shows the message saved again.
-    @ObservationIgnored private var removedInQueue: [String: Int] = [:]
-    /// The last write per message. A Remove tapped while its Save is still out must reach the
-    /// server after it, or the message would stay saved against the user's last choice.
-    @ObservationIgnored private var lastWrite: [String: Task<Void, any Error>] = [:]
     /// Set when the session or workspace that owns this store ends (sign-out, another workspace).
-    /// A write still queued then is dropped.
     @ObservationIgnored public private(set) var retired = false
-    /// Writes waiting for an earlier write of the same message; tests wait on it.
-    @ObservationIgnored private(set) var queuedWrites = 0
-    /// The latest write of one message has settled (successfully or not): the workspace list
-    /// refetches, as the web invalidates it after either outcome.
-    @ObservationIgnored private let onWriteSettled: @MainActor (String) -> Void
 
-    public init(
-        client: Client, channelID: String,
-        onWriteSettled: @escaping @MainActor (String) -> Void = { _ in }
+    private let client: Client
+    private let clock: any PauseClock
+    @ObservationIgnored private let pause: ListsPause
+    @ObservationIgnored private weak var feed: MessageFeed?
+    /// The newest list of ids, and when it was asked for.
+    private var confirmed: (ids: Set<String>, at: Int)?
+    /// Only those newer than `confirmed`.
+    private var words: [String: Word] = [:]
+    private var writes: [String: Write] = [:]
+    /// When the newest refusal of the channel was heard, or the removal from it: nothing asked for up to then shows.
+    private var bar = 0
+    @ObservationIgnored private var removedAt = 0
+    @ObservationIgnored private var reading: (askedAt: Int, task: Task<Void, Never>)?
+    /// One more read once `reading` has ended or the pause is over.
+    @ObservationIgnored private var isWanted = false
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var triesAfterRefusal = 0
+    private static let triesLimit = 3
+    /// For tests: requests that are out, and whether the end of a pause is waited for.
+    @ObservationIgnored private(set) var out = 0
+    var isWaiting: Bool { timer != nil }
+    /// Nothing more goes out for the message now: the workspace list reads again, as on the web.
+    @ObservationIgnored private let onWriteSettled: @MainActor (String) -> Void
+    /// The channel was refused (false), or can be read again.
+    @ObservationIgnored private let onAccess: @MainActor (Bool) -> Void
+
+    init(
+        client: Client, channelID: String, clock: any PauseClock = SystemPauseClock(), pause: ListsPause = ListsPause(),
+        onWriteSettled: @escaping @MainActor (String) -> Void = { _ in },
+        onAccess: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
         self.client = client
         self.channelID = channelID
+        self.clock = clock
+        self.pause = pause
         self.onWriteSettled = onWriteSettled
+        self.onAccess = onAccess
     }
 
-    public func isSaved(_ messageID: String) -> Bool {
-        ids?.contains(messageID) ?? false
+    /// The feed that shows these marks: a refusal of either counts for both.
+    func attach(to feed: MessageFeed) { self.feed = feed }
+
+    // MARK: what is known
+
+    /// Whether the message is saved; nil while that is not known, which is not "not saved".
+    public func mark(of messageID: String) -> Bool? {
+        if let write = writes[messageID], write.lostAt == nil { return write.wish }
+        return known(messageID)?.saved
     }
 
-    public func load() async {
+    public func isSaved(_ messageID: String) -> Bool { mark(of: messageID) == true }
+
+    private func known(_ messageID: String) -> Word? {
+        words[messageID] ?? confirmed.map { Word(at: $0.at, saved: $0.ids.contains(messageID)) }
+    }
+
+    /// Whether what was asked for at [moment] may still show.
+    func isOpen(since moment: Int) -> Bool { moment > bar }
+
+    /// Whether the "Saved" list may show its row of the message, from a page asked for at [moment].
+    func showsRow(_ messageID: String, readAt moment: Int) -> Bool {
+        isOpen(since: moment) && writes[messageID]?.wish != false
+            && known(messageID).map { $0.saved != false && !$0.hidesRow } ?? true
+    }
+
+    /// A "Saved" list asked for at [moment] has the message.
+    func noteListed(_ messageID: String, readAt moment: Int) {
+        guard !retired, isOpen(since: moment), known(messageID)?.at ?? 0 < moment else { return }
+        words[messageID] = Word(at: moment, saved: true)
+    }
+
+    /// [ids]: the whole "Saved" list, asked for at [moment]. True when it lacks a message that is saved here: that was
+    /// removed elsewhere, or the channel is closed. The ids tell which.
+    func noteWhole(_ ids: Set<String>, readAt moment: Int) -> Bool {
+        let isMissing = (confirmed?.ids ?? []).union(words.keys).subtracting(ids).contains { id in
+            known(id).map { $0.saved == true && $0.at < moment } ?? false
+        }
+        if isMissing { wantIfNeeded() }
+        return isMissing
+    }
+
+    // MARK: reading
+
+    /// Joins a read that is out, and returns when nothing is being read.
+    func load() async {
+        if reading == nil {
+            triesAfterRefusal = 0
+            want()
+        }
+        await idle()
+    }
+
+    /// The channel opens, or the socket or the channel is back: an answer asked for before may be out of date.
+    public func refetch() {
+        triesAfterRefusal = 0
+        // During a pause nothing could take its place now.
+        if pauseEnd == nil { reading = nil }
+        want()
+    }
+
+    /// The feed is on screen again after something only covered it.
+    func noteShown() {
+        if isWanted, reading == nil { want() }
+    }
+
+    private func idle() async {
+        while let reading { await reading.task.value }
+    }
+
+    private var pauseEnd: ContinuousClock.Instant? { pause.end(after: clock.now) }
+
+    /// Off screen nothing needs a read, except a lost answer: the next visit reads anyway.
+    private var isNeeded: Bool { feed?.isOnScreen ?? true }
+
+    private func want() {
         guard !retired else { return }
-        loadGeneration += 1
-        let started = loadGeneration
-        do {
-            let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
-            guard !retired, started == loadGeneration, pendingWrites == 0 else { return }
-            confirmed = Set(answer.messageIds)
-            known = [:]
-            showConfirmedAndChoices()
-            loadFailure = nil
-        } catch {
-            guard !retired, started == loadGeneration, !isCancellation(error) else { return }
-            loadFailure = WorkspaceFailure(error)
+        guard reading == nil else { return isWanted = true }
+        guard pauseEnd == nil else {
+            isWanted = true
+            endLost()
+            return waitForThePause()
+        }
+        read()
+    }
+
+    private func wantIfNeeded() {
+        if isNeeded { want() } else { isWanted = true }
+    }
+
+    private func waitForThePause() {
+        guard timer == nil else { return }
+        timer = pause.whenOver(clock) { [weak self] in
+            guard let self else { return }
+            timer = nil
+            if isWanted, reading == nil, isNeeded { want() }
         }
     }
 
-    /// Fetches the ids again without waiting for them.
-    @discardableResult
-    public func refetch() -> Task<Void, Never> {
-        Task { await load() }
-    }
-
-    /// Saves (`PUT`) or removes (`DELETE`) the message; both are idempotent on the server. A loaded
-    /// set flips at once; once the message's writes settle it shows what the server confirmed.
-    /// Requests for one message go out in the order they were made; others do not wait.
-    /// [settled] runs in that order right after each request, before the ids refetch: true when
-    /// the server applied the write.
-    public func setSaved(
-        _ saved: Bool, messageID: String, settled: (@MainActor (Bool) -> Void)? = nil
-    ) async throws {
-        guard !retired else {
-            settled?(false)
-            throw CancellationError()
-        }
-        choices[messageID] = saved
-        showConfirmedAndChoices()
-        pendingWrites += 1
-        // A list answer already on its way was read before this write.
-        loadGeneration += 1
-        let previous = lastWrite[messageID]
-        let client = client
-        let channelID = channelID
-        let write = Task<Void, any Error> {
-            // The earlier request's outcome is its own caller's business: this one runs either way.
-            if let previous {
-                self.queuedWrites += 1
-                _ = await previous.result
-                self.queuedWrites -= 1
+    private func read() {
+        isWanted = false
+        // One place in the order for both.
+        let access = feed?.accessMoment
+        let askedAt = access?.first ?? SavedOrder.next()
+        out += 1
+        reading = (askedAt, Task {
+            defer { out -= 1 }
+            // Replaced before it left.
+            guard reading?.askedAt == askedAt else { return }
+            // Another list or a press may have met the limit since this was queued.
+            guard pauseEnd == nil else {
+                reading = nil
+                return want()
             }
             do {
-                // Checked on the main actor right before the request goes out, after the queue.
-                guard !self.retired else { throw CancellationError() }
+                let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
+                land(Set(answer.messageIds), askedAt: askedAt)
+            } catch {
+                fail(error, askedAt: askedAt, access: access)
+            }
+        })
+    }
+
+    private func land(_ ids: Set<String>, askedAt: Int) {
+        guard !retired, reading?.askedAt == askedAt else { return }
+        reading = nil
+        // The channel was refused while this was out.
+        guard isOpen(since: askedAt) else { return want() }
+        (confirmed, loadFailure, triesAfterRefusal) = ((ids, askedAt), nil, 0)
+        words = words.filter { $0.value.at > askedAt }
+        onAccess(true)
+        endLost(before: askedAt) { id, wish in ids.contains(id) == wish ? nil : .failed }
+        if isWanted { want() }
+    }
+
+    private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
+        // Also of a read that another one has replaced.
+        let isLimited = pause.hold(after: error, on: clock)
+        guard !retired else { return }
+        if reading?.askedAt == askedAt {
+            (reading, loadFailure) = (nil, WorkspaceFailure(error))
+            endLost(before: askedAt)
+        }
+        noteRefusal(error, askedAt: askedAt, access: access)
+        if isWanted || isLimited { want() }
+    }
+
+    // MARK: refusals
+
+    private func noteRefusal(_ error: any Error, askedAt: Int, access: [Int]?) {
+        feed?.noteStillRefused(error, askedAt: access ?? [])
+        guard MessageFeed.closesChannel(error) else { return }
+        noteChannelRefused(askedAt: askedAt)
+        // The feed's own read tells whether the channel is closed; it hears of it once.
+        if triesAfterRefusal == 0, feed?.noteRefusedList(askedAt: access ?? []) == false { readAfterRefusal() }
+    }
+
+    /// All that is known goes. A read that is out goes on: its refusal counts, its success only asks for another one.
+    private func close() {
+        (bar, confirmed, words) = (SavedOrder.next(), nil, [:])
+    }
+
+    /// The server refused the channel to a request that was asked for at [moment]. [isDoubtful]: the feed was let in by a
+    /// later one.
+    func noteChannelRefused(askedAt moment: Int, isDoubtful: Bool = false) {
+        guard !retired else { return }
+        // A later one was let in, before the access was lost or after it came back: one more read tells.
+        let isDoubtful = isDoubtful || confirmed?.at ?? 0 > moment || words.values.contains { $0.at > moment }
+        close()
+        onAccess(false)
+        if isDoubtful { wantIfNeeded() }
+    }
+
+    /// The channel could be read by a request asked for at [moment].
+    func noteChannelGranted(askedAt moment: Int) {
+        guard !retired, bar > confirmed?.at ?? 0 else { return }
+        // An older one may have been answered before the access was lost. The ids asked for now tell.
+        if isOpen(since: moment) { onAccess(true) }
+        readAfterRefusal()
+    }
+
+    private func readAfterRefusal() {
+        guard reading == nil, triesAfterRefusal < Self.triesLimit else { return }
+        triesAfterRefusal += 1
+        wantIfNeeded()
+    }
+
+    /// The reader was removed from the channel. What they pressed keeps its order for a return, but nothing is told.
+    func noteRemoved() {
+        guard !retired else { return }
+        close()
+        removedAt = bar
+    }
+
+    /// Ends the store with its session or workspace: nothing stays, nothing that waits is sent, and answers still on
+    /// their way change nothing here.
+    public func retire() {
+        retired = true
+        timer?.cancel()
+        (timer, reading, confirmed, words, isWanted) = (nil, nil, nil, [:], false)
+        let presses = writes.values.flatMap(\.presses)
+        writes = [:]
+        for press in presses { press.end.resume(throwing: CancellationError()) }
+    }
+
+    // MARK: the reader's presses
+
+    /// Saves (`PUT`) or removes (`DELETE`) the message; both are idempotent on the server. The wish shows at once.
+    /// Returns when the message's requests and the read after them are over. Throws a `SavedFailure` for the
+    /// reader; a press that a later one has overtaken ends without a word.
+    public func setSaved(_ saved: Bool, messageID: String) async throws {
+        guard !retired else { throw CancellationError() }
+        try await withCheckedThrowingContinuation { end in
+            let press = Press(wish: saved, at: SavedOrder.next(), end: end)
+            let before = writes[messageID]
+            writes[messageID, default: Write(wish: saved, sent: saved, presses: [])].presses.append(press)
+            writes[messageID]?.wish = saved
+            // One request at a time; a lost one is over.
+            if before == nil || before?.lostAt != nil { send(messageID) }
+        }
+        await idle()
+    }
+
+    /// Presses made since the request that is out; tests wait on it.
+    var queuedWrites: Int { writes.values.reduce(0) { sum, write in sum + write.presses.count { $0.at > write.at } } }
+
+    private func send(_ messageID: String) {
+        guard var write = writes[messageID] else { return }
+        let (saved, access) = (write.wish, feed?.accessMoment)
+        (write.at, write.sent, write.lostAt) = (access?.first ?? SavedOrder.next(), saved, nil)
+        writes[messageID] = write
+        out += 1
+        Task {
+            defer { out -= 1 }
+            // Checked right before it goes out: by then the client may sign for another account.
+            guard !retired else { return }
+            do {
                 if saved {
                     _ = try await client.savedMessageSave(path: .init(channelId: channelID, messageId: messageID)).noContent
                 } else {
                     _ = try await client.savedMessageRemove(path: .init(channelId: channelID, messageId: messageID)).noContent
                 }
+                settle(messageID, nil, access: access)
             } catch {
-                settled?(false)
-                throw error
+                settle(messageID, error, access: access)
             }
-            // Confirmed inside the queue, in the order the server applied the writes: the callers
-            // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
-            self.confirm(saved, messageID: messageID)
-            self.removedInQueue[messageID] = saved ? nil : SavedOrder.next()
-            settled?(true)
-        }
-        lastWrite[messageID] = write
-        let outcome = await write.result
-        let latestForMessage = lastWrite[messageID] == write
-        if latestForMessage {
-            lastWrite[messageID] = nil
-            choices[messageID] = nil
-            removedInQueue[messageID] = nil
-        }
-        pendingWrites -= 1
-        showConfirmedAndChoices()
-        // Only the end of the message's queue is the server's final answer to the user's taps:
-        // an earlier write settling while another waits behind it says nothing about that end.
-        if latestForMessage, !retired { onWriteSettled(messageID) }
-        if pendingWrites == 0 { await load() }
-        if case .failure(let error) = outcome { throw error }
-    }
-
-    /// Whether the message's running queue has already taken the mark off on the server.
-    func queueRemoved(_ messageID: String) -> Bool { removedInQueue[messageID] != nil }
-
-    /// A list read started at [readAt] carried the message. After the queue's removal that means it
-    /// was saved again elsewhere; an earlier read says nothing about the removal.
-    func noteListed(_ messageID: String, readAt: Int) {
-        if let removed = removedInQueue[messageID], readAt > removed { removedInQueue[messageID] = nil }
-    }
-
-    private func confirm(_ saved: Bool, messageID: String) {
-        guard !retired else { return }
-        if let current = confirmed {
-            confirmed = Self.with(current, messageID: messageID, saved: saved)
-        } else {
-            known[messageID] = saved
         }
     }
 
-    /// Ends the store with its session or workspace: writes not sent yet are never sent, and
-    /// answers still on their way change nothing here.
-    public func retire() {
-        retired = true
+    private func settle(_ messageID: String, _ error: (any Error)?, access: [Int]?) {
+        if let error { pause.hold(after: error, on: clock) }
+        guard let write = writes[messageID] else { return }
+        let api = error?.apiError
+        let isGone = api?.status == 404 && api?.code == "message.not_found"
+        let isLost = error.map { !$0.neverLeft && ($0.apiError.map { $0.status >= 500 || $0.status == 408 } ?? true) } ?? false
+        // The server removes a save without a look at the message.
+        let isDone = error == nil || isGone && !write.sent
+        // Ids asked for after the press say otherwise: nobody knows which of the two the server handled last.
+        let isDoubtful = isDone && confirmed.map { $0.at > write.at && $0.ids.contains(messageID) != write.sent } ?? false
+        if isDone || isLost, isOpen(since: write.at) {
+            words[messageID] = Word(at: SavedOrder.next(), saved: isLost || isDoubtful ? nil : write.sent, hidesRow: isDoubtful && !write.sent)
+        }
+        if let error { noteRefusal(error, askedAt: write.at, access: access) }
+        guard write.wish == write.sent else { return send(messageID) }
+        if isLost {
+            writes[messageID]?.lostAt = SavedOrder.next()
+            return want()
+        }
+        end(messageID, isDone ? nil : isGone ? .messageNotFound : .failed)
+        if isDoubtful { want() } else if error?.neverLeft != true { wantIfNeeded() }
     }
 
-    /// The server dropped the message from the saved list (removed from the "Saved" screen, or
-    /// the message was deleted): the mark goes at once, the refetch confirms it.
-    @discardableResult
-    public func applyRemoved(messageID: String) -> Task<Void, Never> {
-        guard !retired else { return Task {} }
-        if let current = confirmed {
-            confirmed = Self.with(current, messageID: messageID, saved: false)
-        } else {
-            known[messageID] = false
+    /// Tells every press that wanted what was wanted last.
+    private func end(_ messageID: String, _ failure: SavedFailure?) {
+        guard let write = writes.removeValue(forKey: messageID) else { return }
+        for press in write.presses {
+            if let failure, press.wish == write.wish {
+                press.end.resume(throwing: press.at < removedAt ? CancellationError() : failure)
+            } else {
+                press.end.resume()
+            }
         }
-        showConfirmedAndChoices()
-        return refetch()
+        onWriteSettled(messageID)
     }
 
-    /// Without a loaded list only the messages written here are known; the others count as not
-    /// saved until a list loads, and the set stays nil when nothing is known at all.
-    private func showConfirmedAndChoices() {
-        guard !retired else { return }
-        let base: Set<String>?
-        if let confirmed {
-            base = confirmed
-        } else if known.isEmpty, choices.isEmpty {
-            base = nil
-        } else {
-            base = Set(known.filter(\.value).keys)
+    /// The writes whose answers were lost before [end]. [outcome]: by what a read says.
+    private func endLost(before end: Int = .max, _ outcome: (String, Bool) -> SavedFailure? = { _, _ in .unclear }) {
+        for (id, write) in writes where write.lostAt ?? .max < end {
+            self.end(id, outcome(id, write.wish))
         }
-        ids = base.map { set in
-            choices.reduce(set) { Self.with($0, messageID: $1.key, saved: $1.value) }
-        }
-    }
-
-    public nonisolated static func with(_ ids: Set<String>, messageID: String, saved: Bool) -> Set<String> {
-        var next = ids
-        if saved { next.insert(messageID) } else { next.remove(messageID) }
-        return next
     }
 }
 
@@ -270,8 +448,20 @@ public struct SavedMessage: Equatable, Identifiable, Sendable {
 @MainActor
 @Observable
 public final class SavedMessagesList {
-    /// Loaded pages, in the server's order; nil until the first page loads.
-    public private(set) var items: [SavedMessage]?
+    /// Loaded pages, in the server's order; nil until the first page loads, and after the workspace refused them.
+    private var rows: [SavedMessage]?
+    /// By message, when the page of its row was asked for.
+    @ObservationIgnored private var askedAt: [String: Int] = [:]
+    /// The rows that may show: not those being removed or known to be removed, nor of a channel refused since.
+    public var items: [SavedMessage]? {
+        rows?.filter { channelSaves($0.channelID).showsRow($0.id, readAt: askedAt[$0.id] ?? 0) }
+    }
+    /// Channels whose rows are left out because the channel was refused: one read once it can be read again.
+    private(set) var refused: Set<String> = []
+    /// Channels with saved messages that the newest whole list lacks: their ids tell whether they were refused.
+    @ObservationIgnored private var omitted: Set<String> = []
+    /// Channels whose rows went with the access: one read once it is back.
+    @ObservationIgnored private var lost: Set<String> = []
     public private(set) var nextCursor: String?
     public private(set) var loading = false
     public private(set) var loadingMore = false
@@ -286,58 +476,73 @@ public final class SavedMessagesList {
 
     public let workspaceSlug: String
     private let client: Client
+    private let clock: any PauseClock
+    @ObservationIgnored private let pause: ListsPause
     /// Where a removal goes: the channel's own write queue, shared with its feed whether or not
     /// the feed exists.
     private let channelSaves: @MainActor (String) -> ChannelSavedMessages
+    /// The queues there are so far.
+    private let allSaves: @MainActor () -> [ChannelSavedMessages]
     /// Told of the channels of the entries, also when nobody needs those any more.
     @ObservationIgnored private let seen: @MainActor ([String]) -> Void
     private var generation = 0
-    /// When each removal settled, in [SavedOrder]: a read that started before that may still carry
-    /// the entry and must not bring it back; a read that started after it is the truth (the
-    /// message may have been saved again elsewhere).
-    @ObservationIgnored private var removedAt: [String: Int] = [:]
-    /// Removals still out, counted by message: a message saved again can be removed a second time.
-    @ObservationIgnored private var pendingRemovals: [String: Int] = [:]
-    /// The rows that removals still out took off the screen, with their places. A second removal of
-    /// the same message finds no row, so the one that settles last puts back this one.
-    @ObservationIgnored private var hiddenRows: [String: HiddenRow] = [:]
     /// Lost channels by lowercased id: when `channel:removed` came, or the channel list without it.
     /// A read that started before that may still carry the channel's entries; one that starts after
     /// it is the server's truth again, so access regained can bring the entries back.
     @ObservationIgnored private var channelRemovedAt: [String: Int] = [:]
-    /// The start of the newest read that carried a channel's entries, by lowercased id: a loss
-    /// from before it is over.
-    @ObservationIgnored private var channelReadAt: [String: Int] = [:]
-    /// Live edits and deletions of messages not shown, kept while a read or a removal is out so
-    /// that neither brings the old copy back.
+    /// Live edits and deletions of messages not shown, kept while a read is out so that it does not
+    /// bring the old copy back.
     @ObservationIgnored private var pendingChanges: [String: FeedMessage] = [:]
     /// How many default-size pages the loaded span occupies. A catch-up refetches the same span,
     /// so older entries already on screen neither vanish nor lose their place.
     @ObservationIgnored private var loadedPages = 0
     private static let pageLimit = 50
+    /// When the newest list that came was asked for.
+    @ObservationIgnored private var landedAt = 0
+    @ObservationIgnored private var isQueued = false
+    /// For tests: reads that are out or about to go, and whether the end of a pause is waited for.
+    @ObservationIgnored private(set) var out = 0
+    var isWaiting: Bool { timer != nil }
+    @ObservationIgnored private var timer: Task<Void, Never>?
 
-    private struct HiddenRow {
-        var item: SavedMessage
-        let index: Int
-        let removalStartedAt: Int
-    }
-
-    public init(
-        client: Client, workspaceSlug: String,
+    init(
+        client: Client, workspaceSlug: String, clock: any PauseClock = SystemPauseClock(), pause: ListsPause = ListsPause(),
         channelSaves: @escaping @MainActor (String) -> ChannelSavedMessages,
+        allSaves: @escaping @MainActor () -> [ChannelSavedMessages] = { [] },
         seen: @escaping @MainActor ([String]) -> Void = { _ in }
     ) {
         self.client = client
+        self.clock = clock
+        self.pause = pause
         self.seen = seen
         self.workspaceSlug = workspaceSlug
         self.channelSaves = channelSaves
+        self.allSaves = allSaves
     }
 
     public var hasMore: Bool { nextCursor != nil }
 
-    /// The first page, replacing what was loaded. Called each time the screen opens.
-    public func load() async {
-        guard !retired else { return }
+    /// The first page, replacing what was loaded. Called each time the screen opens. In its own task: another window
+    /// may wait for it when the one that asked closes.
+    public func load() async { await run { await self.loadFirst() } }
+
+    private func run(_ read: @escaping @MainActor () async -> Void) async {
+        out += 1
+        await Task {
+            await read()
+            out -= 1
+        }.value
+    }
+
+    /// No page of a read that nobody asked for goes out during a pause of the server.
+    private func mustWait(_ isAutomatic: Bool) -> Bool {
+        guard isAutomatic, pause.end(after: clock.now) != nil else { return false }
+        readAfterThePause()
+        return true
+    }
+
+    private func loadFirst(isAutomatic: Bool = false) async {
+        guard !retired, !mustWait(isAutomatic) else { return }
         generation += 1
         let started = generation
         let readAt = SavedOrder.next()
@@ -350,13 +555,13 @@ public final class SavedMessagesList {
                 await members
                 return
             }
-            items = liveAdjusted(page.items, readAt: readAt, current: items ?? [])
+            show([(page.items, readAt)], isWhole: page.nextCursor == nil)
             nextCursor = page.nextCursor
             loadedPages = 1
             loadFailure = nil
             moreFailed = false
         } catch {
-            if started == generation, !retired, !isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            fail(error, readAt: readAt, isNewest: started == generation)
         }
         await members
     }
@@ -370,9 +575,11 @@ public final class SavedMessagesList {
     }
 
     /// The next, older page. A reload started meanwhile wins: its answer replaces this one.
-    public func loadMore() async {
+    public func loadMore() async { await run { await self.loadNext() } }
+
+    private func loadNext() async {
         // A refresh replaces the pages: a page read from the old cursor must not follow it.
-        guard !retired, let cursor = nextCursor, !loadingMore, !loading, items != nil else { return }
+        guard !retired, let cursor = nextCursor, !loadingMore, !loading, rows != nil else { return }
         let started = generation
         let readAt = SavedOrder.next()
         loadingMore = true
@@ -380,13 +587,15 @@ public final class SavedMessagesList {
         do {
             let page = try await page(.init(cursor: cursor))
             guard started == generation, !retired else { return }
-            // Appended to the list as it is now: a removal that failed meanwhile has put its entry back.
-            let older = liveAdjusted(page.items, readAt: readAt, current: items ?? [])
-            items = Self.appending(older, to: items ?? [])
+            let older = liveAdjusted(page.items, readAt: readAt)
+            rows = Self.appending(older, to: rows ?? [])
+            for item in older { askedAt[item.id] = readAt }
             nextCursor = page.nextCursor
             loadedPages += 1
             moreFailed = false
         } catch {
+            pause.hold(after: error, on: clock)
+            if refuse(error, readAt: readAt), started == generation { loadFailure = WorkspaceFailure(error) }
             guard started == generation, !retired, !isCancellation(error) else { return }
             moreFailed = true
         }
@@ -395,14 +604,88 @@ public final class SavedMessagesList {
     /// Reads the span already on screen again: after a reconnect, when events may have been missed,
     /// after a settled write, or as the retry of a failed reload. A failure keeps the rows and
     /// sets [loadFailure].
-    public func catchUp() async {
+    public func catchUp() async { await catchUp(isAutomatic: false) }
+
+    private func catchUp(isAutomatic: Bool) async {
         guard !retired else { return }
-        if items == nil { await load() } else { await refreshLoadedPages() }
+        if rows == nil {
+            await run { await self.loadFirst(isAutomatic: isAutomatic) }
+        } else {
+            await run { await self.refreshLoadedPages(isAutomatic: isAutomatic) }
+        }
     }
 
-    /// Catches up without waiting for it.
+    /// Catches up by itself: once for all that asks in one turn, and after a pause of the server.
     func refetch() {
-        Task { await catchUp() }
+        guard !retired, !isQueued else { return }
+        isQueued = true
+        out += 1
+        Task {
+            isQueued = false
+            out -= 1
+            await catchUp(isAutomatic: true)
+        }
+    }
+
+    private func readAfterThePause() {
+        guard !retired, timer == nil else { return }
+        timer = pause.whenOver(clock) { [weak self] in
+            self?.timer = nil
+            self?.refetch()
+        }
+    }
+
+    private func fail(_ error: any Error, readAt: Int, isNewest: Bool) {
+        if pause.hold(after: error, on: clock) { readAfterThePause() }
+        refuse(error, readAt: readAt)
+        // A newer read reports its own outcome.
+        if isNewest, !retired, !isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+    }
+
+    /// After a 403 or 404 of the workspace nothing shows that was not read later.
+    @discardableResult
+    private func refuse(_ error: any Error, readAt: Int) -> Bool {
+        guard !retired, MessageFeed.closesChannel(error), landedAt < readAt else { return false }
+        (rows, nextCursor, loadedPages) = (nil, nil, 0)
+        return true
+    }
+
+    /// The channel was refused, or can be read again. A read asked for from now on tells whether its rows may show.
+    func noteAccess(_ channelID: String, isOpen: Bool) {
+        let id = channelID.lowercased()
+        let isOmitted = omitted.remove(id) != nil
+        if isOpen {
+            let wasLost = lost.remove(id) != nil
+            if refused.remove(id) != nil || wasLost { refetch() }
+        } else if isOmitted || rows?.contains(where: { $0.channelID.lowercased() == id }) == true {
+            leaveOut(id)
+        }
+    }
+
+    private func leaveOut(_ channelID: String) {
+        refused.insert(channelID)
+        refetch()
+    }
+
+    private typealias Page = (items: [Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload], readAt: Int)
+
+    /// The pages in the place of the rows. [isWhole]: they are all that is saved.
+    private func show(_ pages: [Page], isWhole: Bool) {
+        let started = pages.first?.readAt ?? 0
+        if isWhole {
+            let ids = Set(pages.flatMap(\.items).map(\.message.id))
+            omitted = Set(allSaves().filter {
+                !lost.contains($0.channelID.lowercased()) && $0.noteWhole(ids, readAt: started)
+            }.map { $0.channelID.lowercased() })
+        }
+        // Everything since the first page is part of the list now; adjust the whole span at once.
+        var (new, moments): ([SavedMessage], [String: Int]) = ([], [:])
+        for page in pages {
+            let batch = liveAdjusted(page.items, readAt: page.readAt)
+            for item in batch { moments[item.id] = page.readAt }
+            new = Self.appending(batch, to: new)
+        }
+        (rows, askedAt, landedAt) = (new, moments, started)
     }
 
     /// The message queue's latest write settled. As on the web, the workspace list is read again
@@ -415,84 +698,46 @@ public final class SavedMessagesList {
     /// Refetches as many default-size pages as are on screen, replacing them only when the whole
     /// span answers. Row identities stay stable, so the scroll position and the older-page state
     /// survive; the version-aware merge keeps copies newer than the answer.
-    private func refreshLoadedPages() async {
+    private func refreshLoadedPages(isAutomatic: Bool) async {
+        guard !retired, !mustWait(isAutomatic) else { return }
         generation += 1
         let started = generation
-        let readAt = SavedOrder.next()
+        var readAt = SavedOrder.next()
         let pageCount = max(loadedPages, 1)
         // Paging from a cursor of the span being replaced would load the wrong page; the button
         // stays disabled for this short read instead of spending a request that must be dropped.
         loading = true
         defer { if started == generation { loading = false } }
-        var rawPages: [[Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload]] = []
+        var pages: [Page] = []
         var cursor: String?
-        var endCursor: String?
-        var fetchedPages = 0
         do {
-            while fetchedPages < pageCount {
+            while pages.count < pageCount {
+                if !pages.isEmpty {
+                    // A 429 of another list may have come with the page before.
+                    if mustWait(isAutomatic) { return }
+                    readAt = SavedOrder.next()
+                }
                 let page = try await page(.init(cursor: cursor, limit: String(Self.pageLimit)))
                 guard started == generation, !retired else { return }
-                rawPages.append(page.items)
+                pages.append((page.items, readAt))
                 cursor = page.nextCursor
-                endCursor = page.nextCursor
-                fetchedPages += 1
-                if page.nextCursor == nil { break }
+                if cursor == nil { break }
             }
-            // Everything since the first page is part of the list now; adjust the whole span at once.
-            var refreshed: [SavedMessage] = []
-            for payloads in rawPages {
-                let batch = liveAdjusted(payloads, readAt: readAt, current: items ?? [])
-                refreshed = Self.appending(batch, to: refreshed)
-            }
-            items = refreshed
-            nextCursor = endCursor
-            loadedPages = max(1, fetchedPages)
+            show(pages, isWhole: cursor == nil)
+            nextCursor = cursor
+            loadedPages = pages.count
             loadFailure = nil
             moreFailed = false
         } catch {
-            // A newer read reports its own outcome.
-            guard started == generation, !retired, !isCancellation(error) else { return }
-            loadFailure = WorkspaceFailure(error)
+            fail(error, readAt: readAt, isNewest: started == generation)
         }
     }
 
-    /// Removes the message from the saved list. It leaves the screen at once and comes back where
-    /// it was if the request fails.
+    /// Removes the message from the saved list. It leaves the screen at once and comes back where it was if the
+    /// request did not go through, or nobody knows whether it did.
     public func remove(_ item: SavedMessage) async throws {
         guard !retired else { throw CancellationError() }
-        if let shown = items, let index = shown.firstIndex(where: { $0.id == item.id }) {
-            hiddenRows[item.id] = HiddenRow(item: shown[index], index: index, removalStartedAt: SavedOrder.next())
-            items?.remove(at: index)
-        }
-        pendingRemovals[item.id, default: 0] += 1
-        let saves = channelSaves(item.channelID)
-        // Handled when the request settles, not when the ids refetch after it ends: by then the
-        // message may have been saved or removed again, or read from the server.
-        try await saves.setSaved(false, messageID: item.message.id) { [weak self] applied in
-            guard let self else { return }
-            let others = pendingRemovals[item.id, default: 1] - 1
-            pendingRemovals[item.id] = others > 0 ? others : nil
-            guard !retired else { return }
-            if applied {
-                removedAt[item.id] = SavedOrder.next()
-            }
-            guard others == 0, let hidden = hiddenRows.removeValue(forKey: item.id) else { return }
-            // An earlier write of the queue, from here or from the feed, may have removed the mark.
-            if !applied, !saves.queueRemoved(item.message.id) { restore(hidden) }
-        }
-    }
-
-    private func restore(_ hidden: HiddenRow) {
-        let item = hidden.item
-        // Access, not the personal mark, decides whether the row may be shown. A settled write
-        // refetches the list, so regained access still brings the server's row back.
-        guard !isLost(item.channelID), var current = items, !current.contains(where: { $0.id == item.id }) else { return }
-        var restored = item
-        if let change = pendingChanges[item.id], change.version > restored.message.version {
-            restored = restored.replacingMessage(change)
-        }
-        current.insert(restored, at: min(hidden.index, current.count))
-        items = current
+        try await channelSaves(item.channelID).setSaved(false, messageID: item.message.id)
     }
 
     /// An edit or a deletion that arrived live: the loaded copy is replaced in place; one not
@@ -500,10 +745,10 @@ public final class SavedMessagesList {
     /// list as tombstones, exactly as the server returns them.
     public func applyMessage(_ message: FeedMessage) {
         guard !retired else { return }
-        if var current = items, let index = current.firstIndex(where: { $0.id == message.id }) {
+        if var current = rows, let index = current.firstIndex(where: { $0.id == message.id }) {
             if current[index].message.version < message.version {
                 current[index] = current[index].replacingMessage(message)
-                items = current
+                rows = current
             }
             return
         }
@@ -534,17 +779,13 @@ public final class SavedMessagesList {
             let id = channelID.lowercased()
             channelRemovedAt[id] = max(lostAt, channelRemovedAt[id] ?? 0)
         }
-        guard let shown = items else { return false }
-        let left = shown.filter { !isLost($0.channelID) }
-        guard left.count < shown.count else { return false }
-        items = left
+        guard let current = rows else { return false }
+        let left = current.filter { askedAt[$0.id] ?? 0 > channelRemovedAt[$0.channelID.lowercased()] ?? 0 }
+        guard left.count < current.count else { return false }
+        let kept = Set(left.map(\.id))
+        self.lost.formUnion(current.filter { !kept.contains($0.id) }.map { $0.channelID.lowercased() })
+        rows = left
         return true
-    }
-
-    private func isLost(_ channelID: String) -> Bool {
-        let id = channelID.lowercased()
-        guard let lostAt = channelRemovedAt[id] else { return false }
-        return lostAt > channelReadAt[id] ?? 0
     }
 
     /// Ends the list with its session or workspace: reads and removals already on their way drop
@@ -552,10 +793,12 @@ public final class SavedMessagesList {
     public func retire() {
         retired = true
         generation += 1
+        timer?.cancel()
+        (rows, nextCursor, refused, omitted, lost) = (nil, nil, [], [], [])
     }
 
     private func rememberPendingChange(_ message: FeedMessage) {
-        guard loading || loadingMore || !pendingRemovals.isEmpty else {
+        guard loading || loadingMore else {
             // The next read starts after these changes and brings them itself.
             pendingChanges.removeAll()
             return
@@ -568,21 +811,16 @@ public final class SavedMessagesList {
     /// while the request was out and with any newer copy already on screen kept over a stale read.
     private func liveAdjusted(
         _ payloads: [Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload],
-        readAt: Int, current: [SavedMessage]
+        readAt: Int
     ) -> [SavedMessage] {
-        let shown = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let read = payloads.compactMap(Self.item)
-        for item in read {
-            channelReadAt[item.channelID.lowercased()] = readAt
-            channelSaves(item.channelID).noteListed(item.id, readAt: readAt)
-            // Not shown while its removal is out, but a failed removal must not bring back an older
-            // copy. A read that started after the removal also has the newer `savedAt` and channel.
-            guard let hidden = hiddenRows[item.id] else { continue }
-            let kept = hidden.item.message
-            guard readAt > hidden.removalStartedAt || item.message.version > kept.version else { continue }
-            hiddenRows[item.id]?.item = kept.version > item.message.version ? item.replacingMessage(kept) : item
-        }
-        return read.filter { admits($0, readAt: readAt) }.map { item in
+        let shown = Dictionary((rows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return payloads.compactMap(Self.item).filter { item in
+            channelRemovedAt[item.channelID.lowercased()] ?? 0 <= readAt
+        }.map { item in
+            let (saves, id) = (channelSaves(item.channelID), item.channelID.lowercased())
+            lost.remove(id)
+            saves.noteListed(item.id, readAt: readAt)
+            if saves.isOpen(since: readAt) { refused.remove(id) } else { leaveOut(id) }
             var item = item
             if let change = pendingChanges[item.id], change.version > item.message.version {
                 item = item.replacingMessage(change)
@@ -592,16 +830,6 @@ public final class SavedMessagesList {
             }
             return item
         }
-    }
-
-    /// Whether an entry of a read that started at [readAt] may show: not while its removal is out,
-    /// not if its removal settled after the read began, and not if its channel was lost after the
-    /// read began.
-    private func admits(_ item: SavedMessage, readAt: Int) -> Bool {
-        if pendingRemovals[item.id] != nil { return false }
-        if let settled = removedAt[item.id], settled > readAt { return false }
-        if let lost = channelRemovedAt[item.channelID.lowercased()], lost > readAt { return false }
-        return true
     }
 
     /// [page] after [list], without a second copy of a message already shown: a save made while

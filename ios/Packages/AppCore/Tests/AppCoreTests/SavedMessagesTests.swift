@@ -146,6 +146,14 @@ func savedEventually(
     throw SavedWaitTimedOut()
 }
 
+extension ChannelSavedMessages {
+    /// What shows as saved of the messages the tests use; nil: nothing is known of any.
+    var ids: Set<String>? {
+        let all = (1...60).map(savedMessageID)
+        return all.allSatisfy { mark(of: $0) == nil } ? nil : Set(all.filter(isSaved))
+    }
+}
+
 /// Waits for a queued write by yielding, never by the clock, and never forever. Use it with
 /// `#require`, so that a regression ends the test instead of hanging it.
 @MainActor
@@ -293,28 +301,12 @@ struct ChannelSavedMessagesTests {
         await #expect(throws: (any Error).self) { try await saved.setSaved(true, messageID: savedMessageID(8)) }
         #expect(await transport.count("PUT", savePath(8)) == 0)
     }
-
-        @Test func applyRemovedDropsTheMarkOfALoadedSet() async {
-        let backend = SavedBackend([3, 5])
-        let saved = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
-        // Nothing loaded: only that message is known, the refetch brings the server's set.
-        let first = saved.applyRemoved(messageID: savedMessageID(3))
-        #expect(saved.ids == [])
-        await first.value
-        #expect(saved.ids == [savedMessageID(3), savedMessageID(5)])
-
-        _ = await backend.write("DELETE", 3)
-        let second = saved.applyRemoved(messageID: savedMessageID(3))
-        #expect(saved.ids == [savedMessageID(5)])
-        await second.value
-        #expect(saved.ids == [savedMessageID(5)])
-    }
 }
 
 @MainActor
 struct SavedMessagesListTests {
     private static func listServer(
-        pages: [String?: String], removeStatus: Int = 204, removed: SavedBackend? = nil
+        pages: [String?: String], removeStatus: Int = 204, savedIDs: [Int] = [4, 3, 2]
     ) -> SavedTransport {
         SavedTransport { method, path in
             if method == "GET", path == membersPath {
@@ -325,10 +317,9 @@ struct SavedMessagesListTests {
                 return (200, pages[cursor] ?? #"{"items":[],"nextCursor":null}"#)
             }
             if method == "DELETE", path.hasSuffix("/saved") {
-                if let removed { _ = await removed.write("DELETE", Int(path.dropLast(6).suffix(12)) ?? 0) }
                 return removeStatus == 204 ? (204, "") : (removeStatus, #"{"statusCode":503,"message":"Unavailable"}"#)
             }
-            if method == "GET", path == idsPath { return (200, #"{"messageIds":[]}"#) }
+            if method == "GET", path == idsPath { return (200, await SavedBackend(savedIDs).list()) }
             return (404, #"{"statusCode":404,"message":"Not found"}"#)
         }
     }
@@ -377,13 +368,13 @@ struct SavedMessagesListTests {
 
     @Test func removeDropsTheItemAndPutsItBackWhenTheRequestFails() async throws {
         let pages: [String?: String] = [nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3)),\#(itemJSON(2))],"nextCursor":null}"#]
-        let failing = standAloneList(testClient(Self.listServer(pages: pages, removeStatus: 503)))
+        let failing = standAloneList(testClient(Self.listServer(pages: pages, removeStatus: 409)))
         await failing.load()
         let middle = try #require(failing.items?[1])
         await #expect(throws: (any Error).self) { try await failing.remove(middle) }
         #expect(failing.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2)])
 
-        let transport = Self.listServer(pages: pages)
+        let transport = Self.listServer(pages: pages, savedIDs: [4, 2])
         let list = standAloneList(testClient(transport))
         await list.load()
         try await list.remove(try #require(list.items?[1]))

@@ -72,7 +72,7 @@ public final class Outbox {
     /// whoever asks. The limit is the user's.
     @ObservationIgnored private(set) var questionsHeldUntil: ContinuousClock.Instant?
     /// The same for the lists of pins, of every channel.
-    let pinsPause = PinsPause()
+    let pinsPause = ListsPause()
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
