@@ -135,7 +135,7 @@ private struct App {
 
     func wire() -> Wire {
         let wire = Wire()
-        directory.sendTyping = { await wire.send($0, $1) }
+        directory.typingSender = { channel in { await wire.send(channel, $0) } }
         return wire
     }
 
@@ -729,6 +729,84 @@ struct TypingSenderTests {
         #expect(wire.written == (change == "newer" ? [general] : []))
     }
 
+    /// Cleared, or an edit opened, between the key and the packet; in a thread too.
+    @Test(arguments: ["cleared", "blank", "edit", "thread cleared", "thread edit"])
+    func aPacketAsksAboutTheFieldItCameFrom(change: String) async throws {
+        let app = await App.open()
+        let (wire, feed, gate) = (app.wire(), app.feed(), Flag())
+        let own = FeedMessage(
+            id: root, clientMsgId: root, seq: 1, authorId: ada, body: "hi", createdAt: .now, version: 2)
+        feed.replace(own)
+        let thread = change.hasPrefix("thread") ? try app.thread() : nil
+        wire.gate = gate
+        app.press(thread: thread)
+        #expect(await until { wire.tries == 1 })
+        switch change {
+        case "cleared": app.directory.take("", in: feed, editing: nil)
+        case "blank": app.directory.take(" ", in: feed, editing: nil)
+        case "edit": feed.changes.beginEdit(own.id)
+        case "thread cleared": app.directory.take("", in: feed, thread: thread, editing: nil)
+        // An edit in the channel is another field's: the reply is still being written.
+        default: feed.changes.beginEdit(own.id)
+        }
+        await gate.raise()
+        await quiet(rounds: 10)
+        #expect(wire.written == (change == "thread edit" ? [general] : []))
+        // It holds nothing back.
+        if change == "thread edit" { return }
+        feed.changes.cancelEdit()
+        app.press()
+        #expect(await until { wire.written == [general] })
+    }
+
+    /// The packet waited: the interval begins when it was written.
+    @Test func theIntervalCountsFromTheWrite() async {
+        let app = await App.open()
+        let (wire, gate) = (app.wire(), Flag())
+        wire.gate = gate
+        app.press()
+        #expect(await until { wire.tries == 1 })
+        app.clock.advance(by: .milliseconds(2_900))
+        await gate.raise()
+        #expect(await until { wire.written.count == 1 })
+        await settle()
+        app.clock.advance(by: .milliseconds(100))
+        app.press()
+        app.clock.advance(by: .milliseconds(2_899))
+        app.press()
+        await settle()
+        #expect(wire.tries == 1)
+        app.clock.advance(by: .milliseconds(1))
+        app.press()
+        #expect(await until { wire.written.count == 2 })
+    }
+
+    /// The connection is another one before the packet has even left the key press.
+    @Test func thePacketIsForTheConnectionOfTheKeyPress() async {
+        let socket = acceptingSocket()
+        let app = await App(connector: FakeConnector([socket]))
+        await app.show()
+        await app.store.start()
+        #expect(await until { app.store.state == .connected })
+        app.press()
+        app.store.apply(.reconnecting)
+        app.store.apply(.connected)
+        await quiet(rounds: 10)
+        #expect(await socket.sent.filter { $0.hasPrefix("42") } == [])
+        app.press()
+        #expect(await eventually { await socket.sent.filter { $0.hasPrefix("42") }.count == 1 })
+        // Without a connection at the key press nothing is tried, nor held back.
+        app.clock.advance(by: .seconds(3))
+        app.store.apply(.reconnecting)
+        app.press()
+        app.store.apply(.connected)
+        await quiet(rounds: 10)
+        #expect(await socket.sent.filter { $0.hasPrefix("42") }.count == 1)
+        app.press()
+        #expect(await eventually { await socket.sent.filter { $0.hasPrefix("42") }.count == 2 })
+        await app.store.stop()
+    }
+
     /// Over the real socket client, up to the frame.
     @Test func thePacketGoesOverTheConnectionOfNow() async {
         let (first, second) = (acceptingSocket(), acceptingSocket())
@@ -756,14 +834,15 @@ struct TypingSenderTests {
     }
 
     /// The last question, right before the packet goes: about the draft, and about the connection of the key press.
-    @Test func theLastQuestionStopsThePacket() async {
+    @Test func theLastQuestionStopsThePacket() async throws {
         let socket = acceptingSocket()
         let app = await App(connector: FakeConnector([socket]))
         await app.show()
         await app.store.start()
         #expect(await until { app.store.state == .connected })
-        #expect(await app.directory.sendTyping(general) { false } == false)
-        let isSent = await app.directory.sendTyping(general) {
+        let send = try #require(app.directory.typingSender(general))
+        #expect(await send { false } == false)
+        let isSent = await send {
             // Another connection by the time of the answer.
             app.store.apply(.reconnecting)
             app.store.apply(.connected)
@@ -771,7 +850,10 @@ struct TypingSenderTests {
         }
         #expect(!isSent)
         #expect(await socket.sent.filter { $0.hasPrefix("42") } == [])
-        #expect(await app.directory.sendTyping(general) { true })
+        // Made for the connection before.
+        #expect(await send { true } == false)
+        let next = try #require(app.directory.typingSender(general))
+        #expect(await next { true })
         await app.store.stop()
     }
 
@@ -801,37 +883,61 @@ struct TypingSenderTests {
 
     // MARK: random orders
 
+    /// The reference is the list of all that happened since the last sent message. Results come in any order, also of
+    /// tries whose place a newer one took.
     @Test(arguments: UInt64(0)..<200) func randomOrdersOfTheThrottle(seed: UInt64) {
-        struct Try {
-            let number: Int
-            let at: Int
-            var isVoid = false
+        enum Step {
+            case typed(Int, at: Int)
+            case written(at: Int)
+            case failed(Int)
         }
         var random = SeededRandom(mixing: seed &+ 1_986)
         var throttle = TypingThrottle()
         let start = ContinuousClock.now
-        var (now, tries) = (0, [Try]())
+        var (now, steps, open, made) = (0, [Step](), Set<Int>(), 0)
+        /// The try that waits: the last one, unless it failed or a packet was written after it began.
+        func waiting() -> (number: Int, at: Int)? {
+            var last: (number: Int, at: Int)?
+            for step in steps {
+                switch step {
+                case .typed(let number, let at): last = (number, at)
+                case .written: last = nil
+                case .failed(let number): if last?.number == number { last = nil }
+                }
+            }
+            return last
+        }
         for step in 0..<80 {
-            switch Int.random(in: 0..<10, using: &random) {
+            let label: Comment = "seed \(seed), step \(step)"
+            switch Int.random(in: 0..<11, using: &random) {
             case 0..<4:
-                let isFree = !tries.contains { !$0.isVoid && now - $0.at < 3_000 }
+                let isRecent = steps.contains { if case .written(let at) = $0 { now - at < 3_000 } else { false } }
+                let isFree = !isRecent && waiting().map { now - $0.at >= 3_000 } ?? true
                 let number = throttle.typed(at: start + .milliseconds(now))
-                #expect((number != nil) == isFree, "seed \(seed), step \(step)")
-                if let number { tries.append(Try(number: number, at: now)) }
+                #expect((number != nil) == isFree, label)
+                if let number {
+                    steps.append(.typed(number, at: now))
+                    open.insert(number)
+                    made = number
+                }
             case 4..<7: now += [0, 1, 1_499, 2_999, 3_000].randomElement(using: &random)!
-            case 7..<9:
-                // An answer to any of them, in any order.
-                guard let index = tries.indices.randomElement(using: &random) else { continue }
-                throttle.failed(tries[index].number)
-                tries[index].isVoid = true
+            case 7..<10:
+                guard let number = open.sorted().randomElement(using: &random) else { continue }
+                open.remove(number)
+                // Of a message that is sent: it says nothing about the next one.
+                let isOld = !steps.contains { if case .typed(number, _) = $0 { true } else { false } }
+                if Bool.random(using: &random) {
+                    throttle.written(number, at: start + .milliseconds(now))
+                    if !isOld { steps.append(.written(at: now)) }
+                } else {
+                    throttle.failed(number)
+                    if !isOld { steps.append(.failed(number)) }
+                }
             default:
                 throttle.reset()
-                for index in tries.indices { tries[index].isVoid = true }
+                steps = []
             }
-            for (index, one) in tries.enumerated() {
-                #expect(
-                    throttle.isCurrent(one.number) == (index == tries.count - 1 && !one.isVoid), "seed \(seed), step \(step)")
-            }
+            for number in 0...made { #expect(throttle.isCurrent(number) == (number == waiting()?.number), label) }
         }
     }
 }

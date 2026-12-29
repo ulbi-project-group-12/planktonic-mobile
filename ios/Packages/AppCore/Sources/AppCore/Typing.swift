@@ -7,15 +7,29 @@ struct TypingThrottle {
     static let interval: Duration = .seconds(3)
 
     private var attempts = 0
-    /// The newest try that holds the next ones back. Of one that failed, or from before a sent message, nothing is left.
+    /// The newest try, as long as it has no result.
     private var current: (number: Int, at: ContinuousClock.Instant)?
+    /// When the last packet was written.
+    private var writtenAt: ContinuousClock.Instant?
+    /// The tries up to this one are of a message that is sent.
+    private var settled = 0
 
-    /// The user typed. A number: tell the server now, and say here if that failed.
+    /// The user typed. A number: tell the server now, and say here what came of it.
     mutating func typed(at now: ContinuousClock.Instant) -> Int? {
-        if let current, now - current.at < Self.interval { return nil }
+        // Of a try that waits too, or every letter would begin another. After the interval a new one takes its place.
+        for past in [writtenAt, current?.at] {
+            if let past, now - past < Self.interval { return nil }
+        }
         attempts += 1
         current = (attempts, now)
         return attempts
+    }
+
+    /// The packet of try [number] was written: the interval begins now, not at the key press. A try that began
+    /// meanwhile would come too soon after it.
+    mutating func written(_ number: Int, at now: ContinuousClock.Instant) {
+        guard number > settled else { return }
+        (current, writtenAt) = (nil, now)
     }
 
     /// The packet of try [number] did not go: the next letter tries again.
@@ -24,15 +38,9 @@ struct TypingThrottle {
     }
 
     /// The message is sent: the next letter begins another.
-    mutating func reset() { current = nil }
+    mutating func reset() { (current, writtenAt, settled) = (nil, nil, attempts) }
 
     func isCurrent(_ number: Int) -> Bool { current?.number == number }
-}
-
-/// Whether a change of the draft is somebody typing. SwiftUI does not say what kind of input it was, so, as on the web
-/// in that case, a longer text counts and a blank one never does.
-func isTyping(from previous: String, to text: String) -> Bool {
-    text.utf16.count > previous.utf16.count && !text.allSatisfy(\.isWhitespace)
 }
 
 /// Somebody typing in a channel, whose name is known.
@@ -57,6 +65,10 @@ public enum TypingLine: Equatable, Sendable {
         }
     }
 }
+
+/// Tells the server that the user types, over the connection it was made for. The question is asked right before the
+/// packet goes; false: it did not go.
+typealias SendTyping = @MainActor (_ isWanted: @escaping @MainActor @Sendable () -> Bool) async -> Bool
 
 /// Typing in one channel, both ways (UL-986). Nothing of it is stored, read from the server or made up for after a
 /// reconnect.
@@ -134,12 +146,15 @@ final class ChannelTyping {
     /// become false, a message was sent or a newer packet took its place.
     func typed(
         while isAllowed: @escaping @MainActor @Sendable () -> Bool,
-        send: @escaping @MainActor (@escaping @MainActor @Sendable () -> Bool) async -> Bool
+        send: @escaping SendTyping
     ) {
         guard isAllowed(), let number = throttle.typed(at: clock.now) else { return }
         Task {
-            let isSent = await send { self.throttle.isCurrent(number) && isAllowed() }
-            if !isSent { throttle.failed(number) }
+            if await send({ self.throttle.isCurrent(number) && isAllowed() }) {
+                throttle.written(number, at: clock.now)
+            } else {
+                throttle.failed(number)
+            }
         }
     }
 
@@ -165,14 +180,18 @@ extension ChannelDirectory {
     /// picked mention or a press on the formatting bar is not typing. [token] as in `setComposerText`.
     public func take(_ text: String, in feed: MessageFeed, thread: ThreadComposer? = nil, editing token: Int?) {
         let field: any ComposerDraft = thread ?? feed
-        let previous = field.composerText
+        let previous = field.draft.utf16.count
         field.setComposerText(text, editing: token)
-        guard token == nil, field.changes.edit == nil, isTyping(from: previous, to: field.composerText),
+        // SwiftUI does not say what kind of input it was, so, as on the web in that case, a longer draft counts.
+        guard field.draft.utf16.count > previous,
             // A closed channel ends this for good, also when it is open again.
-            let opening = ChannelBound(true, over: feed)
+            let opening = ChannelBound(true, over: feed), let send = typingSender(feed.channelID)
         else { return }
-        feed.typing.typed(while: { [weak self] in opening.shown == true && self?.takesTyping(feed) == true }) {
-            [sendTyping, channelID = feed.channelID] isWanted in await sendTyping(channelID, isWanted)
-        }
+        // Asked now and right before the write: by then the field may be blank, or show an edit.
+        feed.typing.typed(
+            while: { [weak self] in
+                opening.shown == true && field.changes.edit == nil && !field.draft.allSatisfy(\.isWhitespace)
+                    && self?.takesTyping(feed) == true
+            }, send: send)
     }
 }

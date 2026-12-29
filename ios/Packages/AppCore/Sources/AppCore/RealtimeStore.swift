@@ -348,9 +348,7 @@ public final class RealtimeStore {
         directory.forgotten = { [weak self] gone in
             self?.pendingMessages.removeAll { gone.contains($0.channelID.lowercased()) }
         }
-        directory.sendTyping = { [weak self] channelID, isWanted in
-            await self?.sendTyping(in: channelID, if: isWanted) ?? false
-        }
+        directory.typingSender = { [weak self] in self?.typingSender(in: $0) }
     }
 
     /// Signed in and in the foreground.
@@ -645,11 +643,13 @@ public final class RealtimeStore {
         }
     }
 
-    /// Only over the connection that is up as the user types, and only while it is.
-    private func sendTyping(in channelID: String, if isWanted: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
-        guard let socket, let connection = liveConnection else { return false }
-        return await socket.emit("typing", TypingRequest(channelId: channelID)) { @MainActor [weak self] in
-            isWanted() && self?.liveConnection == connection
+    /// Only over the connection that is up now, as the user types, and only while it is.
+    private func typingSender(in channelID: String) -> SendTyping? {
+        guard let socket, let connection = liveConnection else { return nil }
+        return { [weak self] isWanted in
+            await socket.emit("typing", TypingRequest(channelId: channelID)) { @MainActor in
+                isWanted() && self?.liveConnection == connection
+            }
         }
     }
 

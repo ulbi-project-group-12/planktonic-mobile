@@ -104,11 +104,9 @@ public final class ChannelDirectory {
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
 
-    /// Tells the server that the user types in a channel. `RealtimeStore` sets it. The question is asked right before
-    /// the packet goes; false: it did not go.
-    @ObservationIgnored var sendTyping: @MainActor (
-        _ channelID: String, _ isWanted: @escaping @MainActor @Sendable () -> Bool
-    ) async -> Bool = { _, _ in false }
+    /// What tells the server that the user types in a channel, over the connection of now; nil: there is none.
+    /// `RealtimeStore` sets it. Taken at the key press.
+    @ObservationIgnored var typingSender: @MainActor (_ channelID: String) -> SendTyping? = { _ in nil }
 
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
