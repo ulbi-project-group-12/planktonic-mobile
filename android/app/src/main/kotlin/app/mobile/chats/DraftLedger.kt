@@ -2,6 +2,7 @@ package app.mobile.chats
 
 import app.mobile.auth.LastSignIn
 import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.ReplyFailure
 import app.mobile.data.local.SentDraft
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,9 +28,13 @@ data class DraftNames(val byChannel: Map<String, Set<String>> = emptyMap(), val 
 /** Not confirmed when their process or their session ended, in the order sent. [signIn]: who has them now. */
 class RestoredReplies(val signIn: Int, val rows: List<DraftEntity>)
 
-/** One change of the table; [row] null: the reply [replyId] goes, or without one what the field has there. */
+/**
+ * One change of the table; [row] null: the reply [replyId] goes, or without one what the field has there. [ofField]: [row]
+ * takes the place of what the field has there.
+ */
 class DraftWrite internal constructor(
     val authorId: String, val signInId: String, val key: DraftKey, val row: DraftEntity?, internal val version: Int = 0, val replyId: String? = null,
+    val ofField: Boolean = true,
 )
 
 /**
@@ -58,6 +63,15 @@ class DraftLedger @Inject constructor() {
 
     /** By the id of a reply: what the disk does not know of it yet. */
     private val replies = linkedMapOf<String, DraftWrite>()
+
+    /** The replies that are not over, by id, as they are now. */
+    private val unconfirmed = mutableMapOf<String, DraftEntity>()
+
+    /** Those of them that the disk has. */
+    private val stored = mutableSetOf<String>()
+
+    /** `sentAt` of the last one. It only grows, also when the clock is set back: the order hangs on it. */
+    private var lastSentAt = 0L
 
     /** The disk was read for [owner]. */
     private var isRead = false
@@ -118,22 +132,40 @@ class DraftLedger @Inject constructor() {
 
     /**
      * What was taken last goes out as a reply with the `clientMsgId` returned. Its row stays, marked, until [replyIsOver]: a
-     * process that ends in between has the text, and the server knows the reply again.
+     * process that ends in between has the text, and the server knows the reply again. With [asNew], its key, it comes from
+     * elsewhere, and the field keeps what it has.
      */
     @Synchronized
-    fun reply(by: LastSignIn, key: DraftKey, body: String, now: Long): String {
+    fun reply(by: LastSignIn, key: DraftKey, body: String, now: Long, asNew: String? = null): String {
         enter(by, now)
-        val slot = slots.getOrPut(key, ::Slot)
-        val id = slot.taken?.id ?: Uuid7.generate(now).toString()
-        slot.taken = null
+        val id = asNew ?: slots.getOrPut(key, ::Slot).let { slot -> (slot.taken?.id ?: Uuid7.generate(now).toString()).also { slot.taken = null } }
         val author = by.userId ?: return id
-        replies[id] = DraftWrite(author, by.id, key, DraftEntity(author, key.channelId, key.slot, id, by.id, body, sentAt = now), replyId = id)
+        lastSentAt = maxOf(now, lastSentAt + 1)
+        val row = DraftEntity(author, key.channelId, key.slot, id, by.id, body, sentAt = lastSentAt)
+        unconfirmed[id] = row
+        replies[id] = DraftWrite(author, by.id, key, row, replyId = id, ofField = asNew == null)
         return id
     }
+
+    /** What became of the reply [id]; null: it is on its way again. False when that is known. */
+    @Synchronized
+    fun noteFailure(id: String, failure: ReplyFailure?): Boolean {
+        val row = unconfirmed[id]?.takeIf { it.failure != failure }?.copy(failure = failure) ?: return false
+        unconfirmed[id] = row
+        // The field may have a later text by now: only the first write takes its place.
+        replies[id] = DraftWrite(row.authorId, row.signInId, DraftKey(row.channelId, row.slot), row, replyId = id, ofField = replies[id]?.ofField == true)
+        return true
+    }
+
+    /** The next process has the reply [id] from the disk. */
+    @Synchronized
+    fun isStored(id: String): Boolean = id in stored
 
     /** The server has it, or the user deleted it. */
     @Synchronized
     fun replyIsOver(by: LastSignIn, key: DraftKey, id: String) {
+        unconfirmed -= id
+        stored -= id
         replies[id] = DraftWrite(by.userId ?: return, by.id, key, row = null, replyId = id)
     }
 
@@ -161,6 +193,7 @@ class DraftLedger @Inject constructor() {
             return
         }
         if (write.replyId != null) {
+            if (write.replyId in unconfirmed) stored += write.replyId
             if (replies[write.replyId] === write) replies -= write.replyId
             return
         }
@@ -188,6 +221,9 @@ class DraftLedger @Inject constructor() {
             val slot = slots[key]
             if (slot == null) slots[key] = Slot(Draft(row.id, row.text, picksOf(row), isRestored = true), row.id) else slot.onDisk = slot.onDisk ?: row.id
         }
+        sent.forEach { unconfirmed.putIfAbsent(it.id, it) }
+        stored += sent.map { it.id }
+        lastSentAt = maxOf(lastSentAt, sent.maxOfOrNull { it.sentAt ?: 0 } ?: 0)
         isRead = true
         publish()
         // At last: who hears of it looks at the drafts too.
@@ -216,6 +252,8 @@ class DraftLedger @Inject constructor() {
     fun noteRemoved(channelId: String, author: String?, only: Set<String>?) {
         formerState.value = former.value.filterNot { it.isIn(channelId, author) && it.row != null && (only == null || it.row.id in only) }
         replies.entries.removeAll { (id, write) -> write.key.channelId == channelId.lowercase() && (only == null || id in only) }
+        unconfirmed.values.removeAll { it.channelId == channelId.lowercase() && (only == null || it.id in only) }
+        stored.retainAll(unconfirmed.keys)
         slots.entries.removeAll { (key, slot) ->
             if (key.channelId != channelId.lowercase()) return@removeAll false
             if (only == null) return@removeAll true
@@ -233,13 +271,15 @@ class DraftLedger @Inject constructor() {
     @Synchronized
     fun end(now: Long) {
         owner?.let { by ->
-            val sent = replies.values.map { DraftWrite(it.authorId, it.signInId, it.key, it.row?.copy(keptAt = now), replyId = it.replyId) }
+            val sent = replies.values.map { DraftWrite(it.authorId, it.signInId, it.key, it.row?.copy(keptAt = now), replyId = it.replyId, ofField = it.ofField) }
             formerState.value += sent + slots.filterValues { it.isDirty && (it.draft != null || it.sends.isEmpty()) && (it.draft?.text?.length ?: 0) <= MAX_STORED }
                 .mapNotNull { (key, slot) -> slot.write(by, key, keptAt = now) }
         }
         owner = null
         slots.clear()
         replies.clear()
+        unconfirmed.clear()
+        stored.clear()
         restoredState.value = null
         isRead = false
         namesState.value = DraftNames()

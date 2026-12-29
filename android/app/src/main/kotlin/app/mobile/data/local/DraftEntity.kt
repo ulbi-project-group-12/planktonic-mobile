@@ -27,7 +27,24 @@ data class DraftEntity(
     val keptAt: Long? = null,
     /** Sent as a reply then, epoch milliseconds; [text] is the body. Null: it is in the field. */
     val sentAt: Long? = null,
-)
+    /** Of a reply that did not go out. Null: it is on its way, and the next process goes on with it (UL-1046). */
+    val failure: ReplyFailure? = null,
+) {
+    /** A reply that goes out by itself. */
+    val isWaiting: Boolean get() = sentAt != null && failure == null && keptAt == null
+}
+
+/** Why a reply says "not sent" (UL-1046). */
+enum class ReplyFailure {
+    /** The sending failed, not the reply: it goes with the next one, or with a retry of any. */
+    STOPPED,
+
+    /** The server said no to this one: it goes again only when it is itself retried. */
+    REFUSED,
+
+    /** The server will never take it. */
+    FINAL,
+}
 
 data class DraftOwner(val authorId: String, val signInId: String)
 

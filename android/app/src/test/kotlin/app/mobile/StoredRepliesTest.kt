@@ -1,0 +1,667 @@
+package app.mobile
+
+import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DrainResult
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.SendLimit
+import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.ReplyFailure
+import app.mobile.ui.feed.ComposerText
+import app.mobile.ui.feed.ThreadComposers
+import app.mobile.ui.feed.UnsentReply
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.time.OffsetDateTime
+import kotlin.random.Random
+
+/** Replies that an ended process left behind (UL-1046): what goes by itself, when, and what waits for the user. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class)
+class StoredRepliesTest {
+    private var now = 1_000L
+
+    /** One process of the app: everything but the disk, the server and the stored session. */
+    private inner class Process(val world: ThreadWorld) {
+        private val base = world.base
+        val scope = CoroutineScope(SupervisorJob() + base.scope.coroutineContext.minusKey(Job))
+        val scheduler = FakeSendScheduler()
+        private val users = FakeCurrentUserDao().apply { user.value = app.mobile.data.local.CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
+        val messages = MessageRepository(base.dao, SessionApi(base.api), SessionApi(base.workspaceApi), users, scheduler, base.clock { ++now }, base.tokens.signIns)
+        val conversations = ConversationRepository(base.conversationDao, SessionApi(base.channelsApi), SessionApi(base.workspaceApi), users, SessionApi(FakeReadStateApi()), base.tokens.signIns)
+        val composers = ThreadComposers(world.threads, messages, conversations, base.tokens.signIns, base.clock { ++now }, scope)
+        val composer get() = composers.open(base.channel, world.rootId)!!
+
+        init {
+            world.now()
+        }
+
+        fun unsent(): List<UnsentReply> = composer.written.value.unsent
+
+        /** `one…` is on its way, `one!` failed, `one!!` was refused, `one!!!` is final. */
+        fun lines() = unsent().map { it.body + if (it.failure == null) "…" else "!".repeat(it.failure!!.ordinal + 1) }
+
+        fun send(vararg texts: String) = texts.forEach {
+            composer.draft.set(ComposerText(it))
+            assertTrue(composer.send(composer.draft.take()))
+            world.now()
+        }
+
+        fun key(text: String) = unsent().single { it.body == text }.clientMsgId
+
+        fun retry(text: String) {
+            composer.retry(key(text))
+            world.now()
+        }
+
+        /** A list of this process is stored. */
+        suspend fun list() {
+            conversations.refresh("team")
+            world.now()
+        }
+
+        fun pass(last: Boolean = false): DrainResult {
+            val result = scope.async { composers.sendReplies(world.base.channel, last) }
+            world.settle()
+            return result.getCompleted()
+        }
+
+        fun end() = scope.cancel()
+    }
+
+    private var archivedAt: OffsetDateTime? = null
+    private var isListed = true
+
+    private fun world(test: suspend ThreadWorld.() -> Unit) = threadWorld {
+        archivedAt = null
+        isListed = true
+        base.workspaceApi.projects = { listOf(project("CORE")) }
+        base.channelsApi.channels = { if (isListed) listOf(channel("general", archivedAt = archivedAt).copy(id = CHANNEL)) else emptyList() }
+        test()
+        base.dao.draftFailure = null
+    }
+
+    private fun ThreadWorld.rows() = base.dao.drafts.value
+    private fun ThreadWorld.failures() = rows().associate { it.text to it.failure }
+    private fun ThreadWorld.bodies() = api.replies.getValue(1).map { it.body }.filterNot { it.startsWith("reply ") }
+    private fun ThreadWorld.row(text: String, at: Long, failure: ReplyFailure? = null) =
+        DraftEntity("$ME", base.channel, rootId, "${app.mobile.chats.Uuid7.generate(at)}", base.tokens.signIns.currentId!!, text, sentAt = at, failure = failure)
+
+    private fun limited(ms: Long? = null) = httpError(429, if (ms == null) """{"code":"rate_limited"}""" else """{"code":"rate_limited","retryAfterMs":$ms}""")
+    private fun fate(error: Throwable, isDone: Boolean = false) = FakeThreadsApi.Write(error, isDone)
+    private fun noRight() = httpError(403, """{"code":"message.send_forbidden"}""")
+
+    /** Killed with the request out, stored by the server or not. */
+    @Test
+    fun aReplyOnItsWayGoesOnceUnderTheSameKey() {
+        for (isDone in listOf(false, true)) world {
+            val first = Process(this)
+            api.heldWrite = CompletableDeferred()
+            if (!isDone) api.writes += fate(IOException("lost"))
+            first.send("one", "two")
+            assertEquals(1, first.scheduler.scheduled.distinct().size)
+            first.end()
+            api.heldWrite = null
+
+            val next = Process(this)
+            settle()
+            assertEquals("nothing before a list names the channel", 1, api.created.size)
+            assertEquals(listOf("one…", "two…"), next.lines())
+            next.list()
+            assertEquals(listOf("one", "one", "two"), api.created.map { it.first })
+            assertEquals("the same reply", api.created[0], api.created[1])
+            assertEquals(listOf("one", "two"), bodies())
+            settle()
+            assertTrue(rows().isEmpty() && next.unsent().isEmpty())
+            next.list()
+            assertEquals("once", 3, api.created.size)
+        }
+    }
+
+    /** Each failure is on the disk at once, and the next process shows it as it was. */
+    @Test
+    fun aFailedReplyComesBackWithItsKindOfFailure() {
+        val kinds = listOf(
+            IOException("offline") to ReplyFailure.STOPPED, httpError(500) to ReplyFailure.STOPPED, httpError(401) to ReplyFailure.STOPPED,
+            limited(60_000) to ReplyFailure.STOPPED, httpError(400) to ReplyFailure.REFUSED, noRight() to ReplyFailure.REFUSED,
+            httpError(409) to ReplyFailure.FINAL, noMessage() to ReplyFailure.FINAL, noChannel() to ReplyFailure.REFUSED,
+        )
+        for ((error, failure) in kinds) world {
+            val first = Process(this)
+            api.writes += fate(error)
+            first.send("one")
+            assertEquals("$error", mapOf("one" to failure), failures())
+            first.end()
+            api.created.clear()
+            val next = Process(this)
+            next.list()
+            assertEquals("$error", DrainResult.Done, next.pass())
+            assertEquals("$error", failure, next.unsent().single().failure)
+            assertTrue("$error: not by itself", api.created.isEmpty())
+            next.retry("one")
+            assertEquals("$error", if (failure == ReplyFailure.FINAL) 0 else 1, api.created.size)
+            if (failure == ReplyFailure.FINAL) next.composer.discard(next.key("one"))
+            now()
+            assertTrue("$error", rows().isEmpty())
+        }
+    }
+
+    @Test
+    fun aNewReplyTakesTheStoppedAlongAndNotTheRefused() = world {
+        base.dao.drafts.value = listOf(row("stopped", 1, ReplyFailure.STOPPED), row("refused", 2, ReplyFailure.REFUSED), row("final", 3, ReplyFailure.FINAL))
+        val next = Process(this)
+        assertEquals(listOf("stopped!", "refused!!", "final!!!"), next.lines())
+        next.send("new")
+        assertEquals(listOf("stopped", "new"), api.created.map { it.first })
+        assertEquals(listOf("refused!!", "final!!!"), next.lines())
+        next.retry("refused")
+        assertEquals("refused", api.created.last().first)
+        settle()
+        assertEquals(mapOf("final" to ReplyFailure.FINAL), failures())
+    }
+
+    /** The process may end between the marks of one failure. A refusal stops nobody. */
+    @Test
+    fun aReplyBehindAStoppedOneIsStoppedToo() = world {
+        for (front in listOf(ReplyFailure.STOPPED, ReplyFailure.REFUSED)) {
+            api.created.clear()
+            base.dao.drafts.value = listOf(row("front", 1, front), row("behind", 2))
+            val next = Process(this)
+            next.list()
+            val isStopped = front == ReplyFailure.STOPPED
+            assertEquals(if (isStopped) emptyList<String>() else listOf("behind"), api.created.map { it.first })
+            settle()
+            assertEquals(if (isStopped) mapOf("front" to front, "behind" to front) else mapOf("front" to front), failures())
+            next.end()
+        }
+    }
+
+    /** One that goes takes along nothing that had failed. */
+    @Test
+    fun aHeldReplyLeavesAStoppedOneBehindIt() = world {
+        base.dao.drafts.value = listOf(row("held", 1), row("stopped", 2, ReplyFailure.STOPPED))
+        val next = Process(this)
+        next.list()
+        assertEquals(listOf("held"), api.created.map { it.first })
+        assertEquals(listOf("stopped!"), next.lines())
+    }
+
+    @Test
+    fun aPressDoesNotWaitForTheListAndTakesTheHeldAlong() = world {
+        base.dao.drafts.value = listOf(row("held", 1))
+        val next = Process(this)
+        next.send("new")
+        assertEquals(listOf("held", "new"), api.created.map { it.first })
+        next.list()
+        assertEquals(2, api.created.size)
+    }
+
+    @Test
+    fun nothingGoesIntoAnArchive() = world {
+        base.dao.drafts.value = listOf(row("one", 1), row("two", 2))
+        archivedAt = OffsetDateTime.parse("2026-12-10T10:00:00Z")
+        val next = Process(this)
+        next.list()
+        assertEquals(listOf("one!", "two!"), next.lines())
+        assertEquals(DrainResult.Done, next.pass())
+        assertTrue(api.created.isEmpty())
+        assertEquals(setOf<ReplyFailure?>(ReplyFailure.STOPPED), failures().values.toSet())
+        archivedAt = null
+        next.list()
+        assertTrue("it waits for the user now", api.created.isEmpty())
+        next.retry("two")
+        assertEquals(listOf("one", "two"), api.created.map { it.first })
+    }
+
+    /** Archived while the first is out. */
+    @Test
+    fun theArchiveIsAskedBeforeEach() = world {
+        base.dao.drafts.value = listOf(row("one", 1), row("two", 2))
+        val next = Process(this)
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        next.list()
+        archivedAt = OffsetDateTime.parse("2026-12-10T10:00:00Z")
+        next.list()
+        api.heldWrite = null
+        gate.complete(Unit)
+        now()
+        assertEquals(listOf("one"), api.created.map { it.first })
+        assertEquals(listOf("two!"), next.lines())
+    }
+
+    /** Also by the worker, up to its last attempt. */
+    @Test
+    fun aChannelThatNoListNamesHoldsItsReplies() = world {
+        base.dao.drafts.value = listOf(row("one", 1))
+        isListed = false
+        val next = Process(this)
+        next.list()
+        assertEquals(DrainResult.Retry, next.pass())
+        assertEquals(listOf("one…"), next.lines())
+        assertEquals(DrainResult.Done, next.pass(last = true))
+        assertEquals(listOf("one!"), next.lines())
+        assertEquals(mapOf("one" to ReplyFailure.STOPPED), failures())
+        assertTrue(api.created.isEmpty())
+    }
+
+    @Test
+    fun aClosedChannelHoldsItsRepliesUntilItOpens() = world {
+        base.dao.drafts.value = listOf(row("one", 1))
+        val next = Process(this)
+        next.messages.closedChannels.set(setOf(base.channel), setOf(base.channel), emptySet())
+        next.list()
+        assertEquals(DrainResult.Retry, next.pass())
+        assertTrue(api.created.isEmpty())
+        next.messages.closedChannels.set(emptySet(), emptySet(), emptySet())
+        now()
+        assertEquals(listOf("one"), api.created.map { it.first })
+        // Closed after the press.
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        next.send("two", "three")
+        next.messages.closedChannels.set(setOf(base.channel), setOf(base.channel), emptySet())
+        gate.complete(Unit)
+        now()
+        assertEquals(listOf("one", "two"), api.created.map { it.first })
+        assertEquals(listOf("three!"), next.lines())
+    }
+
+    // The worker.
+
+    /** Nobody opens the app: the worker reads the list itself, sends, and waits for the end of it. */
+    @Test
+    fun theWorkerSendsWithoutAScreen() = world {
+        base.dao.drafts.value = listOf(row("one", 1), row("two", 2))
+        val next = Process(this)
+        base.channelsApi.channels = { throw IOException("offline") }
+        assertEquals(DrainResult.Retry, next.pass())
+        assertTrue("kept on its way", api.created.isEmpty() && failures().values.all { it == null })
+        base.channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        val pass = next.scope.async { next.composers.sendReplies(base.channel, last = false) }
+        settle()
+        assertTrue("it waits for the answer", pass.isActive)
+        api.heldWrite = null
+        gate.complete(Unit)
+        settle()
+        assertEquals(DrainResult.Done, pass.getCompleted())
+        assertEquals(listOf("one", "two"), bodies())
+        assertTrue(rows().isEmpty())
+        assertEquals(DrainResult.Done, next.pass())
+        assertEquals(2, api.created.size)
+    }
+
+    /** With the app open the worker finds the reply on its way, and makes no second request. */
+    @Test
+    fun theWorkerJoinsWhatIsOnItsWay() = world {
+        val process = Process(this)
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        process.send("one")
+        assertEquals(listOf(base.channel), process.scheduler.scheduled)
+        val passes = List(2) { process.scope.async { process.composers.sendReplies(base.channel, last = true) } }
+        settle()
+        assertTrue(passes.all { it.isActive })
+        gate.complete(Unit)
+        settle()
+        assertEquals(listOf(DrainResult.Done, DrainResult.Done), passes.map { it.getCompleted() })
+        assertEquals(1, api.created.size)
+    }
+
+    @Test
+    fun aWorkerThatCannotReadTheDiskChangesNothing() = world {
+        base.dao.drafts.value = listOf(row("one", 1))
+        base.dao.draftFailure = IOException("busy")
+        val next = Process(this)
+        next.list()
+        assertEquals(DrainResult.Retry, next.pass())
+        assertEquals(DrainResult.Done, next.pass(last = true))
+        assertEquals(mapOf("one" to null), failures())
+        base.dao.draftFailure = null
+        settle()
+        assertEquals("read at last", listOf("one"), bodies())
+    }
+
+    /** With no worker for it the next start asks for one; a failed one needs none. */
+    @Test
+    fun aWaitingReplyGetsItsWorkerAtTheNextStart() = world {
+        val kept = row("kept", 3).copy(channelId = "kept", keptAt = 5)
+        base.dao.drafts.value = listOf(row("one", 1), row("two", 2, ReplyFailure.STOPPED).copy(channelId = "other"), kept)
+        val next = Process(this)
+        next.messages.resumeSending()
+        assertEquals(listOf(base.channel), next.scheduler.resumed)
+    }
+
+    // The limit.
+
+    /** Up to 10 s, or without a time: asked once more after it. */
+    @Test
+    fun aShortLimitIsWaitedOutOnce() {
+        for (ms in listOf(4_000L, null)) world {
+            val process = Process(this)
+            api.writes += fate(limited(ms))
+            process.send("one", "two")
+            base.testAdvance((ms ?: SendLimit.UNNAMED_MS) - 1)
+            assertEquals("$ms", listOf("one"), api.created.map { it.first })
+            assertEquals("$ms", listOf("one…", "two…"), process.lines())
+            base.testAdvance(1)
+            assertEquals("$ms", listOf("one", "one", "two"), api.created.map { it.first })
+            assertEquals("$ms", listOf("one", "two"), bodies())
+        }
+    }
+
+    @Test
+    fun aSecondLimitInARowStopsTheThread() = world {
+        val process = Process(this)
+        api.writes += listOf(fate(limited(4_000)), fate(limited(4_000)))
+        process.send("one", "two")
+        settle()
+        assertEquals(listOf("one", "one"), api.created.map { it.first })
+        assertEquals(listOf("one!", "two!"), process.lines())
+    }
+
+    /** Nothing goes out before its end, from any thread, whoever met it. */
+    @Test
+    fun aLongLimitHoldsAllReplies() = world {
+        val process = Process(this)
+        api.writes += fate(limited(60_000))
+        process.send("one")
+        assertEquals(listOf("one!"), process.lines())
+        process.retry("one")
+        val other = process.composers.open(base.channel, "${idOf("message:2")}")!!
+        other.draft.set(ComposerText("there"))
+        other.send(other.draft.take())
+        now()
+        assertEquals("no request", 1, api.created.size)
+        assertEquals(ReplyFailure.STOPPED, other.written.value.unsent.single().failure)
+        base.testAdvance(55_000)
+        process.retry("one")
+        assertEquals(1, api.created.size)
+        base.testAdvance(5_000)
+        assertEquals("the last seconds are waited out", listOf("one"), bodies())
+    }
+
+    @Test
+    fun aLimitThatAMessageMetHoldsTheReplies() = world {
+        val process = Process(this)
+        base.api.createFailure = { limited(60_000) }
+        process.messages.send(base.channel, "message")
+        assertEquals(DrainResult.Retry, process.messages.drain(base.channel))
+        process.send("one")
+        assertTrue(api.created.isEmpty())
+        assertEquals(listOf("one!"), process.lines())
+        // It is the person's: the next one has none.
+        process.messages.onSignOut()
+        assertEquals(0, process.messages.sendLimit.left(base.testTime))
+    }
+
+    @Test
+    fun theLaterEndOfTwoLimitsCounts() {
+        val limit = SendLimit()
+        limit.note(60_000, now = 0)
+        limit.note(null, now = 5_000)
+        assertEquals(55_000, limit.left(5_000))
+        limit.note(60_000, now = 5_000)
+        assertEquals(listOf(60_000L, 1L, 0L, 0L), listOf(5_000L, 64_999, 65_000, 70_000).map(limit::left))
+    }
+
+    /** What happens during the pause counts: the server's copy, an archive, a removal. */
+    @Test
+    fun aPauseIsNoPromise() {
+        for (what in listOf("copy", "archive", "removal")) world {
+            val process = Process(this)
+            process.list()
+            api.writes += fate(limited(4_000), isDone = what == "copy")
+            process.send("one")
+            when (what) {
+                "copy" -> hear(api.replies.getValue(1).last())
+                "archive" -> {
+                    archivedAt = OffsetDateTime.parse("2026-12-10T10:00:00Z")
+                    process.list()
+                }
+                "removal" -> process.composers.removeChannel(base.channel)
+            }
+            settle()
+            assertEquals(what, 1, api.created.size)
+            assertEquals(what, listOfNotNull("one!".takeIf { what == "archive" }), process.lines())
+        }
+    }
+
+    // The end of a session and of a channel.
+
+    /** As the messages: they come back to the same person as not sent, and none goes by itself. */
+    @Test
+    fun afterAnEndedSessionTheyWaitForTheUser() {
+        for (isWritten in listOf(true, false)) world {
+            val first = Process(this)
+            api.heldWrite = CompletableDeferred()
+            if (!isWritten) base.dao.draftFailure = IOException("full")
+            first.send("one")
+            api.heldWrite = null
+            base.tokens.signIns.change {
+                base.tokens.save(null)
+                runCatching { first.messages.onSignOut() }
+                first.composers.onSignOut()
+            }
+            base.dao.draftFailure = null
+            settle()
+            first.end()
+            val requests = api.created.size
+            for (person in listOf("$ADA", "$ME")) {
+                base.tokens.save(Tokens("access of $person", "refresh"))
+                base.tokens.noteUser(person)
+                val next = Process(this)
+                next.list()
+                settle()
+                assertEquals("$isWritten $person", DrainResult.Done, next.pass())
+                assertEquals("$isWritten $person", if (person == "$ME") listOf("one!") else emptyList(), next.lines())
+                assertEquals("$isWritten $person", 1, rows().size)
+                assertEquals("$isWritten $person", requests, api.created.size)
+                next.end()
+            }
+        }
+    }
+
+    @Test
+    fun aRemovalAndASignOutTakeTheHeldReplies() {
+        for (end in listOf("removed", "signed out")) world {
+            base.dao.drafts.value = listOf(row("one", 1), row("two", 2, ReplyFailure.REFUSED))
+            val next = Process(this)
+            if (end == "removed") {
+                next.composers.removeChannel(base.channel)
+                next.messages.removeChannels(listOf(base.channel))
+            } else {
+                base.tokens.noteSignOut()
+                next.messages.onSignOutAsked()
+                next.composers.onSignOutAsked()
+            }
+            next.list()
+            settle()
+            assertTrue(end, rows().isEmpty() && api.created.isEmpty())
+        }
+    }
+
+    // The disk.
+
+    /** The deletion does not wait for the next second, in which the process may end. */
+    @Test
+    fun whatIsOverIsOffTheDiskAtOnce() = world {
+        val process = Process(this)
+        api.writes += fate(IOException("offline"))
+        process.send("one")
+        process.composer.discard(process.key("one"))
+        now()
+        assertTrue(rows().isEmpty())
+        process.send("two")
+        assertTrue(rows().isEmpty())
+    }
+
+    /** A full disk: the request goes out all the same, and the next process has the text with its key. */
+    @Test
+    fun aFullDiskLosesAndDoublesNothing() = world {
+        val first = Process(this)
+        first.list()
+        first.composer.draft.set(ComposerText("one"))
+        settle()
+        base.dao.draftFailure = IOException("full")
+        api.writes += fate(IOException("answer lost"), isDone = true)
+        assertTrue(first.composer.send(first.composer.draft.take()))
+        now()
+        assertEquals(listOf("one!"), first.lines())
+        first.end()
+        base.dao.draftFailure = null
+        val next = Process(this)
+        assertEquals("one", next.composer.draft.draft.text)
+        next.send("one")
+        assertEquals(1, api.created.map { it.second }.distinct().size)
+        assertEquals(listOf("one"), bodies())
+    }
+
+    /** It is a reply as any other, and the field keeps its own text. */
+    @Test
+    fun anEditSentAsANewReplyIsStoredToo() = world {
+        val first = Process(this)
+        api.put(serverReply(4, author = ME, body = "old"))
+        val model = app.mobile.ui.feed.ThreadViewModel(threads, first.messages, base.workspaces, base.realtime, first.composers, base.conversations, base.clock())
+        model.noteShown(base.channel, rootId)
+        settle()
+        first.composer.draft.set(ComposerText("draft"))
+        settle()
+        model.startEdit(model.ui.value.replies.last())
+        model.setEditText(ComposerText("new"))
+        hear(serverReply(4, author = ME, version = 2, deleted = true))
+        api.heldWrite = CompletableDeferred()
+        api.writes += fate(IOException("lost"))
+        model.sendEditAsNew(ComposerText("new"))
+        now()
+        assertEquals(setOf("draft" to false, "new" to true), rows().mapTo(mutableSetOf()) { it.text to it.isWaiting })
+        assertTrue("the disk has it", first.composers.texts.value.isEmpty())
+        first.end()
+        api.heldWrite = null
+        val next = Process(this)
+        next.list()
+        assertEquals("new", bodies().last())
+        assertEquals(1, api.created.map { it.second }.distinct().size)
+        assertEquals("draft", next.composer.draft.draft.text)
+    }
+
+    /**
+     * Whatever happens, and wherever the process ends: the server has each text once at most and in the order sent as far as
+     * nothing was refused, nothing sent is lost, nothing goes before a list, and what is over never comes back.
+     */
+    @Test
+    fun anyOrderKeepsTheRules() {
+        for (seed in 1..SEEDS) world {
+            val random = Random(seed)
+            var process = Process(this)
+            var isNamed = false
+            var hasPressed = false
+            var count = 0
+            val sent = mutableListOf<String>()
+            val over = mutableSetOf<String>()
+            val refused = mutableSetOf<String>()
+            val log = mutableListOf<String>()
+            repeat(25) {
+                val step = random.nextInt(11)
+                log += "$step"
+                val requests = api.created.size
+                when (step) {
+                    0, 1, 2 -> {
+                        val text = "text ${++count}"
+                        when (random.nextInt(8)) {
+                            0 -> api.writes += fate(IOException("offline"))
+                            1 -> api.writes += fate(IOException("answer lost"), isDone = true)
+                            2 -> api.writes += fate(limited(random.nextLong(1, 20_000)))
+                            3 -> api.writes += fate(noRight())
+                            4, 5 -> {
+                                // Killed with the request out, whether or not the server has it.
+                                api.heldWrite = CompletableDeferred()
+                                if (random.nextBoolean()) api.writes += fate(IOException("lost"))
+                            }
+                        }
+                        process.send(text)
+                        sent += text
+                        hasPressed = true
+                        if (api.heldWrite != null || random.nextInt(4) == 0) {
+                            process.end()
+                            api.heldWrite = null
+                            process = Process(this)
+                            isNamed = false
+                            hasPressed = false
+                        }
+                        api.writes.clear()
+                    }
+                    3 -> process.unsent().filter { it.failure != null }.randomOrNull(random)?.let {
+                        process.composer.retry(it.clientMsgId)
+                        hasPressed = true
+                        now()
+                    }
+                    4 -> process.unsent().filter { it.failure != null }.randomOrNull(random)?.let {
+                        process.composer.discard(it.clientMsgId)
+                        now()
+                        over += it.body
+                    }
+                    5, 6 -> {
+                        process.end()
+                        process = Process(this)
+                        isNamed = false
+                        hasPressed = false
+                    }
+                    7 -> {
+                        process.list()
+                        isNamed = true
+                    }
+                    8 -> {
+                        val hadHeld = process.composer.isHeld
+                        assertEquals("seed $seed, $log", DrainResult.Done, process.pass(last = random.nextBoolean()))
+                        isNamed = isNamed || hadHeld
+                    }
+                    9 -> settle()
+                    10 -> {
+                        // The disk refuses for a while, and the app goes on.
+                        base.dao.draftFailure = IOException("busy")
+                        base.testAdvance(3_000)
+                        base.dao.draftFailure = null
+                        settle()
+                    }
+                }
+                refused += process.unsent().filter { it.failure == ReplyFailure.REFUSED }.map { it.body }
+                val there = "seed $seed, $log"
+                if (!isNamed && !hasPressed && step > 2) assertEquals("$there: no list yet", requests, api.created.size)
+                assertEquals(there, bodies().distinct(), bodies())
+                assertEquals("$there: one key each", api.created.distinct().size, api.created.map { it.first }.distinct().size)
+                val shown = process.unsent().map { it.body }
+                assertEquals("$there: lost", emptyList<String>(), sent - shown.toSet() - bodies().toSet() - over)
+                assertTrue("$there: came back", shown.none { it in over })
+                assertEquals("$there: order", sent.filter { it in shown }, shown)
+                val inOrder = bodies().filter { it !in refused }
+                assertEquals("$there: order there", sent.filter { it in inOrder }, inOrder)
+                assertEquals(there, "", process.composer.draft.draft.text)
+            }
+            settle()
+            process.list()
+            settle()
+            assertTrue("seed $seed, $log: nothing hangs", process.unsent().none { it.failure == null })
+            assertEquals("seed $seed, $log", process.unsent().associate { it.body to it.failure }, failures())
+            process.end()
+        }
+    }
+
+    private companion object {
+        val SEEDS = System.getProperty("seeds")?.toInt() ?: 80
+    }
+}

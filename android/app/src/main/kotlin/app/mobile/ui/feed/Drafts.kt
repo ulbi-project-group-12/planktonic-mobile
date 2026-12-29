@@ -8,6 +8,7 @@ import app.mobile.chats.RestoredReplies
 import app.mobile.chats.draftKey
 import app.mobile.data.Clock
 import app.mobile.data.local.SentDraft
+import app.mobile.data.local.ReplyFailure
 import app.mobile.di.ApplicationScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,9 @@ class Drafts @Inject constructor(
     /** Whose texts are in [fields]. */
     private var signIn: Int? = signIns.current
     private var writer: Job? = null
+
+    /** The disk has more than before, see [isStored]. */
+    internal var onStored: () -> Unit = {}
 
     init {
         scope.launch(Dispatchers.Main.immediate) {
@@ -110,14 +114,26 @@ class Drafts @Inject constructor(
 
     val restoredReplies: StateFlow<RestoredReplies?> get() = ledger.restored
 
-    /** What was just taken from the field of a thread goes out as [body], with the `clientMsgId` returned; see `DraftLedger.reply`. */
+    /** What was just taken from the field of a thread goes out as [body], with the `clientMsgId` returned; see `DraftLedger.reply`. At once: it may wait behind another. */
     fun reply(by: LastSignIn, channelId: String, rootId: String, body: String): String =
-        ledger.reply(by, draftKey(channelId, rootId), body, clock.now()).also { write() }
+        ledger.reply(by, draftKey(channelId, rootId), body, clock.now()).also { flush() }
+
+    /** The same for a text that was not in the field: an edit that goes out as a new reply with the key [id]. */
+    fun replyAsNew(by: LastSignIn, channelId: String, rootId: String, body: String, id: String): String =
+        ledger.reply(by, draftKey(channelId, rootId), body, clock.now(), asNew = id).also { flush() }
+
+    /** The next process has the reply [id] from the disk. */
+    fun isStored(id: String): Boolean = ledger.isStored(id)
+
+    /** What became of the replies, by id; null: on its way. At once, as the next process sends what is on its way. */
+    fun noteReplies(failures: Map<String, ReplyFailure?>) {
+        if (failures.count { (id, failure) -> ledger.noteFailure(id, failure) } > 0) flush()
+    }
 
     /** The server has the reply [id], or the user deleted it. */
     fun replyIsOver(channelId: String, rootId: String, id: String) {
         ledger.replyIsOver(author ?: return, draftKey(channelId, rootId), id)
-        write()
+        flush()
     }
 
     /** The draft that was just taken from the field of [channelId]: it goes with its message, until [settle]. */
@@ -169,6 +185,7 @@ class Drafts @Inject constructor(
 
     private suspend fun store(): Boolean = try {
         messages.storeDrafts()
+        onStored()
         true
     } catch (cancelled: CancellationException) {
         throw cancelled

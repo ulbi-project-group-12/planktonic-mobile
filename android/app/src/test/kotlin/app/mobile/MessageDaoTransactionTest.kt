@@ -10,6 +10,7 @@ import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.ReplyFailure
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
@@ -185,6 +186,25 @@ class MessageDaoTransactionTest {
         assertEquals(listOf("b", "far", "reply"), draftIds())
         dao.upsertKeptSent(KeptMessageEntity(row(1)), SentDraft("far", "", "far", ids = null))
         assertEquals("whatever the field has", listOf("b", "reply"), draftIds())
+    }
+
+    /** As a kept message: of an ended session none goes by itself (UL-1046), also when its end was not written. */
+    @Test
+    fun onlyRepliesOfThisSignInGoByThemselves() = runBlocking {
+        fun reply(id: String, signIn: String = "now", keptAt: Long? = null, failure: ReplyFailure? = null) =
+            draft(id, channel = "of $id", slot = "m1", signIn = signIn).copy(sentAt = 5, keptAt = keptAt, failure = failure)
+        listOf(
+            reply("waits"), reply("kept", keptAt = 5), reply("earlier", signIn = "before"), reply("refused", keptAt = 5, failure = ReplyFailure.REFUSED),
+            draft("typed", signIn = "before"), reply("other").copy(authorId = "bob"),
+        ).forEach { dao.putDraft(it) }
+        assertEquals(setOf("of waits", "of earlier"), dao.waitingReplyChannels("ada").toSet())
+        val back = dao.restoreDrafts("ada", "now", emptySet(), 0)
+        assertEquals(
+            mapOf("waits" to null, "kept" to ReplyFailure.STOPPED, "earlier" to ReplyFailure.STOPPED, "refused" to ReplyFailure.REFUSED, "typed" to null),
+            back.associate { it.id to it.failure },
+        )
+        assertEquals(listOf("of waits"), dao.waitingReplyChannels("ada"))
+        assertEquals(listOf("of other"), dao.waitingReplyChannels("bob"))
     }
 
     /** The read may come before the clean-up of a start. */

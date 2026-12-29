@@ -41,7 +41,11 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import androidx.work.workDataOf
+import app.mobile.chats.DrainResult
 import app.mobile.chats.SendMessagesWorker
+import app.mobile.chats.ThreadItems
+import app.mobile.chats.ThreadWork
+import kotlinx.coroutines.flow.MutableStateFlow
 import app.mobile.data.local.MessageStatus
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -199,6 +203,16 @@ class SendQueueTest {
         override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker? = null
     }
 
+    private val replies = object : ThreadWork {
+        override val items = MutableStateFlow<Map<String, ThreadItems>>(emptyMap())
+        val passes = mutableListOf<Boolean>()
+        var result: DrainResult = DrainResult.Done
+
+        override suspend fun removeChannel(channelId: String, only: Set<String>?) = Unit
+
+        override suspend fun sendReplies(channelId: String, last: Boolean): DrainResult = result.also { passes += last }
+    }
+
     private fun worker(messages: MessageRepository, attempt: Int): SendMessagesWorker {
         val tasks = WorkManagerTaskExecutor(Runnable::run)
         val parameters = WorkerParameters(
@@ -206,7 +220,22 @@ class SendQueueTest {
             attempt, 0, Runnable::run, EmptyCoroutineContext, tasks, noFactory,
             { _, _, _ -> error("no progress") }, { _, _, _ -> error("not in the foreground") },
         )
-        return SendMessagesWorker(context, parameters, messages)
+        return SendMessagesWorker(context, parameters, messages, replies)
+    }
+
+    /** Each pass has both, whatever becomes of the other, and the last one is the last for both. */
+    @Test
+    fun aPassSendsTheRepliesToo() = runTest {
+        val messages = repository(FakeMessageDao(), FakeSendScheduler())
+        assertEquals(Result.success(), worker(messages, attempt = 0).doWork())
+        replies.result = DrainResult.Retry
+        assertEquals(Result.retry(), worker(messages, attempt = 0).doWork())
+        replies.result = DrainResult.Done
+        messages.send(channel, "hello")
+        api.createFailure = { httpError(500) }
+        assertEquals(Result.retry(), worker(messages, attempt = 0).doWork())
+        assertEquals(Result.success(), worker(messages, attempt = SendMessagesWorker.MAX_ATTEMPTS - 1).doWork())
+        assertEquals(listOf(false, false, false, true), replies.passes)
     }
 
     @Test

@@ -15,6 +15,7 @@ import app.mobile.chats.SendResult
 import app.mobile.chats.ThreadRepository
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.ReplyFailure
 import app.mobile.push.PushRegistrar
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.ComposerText
@@ -457,6 +458,65 @@ class DraftsTest {
         dao.draftFailure = null
         later(120_000)
         assertEquals(mapOf("one" to true, "next" to false), dao.drafts.value.associate { it.text to (it.sentAt != null) })
+    }
+
+    /** The clock may be set back between two replies, and the process may end between them. */
+    @Test
+    fun theOrderOfRepliesDoesNotHangOnTheClock() = drafts {
+        var process = process()
+        for (text in listOf("one", "two", "three")) {
+            process.sendReply(text)
+            process.drafts.writeNow()
+            now -= 3_600_000
+            if (text == "two") {
+                process.end()
+                process = process()
+            }
+        }
+        process.end()
+        assertEquals(listOf("one", "two", "three"), process().drafts.restoredReplies.value!!.rows.map { it.text })
+    }
+
+    /** What became of a reply is written beside the next text of the field, also when the reply itself was not on the disk yet. */
+    @Test
+    fun theMarkOfAReplyLeavesWhatWasTypedSince() = drafts {
+        for (isLate in listOf(false, true)) {
+            dao.drafts.value = emptyList()
+            val first = process()
+            first.reply.set(ComposerText("one"))
+            later()
+            if (isLate) dao.draftFailure = IOException("full")
+            val id = first.sendReply("one")
+            first.drafts.writeNow()
+            first.reply.set(ComposerText("next"))
+            later()
+            first.drafts.noteReplies(mapOf(id to ReplyFailure.REFUSED))
+            runCurrent()
+            dao.draftFailure = null
+            later(120_000)
+            assertEquals("late $isLate", mapOf("one" to ReplyFailure.REFUSED, "next" to null), dao.drafts.value.associate { it.text to it.failure })
+            first.end()
+        }
+    }
+
+    /** An older text of an ended session does not take the place of what the same person typed since. */
+    @Test
+    fun whatAnEndedSessionLeftGoesBeforeWhatIsNewer() = drafts {
+        val first = process()
+        first.type("older")
+        dao.draftFailure = IOException("full")
+        later()
+        runCatching { first.endSession() }
+        signIn("$ME")
+        runCurrent()
+        first.type("newer")
+        later()
+        dao.draftFailure = null
+        first.messages.storeDrafts()
+        assertEquals("newer", stored()[channel])
+        later(120_000)
+        assertEquals("newer", stored()[channel])
+        assertEquals("newer", first.field.draft.text)
     }
 
     @Test

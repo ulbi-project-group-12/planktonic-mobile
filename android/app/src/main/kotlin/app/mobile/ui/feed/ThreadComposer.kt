@@ -2,9 +2,11 @@ package app.mobile.ui.feed
 
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DrainResult
 import app.mobile.chats.DraftKey
 import app.mobile.chats.LostText
 import app.mobile.chats.LostTexts
+import app.mobile.chats.SendLimit
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadItems
 import app.mobile.chats.ThreadRemovals
@@ -21,6 +23,7 @@ import app.mobile.data.Clock
 import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.ReplyFailure
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
 import kotlinx.coroutines.CancellationException
@@ -30,13 +33,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import retrofit2.HttpException
 import java.io.IOException
@@ -60,7 +66,13 @@ data class UnsentReply(
     val isFinal: Boolean = false,
     /** A try had no clear answer: the server may have it. */
     val maybeStored: Boolean = false,
-)
+    /** An ended process left it on its way: it goes by itself, once the channel is known to be the user's still (UL-1046). */
+    val isHeld: Boolean = false,
+) {
+    /** As the disk has it. */
+    val failure: ReplyFailure?
+        get() = if (status == MessageStatus.PENDING) null else if (isFinal) ReplyFailure.FINAL else if (refused) ReplyFailure.REFUSED else ReplyFailure.STOPPED
+}
 
 /** The user's own change of a stored reply, from the press until the server's answer. */
 sealed interface ReplyChange {
@@ -104,8 +116,9 @@ internal data class ThreadTexts(
  * deletions of stored ones. [ThreadRepository] has what the server has. [ThreadComposers] holds it, so closing the thread
  * or another workspace loses nothing. On the main thread only, except [hear].
  *
- * One reply is on its way at a time, in the order written. The app repeats none by itself: a failure of the sending stops
- * the queue, and the next press of Retry or Send takes along what it stopped, in its place.
+ * One reply is on its way at a time, in the order written. The app repeats none by itself, but for a short 429 and for what an
+ * ended process left on its way ([sendHeld]): a failure of the sending stops the queue, and the next press of Retry or Send
+ * takes along what it stopped, in its place.
  */
 class ThreadComposer internal constructor(
     val channelId: String,
@@ -154,7 +167,7 @@ class ThreadComposer internal constructor(
     private var draftName: String? = null
     private var editName: String? = null
 
-    /** The last edit sent as a new reply. It is saved as long as that reply is unsent, since the end of the process loses that. */
+    /** The last edit sent as a new reply. It is saved as long as only this process knows that reply: a worker may send what the disk has. */
     private var sentAsNew: MessageEdit? = null
 
     /** Deletions that have not said yet how they ended. */
@@ -183,7 +196,10 @@ class ThreadComposer internal constructor(
         onChange()
     }
 
-    private fun writeUnsent(next: (List<UnsentReply>) -> List<UnsentReply>) = write { copy(unsent = next(unsent)) }
+    private fun writeUnsent(next: (List<UnsentReply>) -> List<UnsentReply>) {
+        write { copy(unsent = next(unsent)) }
+        drafts.noteReplies(writtenState.value.unsent.associate { it.clientMsgId to it.failure })
+    }
 
     private fun notify(notice: FeedNotice) = write { copy(notice = notice) }
 
@@ -233,21 +249,50 @@ class ThreadComposer internal constructor(
         if (reply.maybeStored) threads.noteMissed(rootId)
     }
 
+    /** The deletion is on the disk at once: what is still there may go with a later one. */
     private fun drop(clientMsgId: String) {
         drafts.replyIsOver(channelId, rootId, clientMsgId)
         writeUnsent { all -> all.filterNot { it.clientMsgId == clientMsgId } }
     }
 
     /**
-     * From the disk: nobody knows whether the server has it, so it says "not sent" until a copy comes. As one that was refused,
-     * it goes again only on its own press.
+     * From the disk, in the order sent. Nobody knows whether the server has them. One that was on its way goes on, unless one
+     * before it was stopped: the process may have ended between the two marks.
      */
-    internal fun restore(row: DraftEntity) {
-        if (writtenState.value.unsent.any { it.clientMsgId == row.id }) return
-        fromDisk += row.id
-        writeUnsent { listOf(UnsentReply(row.id, row.authorId, row.text, row.sentAt ?: 0, MessageStatus.FAILED, refused = true, maybeStored = true)) + it }
+    internal fun restore(rows: List<DraftEntity>) {
+        val known = writtenState.value.unsent.mapTo(mutableSetOf()) { it.clientMsgId }
+        var isStopped = false
+        val back = rows.filter { it.id !in known }.map { row ->
+            if (row.failure == ReplyFailure.STOPPED) isStopped = true
+            val failure = row.failure ?: ReplyFailure.STOPPED.takeIf { isStopped }
+            UnsentReply(
+                row.id, row.authorId, row.text, row.sentAt ?: 0, if (failure == null) MessageStatus.PENDING else MessageStatus.FAILED,
+                refused = failure == ReplyFailure.REFUSED || failure == ReplyFailure.FINAL, isFinal = failure == ReplyFailure.FINAL,
+                maybeStored = true, isHeld = failure == null,
+            )
+        }
+        if (back.isEmpty()) return
+        fromDisk += back.map { it.clientMsgId }
+        writeUnsent { back + it }
         // Last: with neither of the two it would be given up as empty.
-        if (editing.value?.isReply(row.id) == true) editor.close()
+        if (back.any { editing.value?.isReply(it.clientMsgId) == true }) editor.close()
+    }
+
+    /** Some wait for [sendHeld]. */
+    internal val isHeld: Boolean get() = writtenState.value.unsent.any { it.isHeld }
+
+    /** What an ended process left on its way goes, and nothing that had failed. */
+    internal fun sendHeld() {
+        writeUnsent { all -> all.map { it.copy(isHeld = false) } }
+        startSending()
+    }
+
+    /** It cannot go for now: as the messages, it waits for the user. */
+    internal fun giveUpHeld() = writeUnsent { all -> all.map { if (it.isHeld) it.copy(status = MessageStatus.FAILED, isHeld = false) else it } }
+
+    /** Until nothing is on its way. */
+    internal suspend fun awaitSending() {
+        sender?.join()
     }
 
     /** [clientMsgId] is the reply that this edit became, with the text it has now. */
@@ -257,14 +302,18 @@ class ThreadComposer internal constructor(
     internal fun isWrittenIn(saved: MessageEdit): Boolean =
         editing.value != null || writtenState.value.unsent.any { it.clientMsgId !in fromDisk || saved.isReply(it.clientMsgId) }
 
-    /** Those that a failure of the sending stopped go too: neither a retry nor a new reply overtakes them. */
+    /** Those that a failure of the sending stopped go too, and those held: neither a retry nor a new reply overtakes them. */
     private fun sendWaiting() {
-        writeUnsent { all -> all.map { if (it.refused) it else it.copy(status = MessageStatus.PENDING) } }
+        writeUnsent { all -> all.map { if (it.refused) it else it.copy(status = MessageStatus.PENDING, isHeld = false) } }
+        startSending()
+    }
+
+    private fun startSending() {
         if (sender != null) return
         // Started once it is known: it may end before the start returns.
         val started = work.launch(start = CoroutineStart.LAZY) {
             try {
-                while (true) sendOne(writtenState.value.unsent.firstOrNull { it.status == MessageStatus.PENDING } ?: break)
+                while (true) sendOne(writtenState.value.unsent.firstOrNull { it.status == MessageStatus.PENDING && !it.isHeld } ?: break)
             } finally {
                 sender = null
                 onChange()
@@ -282,10 +331,7 @@ class ThreadComposer internal constructor(
         try {
             val copy = asking({ it.clientMsgId == reply.clientMsgId && it.authorId.equals(reply.authorId, ignoreCase = true) }) { asked ->
                 try {
-                    signIns.bound(signIn) {
-                        // Lost or archived after the press.
-                        if (takesReplies()) threads.create(channelId, rootId, reply.clientMsgId, reply.body) else null
-                    }
+                    signIns.bound(signIn) { create(reply) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (ended: SignInChangedException) {
@@ -293,7 +339,7 @@ class ThreadComposer internal constructor(
                 } catch (error: Exception) {
                     return noteFailure(reply, error, place, stored = asked.heard)
                 }
-            } ?: return failAll()
+            } ?: return if (isUnsent(reply)) failAll() else Unit
             // First the server's copy, then the row goes: it is on screen all the time.
             messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body, copy.version)
             val stays = place == place()
@@ -308,6 +354,35 @@ class ThreadComposer internal constructor(
         }
     }
 
+    private fun isUnsent(reply: UnsentReply) = writtenState.value.unsent.any { it.clientMsgId == reply.clientMsgId }
+
+    /** Null when it cannot go now, or went meanwhile. A short 429 is waited out, once. */
+    private suspend fun create(reply: UnsentReply): ThreadReply? {
+        var isAgain = false
+        while (true) {
+            // Lost, archived or closed after the press; or a copy came during the pause.
+            if (isLimited() || !takesReplies() || !isUnsent(reply)) return null
+            try {
+                return threads.create(channelId, rootId, reply.clientMsgId, reply.body)
+            } catch (error: HttpException) {
+                if (error.code() != 429) throw error
+                messages.sendLimit.note(UploadApiException.of(error).retryAfterMs, clock.elapsedRealtime())
+                if (isAgain || limitLeft() > SendLimit.SHORT_MS) throw error
+                isAgain = true
+            }
+        }
+    }
+
+    private fun limitLeft() = messages.sendLimit.left(clock.elapsedRealtime())
+
+    /** A short limit, whoever met it, is waited out here. True: it takes longer, or a later one began. */
+    private suspend fun isLimited(): Boolean {
+        val left = limitLeft()
+        if (left > SendLimit.SHORT_MS) return true
+        if (left > 0) delay(left)
+        return limitLeft() > 0
+    }
+
     /** [stored]: a live event or a read has brought the reply meanwhile, and the failure says nothing of the others. */
     private fun noteFailure(reply: UnsentReply, error: Exception, place: Any, stored: ThreadReply?) {
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
@@ -320,6 +395,8 @@ class ThreadComposer internal constructor(
             return
         }
         val isRefusal = status in REFUSALS
+        // The key was used for another text, the root is a reply itself, or it is deleted.
+        val isFinal = status == 409 || status == 404 && refusal?.code == "message.not_found"
         writeUnsent { all ->
             all.map {
                 if (it.clientMsgId != reply.clientMsgId) {
@@ -328,8 +405,7 @@ class ThreadComposer internal constructor(
                     it.copy(
                         status = MessageStatus.FAILED,
                         refused = isRefusal,
-                        // The key was used for another text, or the root is a reply itself.
-                        isFinal = status == 409,
+                        isFinal = isFinal,
                         maybeStored = it.maybeStored || isUnclear,
                     )
                 }
@@ -339,13 +415,13 @@ class ThreadComposer internal constructor(
         if (!isRefusal) failAll()
     }
 
-    private fun failAll() = writeUnsent { all -> all.map { it.copy(status = MessageStatus.FAILED) } }
+    private fun failAll() = writeUnsent { all -> all.map { it.copy(status = MessageStatus.FAILED, isHeld = false) } }
 
     private fun hasLeft() = messages.left.value.any { it.equals(channelId, ignoreCase = true) }
 
-    /** The channel is in the lists and not archived. Not known, since Room failed, is no. */
+    /** The channel is in the lists, not archived and not closed. Not known, since Room failed, is no. */
     private suspend fun takesReplies(): Boolean = try {
-        !hasLeft() && conversations.observeListed(channelId).first()?.archived == false
+        !hasLeft() && channelId !in messages.closedChannels && conversations.observeListed(channelId).first()?.archived == false
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -512,7 +588,7 @@ class ThreadComposer internal constructor(
     override fun sendNew(edit: MessageEdit, new: NewMessage, done: (stored: Boolean) -> Boolean) {
         val asNew = editing.value
         // The saved edit has its text and key, see [texts].
-        val isAdded = add(new.text) { new.clientMsgId }
+        val isAdded = add(new.text) { drafts.replyAsNew(it, channelId, rootId, new.text, new.clientMsgId) }
         if (isAdded) sentAsNew = asNew
         done(isAdded)
     }
@@ -550,7 +626,7 @@ class ThreadComposer internal constructor(
 
     internal fun texts(signInId: String, removals: Int): ThreadTexts? {
         // With its key: sent again after the end of the process, it is the same reply.
-        val edit = editing.value ?: sentAsNew?.takeIf { sent -> writtenState.value.unsent.any { it.clientMsgId == sent.newMessage?.clientMsgId } }
+        val edit = editing.value ?: sentAsNew?.takeIf { sent -> writtenState.value.unsent.any { it.clientMsgId == sent.newMessage?.clientMsgId && !drafts.isStored(it.clientMsgId) } }
         return ThreadTexts(signInId, channelId, rootId, edit = edit ?: return null, editName = editName, removals = removals)
     }
 
@@ -622,7 +698,7 @@ class ThreadComposers @Inject constructor(
     override val items: StateFlow<Map<String, ThreadItems>> = itemsState.asStateFlow()
 
     /** Whose replies are back from the disk. */
-    private var restoredFor: Int? = null
+    private val restoredFor = MutableStateFlow<Int?>(null)
 
     /** The user's replies that the server has shown before that, by `clientMsgId`, the deleted ones too: none of them is unsent. */
     private val heard = mutableMapOf<String, DraftKey>()
@@ -633,6 +709,7 @@ class ThreadComposers @Inject constructor(
     internal val texts: StateFlow<Map<String, ThreadTexts>> = textsState.asStateFlow()
 
     init {
+        drafts.onStored = ::refresh
         threads.onStored = { channelId, rootId, replies ->
             replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body, it.version) }
             composers[rootId.lowercase()]?.let { replies.forEach(it::hear) }
@@ -640,22 +717,59 @@ class ThreadComposers @Inject constructor(
             scope.launch(Dispatchers.Main.immediate) {
                 if (signIn != signIns.current) return@launch
                 val user = signIns.user.value
-                if (restoredFor != signIn) replies.filter { user == null || it.authorId.equals(user, ignoreCase = true) }.forEach { heard[it.clientMsgId] = draftKey(channelId, rootId) }
+                if (restoredFor.value != signIn) replies.filter { user == null || it.authorId.equals(user, ignoreCase = true) }.forEach { heard[it.clientMsgId] = draftKey(channelId, rootId) }
                 composers[rootId.lowercase()]?.let { replies.forEach(it::noteStored) }
             }
         }
         scope.launch(Dispatchers.Main.immediate) {
             drafts.restoredReplies.collect { restored ->
-                restoredFor = restored?.signIn
-                if (restored == null || restored.signIn != signIns.current) return@collect
+                if (restored == null || restored.signIn != signIns.current) {
+                    restoredFor.value = null
+                    return@collect
+                }
                 // Its mark could not be written, as in [ThreadComposer.noteStored].
                 heard.forEach { (id, key) -> if (drafts.idOf(key.channelId, key.slot) == id) drafts.forget(key) }
-                // The oldest first at last: each goes to the front.
-                restored.rows.asReversed().forEach { row ->
-                    if (row.id in heard) drafts.replyIsOver(row.channelId, row.slot, row.id) else of(row.channelId, row.slot)?.restore(row)
-                }
+                val (over, unsent) = restored.rows.partition { it.id in heard }
+                over.forEach { drafts.replyIsOver(it.channelId, it.slot, it.id) }
+                unsent.groupBy { it.channelId to it.slot }.forEach { (thread, rows) -> of(thread.first, thread.second)?.restore(rows) }
                 heard.clear()
+                restoredFor.value = restored.signIn
             }
+        }
+        // Whether or not anybody opens their threads.
+        scope.launch(Dispatchers.Main.immediate) {
+            combine(restoredFor, conversations.listAnswers, messages.closedChannels.ids) { _, _, _ -> }.collect {
+                composers.values.filter { it.isHeld && isOpen(it.channelId) }.forEach { it.sendHeld() }
+            }
+        }
+    }
+
+    /** A list of this process names it, and nothing was refused since. */
+    private fun isOpen(channelId: String) = conversations.isNamed(channelId) && channelId !in messages.closedChannels
+
+    override suspend fun sendReplies(channelId: String, last: Boolean): DrainResult = signIns.boundOr(DrainResult.Done) {
+        withContext(Dispatchers.Main.immediate) {
+            val signIn = signIns.current
+            val isRead = withTimeoutOrNull(DISK_MS) { restoredFor.first { it == signIn } } != null
+            fun all() = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
+            // The reply stays as it is on the disk, for the next start.
+            if (!isRead) return@withContext if (last) DrainResult.Done else DrainResult.Retry
+            if (all().any { it.isHeld }) {
+                val isConfirmed = try {
+                    conversations.confirmNamed(channelId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (ended: SignInChangedException) {
+                    throw ended
+                } catch (_: Exception) {
+                    false
+                }
+                val isReady = isConfirmed && isOpen(channelId)
+                if (!isReady && !last) return@withContext DrainResult.Retry
+                all().filter { it.isHeld }.forEach { if (isReady) it.sendHeld() else it.giveUpHeld() }
+            }
+            all().forEach { it.awaitSending() }
+            DrainResult.Done
         }
     }
 
@@ -720,5 +834,10 @@ class ThreadComposers @Inject constructor(
         heard.clear()
         all.forEach { it.end(givesUp) }
         refresh()
+    }
+
+    private companion object {
+        /** A worker waits so long for the disk to be read. */
+        const val DISK_MS = 30_000L
     }
 }

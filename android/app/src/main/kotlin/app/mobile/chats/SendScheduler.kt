@@ -63,20 +63,21 @@ class WorkManagerSendScheduler @Inject constructor(@ApplicationContext private v
     }
 }
 
-/** Sends a channel's pending messages; a network or server failure retries later. */
+/** Sends a channel's pending messages, and the replies in its threads; a network or server failure retries later. */
 @HiltWorker
 class SendMessagesWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
     private val messages: MessageRepository,
+    private val threads: ThreadWork,
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val channelId = inputData.getString(CHANNEL_ID) ?: return Result.success()
-        return when (messages.drain(channelId, last = runAttemptCount + 1 >= MAX_ATTEMPTS)) {
-            // Also when it gave up, so a worker appended behind this one still runs.
-            DrainResult.Done -> Result.success()
-            DrainResult.Retry -> Result.retry()
-        }
+        val last = runAttemptCount + 1 >= MAX_ATTEMPTS
+        // Neither waits for the other: a message that the server does not take now says nothing of a reply.
+        val results = listOf(messages.drain(channelId, last), threads.sendReplies(channelId, last))
+        // Done also when it gave up, so a worker appended behind this one still runs.
+        return if (DrainResult.Retry in results) Result.retry() else Result.success()
     }
 
     companion object {
