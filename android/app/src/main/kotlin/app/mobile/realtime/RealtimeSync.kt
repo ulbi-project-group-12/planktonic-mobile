@@ -1034,7 +1034,16 @@ class RealtimeSync @Inject constructor(
         }
 
         /** `MessageResponse`, read with the generated client's JSON setup (UUID, dates). */
-        fun decodeMessage(element: JsonElement): MessagesList200ResponseMessagesInner =
-            Serializer.kotlinxSerializationJson.decodeFromJsonElement(MessagesList200ResponseMessagesInner.serializer(), element)
+        fun decodeMessage(element: JsonElement): MessagesList200ResponseMessagesInner {
+            fun read(from: JsonElement) = Serializer.kotlinxSerializationJson.decodeFromJsonElement(MessagesList200ResponseMessagesInner.serializer(), from)
+            return try {
+                read(element)
+            } catch (failure: RuntimeException) {
+                // A date that cannot be read is no IllegalArgumentException. Without the quoted message (UL-608) the rest still counts.
+                val message = element as? JsonObject
+                if (message == null || "forwarded" !in message) throw failure
+                read(JsonObject(message - "forwarded"))
+            }
+        }
     }
 }

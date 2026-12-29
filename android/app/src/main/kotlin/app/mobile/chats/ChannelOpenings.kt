@@ -17,6 +17,8 @@ class ChannelOpening(
     val asked: Int,
     val yields: Boolean = false,
     val isWanted: () -> Boolean = { true },
+    /** The message to show there (UL-608); null opens the conversation as the list does. */
+    val seq: Long? = null,
     private val onEnd: (isOpen: Boolean) -> Unit = {},
 ) {
     private var isEnded = false
@@ -89,6 +91,10 @@ class ChannelOpenings {
     /** A newer wish was ready before: this one is not to lead the user anywhere. */
     @Synchronized
     fun isOvertaken(asked: Int): Boolean = asked < won
+
+    /** Nothing was asked for since the wish [asked]: the user is still where it was made. */
+    @Synchronized
+    fun isNewest(asked: Int): Boolean = asked == asks
 
     /** A conversation of [slug] was opened since the wish [asked]: that workspace is the user's own by now. */
     @Synchronized

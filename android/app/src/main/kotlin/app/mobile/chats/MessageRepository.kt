@@ -1610,6 +1610,21 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /**
+     * The server's copy of the message [messageId] now, wherever it is in the history; null when the page lacks it. The feeds
+     * and Room take it. With [isListed] false the channel is none of those here, and its refusal closes nothing.
+     */
+    suspend fun readById(channelId: String, messageId: String, isListed: Boolean = true): MessageEntity? = signIns.bound {
+        val removals = removals(channelId)
+        val request: suspend MessagesApi.() -> MessagesList200Response =
+            { messagesList(UUID.fromString(channelId), aroundMessageId = UUID.fromString(messageId), limit = "1") }
+        val rows = if (isListed) readPage(channelId, isSingle = true, request).rows else messagesApi(request).messages.map(::entityFromWire)
+        rows.firstOrNull { it.id.equals(messageId, ignoreCase = true) }?.also { row ->
+            storeReread(channelId, listOf(row), removals)
+            write { answersFlow.tryEmit(row) }
+        }
+    }
+
     /** Deletes a message shown from [before], somebody else's if [byModerator]; the answer is the caller's to store. */
     suspend fun deleteWindow(before: MessageEntity, byModerator: Boolean = false): WindowChangeResult = signIns.boundOr(WindowChangeResult.SignInEnded) {
         while (true) {
