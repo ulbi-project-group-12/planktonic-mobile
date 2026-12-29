@@ -273,6 +273,7 @@ private struct FeedContent: View {
             // what the reader picks there is kept with the draft. Not `disabled`: that would reach them too.
             Composer(
                 feed: feed, directory: directory, navigation: navigation, focused: $composing,
+                typing: TypingLineView(feed: feed, speaks: onScreen && isRead),
                 sharesScreen: navigation.thread != nil,
                 onSent: { sentID in withAnimation { anchor = sentID } },
                 // A save goes on when the reader leaves; its result is not for the next screen.
@@ -1440,6 +1441,8 @@ struct Composer: View {
     let directory: ChannelDirectory
     let navigation: AppNavigation
     let focused: FocusState<Bool>.Binding
+    /// Who types in the channel. A thread has no such line, as on the web.
+    var typing: TypingLineView?
     /// Another composer stands beside this one: ⌘↩ belongs to the one with the focus.
     let sharesScreen: Bool
     /// The id of the row of the message just sent, to scroll to it.
@@ -1475,7 +1478,7 @@ struct Composer: View {
     /// The draft, or the open edit. The field writes only into the one it was drawn for.
     private var text: Binding<String> {
         let token = edit?.token
-        return Binding(get: { field.composerText }, set: { field.setComposerText($0, editing: token) })
+        return Binding(get: { field.composerText }, set: { directory.take($0, in: feed, thread: thread, editing: token) })
     }
 
     /// Never a selection of an older text: another window can have changed it.
@@ -1494,6 +1497,13 @@ struct Composer: View {
         let sendWaits = takesFiles ? UploadTexts.sendWaits(feed.uploads) : nil
         let hasFiles = takesFiles && !feed.uploads.items.isEmpty
         VStack(alignment: .leading, spacing: 6) {
+            if let typing {
+                // Beside the words, not over them.
+                HStack(spacing: 8) {
+                    typing
+                    counter(body.utf16.count).fixedSize()
+                }
+            }
             if let edit {
                 EditBar(
                     edit: edit, latestText: edit.latest.map { feed.editorText(of: $0.body) },
@@ -1568,16 +1578,11 @@ struct Composer: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            let length = body.utf16.count
-            if length > MessageFeed.maxLength - 200 {
-                Text(verbatim: "\(length)/\(MessageFeed.maxLength)")
-                    .font(.caption2)
-                    .foregroundStyle(length > MessageFeed.maxLength ? .red : .secondary)
-                    .offset(y: -16)
-            }
+            if typing == nil { counter(body.utf16.count).offset(y: -16) }
         }
         .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.top, typing == nil ? 8 : 4)
+        .padding(.bottom, 8)
         .background(.bar)
         .toolbar {
             if canFormat { FormattingBar { format($0) } }
@@ -1617,6 +1622,15 @@ struct Composer: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("If you send it anyway and the app closes before it goes out, the message is lost.")
+        }
+    }
+
+    /// Near the limit only.
+    @ViewBuilder private func counter(_ length: Int) -> some View {
+        if length > MessageFeed.maxLength - 200 {
+            Text(verbatim: "\(length)/\(MessageFeed.maxLength)")
+                .font(.caption2)
+                .foregroundStyle(length > MessageFeed.maxLength ? .red : .secondary)
         }
     }
 

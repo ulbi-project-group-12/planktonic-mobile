@@ -330,7 +330,7 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 
 - Engine.IO v4 and Socket.IO v5 over `URLSessionWebSocketTask`.
 - WebSocket transport only, the default namespace, and text packets only.
-- The api sends events; the app sends nothing but CONNECT, pong and acks.
+- The api sends events. The app sends CONNECT, pong, acks and one event of its own, `typing`, without an ack (`RealtimeSocket.emit`).
 
 **Connection**
 
@@ -365,6 +365,16 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 - The dots go as soon as the socket breaks (`RealtimeSocket.Hooks.lost`), or before it is closed when the network changes. Everything else, the banner too, learns of it after the pause before the next attempt, so that a short drop does not flash it for longer.
 - No event tells of somebody who left the workspace, so what was known of them is forgotten once a list calls them inactive, also from a snapshot asked for before that list. What was asked for or heard later than the list stays (`SavedOrder`).
 - The app's own presence needs nothing: the socket closes in the background, and the server waits 10 s before it says "offline", as for a closed tab.
+
+**Who is typing** (UL-986, `ChannelTyping`, one for each feed)
+
+- The line above a channel's field shows who types there: two names, then how many more. A `typing` event shows a person for 5 seconds, a further one goes on from there without moving the name, and their `message:new` ends it at once. A thread has no line of its own; what somebody types in one shows in the channel, as on the web.
+- Both events are heard as they come (`RealtimeSocket.Hooks.arrived`), beside the queue that waits for the catch-up. Nothing else belongs there: the read loop waits for it.
+- Names come from what the feed knows (`MessageFeed.names`), nothing is asked for them. Somebody unknown is left out, also of the number. The reader is never shown.
+- The line is empty as soon as the socket breaks, when the channel closes, goes from the lists or is left, and what was there does not come back. Nothing is heard for a channel that no screen has open; a thread or a rotation over the feed does not count as leaving. An archived channel shows nobody.
+- The line keeps the height of one line of its font, also when it is empty. VoiceOver says who joined it, after what it is saying, and names a person at most once in 10 seconds, whichever window asks; not while a sheet or a thread covers the feed.
+- The phone tells of its own user at most every 3 seconds, and only while they add text: `ChannelDirectory.take` is for the field's own input. Text that the app sets (a restored draft, a picked mention, the formatting bar) goes through `setComposerText` and is not typing, nor is an edit of a message. The channel's field and those of its threads share one interval in all windows; a sent message ends it.
+- Nothing goes out of a closed or archived channel, or to a direct message whose other person has left. A packet is for the connection that was up at the key press. It is never kept: right before it is written the app asks again whether the connection, the channel and the draft are still the same, and a failed one leaves the next letter free to try.
 
 The banner above a feed shows the state: connecting, updating, reconnecting, or no connection (retrying).
 
