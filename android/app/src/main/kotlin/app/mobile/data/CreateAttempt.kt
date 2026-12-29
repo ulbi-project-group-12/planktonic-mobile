@@ -154,6 +154,17 @@ class CreateAttempt<Content : Any>(
         mutableState.value = State(earlier = Earlier(id, sending.content, isJustMade = true, keeper, openings, now(), isTold = true))
     }
 
+    /**
+     * The user sees what [sending] made. For a form that goes with the 201: its answer counts as lost ([made] without isShown)
+     * until the thing is on screen, which may never come. Nothing changes when a newer request is out, or the key has a word of its own since.
+     */
+    @Synchronized
+    fun shown(id: String, sending: Sending<Content>) {
+        val state = mutableState.value
+        if (state.isSending || state.unanswered.isEmpty() || key != sending.key) return
+        mutableState.value = State(earlier = Earlier(id, sending.content, isJustMade = true, keeper = null, openings, now(), isTold = true))
+    }
+
     @Synchronized
     fun failed(failure: CreateFailure, sending: Sending<Content>, isShown: Boolean) {
         if (!isOut(sending)) return

@@ -313,6 +313,7 @@ class GroupOnceTest {
         repeat(2) {
             window.open("Ada", "Alan")
             window.pressLater()
+            assertEquals(server.made.last(), window.opened())
         }
         assertEquals(2, keys.filterNotNull().toSet().size)
         assertEquals(2, server.groups.size)
@@ -421,6 +422,7 @@ class GroupOnceTest {
         window.pressLater()
         server.deliverLate()
         assertEquals(3, server.groups.single().people.size)
+        assertEquals(server.made.single(), window.opened())
         window.open("Ada", "Alan")
         assertNull(window.notice)
         assertFalse(window.ready.hasDoubt)
@@ -826,6 +828,9 @@ class GroupOnceTest {
         server.gate = null
         gate.complete(Unit)
         scope.runCurrent()
+        assertEquals("not on screen yet", GroupNotice.MayExist, second.notice)
+        assertEquals(server.made.single(), first.opened())
+        scope.runCurrent()
         assertEquals(GroupNotice.JustMade, second.notice)
         second.press()
         assertEquals("the second tap of a double one", 1, keys.size)
@@ -847,6 +852,136 @@ class GroupOnceTest {
         second.pressLater()
         assertEquals(server.made.single(), second.opened())
         assertEquals(1, keys.toSet().size)
+    }
+
+    /**
+     * The 201 came, and something keeps the group from the screen: nobody was told of it. The next press repeats the key, and
+     * the group that exists opens.
+     */
+    @Test
+    fun aGroupThatDidNotGetOnScreenIsFoundByTheNextPress() {
+        val events = mapOf<String, World.(World.Window) -> Unit>(
+            "a newer wish before the answer" to { window ->
+                window.model.leave()
+                server.gate!!.complete(Unit)
+                scope.runCurrent()
+            },
+            "a newer wish before the shell takes it" to { window ->
+                server.gate!!.complete(Unit)
+                scope.runCurrent()
+                window.model.leave()
+                assertFalse(window.model.showOpened())
+            },
+            "the workspace before the shell takes it" to { window ->
+                server.gate!!.complete(Unit)
+                scope.runCurrent()
+                go("other")
+                assertFalse(window.model.showOpened())
+                go("team")
+            },
+            "the activity, and nobody takes it" to { window ->
+                server.gate!!.complete(Unit)
+                scope.runCurrent()
+                window.end()
+            },
+        )
+        for ((name, event) in events) once {
+            val window = window()
+            window.open("Ada", "Alan")
+            server.gate = CompletableDeferred()
+            window.press()
+            event(window)
+            server.gate = null
+            assertEquals(name, "made", server.heard.single())
+            val next = window()
+            next.open("Ada", "Alan")
+            assertEquals(name, GroupNotice.MayExist, next.notice)
+            next.pressLater()
+            assertEquals(name, 1, keys.toSet().size)
+            assertEquals(name, server.made.single(), next.opened())
+            // On screen now: the same people again are a separate group.
+            next.open("Ada", "Alan")
+            assertNull(name, next.notice)
+            next.pressLater()
+            assertEquals(name, 2, server.groups.size)
+        }
+    }
+
+    /** The user left it, or was removed, while the answer was on its way: that is said, and the next group is a decision. */
+    @Test
+    fun aGroupThatIsLostBeforeItOpensIsNamedByTheNextPress() = once {
+        val window = window()
+        window.open("Ada", "Alan")
+        server.gate = CompletableDeferred()
+        window.press()
+        conversations.removeChannels(listOf(idOf("made:1").toString()))
+        server.gate!!.complete(Unit)
+        server.gate = null
+        scope.runCurrent()
+        assertNull(window.opened())
+        server.groups.single().isLeft = true
+        window.open("Ada", "Alan")
+        window.pressLater()
+        assertEquals(GroupNotice.EarlierLeft, window.notice)
+        assertEquals(1, server.groups.size)
+    }
+
+    /** The repeat finds a group that a list left out while it was on its way: that is no removal. */
+    @Test
+    fun aGroupThatOnlyAListDroppedOpens() = once {
+        val window = window()
+        window.open("Ada", "Alan")
+        server.next(Fate.AnswerLost())
+        window.press()
+        scope.advanceUntilIdle()
+        val id = server.made.single()
+        assertTrue(conversations.isListed("team", id))
+        server.gate = CompletableDeferred()
+        window.pressLater()
+        unlisted += UUID.fromString(id)
+        conversations.refresh("team")
+        assertFalse(conversations.isListed("team", id))
+        assertTrue(conversations.isLost(id))
+        // One more, asked for before the answer and stored after it.
+        val held = CompletableDeferred<Unit>()
+        api.beforeGroups = { held.await() }
+        val older = scope.launch { conversations.refresh("team") }
+        scope.runCurrent()
+        api.beforeGroups = {}
+        listFails = true
+        server.gate!!.complete(Unit)
+        server.gate = null
+        scope.runCurrent()
+        assertEquals(id, window.opened())
+        assertFalse(conversations.isLost(id))
+        held.complete(Unit)
+        older.join()
+        assertTrue("an older list does not hide it", conversations.isListed("team", id))
+        listFails = false
+        conversations.refresh("team")
+        assertFalse("a newer one does", conversations.isListed("team", id))
+    }
+
+    /** The same when the group itself is asked for. */
+    @Test
+    fun anEarlierGroupThatAListDroppedMeanwhileOpens() = once {
+        val window = unlisted()
+        val id = server.made.single()
+        listFails = false
+        conversations.refresh("team")
+        closed.set(setOf(id), setOf(id), setOf(id))
+        val gate = CompletableDeferred<Unit>()
+        api.byId = {
+            gate.await()
+            server.read(it)
+        }
+        window.openEarlier()
+        unlisted += UUID.fromString(id)
+        conversations.refresh("team")
+        assertFalse(conversations.isListed("team", id))
+        gate.complete(Unit)
+        scope.runCurrent()
+        assertEquals(id, window.opened())
     }
 
     // "Open conversation".
@@ -959,6 +1094,41 @@ class GroupOnceTest {
         window.openEarlier()
         assertEquals(GroupNotice.EarlierExists("Ada, Alan"), window.notice)
         assertEquals(OpenResult.Unavailable, window.ready.failed)
+    }
+
+    /** Removed and let in again while the question is out: the newest question decides, whatever order the answers come in. */
+    @Test
+    fun aReadAskedForAfterTheRemovalWinsOverIt() {
+        for (answer in listOf("readable", "nothing", "refused")) for (isBack in listOf(true, false)) once {
+            val window = unlisted()
+            val id = server.made.single()
+            val gate = CompletableDeferred<Unit>()
+            api.byId = {
+                gate.await()
+                when (answer) {
+                    "readable" -> server.read(it)
+                    "nothing" -> throw IOException()
+                    else -> throw httpError(404, """{"code":"channel.not_found"}""")
+                }
+            }
+            window.openEarlier()
+            val before = access.lastRemoval()
+            conversations.removeChannels(listOf(id))
+            // As `NoteChannelAccess` does for each read of the channel.
+            access.note(id)
+            access.noteRead(id, askedAt = if (isBack) access.lastRemoval() else before)
+            gate.complete(Unit)
+            scope.runCurrent()
+            val where = "$answer $isBack"
+            when {
+                !isBack -> assertEquals(where, GroupNotice.EarlierLeft, window.notice)
+                answer == "readable" -> assertEquals(where, id, window.opened())
+                else -> {
+                    assertEquals(where, GroupNotice.EarlierExists("Ada, Alan"), window.notice)
+                    assertTrue(where, window.ready.canOpenEarlier)
+                }
+            }
+        }
     }
 
     /** Its messages are asked for again, and only that opens it. */
@@ -1094,6 +1264,8 @@ class GroupOnceTest {
 
             fun settle() {
                 scope.runCurrent()
+                val opened = windows.mapNotNull { it.opened() }
+                told += opened
                 // In the order they were sent: one is out at a time.
                 while (settled < server.posts.size) {
                     val post = server.posts[settled]
@@ -1101,14 +1273,15 @@ class GroupOnceTest {
                     val isOut = server.heard[settled] == null && attempts.of(post.author, post.slug).state.value.isSending && tokens.signIns.current == post.author
                     if (isOut) break
                     when (server.heard[settled]) {
-                        "made", "reused" -> doubts -= place
+                        "reused" -> doubts -= place
+                        // Only what got on screen was told.
+                        "made" -> if (server.groups.single { it.key == post.key }.id.toString() in opened) doubts -= place else doubts[place] = checkNotNull(post.key)
                         "refused" -> Unit
                         else -> doubts[place] = checkNotNull(post.key)
                     }
                     settled++
                 }
                 for (window in windows) {
-                    window.opened()?.let { told += it }
                     val ready = window.model.newMessage.value as? NewMessageState.Ready ?: continue
                     val signIn = tokens.signIns.current ?: continue
                     val slug = current.slug.value ?: "team"
@@ -1123,7 +1296,7 @@ class GroupOnceTest {
             repeat(40) { step ->
                 val window = windows.random(random)
                 val before = server.posts.size
-                val action = random.nextInt(14)
+                val action = random.nextInt(15)
                 log += "$step:$action"
                 time += listOf(0L, 100L, 1_000L).random(random)
                 when (action) {
@@ -1148,6 +1321,7 @@ class GroupOnceTest {
                     9 -> window.model.dismissNewMessage()
                     10 -> go(if (current.slug.value == "other") "team" else "other")
                     11 -> window.openEarlier()
+                    14 -> window.model.leave()
                     12 -> server.groups.randomOrNull(random)?.isLeft = true
                     13 -> if (random.nextInt(4) == 0) {
                         signIn("s$step")

@@ -600,13 +600,19 @@ class ConversationRepository @Inject constructor(
     /** For [addCreated], before the request is sent. */
     suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock) }
 
-    /** A `channel:removed` was heard after the request was [asked]. */
-    suspend fun isRemovedSince(channelId: String, asked: Asked): Boolean = unreadLock.withLock { (removedAt[channelId] ?: -1) > asked.at }
+    /** A `channel:removed` was heard after the request was [asked], and nothing asked for after it has had the channel. */
+    suspend fun isRemovedSince(channelId: String, asked: Asked): Boolean = unreadLock.withLock { isOutSince(channelId, asked) }
+
+    /** Under [unreadLock]. */
+    private fun isOutSince(channelId: String, asked: Asked): Boolean = (removedAt[channelId] ?: -1) > asked.at && access.isRemoved(channelId)
 
     /**
      * A conversation the server has just made or found (UL-625): it is listed by what is known of it
      * until a list answer brings its row. A row that is there already stays. False, and nothing is changed, when the
      * channel was removed after the request was [asked]: only a read can bring it back (UL-619).
+     *
+     * A list that dropped it meanwhile says the same of a channel that was new. One that may have been there before ([isFound])
+     * can be missing from a list that is older than this answer: it is listed again, and a list asked for from now on decides.
      */
     suspend fun addCreated(
         slug: String,
@@ -617,16 +623,18 @@ class ConversationRepository @Inject constructor(
         projectName: String? = null,
         isPrivate: Boolean = false,
         asked: Asked? = null,
+        isFound: Boolean = false,
     ): Boolean = signIns.bound {
         write {
             unreadLock.withLock {
                 val rows = dao.workspaceRows(slug)
                 if (rows.none { it.id == channelId }) {
-                    if (asked != null && maxOf(removedAt[channelId] ?: -1, droppedAt[channelId] ?: -1) > asked.at) return@withLock false
+                    if (asked != null && (isOutSince(channelId, asked) || (!isFound && (droppedAt[channelId] ?: -1) > asked.at))) return@withLock false
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)
                     dao.insert(listOf(made.toEntity(slug, position)))
+                    droppedAt -= channelId
                     access.noteRead(channelId)
                 }
                 true

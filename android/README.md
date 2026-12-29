@@ -285,9 +285,11 @@ Versions without a path in their filter leave its links to the browser.
     with the earlier choice exists: the sheet offers "Open conversation", or says that the user has left it, and only another press makes
     a separate one, with a new key. A press within 500 ms of that is taken for a double tap. A refusal (4xx but for 408, or a request that
     never left) frees the key only when nothing earlier is in doubt. A sheet that is taken away while its request is out counts as a lost answer.
+    So does a 201 until the shell shows the group: a newer wish or a removal can keep it from the screen, and the next press then finds it.
   - An api from before the key ignores it, and the app cannot tell: the words say "should" and "may".
   - "Open conversation" opens a listed group at once, and asks for any other or closed one itself (`GET …/channels/:id`): only its 403 or
-    404, or a `channel:removed` heard meanwhile, says that the user is out.
+    404, or a `channel:removed` heard meanwhile, says that the user is out, unless a read asked for after that removal has had the group.
+    A list that lacks the group is no removal.
 
   "About channel" of a group
   (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"

@@ -124,6 +124,39 @@ class CreateAttemptTest {
         assertEquals(first.key, press("a").key)
     }
 
+    @Test
+    fun whatGotOnScreenIsInDoubtNoMore() {
+        val first = press("a").also { attempt.made("1", it, isShown = false) }
+        val other = attempt.open()
+        attempt.shown("1", first)
+        assertTrue(attempt.state.value.unanswered.isEmpty())
+        assertEquals("another form with the same is told", "1", earlier("a", other)?.id)
+        assertNull(earlier("b", other))
+        time += 1_000
+        assertNotEquals(first.key, press("a").key)
+    }
+
+    /** The word that something is on screen can come late: a repeat, another answer or a new key is newer. */
+    @Test
+    fun aLateWordOfTheScreenChangesNothingNewer() {
+        fun unseen() = press("a").also { attempt.made("1", it, isShown = false) }
+        fun nothingChanges(first: CreateAttempt.Sending<String>) {
+            val before = attempt.state.value
+            attempt.shown("1", first)
+            assertEquals(before, attempt.state.value)
+        }
+        val repeated = unseen()
+        val repeat = press("a")
+        nothingChanges(repeated)
+        repeat.reused("2")
+        nothingChanges(repeated)
+        time += 1_000
+        press("b").lost()
+        nothingChanges(repeated)
+        attempt.clear()
+        nothingChanges(repeated)
+    }
+
     /** With several tries in doubt nobody knows which one exists. */
     @Test
     fun whatTheEarlierThingIsMadeOfIsSaidOnlyWhenKnown() {

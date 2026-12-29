@@ -483,16 +483,21 @@ class ChatsViewModel @Inject constructor(
     /** The server has made or found it: the sheet goes, and the conversation opens. */
     private suspend fun openMade(channelId: String, form: Form, ready: NewMessageState.Ready, asked: Asked, sent: ConversationRepository.Asked, wish: Int) {
         conversations.noteSeen(channelId)
-        // Named and known for a group even when the list cannot be read.
+        // Named and known for a group even when the list cannot be read. False when the user is out of it again.
         val isThere = list(asked.slug, channelId, ready, sent)
         if (!asked.stillCurrent) return
-        // Only now: until here the sheet could go without a word of the group.
-        form.sending?.let { form.attempt.made(channelId, it, isShown = true) }
+        val sending = form.sending
         form.sending = null
         show(null)
+        // In doubt until the shell shows it: a newer wish, a removal or the end of the process may come first, and nobody is
+        // told of the group then. The next press finds it.
+        sending?.let { form.attempt.made(channelId, it, isShown = false) }
+        val opening = ChannelOpening(channelId, form.signIn, asked.slug, wish, yields = true) { isOpen ->
+            if (isOpen) sending?.let { form.attempt.shown(channelId, it) }
+        }
         // At once: an opening that waited for the list could take the user away from
         // wherever they went meanwhile, with a draft there. The list catches up behind.
-        if (isThere) openings.offer(ChannelOpening(channelId, form.signIn, asked.slug, wish, yields = true))
+        if (isThere) openings.offer(opening)
         refresh()
     }
 
@@ -572,7 +577,7 @@ class ChatsViewModel @Inject constructor(
     }
 
     private suspend fun add(slug: String, channelId: String, kind: ConversationKind, name: String, sent: ConversationRepository.Asked): Boolean = try {
-        conversations.addCreated(slug, channelId, kind, name, asked = sent)
+        conversations.addCreated(slug, channelId, kind, name, asked = sent, isFound = true)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
