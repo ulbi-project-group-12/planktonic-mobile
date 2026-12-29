@@ -374,6 +374,20 @@ struct GroupOnceTests {
         #expect(try await world.sheet([grace, linus]).notices == [])
     }
 
+    /// The 409 names a group the reader is in: a sign of that also when no list tells it.
+    @Test func theNamedGroupCountsAsSeen() async throws {
+        let world = OnceWorld()
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost())
+        await world.server.set(listStatus: 500)
+        await world.press(sheet)
+        let id = try #require(await world.made.first)
+        let before = world.directory.membership(of: id)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        #expect(world.directory.membership(of: id) != before)
+    }
+
     @Test func aNewKeyNeedsASeparatePress() async throws {
         let world = OnceWorld()
         let sheet = try await world.sheet([grace, linus])
@@ -593,6 +607,20 @@ struct GroupOnceTests {
         second.toggle(mary)
         #expect(await world.pressLater(second))
         #expect(await world.made.count == 2)
+    }
+
+    /// Left before the other window's reader pressed "Open".
+    @Test func aGroupOfTheOtherWindowCanBeGoneToo() async throws {
+        let world = OnceWorld()
+        let first = try await world.sheet([grace, linus])
+        let second = try await world.sheet([grace, linus])
+        await world.press(first)
+        await world.server.leave(try #require(await world.made.first))
+        world.navigation.channelID = nil
+        await world.directory.load(workspace: "team")
+        await second.openEarlier(in: world.navigation)
+        #expect(second.notices == [.earlierLeft])
+        #expect(world.navigation.channelID == nil)
     }
 
     @Test func theSecondWindowMayMakeAnotherGroupAtOnce() async throws {
@@ -892,9 +920,42 @@ struct CreateAttemptTests {
         #expect(attempt.earlier(in: attempt.open(), holding: "a") == nil)
     }
 
+    /// Whatever the forms do about their buttons.
+    @Test func aSecondPressSendsNothingWhileOneIsOut() throws {
+        let attempt = CreateAttempt<String>()
+        let (one, two) = (attempt.open(), attempt.open())
+        #expect(attempt.begin("a", in: one, now: now) != nil)
+        #expect(attempt.begin("a", in: one, now: now) == nil)
+        #expect(attempt.begin("b", in: two, now: now) == nil)
+    }
+
+    /// Only a form that was on screen when the button changed its meaning ignores a press.
+    @Test func aFormOpenedAfterTheAnswerIsNotHeldBack() throws {
+        let attempt = CreateAttempt<String>()
+        let one = attempt.open()
+        let sending = try #require(attempt.begin("a", in: one, now: now))
+        attempt.failed(.keyUsed("x"), sending, isShown: false, now: now)
+        let two = attempt.open()
+        #expect(attempt.earlier(in: two, holding: "a")?.id == "x")
+        #expect(attempt.begin("a", in: one, now: now) == nil)
+        #expect(attempt.begin("a", in: two, now: now) != nil)
+    }
+
+    /// What is said is about the last press.
+    @Test func aNewPressEndsWhatWasSaidOfTheEarlierThing() throws {
+        let attempt = CreateAttempt<String>()
+        let form = attempt.open()
+        let first = try #require(attempt.begin("a", in: form, now: now))
+        attempt.failed(.keyUsed("x"), first, isShown: true, now: now)
+        let second = try #require(attempt.begin("a", in: form, now: now + .seconds(1)))
+        attempt.failed(.lost, second, isShown: true, now: now + .seconds(1))
+        #expect(attempt.earlier(in: form, holding: "a") == nil)
+        #expect(attempt.unanswered == ["a"])
+    }
+
     /// With several tries in doubt nobody knows which one exists.
     @Test func whatTheEarlierThingIsMadeOfIsSaidOnlyWhenKnown() throws {
-        for others in [["a"], ["a", "b"]] {
+        for others in [["a"], ["a", "a"], ["a", "b"]] {
             let attempt = CreateAttempt<String>()
             let form = attempt.open()
             for content in others {
@@ -903,7 +964,7 @@ struct CreateAttemptTests {
             }
             let last = try #require(attempt.begin("c", in: form, now: now))
             attempt.failed(.keyUsed("x"), last, isShown: true, now: now)
-            #expect(attempt.earlier(in: form, holding: "c")?.content == (others.count == 1 ? "a" : nil))
+            #expect(attempt.earlier(in: form, holding: "c")?.content == (Set(others).count == 1 ? "a" : nil))
         }
     }
 }

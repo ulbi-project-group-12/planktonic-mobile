@@ -121,7 +121,7 @@ public final class NewConversation: Identifiable {
     public var notices: [Failure] {
         var said: [Failure] = []
         if let earlier {
-            said = [earlier.isFromOtherForm ? .createdElsewhere : earlier.id == nil ? .earlierLeft : .earlierExists]
+            said = [earlier.id == nil ? .earlierLeft : earlier.isFromOtherForm ? .createdElsewhere : .earlierExists]
         } else if isGroup, !isDone, !attempt.isSending, !attempt.unanswered.isEmpty {
             let people = pickedPeople
             said = [attempt.unanswered.allSatisfy { $0 == people } ? .mayHaveBeenCreated : .earlierMayExist]
