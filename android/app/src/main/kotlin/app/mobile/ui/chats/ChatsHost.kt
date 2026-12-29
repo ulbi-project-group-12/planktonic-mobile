@@ -80,6 +80,7 @@ fun NewMessageHost(viewModel: ChatsViewModel) {
             onSubmit = viewModel::submitNewMessage,
             onRetry = viewModel::startNewMessage,
             onDismiss = viewModel::dismissNewMessage,
+            onOpenEarlier = viewModel::openEarlierGroup,
         )
     }
 }

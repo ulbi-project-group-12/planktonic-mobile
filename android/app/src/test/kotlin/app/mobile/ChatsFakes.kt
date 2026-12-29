@@ -227,12 +227,15 @@ class FakeChannelsApi : ChannelsApi {
     var create: suspend (List<UUID>) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("group:new")) }
     val created = mutableListOf<Pair<String, List<UUID>>>()
 
+    /** The whole answer, for a test that looks at the key; else [create] by the people. */
+    var createGroup: suspend (String, ChannelCreateGroupConversationRequest) -> ChannelOpenDirectMessage200Response = { _, request -> create(request.userIds) }
+
     override suspend fun channelCreateGroupConversation(
         slug: String,
         channelCreateGroupConversationRequest: ChannelCreateGroupConversationRequest,
     ): ChannelOpenDirectMessage200Response {
         created += slug to channelCreateGroupConversationRequest.userIds
-        return create(channelCreateGroupConversationRequest.userIds)
+        return createGroup(slug, channelCreateGroupConversationRequest)
     }
 
     override suspend fun channelCreateInvite(

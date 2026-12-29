@@ -14,11 +14,17 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
@@ -29,6 +35,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.Member
+import app.mobile.chats.OpenResult
 import app.mobile.chats.MessageRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import app.mobile.files.UploadItem
@@ -48,6 +55,8 @@ import app.mobile.ui.chats.ChannelRow
 import app.mobile.ui.chats.ChannelSection
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.GroupNotice
+import app.mobile.ui.chats.MORE_BELOW
 import app.mobile.ui.chats.NewMessageContent
 import app.mobile.ui.chats.NewMessageSheet
 import app.mobile.ui.chats.NewMessageState
@@ -66,6 +75,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -117,6 +127,165 @@ class GroupConversationUiTest {
         compose.waitForIdle()
         closeEveryWay()
         assertTrue(closed > 0)
+    }
+
+    /** The words stand above the button, which stays where it is; so do the people while they are ticked (UL-1061). */
+    @Test
+    fun theButtonDoesNotMoveWhenSomethingIsSaidOfAnEarlierGroup() {
+        val plain = NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan")), picked = setOf("a", "b"))
+        val state = mutableStateOf(plain)
+        compose.setContent { NewMessageSheet(state.value, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = {}) }
+        fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+        fun show(next: NewMessageState.Ready): Float {
+            state.value = next
+            compose.waitForIdle()
+            return top("Create group")
+        }
+        val button = top("Create group")
+        val doubt = plain.copy(hasDoubt = true, notice = GroupNotice.MayExist)
+
+        assertEquals(button, show(doubt), 0.5f)
+        val row = top("Ada")
+        val words = top("The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another.")
+        assertTrue("$row $words $button", words in row..button)
+        assertEquals(button, show(doubt.copy(notice = GroupNotice.EarlierMayExist)), 0.5f)
+        assertEquals(row, top("Ada"), 0.5f)
+        compose.onNodeWithText("The conversation may already", substring = true).assertDoesNotExist()
+        assertEquals(button, show(doubt.copy(notice = null)), 0.5f)
+        assertEquals("the room is kept", row, top("Ada"), 0.5f)
+        compose.onNodeWithText("A conversation with the people", substring = true).assertDoesNotExist()
+        assertEquals(button, show(plain.copy(notice = GroupNotice.EarlierExists("Ada, Alan"), failed = OpenResult.Offline)), 0.5f)
+        assertTrue(top("Open conversation") < button)
+    }
+
+    /** Whatever is said, the button keeps its height and place, and all of the words can be reached (UL-1061). */
+    private fun everythingFits(fontScale: Float) {
+        val people = List(12) { Member("$it", "Person $it") }
+        val plain = NewMessageState.Ready(people, picked = setOf("0", "1"))
+        val state = mutableStateOf(plain)
+        var opened = 0
+        // A sheet is a window of its own: it takes the size of the text from the configuration only.
+        RuntimeEnvironment.setFontScale(fontScale)
+        compose.setContent {
+            NewMessageSheet(state.value, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = {}, onOpenEarlier = { opened++ })
+        }
+        val density = compose.density.density
+        val window = RuntimeEnvironment.getApplication().resources.configuration.screenHeightDp
+        fun button() = compose.onNodeWithText("Create group").fetchSemanticsNode().let { it.boundsInRoot to it.size.height / density }
+        val (bounds, height) = button()
+        val title = compose.onNodeWithText("New message").fetchSemanticsNode().size.height / density
+        assertEquals("the size of the text is used: $title", fontScale > 1f, title > 40f)
+        assertTrue("$height", height >= 40f * minOf(fontScale, 1.2f))
+        assertEquals("nothing of it is cut", height, bounds.height / density, 0.5f)
+        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.CollectionInfo).and(hasScrollToIndexAction()))
+        val doubt = "The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another."
+        val cases = listOf(
+            plain to "Choose two to 49 people from this workspace.",
+            plain.copy(notice = GroupNotice.EarlierExists("Person 0, Person 1")) to "Open conversation",
+            plain.copy(notice = GroupNotice.EarlierExists("Person 0, Person 1"), failed = OpenResult.Offline) to "Open conversation",
+            plain.copy(hasDoubt = true, notice = GroupNotice.MayExist) to doubt,
+            plain.copy(failed = OpenResult.GroupRefused) to compose.text(R.string.new_message_group_failed),
+        )
+        for ((next, last) in cases) {
+            state.value = next
+            compose.waitForIdle()
+            val where = "$window dp x $fontScale, ${next.notice} ${next.failed}"
+            val now = button()
+            assertEquals(where, bounds, now.first)
+            assertEquals(where, height, now.second, 0.5f)
+            val rows = list.fetchSemanticsNode().boundsInRoot.height / density
+            // A whole row; most of one in the lowest window with large text.
+            assertTrue("$where: list $rows", rows >= if (fontScale > 1f && window == 360) 40f else 55.5f)
+            if (next.failed != null) {
+                val error = compose.onNodeWithText(compose.text(if (next.failed == OpenResult.Offline) R.string.error_offline else R.string.new_message_group_failed))
+                assertTrue("$where: a line of the error is seen at once", error.fetchSemanticsNode().boundsInRoot.height / density >= if (fontScale > 1f) 33f else 19.5f)
+            }
+            // An arrow says that there is more, exactly while there is.
+            fun arrows() = compose.onAllNodesWithTag(MORE_BELOW).fetchSemanticsNodes().size
+            val scroll = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange).and(hasAnyDescendant(hasText(last))).and(hasScrollToIndexAction().not()))
+            fun rest() = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].let { it.maxValue() - it.value() }
+            assertEquals("$where: ${rest()}", if (rest() > 0f) 1 else 0, arrows())
+            if (window < 400 && last == "Open conversation") assertEquals("$where: it starts below", 1, arrows())
+            compose.onNodeWithText("Choose two to 49 people from this workspace.").performScrollTo()
+            compose.waitForIdle()
+            assertEquals("$where: ${rest()}", if (rest() > 0f) 1 else 0, arrows())
+            assertEquals("$where: the button stays", bounds, button().first)
+            val words = compose.onNodeWithText(last).performScrollTo()
+            assertTrue(where, words.fetchSemanticsNode().boundsInRoot.let { it.height > 0 && it.bottom <= bounds.top + 0.5f })
+            if (last == "Open conversation") {
+                val before = opened
+                words.performClick()
+                assertEquals(where, before + 1, opened)
+            }
+        }
+    }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun everythingFitsAt360() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun everythingFitsAt360WithLargeText() = everythingFits(2f)
+
+    @Test @Config(qualifiers = "w800dp-h387dp-land") fun everythingFitsAt387() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w800dp-h387dp-land") fun everythingFitsAt387WithLargeText() = everythingFits(2f)
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land") fun everythingFitsAt411() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w891dp-h411dp-land") fun everythingFitsAt411WithLargeText() = everythingFits(2f)
+
+    /** Narrow and low, as a split screen: the words take more lines. */
+    @Test @Config(qualifiers = "w360dp-h360dp") fun everythingFitsInASplitScreen() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w360dp-h360dp") fun everythingFitsInASplitScreenWithLargeText() = everythingFits(2f)
+
+    @Test @Config(qualifiers = "w411dp-h891dp") fun everythingFitsInATallWindow() = everythingFits(1f)
+
+    @Test @Config(qualifiers = "w411dp-h891dp") fun everythingFitsInATallWindowWithLargeText() = everythingFits(2f)
+
+    /** Everybody else has left the workspace: what is known of an earlier group has the room. */
+    @Test @Config(qualifiers = "w640dp-h360dp-land")
+    fun anEmptyWorkspaceShowsTheEarlierGroupInALowWindow() {
+        val state = NewMessageState.Ready(emptyList(), notice = GroupNotice.EarlierExists(null))
+        var opened = 0
+        compose.setContent { NewMessageSheet(state, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = {}, onOpenEarlier = { opened++ }) }
+        val button = compose.onNodeWithText("Open conversation").fetchSemanticsNode()
+        assertEquals("all of it is seen at once", button.size.height.toFloat(), button.boundsInRoot.height, 0.5f)
+        compose.onNodeWithText("Open conversation").performClick()
+        assertEquals(1, opened)
+        compose.onNodeWithText(compose.text(R.string.new_message_nobody)).performScrollTo().assertExists()
+    }
+
+    private fun ComposeContentTestRule.text(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
+
+    @Test
+    fun anEarlierGroupIsOpenedByItsOwnButton() {
+        val ready = NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan")), picked = setOf("a", "b"))
+        val state = mutableStateOf(ready.copy(notice = GroupNotice.EarlierExists("Ada, Alan")))
+        var opened = 0
+        var sent = 0
+        compose.setContent { NewMessageContent(state.value, onToggle = {}, onSearch = {}, onSubmit = { sent++ }, onRetry = {}, onOpenEarlier = { opened++ }) }
+        compose.onNodeWithText("A conversation with your earlier choice already exists: Ada, Alan. A new one will be a separate conversation.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithText("Open conversation").performClick()
+        assertEquals(1 to 0, opened to sent)
+
+        // Both wait while it is looked for.
+        state.value = state.value.copy(opening = true, finding = true)
+        compose.onNodeWithText("Open conversation").assertIsNotEnabled()
+        compose.onNodeWithText("Create group").assertIsNotEnabled()
+
+        for ((notice, text) in listOf(
+            GroupNotice.EarlierExists(null) to "A conversation with your earlier choice already exists. A new one will be a separate conversation.",
+            GroupNotice.JustMade to "This conversation has just been created. A new one will be a separate conversation.",
+        )) {
+            state.value = ready.copy(notice = notice)
+            compose.onNodeWithText(text).assertExists()
+            compose.onNodeWithText("Open conversation").assertIsEnabled()
+        }
+        state.value = ready.copy(notice = GroupNotice.EarlierLeft)
+        compose.onNodeWithText("The conversation was already created, and you are no longer in it. If you create it now, it will be a new conversation.").assertExists()
+        compose.onNodeWithText("Open conversation").assertDoesNotExist()
+        state.value = ready.copy(waits = true)
+        compose.onNodeWithText("Creating…").assertIsNotEnabled()
     }
 
     /** Back, then whatever offers to dismiss: the scrim and the drag handle. */

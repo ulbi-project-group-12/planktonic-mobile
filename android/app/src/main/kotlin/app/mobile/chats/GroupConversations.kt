@@ -9,13 +9,18 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignedIn
 import app.mobile.auth.SignIns
+import app.mobile.auth.SignOutHook
+import app.mobile.data.CreateAttempt
+import app.mobile.data.CreateFailure
 import app.mobile.data.local.MessageStatus
 import app.mobile.di.SingleShot
 import app.mobile.files.AttachmentUploads
 import app.mobile.files.UploadItem
+import app.mobile.json.Nullable
 import app.mobile.realtime.RealtimeSync
 import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
+import app.mobile.tasks.neverLeft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -26,47 +31,104 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
-import java.net.ConnectException
-import java.net.UnknownHostException
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
+
+/**
+ * The groups being created, one [CreateAttempt] for each sign-in and workspace (UL-1061); the content is the ids of the people
+ * ticked. Kept here and not in a view model: a closed app window or another workspace does not end the doubt.
+ */
+@Singleton
+class GroupAttempts(private val now: () -> Long) : SignOutHook {
+    @Inject
+    constructor() : this({ System.nanoTime() / 1_000_000 })
+
+    private val attempts = mutableMapOf<Pair<Int, String>, CreateAttempt<Set<String>>>()
+
+    @Synchronized
+    fun of(signIn: Int, slug: String): CreateAttempt<Set<String>> = attempts.getOrPut(signIn to slug) { CreateAttempt(now) }
+
+    override suspend fun onSignOut() = clear()
+
+    @Synchronized
+    private fun clear() {
+        attempts.values.forEach { it.clear() }
+        attempts.clear()
+    }
+}
+
+sealed interface CreateGroupResult {
+    data class Created(val channelId: String) : CreateGroupResult
+
+    data class Failed(val failure: CreateFailure, val neverLeft: Boolean = false) : CreateGroupResult
+
+    data object SignInEnded : CreateGroupResult
+}
+
+/** What the server says of a group that exists, or did. */
+sealed interface FoundGroup {
+    /** [name]: its people, as in the lists. */
+    data class Readable(val name: String) : FoundGroup
+
+    /** The user is not in it. */
+    data object Gone : FoundGroup
+
+    /** Nothing clear; [reason] is for the user. */
+    data class Unknown(val reason: OpenResult) : FoundGroup
+}
 
 /** A new group conversation (UL-625). */
 class NewGroups @Inject constructor(
     @param:SingleShot private val channelsApi: SessionApi<ChannelsApi>,
     private val signIns: SignIns,
+    private val readApi: SessionApi<ChannelsApi> = channelsApi,
 ) {
     /**
-     * One POST, never repeated: the route makes a new group every time and takes no idempotency key.
+     * One POST, never repeated here: the user decides about another one, and [key] makes it the same request (UL-1061).
      * Returns as soon as it ends; the caller reads the list.
      *
      * The deadline is around the whole call: the client's own starts only when the dispatcher lets the
      * call out. Running out of it says nothing about the server, unlike a failure to connect.
      */
-    suspend fun create(slug: String, userIds: List<String>): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
-        withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { post(slug, userIds) } ?: OpenResult.MayHaveBeenCreated
+    suspend fun create(slug: String, userIds: List<String>, key: UUID): CreateGroupResult = signIns.boundOr(CreateGroupResult.SignInEnded) {
+        withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { post(slug, userIds, key) } ?: CreateGroupResult.Failed(CreateFailure.Lost)
     }
 
-    private suspend fun SignedIn.post(slug: String, userIds: List<String>): OpenResult =
+    private suspend fun SignedIn.post(slug: String, userIds: List<String>, key: UUID): CreateGroupResult =
         try {
-            val request = ChannelCreateGroupConversationRequest(userIds.map(UUID::fromString))
-            OpenResult.Opened(channelsApi { channelCreateGroupConversation(slug, request) }.channelId.toString())
+            val request = ChannelCreateGroupConversationRequest(userIds.map(UUID::fromString), Nullable(key))
+            CreateGroupResult.Created(channelsApi { channelCreateGroupConversation(slug, request) }.channelId.toString())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
             throw ended
-        } catch (error: HttpException) {
-            // A 408 is a proxy giving up, maybe after the api had the request.
-            if (error.code() in 400..499 && error.code() != 408) OpenResult.GroupRefused else OpenResult.MayHaveBeenCreated
-        } catch (_: UnknownHostException) {
-            // Never reached the server, like the refused connection below.
-            OpenResult.Offline
-        } catch (_: ConnectException) {
-            OpenResult.Offline
-        } catch (_: Exception) {
-            OpenResult.MayHaveBeenCreated
+        } catch (error: Exception) {
+            val failure = CreateFailure.of(error, keyUsed = "channel.client_request_id_reused", naming = "channelId")
+            CreateGroupResult.Failed(if (failure is CreateFailure.KeyUsed) failure.copy(id = failure.id?.lowercase()) else failure, error.neverLeft())
         }
+
+    /** Asks for the group itself: a list can lack one that exists. */
+    suspend fun find(slug: String, channelId: String): FoundGroup = signIns.bound {
+        withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) {
+            try {
+                val group = readApi { channelGetById(slug, UUID.fromString(channelId)) }
+                FoundGroup.Readable(group.groupParticipants.orEmpty().joinToString(", ") { it.name })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (ended: SignInChangedException) {
+                throw ended
+            } catch (error: HttpException) {
+                if (error.isChannelRefusal()) FoundGroup.Gone else FoundGroup.Unknown(OpenResult.Unavailable)
+            } catch (_: IOException) {
+                FoundGroup.Unknown(OpenResult.Offline)
+            } catch (_: Exception) {
+                FoundGroup.Unknown(OpenResult.Unavailable)
+            }
+        } ?: FoundGroup.Unknown(OpenResult.Unavailable)
+    }
 }
 
 /** Somebody else in a group conversation; inactive ones have left the workspace. */
