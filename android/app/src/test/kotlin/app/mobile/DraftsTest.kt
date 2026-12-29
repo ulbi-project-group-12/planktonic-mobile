@@ -499,6 +499,22 @@ class DraftsTest {
         }
     }
 
+    /** A failure that is told late brings nothing back: the reply is over, or went with its channel. */
+    @Test
+    fun aLateMarkBringsNoReplyBack() = drafts {
+        for (end in listOf("over", "removed")) {
+            val first = process()
+            val id = first.sendReply("one")
+            runCurrent()
+            assertEquals(1, dao.drafts.value.size)
+            if (end == "over") first.drafts.replyIsOver(channel, root, id) else first.messages.removeChannels(listOf(channel))
+            first.drafts.noteReplies(mapOf(id to ReplyFailure.STOPPED))
+            later(120_000)
+            assertTrue(end, dao.drafts.value.isEmpty())
+            first.end()
+        }
+    }
+
     /** An older text of an ended session does not take the place of what the same person typed since. */
     @Test
     fun whatAnEndedSessionLeftGoesBeforeWhatIsNewer() = drafts {

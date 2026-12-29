@@ -735,6 +735,9 @@ class ThreadTextsTest {
         now()
         base.dao.draftFailure = null
         assertEquals(1, saved.keys().size)
+        settle()
+        assertTrue("the disk has it now", saved.keys().isEmpty())
+        base.dao.drafts.value = emptyList()
         model.delete(model.ui.value.written.single())
         now()
         assertTrue(saved.keys().isEmpty())

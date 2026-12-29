@@ -441,6 +441,39 @@ class StoredRepliesTest {
         }
     }
 
+    /** The one that waits turns out to be stored: those behind it go on. */
+    @Test
+    fun aCopyDuringThePauseStopsNobody() = world {
+        val process = Process(this)
+        api.writes += fate(limited(4_000), isDone = true)
+        process.send("one", "two")
+        hear(api.replies.getValue(1).last())
+        settle()
+        assertEquals(listOf("one", "two"), api.created.map { it.first })
+        assertEquals(listOf("one", "two"), bodies())
+        assertTrue(rows().isEmpty())
+    }
+
+    /** What was pressed before the disk was read does not take along what the disk had. */
+    @Test
+    fun aReplyReadWhileAnotherIsOutStillWaitsForTheList() = world {
+        base.dao.drafts.value = listOf(row("held", 1))
+        base.dao.draftFailure = IOException("busy")
+        val next = Process(this)
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        next.send("new")
+        base.dao.draftFailure = null
+        settle()
+        assertEquals(listOf("held…", "new…"), next.lines())
+        gate.complete(Unit)
+        settle()
+        assertEquals(listOf("new"), api.created.map { it.first })
+        assertEquals(listOf("held…"), next.lines())
+        next.list()
+        assertEquals(listOf("new", "held"), bodies())
+    }
+
     // The end of a session and of a channel.
 
     /** As the messages: they come back to the same person as not sent, and none goes by itself. */
@@ -458,7 +491,9 @@ class StoredRepliesTest {
                 first.composers.onSignOut()
             }
             base.dao.draftFailure = null
+            first.scheduler.scheduled.clear()
             settle()
+            assertTrue("no worker for it", first.scheduler.scheduled.isEmpty())
             first.end()
             val requests = api.created.size
             for (person in listOf("$ADA", "$ME")) {
@@ -565,7 +600,7 @@ class StoredRepliesTest {
      */
     @Test
     fun anyOrderKeepsTheRules() {
-        for (seed in 1..SEEDS) world {
+        for (seed in 1..80) world {
             val random = Random(seed)
             var process = Process(this)
             var isNamed = false
@@ -659,9 +694,5 @@ class StoredRepliesTest {
             assertEquals("seed $seed, $log", process.unsent().associate { it.body to it.failure }, failures())
             process.end()
         }
-    }
-
-    private companion object {
-        val SEEDS = System.getProperty("seeds")?.toInt() ?: 80
     }
 }
