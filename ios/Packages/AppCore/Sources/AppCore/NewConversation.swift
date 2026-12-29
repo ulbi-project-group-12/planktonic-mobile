@@ -60,7 +60,7 @@ public final class NewConversation: Identifiable {
     public private(set) var creatingGroup = false
     private var loading = false
     private var closed = false
-    /// It has made its group and is going: it makes no other one.
+    /// Its group was made or opened, and it is going: it makes no other one.
     private var isDone = false
     private let attempt: CreateAttempt<Set<String>>
     /// This stay of the sheet on screen, for `attempt`.
@@ -274,19 +274,25 @@ public final class NewConversation: Identifiable {
         submitting = true
         defer { submitting = false }
         failure = nil
-        if directory.conversation(for: id) == nil {
-            let moves = navigation.moves
+        let moves = navigation.moves
+        var reads = 0
+        while directory.conversation(for: id) == nil {
+            let asked = directory.listsAsked
             let isRead = await directory.load(workspace: ticket.slug)
+            reads += 1
             guard isLive, earlier?.id == id, navigation.moves == moves else { return }
-            guard directory.conversation(for: id) != nil else {
-                if isRead {
-                    attempt.earlierIsGone()
-                } else {
-                    failure = directory.loadFailure == .offline ? .offline : .unavailable
-                }
+            if directory.conversation(for: id) != nil { break }
+            guard !isRead else { return attempt.earlierIsGone() }
+            // A later load, for a live event say, took this one's place: nothing has failed. Read once more,
+            // not for ever: two windows could keep overtaking each other.
+            guard directory.listsAsked > asked + 1 else {
+                failure = directory.loadFailure == .offline ? .offline : .unavailable
                 return
             }
+            guard reads < 2 else { return }
         }
+        // As after a creation: a tap on the sheet while it goes makes nothing.
+        isDone = true
         navigation.open(channel: id)
         closing()
     }

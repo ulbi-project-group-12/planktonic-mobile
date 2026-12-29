@@ -69,6 +69,7 @@ private actor KeyedServer {
     }
     private var decided: [Int: Fate] = [:]
     private var listGate: (arrived: Flag, release: Flag)?
+    private(set) var listReads = 0
     /// Holds the next read of the groups.
     func holdList() -> (arrived: Flag, release: Flag) {
         let gate = (arrived: Flag(), release: Flag())
@@ -99,6 +100,7 @@ private actor KeyedServer {
             let key = body.firstMatch(of: /"clientRequestId":"([^"]+)"/).map { String($0.1) }
             return await take(Post(slug: slug, author: author, key: key, people: Set(ids)))
         case "group-conversations":
+            listReads += 1
             if let gate = listGate {
                 listGate = nil
                 await gate.arrived.raise()
@@ -673,6 +675,93 @@ struct GroupOnceTests {
         }
         #expect(!sheet.submitting)
         #expect(await world.keys.count == 2)
+    }
+
+    /// A tap on "Create group" while the sheet is going.
+    @Test func aSheetThatOpensTheFoundGroupMakesNoOther() async throws {
+        let world = OnceWorld()
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost())
+        await world.press(sheet)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        var couldSubmit: Bool?
+        await sheet.openEarlier(in: world.navigation) { couldSubmit = sheet.canSubmit }
+        #expect(world.navigation.channelID == (await world.made).first)
+        #expect(couldSubmit == false)
+        #expect(!sheet.canSubmit)
+        #expect(await sheet.submit(opening: world.navigation) == false)
+        #expect(await world.keys.count == 2)
+    }
+
+    /// A sheet that says a group exists which no list has named yet.
+    private func unlisted(_ world: OnceWorld) async throws -> NewConversation {
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost())
+        await world.server.set(listStatus: 500)
+        await world.press(sheet)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        await world.server.set(listStatus: 200)
+        return sheet
+    }
+
+    /// A live event reloads the lists while "Open" reads them: nothing has failed.
+    @Test func aReloadThatOvertakesTheReadIsNoFailure() async throws {
+        let world = OnceWorld()
+        let sheet = try await unlisted(world)
+        let id = try #require(sheet.earlierGroupID)
+        let mine = await world.server.holdList()
+        let open = Task { await sheet.openEarlier(in: world.navigation) }
+        await mine.arrived.untilRaised()
+        let live = await world.server.holdList()
+        let reload = Task { await world.directory.load(workspace: "team") }
+        await live.arrived.untilRaised()
+        await mine.release.raise()
+        await open.value
+        #expect(sheet.notices == [])
+        #expect(world.navigation.channelID == id)
+        await live.release.raise()
+        _ = await reload.value
+    }
+
+    /// Overtaken again, it gives up without a word of failure, and the button stays.
+    @Test func aReadOvertakenTwiceSaysNothingUntrue() async throws {
+        let world = OnceWorld()
+        let sheet = try await unlisted(world)
+        var gate = await world.server.holdList()
+        let reads = await world.server.listReads
+        let open = Task { await sheet.openEarlier(in: world.navigation) }
+        var reloads: [(Task<Bool, Never>, Flag)] = []
+        for _ in 0..<2 {
+            await gate.arrived.untilRaised()
+            let live = await world.server.holdList()
+            let reload = Task { await world.directory.load(workspace: "team") }
+            await live.arrived.untilRaised()
+            reloads.append((reload, live.release))
+            let mine = gate.release
+            gate = await world.server.holdList()
+            await mine.raise()
+        }
+        await open.value
+        #expect(sheet.notices == [.earlierExists])
+        #expect(sheet.earlierGroupID != nil && !sheet.submitting)
+        #expect(world.navigation.channelID == nil)
+        #expect(await world.server.listReads == reads + 4)
+        for (reload, release) in reloads {
+            await release.raise()
+            _ = await reload.value
+        }
+    }
+
+    @Test func aListThatFailsIsReadOnce() async throws {
+        let world = OnceWorld()
+        let sheet = try await unlisted(world)
+        await world.server.set(listStatus: 429)
+        let reads = await world.server.listReads
+        await sheet.openEarlier(in: world.navigation)
+        #expect(sheet.notices == [.earlierExists, .unavailable])
+        #expect(await world.server.listReads == reads + 1)
     }
 
     private enum Overtaken: CaseIterable { case closed, otherWorkspace, signedOut, wentElsewhere }
