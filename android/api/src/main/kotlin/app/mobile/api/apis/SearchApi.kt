@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.RateLimitedResponse
 import app.mobile.api.models.SearchMessages200Response
 
 interface SearchApi {
@@ -21,6 +22,8 @@ interface SearchApi {
      *  - 400: The workspace slug or the query failed its contract
      *  - 401: Authentication required
      *  - 404: Workspace not found
+     *  - 422: The search did not finish in its time limit (`search.timeout`): narrow it
+     *  - 429: Over the per-user search limit, or too many searches run at once; `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param slug 
      * @param q 

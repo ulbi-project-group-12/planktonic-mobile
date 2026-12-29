@@ -30,13 +30,17 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param userIds
+ * @param clientRequestId
  */
 @Serializable
 
 data class ChannelCreateGroupConversationRequest (
 
     @SerialName(value = "userIds")
-    val userIds: kotlin.collections.List<@Contextual java.util.UUID>
+    val userIds: kotlin.collections.List<@Contextual java.util.UUID>,
+
+    @SerialName(value = "clientRequestId")
+    val clientRequestId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null
 
 ) {
 

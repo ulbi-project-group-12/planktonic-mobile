@@ -263,6 +263,26 @@ class TaskCardUiTest {
     }
 
     @Test
+    fun aSourceInAChannelTheReaderCannotReadHasNoLink() {
+        val sources = listOf(
+            TaskSource(null, null, readable = false, deleted = false, authorName = null, preview = null),
+            TaskSource(idOf("general").toString(), idOf("message").toString(), readable = false, deleted = false, authorName = null, preview = null),
+        )
+        val source = mutableStateOf(sources.first())
+        compose.setContent {
+            AppTheme {
+                TaskCard(TaskRoute("WEB", "WEB-1"), TaskItem(task()), OffsetDateTime.now(), source.value, null, true, {}, {}, {})
+            }
+        }
+        for (next in sources) {
+            compose.runOnIdle { source.value = next }
+            compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Source message"))
+            compose.onNodeWithText("You can’t read the channel of this message.").assertExists()
+            compose.onNodeWithText("Open in channel").assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun aFailedRefreshIsShownOnALoadedCard() {
         compose.setContent {
             AppTheme {

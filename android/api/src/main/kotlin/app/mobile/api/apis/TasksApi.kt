@@ -13,6 +13,7 @@ import app.mobile.api.models.AdminStats401Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
 import app.mobile.api.models.BoardGet200Response
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
+import app.mobile.api.models.TaskCreate409Response
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskListMine200ResponseInner
@@ -65,11 +66,12 @@ interface TasksApi {
      * Create a task in a project
      * 
      * Responses:
-     *  - 201: Task created
-     *  - 400: Invalid task fields, workspace slug or project key
+     *  - 201: Task created, or the one already created for this clientRequestId
+     *  - 400: Invalid task fields, workspace slug or project key, or an assignee outside the project
      *  - 401: Authentication required
      *  - 403: Task creation forbidden
      *  - 404: Project not found
+     *  - 409: clientRequestId was already used: for other content, or for a task its author cannot read
      *
      * @param slug 
      * @param key 

@@ -34,23 +34,19 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
- * @param error
  * @param message
  * @param retryAfterSeconds
  * @param statusCode
  */
 @Serializable
 
-data class AuthPasskeyRegistrationOptions429ResponseAnyOf1 (
+data class AuthTwoFactorLogin429ResponseAnyOf (
 
     @SerialName(value = "code")
-    val code: AuthPasskeyRegistrationOptions429ResponseAnyOf1.Code,
-
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    val code: AuthTwoFactorLogin429ResponseAnyOf.Code,
 
     @SerialName(value = "message")
-    val message: kotlin.String,
+    val message: AuthTwoFactorLogin429ResponseAnyOf.Message,
 
     @SerialName(value = "retryAfterSeconds")
     val retryAfterSeconds: kotlin.Int,
@@ -61,11 +57,18 @@ data class AuthPasskeyRegistrationOptions429ResponseAnyOf1 (
 ) {
 
     /**
-     * Values: AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS
+     * Values: AUTH_PERIOD_TOO_MANY_LOGIN_ATTEMPTS
      */
     @Serializable
     enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.too_many_two_factor_attempts") AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts");
+        @SerialName(value = "auth.too_many_login_attempts") AUTH_PERIOD_TOO_MANY_LOGIN_ATTEMPTS("auth.too_many_login_attempts");
+    }
+    /**
+     * Values: TOO_MANY_LOGIN_ATTEMPTS
+     */
+    @Serializable
+    enum class Message(val value: kotlin.String) {
+        @SerialName(value = "Too many login attempts") TOO_MANY_LOGIN_ATTEMPTS("Too many login attempts");
     }
 
 }

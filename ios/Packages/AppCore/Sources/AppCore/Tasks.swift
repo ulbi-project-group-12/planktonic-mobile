@@ -128,12 +128,19 @@ extension TaskItem {
 
 /// The message a task was made from, as far as the reader may see it.
 public struct TaskSource: Equatable, Sendable {
-    public let channelID: String
-    public let messageID: String
-    public let readable: Bool
+    /// Both ids are nil when the reader cannot read the channel; an older server sends them also then.
+    let channelID: String?
+    let messageID: String?
+    let readable: Bool
     public let deleted: Bool
     public let authorName: String?
     public let preview: String?
+
+    /// Where the message is. Nil when the reader cannot read its channel: then nothing of it is shown.
+    public var place: (channelID: String, messageID: String)? {
+        guard readable, let channelID, let messageID else { return nil }
+        return (channelID, messageID)
+    }
 }
 
 public enum TaskFailure: Equatable, Sendable {
@@ -286,7 +293,7 @@ public final class TaskStore {
         guard !channels.isEmpty else { return }
         lossCount += 1
         for channel in channels { channelLosses[channel] = lossCount }
-        for (key, card) in cards where card.source.map({ channels.contains($0.channelID.lowercased()) }) == true {
+        for (key, card) in cards where card.source?.channelID.map({ channels.contains($0.lowercased()) }) == true {
             cards[key]?.source = nil
             for route in shownRoutes where route.taskKey == key { readCard(route) }
         }
@@ -535,7 +542,7 @@ public final class TaskStore {
                     channelID: $0.channelId, messageID: $0.messageId, readable: $0.channelReadable,
                     deleted: $0.deleted, authorName: $0.authorName, preview: $0.preview)
             }
-            if let source, channelLosses[source.channelID.lowercased(), default: 0] > losses {
+            if let channel = source?.channelID, channelLosses[channel.lowercased(), default: 0] > losses {
                 // Its channel was lost after the question: the words wait for an answer to a later one.
                 cards[route.taskKey] = Card(item: item)
                 wanted.insert(.card(route))
