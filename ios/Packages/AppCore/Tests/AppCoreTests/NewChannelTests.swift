@@ -523,7 +523,7 @@ struct NewChannelTests {
         await world.server.next(.refused(404))
         let sheet = try world.sheet("new")
         await sheet.submit()
-        #expect(sheet.access == .gone && sheet.projectName == nil && sheet.name == "new" && !sheet.canSubmit)
+        #expect(sheet.access == .gone && sheet.projectName == nil && sheet.failure == nil && sheet.name == "new" && !sheet.canSubmit)
         #expect(world.directory.chatProjects.map(\.key) == ["API"])
         #expect(world.directory.hidesName(general) && world.directory.title(for: general) == nil)
         #expect(world.directory.totalUnreadCount == 0)
