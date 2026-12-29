@@ -1,6 +1,7 @@
 package app.mobile.ui.chats
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -20,6 +23,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,10 +32,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -54,17 +60,23 @@ fun NewMessageSheet(
     onSubmit: () -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenEarlier: () -> Unit = {},
 ) {
     // While a group's POST is out the sheet cannot be closed: no swipe, back or tap beside it.
     val locked by rememberUpdatedState((state as? NewMessageState.Ready)?.creating == true)
-    val sheet = rememberBottomSheetState(SheetValue.Hidden, confirmValueChange = { !(locked && it == SheetValue.Hidden) })
+    // Never half open: the button would be below the screen, or move down there with each text above it.
+    val sheet = rememberBottomSheetState(
+        SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        confirmValueChange = { !(locked && it == SheetValue.Hidden) },
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
         sheetGesturesEnabled = !locked,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !locked, shouldDismissOnClickOutside = !locked),
     ) {
-        NewMessageContent(state, onToggle, onSearch, onSubmit, onRetry)
+        NewMessageContent(state, onToggle, onSearch, onSubmit, onRetry, onOpenEarlier)
     }
 }
 
@@ -75,6 +87,7 @@ fun NewMessageContent(
     onSearch: (String) -> Unit,
     onSubmit: () -> Unit,
     onRetry: () -> Unit,
+    onOpenEarlier: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
         Text(
@@ -88,21 +101,21 @@ fun NewMessageContent(
                 Text(stringResource(R.string.error_offline), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
             }
-            is NewMessageState.Ready -> People(state, onToggle, onSearch, onSubmit)
+            is NewMessageState.Ready -> People(state, onToggle, onSearch, onSubmit, onOpenEarlier)
         }
     }
 }
 
 @Composable
-private fun ColumnScope.People(state: NewMessageState.Ready, onToggle: (String) -> Unit, onSearch: (String) -> Unit, onSubmit: () -> Unit) {
-    state.failed?.let { failure ->
-        Text(
-            stringResource(openErrorText(failure)),
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-    }
+private fun ColumnScope.People(
+    state: NewMessageState.Ready,
+    onToggle: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onOpenEarlier: () -> Unit,
+) {
     if (state.members.isEmpty()) {
+        Notices(state, onOpenEarlier)
         Centered { Text(stringResource(R.string.new_message_nobody), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         return
     }
@@ -135,9 +148,11 @@ private fun ColumnScope.People(state: NewMessageState.Ready, onToggle: (String) 
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
     )
+    // Above the button, which stands at the bottom of the sheet: it does not move under the finger.
+    Notices(state, onOpenEarlier)
     Button(onClick = onSubmit, enabled = state.canSubmit, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         val label = when {
-            state.creating -> R.string.new_message_creating
+            state.creating || (state.isGroup && state.waits) -> R.string.new_message_creating
             state.isGroup -> R.string.new_message_create_group
             else -> R.string.new_message_send
         }
@@ -145,10 +160,56 @@ private fun ColumnScope.People(state: NewMessageState.Ready, onToggle: (String) 
     }
 }
 
+/** What is known of the groups asked for before, and what went wrong now. A long text at a large size scrolls. */
+@Composable
+private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit) {
+    val notice = state.notice
+    val isDoubt = notice == GroupNotice.MayExist || notice == GroupNotice.EarlierMayExist
+    if (!state.hasDoubt && notice == null && state.failed == null) return
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.hasDoubt) {
+            // Both take their room, seen or not: the rows above stay where they are while people are ticked.
+            Box {
+                Notice(stringResource(R.string.new_message_group_unknown), isShown = notice == GroupNotice.MayExist)
+                Notice(stringResource(R.string.new_message_group_earlier_unknown), isShown = notice == GroupNotice.EarlierMayExist)
+            }
+        }
+        if (notice != null && !isDoubt) Notice(earlierText(notice), isShown = true)
+        if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
+            OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
+        }
+        state.failed?.let {
+            Text(
+                stringResource(openErrorText(it)),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Notice(text: String, isShown: Boolean) {
+    val semantics = if (isShown) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier.alpha(0f).clearAndSetSemantics {}
+    Text(text, style = MaterialTheme.typography.bodyMedium, modifier = semantics)
+}
+
+@Composable
+private fun earlierText(notice: GroupNotice): String = when (notice) {
+    is GroupNotice.EarlierExists ->
+        notice.names?.let { stringResource(R.string.new_message_group_exists_named, it) } ?: stringResource(R.string.new_message_group_exists)
+    GroupNotice.EarlierLeft -> stringResource(R.string.new_message_group_left)
+    GroupNotice.JustMade -> stringResource(R.string.new_message_group_just_made)
+    GroupNotice.MayExist -> stringResource(R.string.new_message_group_unknown)
+    GroupNotice.EarlierMayExist -> stringResource(R.string.new_message_group_earlier_unknown)
+}
+
 private fun openErrorText(result: OpenResult): Int = when (result) {
     OpenResult.Forbidden -> R.string.new_message_forbidden
     OpenResult.GroupRefused -> R.string.new_message_group_failed
-    OpenResult.MayHaveBeenCreated -> R.string.new_message_group_unknown
     OpenResult.Offline -> R.string.error_offline
     else -> R.string.error_unavailable
 }

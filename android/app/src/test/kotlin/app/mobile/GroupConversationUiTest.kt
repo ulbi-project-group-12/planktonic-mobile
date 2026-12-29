@@ -29,6 +29,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.Member
+import app.mobile.chats.OpenResult
 import app.mobile.chats.MessageRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import app.mobile.files.UploadItem
@@ -48,6 +49,7 @@ import app.mobile.ui.chats.ChannelRow
 import app.mobile.ui.chats.ChannelSection
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.GroupNotice
 import app.mobile.ui.chats.NewMessageContent
 import app.mobile.ui.chats.NewMessageSheet
 import app.mobile.ui.chats.NewMessageState
@@ -117,6 +119,67 @@ class GroupConversationUiTest {
         compose.waitForIdle()
         closeEveryWay()
         assertTrue(closed > 0)
+    }
+
+    /** The words stand above the button, which stays where it is; so do the people while they are ticked (UL-1061). */
+    @Test
+    fun theButtonDoesNotMoveWhenSomethingIsSaidOfAnEarlierGroup() {
+        val plain = NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan")), picked = setOf("a", "b"))
+        val state = mutableStateOf(plain)
+        compose.setContent { NewMessageSheet(state.value, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = {}) }
+        fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+        fun show(next: NewMessageState.Ready): Float {
+            state.value = next
+            compose.waitForIdle()
+            return top("Create group")
+        }
+        val button = top("Create group")
+        val doubt = plain.copy(hasDoubt = true, notice = GroupNotice.MayExist)
+
+        assertEquals(button, show(doubt), 0.5f)
+        val row = top("Ada")
+        val words = top("The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another.")
+        assertTrue("$row $words $button", words in row..button)
+        assertEquals(button, show(doubt.copy(notice = GroupNotice.EarlierMayExist)), 0.5f)
+        assertEquals(row, top("Ada"), 0.5f)
+        compose.onNodeWithText("The conversation may already", substring = true).assertDoesNotExist()
+        assertEquals(button, show(doubt.copy(notice = null)), 0.5f)
+        assertEquals("the room is kept", row, top("Ada"), 0.5f)
+        compose.onNodeWithText("A conversation with the people", substring = true).assertDoesNotExist()
+        assertEquals(button, show(plain.copy(notice = GroupNotice.EarlierExists("Ada, Alan"), failed = OpenResult.Offline)), 0.5f)
+        assertTrue(top("Open conversation") < button)
+    }
+
+    @Test
+    fun anEarlierGroupIsOpenedByItsOwnButton() {
+        val ready = NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan")), picked = setOf("a", "b"))
+        val state = mutableStateOf(ready.copy(notice = GroupNotice.EarlierExists("Ada, Alan")))
+        var opened = 0
+        var sent = 0
+        compose.setContent { NewMessageContent(state.value, onToggle = {}, onSearch = {}, onSubmit = { sent++ }, onRetry = {}, onOpenEarlier = { opened++ }) }
+        compose.onNodeWithText("A conversation with your earlier choice already exists: Ada, Alan. A new one will be a separate conversation.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithText("Open conversation").performClick()
+        assertEquals(1 to 0, opened to sent)
+
+        // Both wait while it is looked for.
+        state.value = state.value.copy(opening = true, finding = true)
+        compose.onNodeWithText("Open conversation").assertIsNotEnabled()
+        compose.onNodeWithText("Create group").assertIsNotEnabled()
+
+        for ((notice, text) in listOf(
+            GroupNotice.EarlierExists(null) to "A conversation with your earlier choice already exists. A new one will be a separate conversation.",
+            GroupNotice.JustMade to "This conversation has just been created. A new one will be a separate conversation.",
+        )) {
+            state.value = ready.copy(notice = notice)
+            compose.onNodeWithText(text).assertExists()
+            compose.onNodeWithText("Open conversation").assertIsEnabled()
+        }
+        state.value = ready.copy(notice = GroupNotice.EarlierLeft)
+        compose.onNodeWithText("The conversation was already created, and you are no longer in it. If you create it now, it will be a new conversation.").assertExists()
+        compose.onNodeWithText("Open conversation").assertDoesNotExist()
+        state.value = ready.copy(waits = true)
+        compose.onNodeWithText("Creating…").assertIsNotEnabled()
     }
 
     /** Back, then whatever offers to dismiss: the scrim and the drag handle. */

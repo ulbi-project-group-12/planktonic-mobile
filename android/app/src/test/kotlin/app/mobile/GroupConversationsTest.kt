@@ -29,6 +29,7 @@ import app.mobile.ui.chats.ChannelInfoState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.chats.ChannelInfoViewModel
 import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.GroupNotice
 import app.mobile.ui.chats.NewMessageState
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -257,7 +258,7 @@ class GroupConversationsTest {
 
         viewModel.dismissNewMessage()
         viewModel.startNewMessage()
-        advanceUntilIdle()
+        runCurrent()
         viewModel.togglePerson(id("Ada"))
         viewModel.togglePerson(id("Alan"))
         viewModel.submitNewMessage()
@@ -267,7 +268,7 @@ class GroupConversationsTest {
         release.complete(Unit)
         advanceUntilIdle()
         // The warning is there to be seen, and the sheet can be closed again.
-        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        assertEquals(GroupNotice.MayExist, viewModel.ready.notice)
         viewModel.dismissNewMessage()
         assertNull(viewModel.newMessage.value)
     }
@@ -370,7 +371,7 @@ class GroupConversationsTest {
             channelsApi.create = { throw httpError(code) }
             viewModel.submitNewMessage()
             advanceUntilIdle()
-            assertEquals("$code", OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+            assertEquals("$code", GroupNotice.MayExist, viewModel.ready.notice)
         }
     }
 
@@ -496,7 +497,7 @@ class GroupConversationsTest {
         assertTrue(viewModel.ready.creating)
         advanceTimeBy(2_000)
 
-        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        assertEquals(GroupNotice.MayExist, viewModel.ready.notice)
         assertFalse(viewModel.ready.creating)
         assertEquals(1, channelsApi.created.size)
     }
@@ -680,7 +681,7 @@ class GroupConversationsTest {
         viewModel.submitNewMessage()
         advanceUntilIdle()
 
-        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        assertEquals(GroupNotice.MayExist, viewModel.ready.notice)
         assertEquals(1, channelsApi.created.size)
         assertEquals(readBefore + 1, reads)
         assertNull(viewModel.openedId)
@@ -692,7 +693,7 @@ class GroupConversationsTest {
         channelsApi.create = { throw httpError(502) }
         viewModel.submitNewMessage()
         advanceUntilIdle()
-        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        assertEquals(GroupNotice.MayExist, viewModel.ready.notice)
 
         channelsApi.create = { throw UnknownHostException() }
         viewModel.submitNewMessage()

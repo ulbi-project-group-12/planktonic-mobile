@@ -143,7 +143,13 @@
     <string name="new_message_not_found">Никого не найдено.</string>
     <string name="new_message_group_hint">Выберите от двух до %1$d участников пространства.</string>
     <string name="new_message_group_failed">Не удалось создать групповую переписку.</string>
-    <string name="new_message_group_unknown">Возможно, переписка уже создана. Прежде чем пробовать снова, проверьте список.</string>
+    <string name="new_message_group_unknown">Возможно, переписка уже создана. «Создать группу» повторит тот же запрос: должна открыться она, а не появиться ещё одна.</string>
+    <string name="new_message_group_earlier_unknown">Возможно, переписка с выбранными раньше людьми уже создана. Тогда эта может не создаться, и вы увидите это здесь.</string>
+    <string name="new_message_group_exists_named">Переписка с прежним выбором уже есть: %1$s. Новая переписка будет отдельной.</string>
+    <string name="new_message_group_exists">Переписка с прежним выбором уже есть. Новая переписка будет отдельной.</string>
+    <string name="new_message_group_left">Переписка уже была создана, и вы больше в ней не состоите. Если создать сейчас, появится новая переписка.</string>
+    <string name="new_message_group_just_made">Эта переписка только что создана. Новая переписка будет отдельной.</string>
+    <string name="new_message_open_group">Открыть переписку</string>
 
     <!-- Новый канал (UL-619). -->
     <string name="chats_no_channels">Каналов пока нет.</string>

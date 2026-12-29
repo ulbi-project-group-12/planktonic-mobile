@@ -141,7 +141,13 @@
     <string name="new_message_not_found">No one found.</string>
     <string name="new_message_group_hint">Choose two to %1$d people from this workspace.</string>
     <string name="new_message_group_failed">Could not create the group conversation.</string>
-    <string name="new_message_group_unknown">The conversation may have been created. Check the list before trying again.</string>
+    <string name="new_message_group_unknown">The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another.</string>
+    <string name="new_message_group_earlier_unknown">A conversation with the people you chose before may already be created. If it is, this one may not be created, and you will see that here.</string>
+    <string name="new_message_group_exists_named">A conversation with your earlier choice already exists: %1$s. A new one will be a separate conversation.</string>
+    <string name="new_message_group_exists">A conversation with your earlier choice already exists. A new one will be a separate conversation.</string>
+    <string name="new_message_group_left">The conversation was already created, and you are no longer in it. If you create it now, it will be a new conversation.</string>
+    <string name="new_message_group_just_made">This conversation has just been created. A new one will be a separate conversation.</string>
+    <string name="new_message_open_group">Open conversation</string>
 
     <!-- A new channel (UL-619). -->
     <string name="chats_no_channels">No channels yet.</string>

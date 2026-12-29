@@ -10,12 +10,17 @@ import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.CreateGroupResult
 import app.mobile.chats.DepartedChats
+import app.mobile.chats.FoundGroup
+import app.mobile.chats.GroupAttempts
 import app.mobile.chats.LostText
 import app.mobile.chats.LostTexts
 import app.mobile.chats.Member
 import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenResult
+import app.mobile.data.CreateAttempt
+import app.mobile.data.CreateFailure
 import app.mobile.data.local.ConversationKind
 import app.mobile.push.PendingPushOpen
 import app.mobile.realtime.ConnectionState
@@ -47,6 +52,24 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** What the "New message" sheet says of the groups asked for in this workspace, by this sheet or an earlier one (UL-1061). It forbids nothing. */
+sealed interface GroupNotice {
+    /** No clear answer to the POST of the people ticked: their group may exist. */
+    data object MayExist : GroupNotice
+
+    /** The same for people ticked earlier: if that group exists, this one is not made yet. */
+    data object EarlierMayExist : GroupNotice
+
+    /** A group of people ticked earlier exists, and this one was not made; [names] of who is in it, when they are known. */
+    data class EarlierExists(val names: String?) : GroupNotice
+
+    /** A group was made earlier, and the user is not in it. */
+    data object EarlierLeft : GroupNotice
+
+    /** Another sheet has just made a group of the people ticked. */
+    data object JustMade : GroupNotice
+}
+
 /** The people list of "New message": loading, ready, or failed to load. */
 sealed interface NewMessageState {
     data object Loading : NewMessageState
@@ -58,6 +81,13 @@ sealed interface NewMessageState {
         /** The ids of the people ticked, in or out of the current search (UL-625). */
         val picked: Set<String> = emptySet(),
         val query: String = "",
+        val notice: GroupNotice? = null,
+        /** A group may exist, whoever is ticked now: the sheet keeps the room for the words about it. */
+        val hasDoubt: Boolean = false,
+        /** An earlier sheet's group is still being asked for. */
+        val waits: Boolean = false,
+        /** What is out is not a new conversation: the group of [notice] is being opened. */
+        val finding: Boolean = false,
     ) : NewMessageState {
         /** The people the search leaves on screen. */
         val shown: List<Member> get() = members.filter { it.name.contains(query.trim(), ignoreCase = true) }
@@ -65,10 +95,16 @@ sealed interface NewMessageState {
         /** One person is a direct message, never a group. */
         val isGroup: Boolean get() = picked.size > 1
 
-        val canSubmit: Boolean get() = !opening && picked.size in 1..GROUP_MAX_OTHERS
+        val canSubmit: Boolean get() = !opening && picked.size in 1..GROUP_MAX_OTHERS && !(isGroup && waits)
 
-        /** A group's POST is out: the sheet stays, or a second one could be sent beside it. */
-        val creating: Boolean get() = opening && isGroup
+        /** A group's POST is out: the sheet stays, or nothing would tell the user what came of it. */
+        val creating: Boolean get() = opening && isGroup && !finding
+
+        /** The sheet says that a group exists which the user can read. */
+        val canOpenEarlier: Boolean get() = !opening && (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade)
+
+        /** The same people under the same key are the same request. */
+        val people: Set<String> get() = picked.mapTo(mutableSetOf()) { it.lowercase() }
     }
 
     data object Failed : NewMessageState
@@ -98,6 +134,7 @@ class ChatsViewModel @Inject constructor(
     private val projects: ProjectRepository = ProjectRepository(),
     private val closedChannels: ClosedChannels = ClosedChannels(),
     private val lostTexts: LostTexts = LostTexts(),
+    private val attempts: GroupAttempts = GroupAttempts(),
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -156,6 +193,20 @@ class ChatsViewModel @Inject constructor(
 
     /** Grows when the picker opens, submits or closes: an answer asked before that has no place in it. */
     private var pickerGeneration = 0
+
+    /** One stay of the sheet on screen, and the groups being created where it was opened. */
+    private class Form(val signIn: Int, val slug: String, val attempt: CreateAttempt<Set<String>>) {
+        val opening = attempt.open()
+
+        /** A group that exists and the people in it by its row, asked for only when what was ticked does not tell. */
+        var row: Pair<String, String?>? = null
+
+        /** The group's POST that is out. */
+        var sending: CreateAttempt.Sending<Set<String>>? = null
+    }
+
+    private var form: Form? = null
+    private var formJob: Job? = null
 
     /** Whose picker a request was made for. */
     private data class Asked(val slug: String, val generation: Int)
@@ -251,9 +302,12 @@ class ChatsViewModel @Inject constructor(
     fun startNewMessage() {
         val current = slug.value ?: return
         if (creating()) return
+        val signIn = signIns.current ?: return
         openings.ask()
         val asked = nextRequest(current)
-        newMessageState.value = NewMessageState.Loading
+        // "Retry" is of the same stay.
+        if (form?.let { it.signIn == signIn && it.slug == current } != true) follow(Form(signIn, current, attempts.of(signIn, current)))
+        show(NewMessageState.Loading)
         newMessageJob = viewModelScope.launch {
             val answer = try {
                 NewMessageState.Ready(conversations.members(current))
@@ -264,8 +318,65 @@ class ChatsViewModel @Inject constructor(
             } catch (_: Exception) {
                 NewMessageState.Failed
             }
-            if (asked.stillCurrent) newMessageState.value = answer
+            if (asked.stillCurrent) show(answer)
         }
+    }
+
+    /** What is known of the groups changes the words of an open sheet at once. */
+    private fun follow(next: Form) {
+        formJob?.cancel()
+        form = next
+        formJob = viewModelScope.launch {
+            next.attempt.state.flatMapLatest { state ->
+                val id = state.earlier(next.opening, emptySet())?.takeIf { it.content == null }?.id ?: return@flatMapLatest flowOf(null)
+                combine(conversations.observe(next.slug), closedChannels.ids) { rows, _ ->
+                    id to rows.firstOrNull { it.id == id && id !in closedChannels }?.name
+                }
+            }.collect {
+                next.row = it
+                if (form === next) newMessageState.value?.let(::show)
+            }
+        }
+    }
+
+    private fun show(state: NewMessageState?) {
+        val now = form
+        newMessageState.value = if (state is NewMessageState.Ready && now != null) state.told(now) else state
+        if (state == null) {
+            formJob?.cancel()
+            form = null
+        }
+    }
+
+    /**
+     * With the words about the groups of its workspace. An api from before the key ignores it, and nothing in its answers says
+     * so: the words for a lost answer promise no more than "should" and "may".
+     */
+    private fun NewMessageState.Ready.told(form: Form): NewMessageState.Ready {
+        val state = form.attempt.state.value
+        val people = people
+        val earlier = state.earlier(form.opening, people)
+        val notice = when {
+            earlier != null -> when {
+                earlier.id == null -> GroupNotice.EarlierLeft
+                earlier.isJustMade -> GroupNotice.JustMade
+                else -> GroupNotice.EarlierExists(namesOf(earlier, form))
+            }
+            // One person is a direct message, which is never made twice.
+            !isGroup || state.isSending || state.unanswered.isEmpty() -> null
+            state.unanswered.all { it == people } -> GroupNotice.MayExist
+            else -> GroupNotice.EarlierMayExist
+        }
+        return copy(notice = notice, hasDoubt = state.unanswered.isNotEmpty(), waits = state.isSending && form.sending == null)
+    }
+
+    private fun NewMessageState.Ready.namesOf(earlier: CreateAttempt.Earlier<Set<String>>, form: Form): String? {
+        val names = earlier.content?.let { made -> members.filter { it.userId.lowercase() in made }.joinToString(", ") { it.name } }
+            ?: form.row?.takeIf { it.first == earlier.id }?.second
+        if (names.isNullOrBlank()) return null
+        if (names.length <= NAMES_MAX) return names
+        val cut = if (names[NAMES_MAX - 1].isHighSurrogate()) NAMES_MAX - 1 else NAMES_MAX
+        return names.take(cut).trimEnd(' ', ',') + "\u2026"
     }
 
     /** Stops what the picker asked before; the request made next is the only one with a say in it. */
@@ -276,7 +387,9 @@ class ChatsViewModel @Inject constructor(
 
     /** The user closes the sheet: not while a group's POST is out. */
     fun dismissNewMessage() {
-        if (!creating()) cancelNewMessage()
+        if (creating()) return
+        form?.let { it.attempt.close(it.opening) }
+        cancelNewMessage()
     }
 
     private fun creating(): Boolean = (newMessageState.value as? NewMessageState.Ready)?.creating == true
@@ -285,7 +398,18 @@ class ChatsViewModel @Inject constructor(
     private fun cancelNewMessage() {
         newMessageJob?.cancel()
         pickerGeneration++
-        newMessageState.value = null
+        form?.giveUp()
+        show(null)
+    }
+
+    /** Whatever its answer will be, nobody is told: the group may exist, and the next press finds it. */
+    private fun Form.giveUp() {
+        sending?.let { attempt.failed(CreateFailure.Lost, it, isShown = false) }
+        sending = null
+    }
+
+    override fun onCleared() {
+        form?.giveUp()
     }
 
     fun togglePerson(userId: String) = updateReady { it.copy(picked = if (userId in it.picked) it.picked - userId else it.picked + userId) }
@@ -295,68 +419,174 @@ class ChatsViewModel @Inject constructor(
     /** A change to the picker, unless a request is out. */
     private fun updateReady(change: (NewMessageState.Ready) -> NewMessageState.Ready) {
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
-        if (!ready.opening) newMessageState.value = change(ready)
+        if (!ready.opening) show(change(ready))
     }
 
-    /** The sheet's button: a direct message with the one person picked, or a group with several (UL-625). */
+    /**
+     * The sheet's button: a direct message with the one person picked, or a group with several (UL-625). A press sends one
+     * request, and nothing is sent without one. A group's repeats its key while an earlier answer is missing: the server then
+     * opens the group it has made (UL-1061).
+     */
     fun submitNewMessage() {
-        val signIn = signIns.current ?: return
         val current = slug.value ?: return
+        val form = form?.takeIf { it.signIn == signIns.current && it.slug == current } ?: return
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
         if (!ready.canSubmit) return
+        if (ready.isGroup) {
+            form.sending = form.attempt.begin(ready.people, form.opening) ?: return
+        }
         val asked = nextRequest(current)
-        newMessageState.value = ready.copy(opening = true, failed = null)
+        show(ready.copy(opening = true, failed = null))
         val wish = openings.ask()
+        val sending = form.sending
         newMessageJob = viewModelScope.launch {
-            val sent = conversations.asking()
-            val result = if (ready.isGroup) {
-                groups.create(current, ready.picked.toList())
-            } else {
-                conversations.openDirectMessage(current, ready.picked.single())
-            }
-            if (!asked.stillCurrent) return@launch
-            var isThere = true
-            if (result is OpenResult.Opened) {
-                // Named and known for a group even when the list cannot be read.
-                isThere = list(current, result.channelId, ready, sent)
-                if (!asked.stillCurrent) return@launch
-            }
-            when (result) {
-                is OpenResult.Opened -> {
-                    newMessageState.value = null
-                    // At once: an opening that waited for the list could take the user away from
-                    // wherever they went meanwhile, with a draft there. The list catches up behind.
-                    if (isThere) openings.offer(ChannelOpening(result.channelId, signIn, current, wish, yields = true))
-                    refresh()
-                }
-                OpenResult.SignInEnded -> newMessageState.value = null
-                else -> {
-                    // Released at once; what is read next must not hold the sheet.
-                    newMessageState.value = ready.copy(opening = false, failed = result)
-                    if (result == OpenResult.MayHaveBeenCreated) {
-                        refresh()
-                    } else if (result == OpenResult.Forbidden || result == OpenResult.GroupRefused) {
-                        val members = reloadedMembers(current) ?: return@launch
-                        if (!asked.stillCurrent) return@launch
-                        val there = members.mapTo(mutableSetOf()) { it.userId }
-                        updateReady { it.copy(members = members, picked = it.picked.filterTo(mutableSetOf()) { id -> id in there }) }
-                    }
+            // Of the sheet's own sign-in to the end.
+            signIns.boundOr(Unit, form.signIn) {
+                val sent = conversations.asking()
+                if (sending != null) {
+                    val result = groups.create(current, ready.picked.toList(), sending.key)
+                    if (!form.isStillAsking(asked)) return@boundOr
+                    groupAnswered(result, form, sending, ready, asked, sent, wish)
+                } else {
+                    val result = conversations.openDirectMessage(current, ready.picked.single())
+                    if (!asked.stillCurrent) return@boundOr
+                    if (result is OpenResult.Opened) openMade(result.channelId, form, ready, asked, sent, wish) else notOpened(result, ready, asked)
                 }
             }
         }
+    }
+
+    /** False when the sheet is gone, also when its workspace has changed and nobody has closed it yet. */
+    private fun Form.isStillAsking(asked: Asked): Boolean = asked.stillCurrent.also { if (!it) giveUp() }
+
+    private suspend fun groupAnswered(
+        result: CreateGroupResult,
+        form: Form,
+        sending: CreateAttempt.Sending<Set<String>>,
+        ready: NewMessageState.Ready,
+        asked: Asked,
+        sent: ConversationRepository.Asked,
+        wish: Int,
+    ) {
+        when (result) {
+            is CreateGroupResult.Created -> openMade(result.channelId, form, ready, asked, sent, wish)
+            is CreateGroupResult.Failed -> {
+                val failure = result.failure
+                form.sending = null
+                form.attempt.failed(failure, sending, isShown = true)
+                if (failure == CreateFailure.Refused) {
+                    notOpened(if (result.neverLeft) OpenResult.Offline else OpenResult.GroupRefused, ready, asked)
+                } else {
+                    // The attempt says it. Released at once; what is read next must not hold the sheet.
+                    show(ready.copy(opening = false, failed = null))
+                    if (failure is CreateFailure.KeyUsed) failure.id?.let(conversations::noteSeen)
+                    refresh()
+                }
+            }
+            CreateGroupResult.SignInEnded -> show(null)
+        }
+    }
+
+    /** The server has made or found it: the sheet goes, and the conversation opens. */
+    private suspend fun openMade(channelId: String, form: Form, ready: NewMessageState.Ready, asked: Asked, sent: ConversationRepository.Asked, wish: Int) {
+        conversations.noteSeen(channelId)
+        // Named and known for a group even when the list cannot be read.
+        val isThere = list(asked.slug, channelId, ready, sent)
+        if (!form.isStillAsking(asked)) return
+        // Only now: until here the sheet could go without a word of the group.
+        form.sending?.let { form.attempt.made(channelId, it, isShown = true) }
+        form.sending = null
+        show(null)
+        // At once: an opening that waited for the list could take the user away from
+        // wherever they went meanwhile, with a draft there. The list catches up behind.
+        if (isThere) openings.offer(ChannelOpening(channelId, form.signIn, asked.slug, wish, yields = true))
+        refresh()
+    }
+
+    private suspend fun notOpened(result: OpenResult, ready: NewMessageState.Ready, asked: Asked) {
+        if (result == OpenResult.SignInEnded) return show(null)
+        // Released at once; what is read next must not hold the sheet.
+        show(ready.copy(opening = false, failed = result))
+        if (result != OpenResult.Forbidden && result != OpenResult.GroupRefused) return
+        val members = reloadedMembers(asked.slug) ?: return
+        if (!asked.stillCurrent) return
+        val there = members.mapTo(mutableSetOf()) { it.userId }
+        updateReady { it.copy(members = members, picked = it.picked.filterTo(mutableSetOf()) { id -> id in there }) }
+    }
+
+    /**
+     * The button of a notice that a group exists already. One that is listed and not closed here opens at once. Any other is
+     * asked for itself: a list can lack a group that exists, and a row can outlive a removal. Only its refusal or a removal
+     * heard meanwhile says that the user is out.
+     */
+    fun openEarlierGroup() {
+        val current = slug.value ?: return
+        val form = form?.takeIf { it.signIn == signIns.current && it.slug == current } ?: return
+        val ready = newMessageState.value as? NewMessageState.Ready ?: return
+        if (ready.opening) return
+        val id = form.attempt.state.value.earlier(form.opening, ready.people)?.id ?: return
+        val asked = nextRequest(current)
+        show(ready.copy(opening = true, finding = true, failed = null))
+        val wish = openings.ask()
+        newMessageJob = viewModelScope.launch {
+            signIns.boundOr(Unit, form.signIn) {
+                val failed = if (id !in closedChannels && isListed(current, id)) null else ask(form, id)
+                if (!asked.stillCurrent) return@boundOr
+                if (failed != null) return@boundOr show(ready.copy(opening = false, failed = failed.reason))
+                form.attempt.close(form.opening)
+                show(null)
+                openings.offer(ChannelOpening(id, form.signIn, current, wish, yields = true))
+                // The group answers: its messages are asked for again, and that opens it.
+                if (id in closedChannels) closedChannels.retry(id)
+                refresh()
+            }
+        }
+    }
+
+    /** [reason] is null when the notice itself says it. */
+    private class NotFound(val reason: OpenResult?)
+
+    /** Null when the group can open. */
+    private suspend fun ask(form: Form, id: String): NotFound? {
+        val sent = conversations.asking()
+        val seen = conversations.accesses(id)
+        val found = groups.find(form.slug, id)
+        val isGone = when (found) {
+            is FoundGroup.Readable ->
+                if (add(form.slug, id, ConversationKind.GROUP, found.name, sent)) return null else conversations.isRemovedSince(id, sent)
+            // Let in since the question: the refusal is the older news.
+            FoundGroup.Gone -> conversations.accesses(id) == seen || conversations.isRemovedSince(id, sent)
+            is FoundGroup.Unknown -> conversations.isRemovedSince(id, sent)
+        }
+        if (!isGone) return NotFound((found as? FoundGroup.Unknown)?.reason ?: OpenResult.Unavailable)
+        form.attempt.earlierIsGone(id)
+        return NotFound(reason = null)
+    }
+
+    /** False also when Room fails: the server is asked then. */
+    private suspend fun isListed(slug: String, channelId: String): Boolean = try {
+        conversations.isListed(slug, channelId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     /** False when the user is out of it again. */
     private suspend fun list(slug: String, channelId: String, ready: NewMessageState.Ready, sent: ConversationRepository.Asked): Boolean {
         val name = ready.members.filter { it.userId in ready.picked }.joinToString(", ") { it.name }
-        return try {
-            conversations.addCreated(slug, channelId, if (ready.isGroup) ConversationKind.GROUP else ConversationKind.DIRECT, name, asked = sent)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // It exists on the server; the list read brings it.
-            true
-        }
+        return add(slug, channelId, if (ready.isGroup) ConversationKind.GROUP else ConversationKind.DIRECT, name, sent)
+    }
+
+    private suspend fun add(slug: String, channelId: String, kind: ConversationKind, name: String, sent: ConversationRepository.Asked): Boolean = try {
+        conversations.addCreated(slug, channelId, kind, name, asked = sent)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (ended: SignInChangedException) {
+        throw ended
+    } catch (_: Exception) {
+        // It exists on the server; the list read brings it.
+        true
     }
 
     /** Null when they cannot be read: the list on screen stays. */
@@ -408,6 +638,9 @@ class ChatsViewModel @Inject constructor(
 
     companion object {
         private const val SWITCH_TIMEOUT_MS = 5_000L
+
+        /** Of the names in a notice, in characters. */
+        private const val NAMES_MAX = 40
 
         /**
          * Channels under their project, in the server's order; then direct messages and groups. With the project list

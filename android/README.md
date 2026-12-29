@@ -276,9 +276,20 @@ Versions without a path in their filter leave its links to the browser.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
   make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed
-  (it ends within 30 seconds at the latest). That route makes a group every time, so it goes
-  through a client that never resends by itself (`singleShotClient`), and after an unclear answer the
-  list is read and the sheet says the group may exist. "About channel" of a group
+  (it ends within 30 seconds at the latest). It goes through a client that never resends by itself (`singleShotClient`).
+  - A lost answer makes no second group (UL-1061): the request carries a `clientRequestId`. `CreateAttempt` (`data/CreateAttempt.kt`,
+    for any api with such a key) keeps it while it is not known what became of everything sent under it: also when other people
+    are ticked, the sheet is closed, the workspace is switched or the activity ends. `GroupAttempts` has one for each sign-in and
+    workspace, and the sign-out clears them. In memory only: after the process ended a repeat can make a second group.
+  - A 201 opens the group, also the one that the first try made. A 409 `channel.client_request_id_reused` says that a group
+    with the earlier choice exists: the sheet offers "Open conversation", or says that the user has left it, and only another press makes
+    a separate one, with a new key. A press within 500 ms of that is taken for a double tap. A refusal (4xx but for 408, or a request that
+    never left) frees the key only when nothing earlier is in doubt. A sheet that is taken away while its request is out counts as a lost answer.
+  - An api from before the key ignores it, and the app cannot tell: the words say "should" and "may".
+  - "Open conversation" opens a listed group at once, and asks for any other or closed one itself (`GET …/channels/:id`): only its 403 or
+    404, or a `channel:removed` heard meanwhile, says that the user is out.
+
+  "About channel" of a group
   (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"
   (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 408, a 5xx or a
   timeout the app asks for the group itself (`GET …/channels/:id`), where again only `channel.not_found` confirms, and the POST is

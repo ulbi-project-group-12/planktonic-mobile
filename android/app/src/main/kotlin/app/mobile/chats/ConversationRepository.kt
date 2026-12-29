@@ -93,9 +93,6 @@ sealed interface OpenResult {
 
     /** The server refused the group (UL-625): somebody picked may be gone. */
     data object GroupRefused : OpenResult
-
-    /** No clear answer to a group's POST: it may exist, and asking again would make a second one. */
-    data object MayHaveBeenCreated : OpenResult
 }
 
 /**
@@ -212,6 +209,12 @@ class ConversationRepository @Inject constructor(
 
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
+
+    /** The server named the channel as one the user is in: an older "not found" that is still on its way says nothing any more. */
+    fun noteSeen(channelId: String) = access.note(channelId)
+
+    /** Whether the stored list of [slug] has the channel, and nothing says that it is lost. */
+    suspend fun isListed(slug: String, channelId: String): Boolean = !isLost(channelId) && dao.workspaceRows(slug).any { it.id == channelId }
 
     /** See [ChannelAccess.observeLosses]. */
     fun observeLosses(channelId: String): Flow<Int> = access.observeLosses(channelId)
@@ -596,6 +599,9 @@ class ConversationRepository @Inject constructor(
 
     /** For [addCreated], before the request is sent. */
     suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock) }
+
+    /** A `channel:removed` was heard after the request was [asked]. */
+    suspend fun isRemovedSince(channelId: String, asked: Asked): Boolean = unreadLock.withLock { (removedAt[channelId] ?: -1) > asked.at }
 
     /**
      * A conversation the server has just made or found (UL-625): it is listed by what is known of it
