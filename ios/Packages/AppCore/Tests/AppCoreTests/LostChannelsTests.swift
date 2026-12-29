@@ -418,6 +418,25 @@ struct LostChannelsTests {
         #expect(await reads(device, general) <= 1)
     }
 
+    /// Something showed the channel while the question was out: nothing goes, but the refusal was heard.
+    @Test func aLossOvertakenByAReturnOnlyClosesTheChannel() async throws {
+        let device = try await world()
+        try await write("kept", in: general, on: device)
+        let feed = device.app.feed(general)
+        await device.server.close(general)
+        let read = await device.server.gate("?limit=1")
+        await device.app.directory.load(workspace: "team")
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.server.open(general)
+        device.app.directory.noteSeen([general])
+        #expect(feed.closings == 0)
+        await read.release.raise()
+        await idle(device)
+        #expect(bodies(device, general) == ["kept"])
+        #expect(feed.closings == 1)
+    }
+
     /// Only a draft is there.
     @Test func aDraftGoesWithALostChannel() async throws {
         let device = try await world()

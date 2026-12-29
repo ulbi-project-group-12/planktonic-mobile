@@ -813,10 +813,13 @@ struct ForwardRequestTests {
     @Test func aChannelNotFoundWithAReadableSourceWasTheTarget() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
+        let source = try #require(world.directory.feed(for: general, authorID: me))
+        let target = try #require(world.directory.feed(for: random, authorID: me))
         await world.server.set(channels: [channel(general, "general")], of: "BE")
         await world.server.answer(forwards: refusal(404, "channel.not_found"))
         await model.submit()
         #expect(model.failure == .targetGone)
+        #expect(target.closings == 1 && source.closings == 0)
         #expect(model.preview == "original text")
         #expect(!model.targets.map(\.id).contains(random))
         #expect(!model.canSubmit)

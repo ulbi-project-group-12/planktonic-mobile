@@ -554,6 +554,24 @@ struct ChannelAboutTests {
         #expect(about.loadFailed)
     }
 
+    /// "Channel not found" to any request of the screen closes the channel's feed, until its own read. The right to a change
+    /// alone does not.
+    @Test(arguments: ["GET \(invitesPath)", "POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"], [true, false])
+    func aRefusalClosesTheFeed(key: String, isLoss: Bool) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        let feed = try world.feed()
+        await world.server.set(key, isLoss ? channelGone : refusal(403, "channel.invite_forbidden"))
+        switch key {
+        case "GET \(invitesPath)": await about.load()
+        case "POST \(invitesPath)": await about.invite(linus)
+        case "DELETE \(invitePath)": await about.revoke(inviteID)
+        default: await about.remove(grace)
+        }
+        #expect(feed.closings == (isLoss ? 1 : 0))
+    }
+
     @Test(arguments: ["POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"])
     func aChangeInAChannelThatIsGoneShowsNothingMore(key: String) async throws {
         let world = ChannelWorld()
@@ -1253,6 +1271,17 @@ struct ChannelInvitationTests {
     private let sideAccept = "POST /api/workspaces/side/channels/\(secret)/invites/\(inviteID)/accept"
 
     private let sideBase = "GET /api/workspaces/side/channels/\(secret)"
+
+    /// The invitation is refused, and so is the channel, which is open in a window.
+    @Test func aRefusedInvitationClosesTheFeed() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited()
+        let feed = try world.feed()
+        await world.server.set("POST \(acceptPath)", refusal(404, "invite.not_found"))
+        await world.server.set("GET \(base)", channelGone)
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == .unavailable && feed.closings == 1)
+    }
 
     /// Removed between the two presses, whether the device has heard of it or not.
     @Test(arguments: [false, true], [channelGone, refusal(500), (offline, "")])

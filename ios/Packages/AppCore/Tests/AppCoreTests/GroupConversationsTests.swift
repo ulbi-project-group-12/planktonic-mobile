@@ -1225,6 +1225,8 @@ struct GroupAboutTests {
         await gate.release.raise()
         await leave.value
         expectKept(world, about, feed)
+        // The refusal was heard, and no answer about the group itself.
+        #expect(feed.closings == (status == 404 && unclear ? 1 : 0))
     }
 
     /// The same while the group is asked for: it is asked for once more, and no third time.
@@ -1253,6 +1255,7 @@ struct GroupAboutTests {
         }
         await leave.value
         expectKept(world, about, feed)
+        #expect(feed.closings == (twice ? 1 : 0))
         #expect(await world.transport.count(detailPath) == 2)
     }
 
