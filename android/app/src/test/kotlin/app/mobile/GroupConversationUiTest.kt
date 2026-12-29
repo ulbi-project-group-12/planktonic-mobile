@@ -14,7 +14,10 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -53,6 +56,7 @@ import app.mobile.ui.chats.ChannelSection
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.GroupNotice
+import app.mobile.ui.chats.MORE_BELOW
 import app.mobile.ui.chats.NewMessageContent
 import app.mobile.ui.chats.NewMessageSheet
 import app.mobile.ui.chats.NewMessageState
@@ -196,6 +200,16 @@ class GroupConversationUiTest {
                 val error = compose.onNodeWithText(compose.text(if (next.failed == OpenResult.Offline) R.string.error_offline else R.string.new_message_group_failed))
                 assertTrue("$where: a line of the error is seen at once", error.fetchSemanticsNode().boundsInRoot.height / density >= if (fontScale > 1f) 33f else 19.5f)
             }
+            // An arrow says that there is more, exactly while there is.
+            fun arrows() = compose.onAllNodesWithTag(MORE_BELOW).fetchSemanticsNodes().size
+            val scroll = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange).and(hasAnyDescendant(hasText(last))).and(hasScrollToIndexAction().not()))
+            fun rest() = scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].let { it.maxValue() - it.value() }
+            assertEquals("$where: ${rest()}", if (rest() > 0f) 1 else 0, arrows())
+            if (window < 400 && last == "Open conversation") assertEquals("$where: it starts below", 1, arrows())
+            compose.onNodeWithText("Choose two to 49 people from this workspace.").performScrollTo()
+            compose.waitForIdle()
+            assertEquals("$where: ${rest()}", if (rest() > 0f) 1 else 0, arrows())
+            assertEquals("$where: the button stays", bounds, button().first)
             val words = compose.onNodeWithText(last).performScrollTo()
             assertTrue(where, words.fetchSemanticsNode().boundsInRoot.let { it.height > 0 && it.bottom <= bounds.top + 0.5f })
             if (last == "Open conversation") {
@@ -226,6 +240,19 @@ class GroupConversationUiTest {
     @Test @Config(qualifiers = "w411dp-h891dp") fun everythingFitsInATallWindow() = everythingFits(1f)
 
     @Test @Config(qualifiers = "w411dp-h891dp") fun everythingFitsInATallWindowWithLargeText() = everythingFits(2f)
+
+    /** Everybody else has left the workspace: what is known of an earlier group has the room. */
+    @Test @Config(qualifiers = "w640dp-h360dp-land")
+    fun anEmptyWorkspaceShowsTheEarlierGroupInALowWindow() {
+        val state = NewMessageState.Ready(emptyList(), notice = GroupNotice.EarlierExists(null))
+        var opened = 0
+        compose.setContent { NewMessageSheet(state, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = {}, onOpenEarlier = { opened++ }) }
+        val button = compose.onNodeWithText("Open conversation").fetchSemanticsNode()
+        assertEquals("all of it is seen at once", button.size.height.toFloat(), button.boundsInRoot.height, 0.5f)
+        compose.onNodeWithText("Open conversation").performClick()
+        assertEquals(1, opened)
+        compose.onNodeWithText(compose.text(R.string.new_message_nobody)).performScrollTo().assertExists()
+    }
 
     private fun ComposeContentTestRule.text(id: Int): String = RuntimeEnvironment.getApplication().getString(id)
 

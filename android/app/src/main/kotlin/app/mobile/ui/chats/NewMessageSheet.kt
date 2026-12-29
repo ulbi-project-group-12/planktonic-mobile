@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -133,8 +134,8 @@ private fun ColumnScope.People(
     onOpenEarlier: () -> Unit,
 ) {
     if (state.members.isEmpty()) {
-        Notices(state, onOpenEarlier, Modifier.weight(1f, fill = false))
-        Centered { Text(stringResource(R.string.new_message_nobody), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        val nobody = stringResource(R.string.new_message_nobody)
+        if (state.hasNotices) Notices(state, onOpenEarlier, hint = nobody) else Centered { Text(nobody, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         return
     }
     val hasNotices = state.hasNotices
@@ -193,39 +194,53 @@ private val NewMessageState.Ready.hasNotices: Boolean get() = hasDoubt || notice
 
 /**
  * What went wrong now, what is known of the groups asked for before, and the [hint]. It scrolls where there is no room for all
- * of it, and starts from the top with each new text.
+ * of it, with an arrow at the edge while there is more below, and starts from the top with each new text.
  */
 @Composable
-private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, modifier: Modifier = Modifier, hint: String? = null) {
+private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, hint: String) {
     val notice = state.notice
     val isDoubt = notice == GroupNotice.MayExist || notice == GroupNotice.EarlierMayExist
     val scroll = rememberScrollState()
     LaunchedEffect(notice, state.failed) { scroll.scrollTo(0) }
-    Column(
-        modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        state.failed?.let {
-            Text(
-                stringResource(openErrorText(it)),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            state.failed?.let {
+                Text(
+                    stringResource(openErrorText(it)),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            if (state.hasDoubt) {
+                // Both take their room, seen or not: the rows above stay where they are while people are ticked.
+                Box {
+                    Notice(stringResource(R.string.new_message_group_unknown), isShown = notice == GroupNotice.MayExist)
+                    Notice(stringResource(R.string.new_message_group_earlier_unknown), isShown = notice == GroupNotice.EarlierMayExist)
+                }
+            }
+            if (notice != null && !isDoubt) Notice(earlierText(notice), isShown = true)
+            if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
+                OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
+            }
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        // In the margin beside the text. The scrolling itself is told to a screen reader.
+        if (scroll.canScrollForward) {
+            Icon(
+                painterResource(R.drawable.ic_arrow_drop_down),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.BottomEnd).testTag(MORE_BELOW),
             )
         }
-        if (state.hasDoubt) {
-            // Both take their room, seen or not: the rows above stay where they are while people are ticked.
-            Box {
-                Notice(stringResource(R.string.new_message_group_unknown), isShown = notice == GroupNotice.MayExist)
-                Notice(stringResource(R.string.new_message_group_earlier_unknown), isShown = notice == GroupNotice.EarlierMayExist)
-            }
-        }
-        if (notice != null && !isDoubt) Notice(earlierText(notice), isShown = true)
-        if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
-            OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
-        }
-        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+/** For tests: the arrow while the notices go on below. */
+const val MORE_BELOW = "more_below"
 
 @Composable
 private fun Notice(text: String, isShown: Boolean) {
