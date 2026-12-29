@@ -64,7 +64,10 @@ class ClosedChannelUiTest {
     private val rows = (1L..80L).map(::item)
     private var ui by mutableStateOf(FeedUi(items = rows))
 
-    private fun feed() = compose.setContent {
+    private fun feed() = compose.setContent { Feed() }
+
+    @androidx.compose.runtime.Composable
+    private fun Feed() {
         AppTheme {
             Surface(androidx.compose.ui.Modifier.fillMaxSize()) {
                 ChannelFeed(ui, onLoadOlder = {}, onRefresh = { done += "again" }, onSend = { true }, onRetry = {}, actions = MessageActions(onSave = { _, _ -> }))
@@ -99,6 +102,33 @@ class ClosedChannelUiTest {
         assertEquals(top, compose.onNodeWithText(shown).getUnclippedBoundsInRoot().top)
     }
 
+    /** The phone is turned while the channel is closed, and messages came meanwhile. */
+    @Test
+    fun aRotationWhileClosedKeepsThePlaceToo() {
+        val tester = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        tester.setContent { Feed() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.waitForIdle()
+        val shown = rows.first { compose.onAllNodes(androidx.compose.ui.test.hasText(it.body)).fetchSemanticsNodes().isNotEmpty() && it.seq!! > 30 }.body
+        val top = compose.onNodeWithText(shown).getUnclippedBoundsInRoot().top
+        close()
+        repeat(2) { tester.emulateSavedInstanceStateRestore() }
+        ui = ui.copy(closure = ChannelClosure.OPEN, items = rows + (81L..95L).map { item(it) })
+        compose.waitForIdle()
+        assertEquals(top, compose.onNodeWithText(shown).getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
+    fun aRotationWhileClosedKeepsTheEndToo() {
+        val tester = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        tester.setContent { Feed() }
+        close()
+        tester.emulateSavedInstanceStateRestore()
+        ui = ui.copy(closure = ChannelClosure.OPEN, items = rows + item(81) + item(82))
+        compose.waitForIdle()
+        compose.onNodeWithText("msg 82").assertIsDisplayed()
+    }
+
     @Test
     fun aReaderAtTheEndComesBackToTheEnd() {
         feed()
@@ -119,7 +149,7 @@ class ClosedChannelUiTest {
         compose.onNodeWithText(CLOSED).assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithText("Try again").performClick()
         assertEquals(listOf("again"), done)
-        ui = ui.copy(refreshing = true)
+        ui = ui.copy(asking = true)
         compose.onNodeWithText("Try again").assertIsNotEnabled()
         reopen()
         compose.onNodeWithText("Add to saved").assertDoesNotExist()
@@ -226,11 +256,16 @@ class ClosedChannelUiTest {
     @Test
     fun theListTellsItWithoutTheChannel() {
         var selected by mutableStateOf<String?>(null)
-        compose.setContent { AppTheme { ChannelListPane(ChatsUi(emptyList(), lost = listOf(lost("a"))), selected, {}) } }
+        var closed by mutableStateOf(setOf("$CHANNEL"))
+        compose.setContent { AppTheme { ChannelListPane(ChatsUi(emptyList(), lost = listOf(lost("a")), closed = closed), selected, {}) } }
         compose.onNodeWithText("You have lost access to a channel. 1 message of yours was not sent.").assertIsDisplayed()
         selected = "$CHANNEL"
         compose.waitForIdle()
         compose.onNodeWithText("Copy my text").assertDoesNotExist()
+        // Open again, and no list has it yet: its feed does not tell it.
+        closed = emptySet()
+        compose.waitForIdle()
+        compose.onNodeWithText("Copy my text").assertIsDisplayed()
     }
 
     @Test

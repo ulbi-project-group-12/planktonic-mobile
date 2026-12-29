@@ -227,6 +227,94 @@ class ClosedChannelTest {
         }
     }
 
+    /** One press is told a long time and the next one a short one. */
+    @Test
+    fun aShorterLimitEndsNoLongerOne() = feedTest {
+        refuses { httpError(403) }
+        read()
+        val asked = questions
+        for (seconds in listOf(1800, 10)) {
+            api.accessAnswer = { httpError(429, """{"retryAfterSeconds":$seconds}""") }
+            world.messages.closedChannels.retry(world.channel)
+            world.later(1_000)
+        }
+        allows()
+        world.later(1_700_000)
+        assertEquals("the loop waits", asked + 2, questions)
+        world.later(110_000)
+        assertTrue("no longer than that", isOpen)
+    }
+
+    /** "Try again" of the feed is the same question as everywhere, and its limit is known to all. */
+    @Test
+    fun theFeedAsksAsTheOthersDo() = feedTest {
+        refuses { httpError(403) }
+        read()
+        val asked = questions
+        val pages = api.listArgs.size
+        val gate = CompletableDeferred<Unit>()
+        api.accessAnswer = { gate.await(); httpError(429, """{"retryAfterSeconds":1800}""") }
+        repeat(2) { model.refresh() }
+        world.now()
+        assertEquals("one at a time", asked + 1, questions)
+        assertTrue(model.asking.value)
+        gate.complete(Unit)
+        world.now()
+        assertFalse(model.asking.value)
+        allows()
+        world.later(1_700_000)
+        assertEquals(asked + 1, questions)
+        assertEquals("no page of its own", pages, api.listArgs.size - (questions - asked))
+        assertTrue(isClosed)
+        model.refresh()
+        settle()
+        assertTrue(isOpen)
+    }
+
+    /** The jump was refused: "Try again" goes to its message once the channel is open, and nobody else does. */
+    @Test
+    fun aRefusedJumpIsRepeatedOnceTheChannelOpens() {
+        for (isPressed in listOf(true, false)) feedTest(count = 99) {
+            refuses { httpError(403) }
+            model.jumpTo(20)
+            world.later(1_000)
+            assertTrue(isClosed)
+            if (isPressed) model.refresh()
+            world.now()
+            assertTrue(isClosed)
+            val jump = model.jumpToken.value
+            allows()
+            world.later(20_000)
+            assertTrue(isOpen)
+            assertEquals("pressed: $isPressed", isPressed, model.jumpToken.value != jump && 20L in seqs.orEmpty())
+        }
+    }
+
+    /** A removal that was noted takes what was written before it: what is newer stays, and nobody but the ledger closes it in the next process. */
+    @Test
+    fun whatARemovalLeavesBehindKeepsTheChannelClosedInTheNextProcess() {
+        for (isAll in listOf(true, false)) feedTest {
+            val preferences = FakePreferences()
+            val messages = MessageRepository(
+                world.messageDao, SessionApi(api), SessionApi(world.workspaceApi), world.users, FakeSendScheduler(), Clock { 1L },
+                world.tokens.signIns, closedChannels = ClosedChannels(preferences.file("closed")),
+            )
+            api.createFailure = { IOException("offline") }
+            messages.send(world.channel, "early")
+            val early = world.messageDao.messages.value.single { it.id == null }.clientMsgId
+            messages.send(world.channel, "late")
+            messages.leaveChannel(world.channel, closesChat = { false }) { _, delete -> delete(if (isAll) null else setOf(early)).let { true } }
+            assertEquals(if (isAll) emptyList() else listOf("late"), world.messageDao.messages.value.map { it.body })
+            assertTrue(world.channel in messages.closedChannels)
+            preferences.restart()
+            assertEquals("all: $isAll", !isAll, world.channel in ClosedChannels(preferences.file("closed")))
+            // Written after the removal: something is there again.
+            messages.send(world.channel, "after it")
+            preferences.restart()
+            assertTrue(world.channel in ClosedChannels(preferences.file("closed")))
+        }
+    }
+
     /** Room fails while the feed that opened looks for its rows, and another account signs in. */
     @Test
     fun whatAnOpenedFeedStillLooksForIsNotReadForTheNextAccount() = feedTest(main = StandardTestDispatcher()) {
@@ -256,7 +344,7 @@ class ClosedChannelTest {
         refuses { httpError(403) }
         read()
         assertTrue(isClosed)
-        assertTrue(model.keepsText.value)
+        assertEquals(true, model.keepsText.value)
         allows()
         world.later(10_000)
         assertTrue(isOpen)

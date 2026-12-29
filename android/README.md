@@ -395,17 +395,19 @@ Versions without a path in their filter leave its links to the browser.
     the same (`LostTexts`), with "Copy my text", in the closed channel and thread, and over the chat list for whoever is elsewhere, without
     the channel's name: "was not sent" when it never left or was clearly refused, "may not have been sent" when a request left without a clear
     answer. In memory only, until it is closed, the sign-in ends or the server turns out to have it, whichever is heard first. Files are named,
-    not copied. A leave that ends with a 204 tells nothing. Its own `channel:removed` may come before that answer, so what goes meanwhile
-    waits for it, and is told when the answer is another one. A leave that ends with the user in the group is over: a later loss is told.
-    What was told stays told when the user leaves afterwards.
+    not copied. The one rule: told is what was pressed and not heard of from the server since, in whichever order the loss, the server's copy
+    and the answer come; an edit is closed only by its very text. A leave with a 204 takes along what was pressed before it. Its own
+    `channel:removed` may come before that answer, so what goes meanwhile waits for it, and is told when the answer is another one. A leave
+    that ends with the user in the group is over: a later loss is told. What was told stays told when the user leaves afterwards.
   - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
-    said yes. So is a removed one that is refused afterwards: a page asked for in between may still bring rows. The sign-out clears them after
-    the rows.
+    said yes. So is a removed one that is refused afterwards (a page asked for in between may still bring rows), or in which something unsent
+    stays or is written. The sign-out clears them after the rows.
   - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A deletion that Room
     refuses is repeated in the same rhythm. A list
     that keeps naming a refused channel does not shorten that a second time. "Try again" goes out at once, also in the time of a 429, one at
-    a time for each channel; a 429 that it hears holds the loop. When a channel opens that no list has, one list is read for all of them.
+    a time for each channel, from the feed as from everywhere; a 429 that it hears holds the loop, also in the middle of a round, and of several
+    such times the last one to end counts. When a channel opens that no list has, one list is read for all of them.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

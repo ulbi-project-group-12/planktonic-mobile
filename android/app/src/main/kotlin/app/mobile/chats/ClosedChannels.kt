@@ -31,7 +31,7 @@ enum class ChannelClosure {
  * The channels of which nothing shows (UL-1055), by id in lower case: the server refused the reader, or they were removed. Each opens
  * again with a read of its messages that was asked for after that, see [ReactionLedger], the only one that changes this.
  *
- * [file] keeps the refused ones for the next process, which has their messages in Room; null: they end with the process.
+ * [file] keeps those that may have something in Room for the next process; null: they end with the process.
  */
 @Singleton
 class ClosedChannels(private val file: SecretFile? = null) {
@@ -43,27 +43,30 @@ class ClosedChannels(private val file: SecretFile? = null) {
     private val idsState = MutableStateFlow(written)
     val ids: StateFlow<Set<String>> = idsState.asStateFlow()
 
-    /** Those of [ids] that the server refused: something of them may be on the device. */
+    /** Those of [ids] that the server refused: they are asked about. */
     @Volatile
     var refused: Set<String> = written
         private set
 
     private val pressesFlow = MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    /** The reader asks to try again where no feed is at hand: `RealtimeSync` reads the channel. */
+    /** The reader asks to try again: `RealtimeSync` reads the channel. */
     val presses: SharedFlow<String> = pressesFlow
 
     fun retry(channelId: String) {
         pressesFlow.tryEmit(channelId)
     }
 
-    /** Under the lock of the ledger. */
-    internal fun set(ids: Set<String>, refused: Set<String>) {
+    /** By id in lower case, those that a press is asking about now. */
+    val asking = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Under the lock of the ledger. [stored]: those of which something may be on the device in the next process. */
+    internal fun set(ids: Set<String>, refused: Set<String>, stored: Set<String>) {
         this.refused = refused.toSet()
         if (idsState.value != ids) idsState.value = ids.toSet()
-        if (written == refused) return
+        if (written == stored) return
         // One that fails is tried again with the next change.
-        if (file?.write(if (refused.isEmpty()) null else refused.joinToString("\n").toByteArray()) != false) written = refused.toSet()
+        if (file?.write(if (stored.isEmpty()) null else stored.joinToString("\n").toByteArray()) != false) written = stored.toSet()
     }
 
     operator fun contains(channelId: String): Boolean = channelId.lowercase() in ids.value

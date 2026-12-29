@@ -21,6 +21,9 @@ interface EditTarget {
     /** The user did something with the edit: a leave asked for before is not about it. */
     fun noteWriting(edit: MessageEdit)
 
+    /** Save was pressed with [body]; null: the edit has just begun. */
+    fun noteSave(edit: MessageEdit, body: String?)
+
     /** Sends [body] over [MessageEdit.version]. */
     suspend fun update(edit: MessageEdit, body: String): ChangeResult
 
@@ -77,6 +80,7 @@ internal class MessageEditor(
             id = item.id, seq = seq, original = item.body, version = item.version, text = item.body,
         ).withNames()
         target.noteWriting(edit)
+        target.noteSave(edit, body = null)
         set(edit.copy(sent = unanswered[edit.key]?.takeIf { it.version >= edit.version }?.sent.orEmpty()))
         heardOfEdited = null
     }
@@ -134,6 +138,7 @@ internal class MessageEditor(
     /** [body] is what was in the field at the press; more may have been typed since. */
     private fun save(edit: MessageEdit, body: String) {
         val asked = edit.copy(saving = true, sent = (edit.sent - body + body).takeLast(FeedViewModel.SENT_KEPT), problem = null, retryAt = null, latest = null)
+        target.noteSave(asked, body)
         set(asked)
         heardSaved = false
         scope.launch {

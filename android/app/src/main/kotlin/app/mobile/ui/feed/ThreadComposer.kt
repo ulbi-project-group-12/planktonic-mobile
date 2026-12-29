@@ -443,6 +443,8 @@ class ThreadComposer internal constructor(
 
     override fun noteWriting(edit: MessageEdit) = messages.noteWriting(channelId)
 
+    override fun noteSave(edit: MessageEdit, body: String?) = messages.noteSave(edit.authorId, edit.clientMsgId, body)
+
     override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
         answer = null
         val (result, copy) = change(edit.id, edit.seq, ReplyChange.Edit(body, edit.version)) { threads.update(channelId, rootId, edit.id, body, edit.version) }
@@ -516,11 +518,11 @@ class ThreadComposer internal constructor(
         noteTyped()
     }
 
-    /** What the user has sent or saved here and the server has not confirmed; of it, what [only] names. */
+    /** What is written here for [LostTexts]; of it, what [only] names. */
     internal fun justSent(only: Set<String>?): List<LostText> {
         fun goes(name: String?) = only == null || name in only
         val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body, mayBeSent = it.maybeStored || it.clientMsgId == outgoing) }
-        val edit = editor.state.value?.takeIf { it.isUnsaved && goes(editName) }
+        val edit = editor.state.value?.takeIf { goes(editName) }
         return replies + listOfNotNull(edit?.lost(signIn, rootId))
     }
 

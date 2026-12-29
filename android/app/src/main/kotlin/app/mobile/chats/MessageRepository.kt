@@ -397,7 +397,12 @@ class MessageRepository @Inject constructor(
 
     fun noteWriting(channelId: String) {
         written.merge(channelId.lowercase(), 1, Int::plus)
-        lostTexts.noteBack(channelId)
+    }
+
+    /** Save was pressed on an edit of the message with [body]; null: a new edit of it begins. */
+    fun noteSave(authorId: String, clientMsgId: String, body: String?) {
+        val key = LostTexts.editKey(authorId, clientMsgId)
+        if (body == null) lostTexts.forgetPress(key) else lostTexts.press(key, body)
     }
 
     /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */
@@ -1341,6 +1346,7 @@ class MessageRepository @Inject constructor(
                 neverSent += message.clientMsgId
                 lostTexts.press(message.clientMsgId)
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
+                reactions.noteStored(channelId)
                 try {
                     scheduler.schedule(channelId)
                 } catch (_: Exception) {
@@ -1866,7 +1872,9 @@ class MessageRepository @Inject constructor(
             withContext(NonCancellable) {
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
                 var lost = emptyList<LostText>()
+                var keepsRows = false
                 val isRemoved = removeRow(unsent) { only ->
+                    keepsRows = only != null && !only.containsAll(unsent)
                     if (isLoss) lost = justSent(channelId, only)
                     dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only)
                 }
@@ -1875,6 +1883,7 @@ class MessageRepository @Inject constructor(
                 if (closesChat()) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
+                if (keepsRows) reactions.noteStored(channelId)
                 true
             }
         }

@@ -1,5 +1,6 @@
 package app.mobile
 
+import kotlinx.coroutines.flow.first
 import app.mobile.auth.Tokens
 import app.mobile.chats.DepartedChats
 import app.mobile.auth.SessionApi
@@ -75,6 +76,27 @@ class ChatsViewModelTest {
         tokens.save(null)
         tokens.save(Tokens("next", "next"))
         assertNull(viewModel.list.value)
+    }
+
+    @Test
+    fun theLostTextsAreOfTheAccountThatLooks() = runTest {
+        signedInto("team")
+        val tokens = signedInStore()
+        val texts = app.mobile.chats.LostTexts()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, newGroups(), DepartedChats(), lostTexts = texts)
+        val screen = backgroundScope.launch { viewModel.lost.collect {} }
+        texts.press("a")
+        texts.add(listOf(app.mobile.chats.LostText("a", "$CHANNEL", rootId = null, signIn = tokens.signIns.current!!, "my text")))
+        advanceUntilIdle()
+        assertEquals(listOf("my text"), viewModel.lost.value?.map { it.text })
+        screen.cancel()
+        advanceTimeBy(60_000)
+
+        texts.clear()
+        tokens.save(null)
+        tokens.save(Tokens("next", "next"))
+        assertNull(viewModel.lost.value)
+        assertEquals(emptyList<app.mobile.chats.LostText>(), viewModel.lost.first().orEmpty())
     }
 
     @Test

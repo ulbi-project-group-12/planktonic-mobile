@@ -251,9 +251,11 @@ class RealtimeSync @Inject constructor(
 
     /** "Try again" of a closed channel goes out at once, also in the time of a 429; one at a time for each. */
     private suspend fun answerPresses() {
-        val asked = ConcurrentHashMap.newKeySet<String>()
+        val asking = messages.closedChannels.asking
         messages.closedChannels.presses.collect { channelId ->
-            if (!asked.add(channelId)) return@collect
+            val id = channelId.lowercase()
+            if (id in asking.value) return@collect
+            asking.update { it + id }
             scope.launch {
                 try {
                     signIns.boundOr(Unit) {
@@ -266,7 +268,7 @@ class RealtimeSync @Inject constructor(
                     }
                 } catch (_: SignInChangedException) {
                 } finally {
-                    asked -= channelId
+                    asking.update { it - id }
                 }
             }
         }

@@ -21,6 +21,7 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
     val opened by viewModel.opened.collectAsStateWithLifecycle()
     val departed by viewModel.departed.collectAsStateWithLifecycle()
     val lost by viewModel.lost.collectAsStateWithLifecycle()
+    val closed by viewModel.closed.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     // ON_START after the first one: the first load already runs with the workspace.
     var started by remember { mutableStateOf(false) }
@@ -37,7 +38,8 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
             onRefresh = viewModel::refresh,
             connection = connection,
             onNewChannel = { channels?.start(it) },
-            lost = lost,
+            lost = lost.orEmpty(),
+            closed = closed,
             onCloseLost = viewModel::closeLost,
         ),
         opened = opened,

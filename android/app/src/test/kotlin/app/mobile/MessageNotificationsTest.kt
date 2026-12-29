@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ConversationRepository
+import app.mobile.auth.SessionApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -110,6 +112,15 @@ class MessageNotificationsTest {
         push(third)
         assertEquals(setOf(other), tags())
         assertEquals("still a sign of membership", 1, service.access.pushes(channel))
+        // Closed while its badge is looked up.
+        val fourth = idOf("channel:fourth").toString()
+        service.conversations = ConversationRepository(
+            FakeConversationDao().apply { beforeUnreadCount = { ledger.refuse(fourth, ledger.nextMoment()) } }, SessionApi(FakeChannelsApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signedInStore().signIns,
+        )
+        asked = 0
+        push(fourth)
+        assertEquals("not even for a moment", 1, asked)
+        assertEquals(setOf(other), tags())
         scope.cancel()
     }
 

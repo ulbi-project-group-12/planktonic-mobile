@@ -49,8 +49,8 @@ class PushService : FirebaseMessagingService() {
             // The number is an extra: a slow or failing database must not cost the notification.
             runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } } }.getOrNull()
         }
-        // The account may have changed while the database answered.
-        if (tokens.session.value?.signIn != session.signIn) return
+        // The account may have changed or the channel closed while the database answered.
+        if (isClosed() || tokens.session.value?.signIn != session.signIn) return
         MessageNotifications.show(this, notification.title, notification.body, message.data, unread)
         // Or right after that check: its notifications may have been removed before this one was shown. Only
         // this one goes, the others may be the next account's.

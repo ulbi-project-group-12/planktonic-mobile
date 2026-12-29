@@ -160,7 +160,7 @@ class ThreadViewModel @Inject constructor(
         thread?.let { messages.closedChannels.observe(it.channelId, conversations.observeLost(it.channelId)) } ?: flowOf(ChannelClosure.OPEN)
     }
 
-    private val lost = combine(open, messages.lostTexts.of(messages.signInChanges)) { thread, all -> all.filter { thread != null && it.rootId.equals(thread.rootId, ignoreCase = true) } }
+    private val lost = combine(open, messages.lostTexts.of(messages.signInChanges)) { thread, all -> all.value.orEmpty().filter { thread != null && it.rootId.equals(thread.rootId, ignoreCase = true) } }
 
     fun closeLost(keys: List<String>) = messages.lostTexts.close(keys)
 

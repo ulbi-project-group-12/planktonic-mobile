@@ -91,6 +91,9 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         /** A read asked for later was answered. */
         var over = false
 
+        /** After a removal: something of it is on the device all the same. */
+        var hasRows = false
+
         /** The messages that have been read or written since. */
         val readBack = mutableSetOf<String>()
 
@@ -138,7 +141,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private fun <T> change(block: () -> T): T = synchronized(lock) {
         block().also {
             val closed = refusals.filterValues { !it.over }
-            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.keys)
+            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.keys, stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys)
             changesState.value += 1
         }
     }
@@ -335,6 +338,12 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         val refusal = synchronized(lock) { refusals[channelId]?.also { it.readBack += messageId } } ?: return
         // Something of it is on the device again: the next process has to know.
         if (refusal.isRemoval && !refusal.over) change { refusal.isRemoval = false }
+    }
+
+    /** Something unsent is in the channel. If it was removed, the next process has to know that it is closed; it is no reason to ask about it. */
+    fun noteStored(channelId: String) {
+        val refusal = synchronized(lock) { refusals[channelId.lowercase()] } ?: return
+        if (refusal.isRemoval && !refusal.over) change { refusal.hasRows = true }
     }
 
     /** For good: what waits for it is not sent, and what is out has nobody to tell. */

@@ -96,7 +96,7 @@ class ChatsViewModel @Inject constructor(
     private val groups: NewGroups,
     private val departedChats: DepartedChats,
     private val projects: ProjectRepository = ProjectRepository(),
-    closedChannels: ClosedChannels = ClosedChannels(),
+    private val closedChannels: ClosedChannels = ClosedChannels(),
     private val lostTexts: LostTexts = LostTexts(),
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
@@ -126,7 +126,12 @@ class ChatsViewModel @Inject constructor(
         .onlyFor(signIns.changes) { signIns.current }
 
     /** What was sent into channels that are lost: the list has none of them any more. */
-    val lost: StateFlow<List<LostText>> = lostTexts.of(signIns.changes).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val lost: StateFlow<List<LostText>?> = lostTexts.of(signIns.changes)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor(signIns.changes) { signIns.current }
+
+    /** By id in lower case. */
+    val closed: StateFlow<Set<String>> get() = closedChannels.ids
 
     fun closeLost(keys: List<String>) = lostTexts.close(keys)
 

@@ -13,8 +13,10 @@ import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -85,7 +87,7 @@ internal class LostChannels(
 
     private val occasions = Channel<Unit>(Channel.CONFLATED)
 
-    /** By lowercase id. Guards itself, [limit] and [turns]; nothing under it suspends. */
+    /** By lowercase id. Guards itself, [limits] and [turns]; nothing under it suspends. */
     private val pauses = mutableMapOf<String, Pause>()
 
     /** The number of the last question about each channel, by lowercase id. */
@@ -98,8 +100,8 @@ internal class LostChannels(
     /** The channel that a question is out about. */
     private var asking: String? = null
 
-    /** Runs until the server's time after a 429: its limit is the user's, not a channel's. */
-    private var limit: Job? = null
+    /** They run until the server's times after a 429, and the last one counts: its limit is the user's, not a channel's. */
+    private val limits = mutableSetOf<Job>()
 
     /** How long the last 429 in a row without a time was waited for; 0 after any other answer. */
     private var guessedLimit = 0L
@@ -135,8 +137,8 @@ internal class LostChannels(
     fun reset() = synchronized(pauses) {
         drop { true }
         turns.clear()
-        limit?.cancel()
-        limit = null
+        limits.forEach { it.cancel() }
+        limits.clear()
         guessedLimit = 0
     }
 
@@ -152,6 +154,8 @@ internal class LostChannels(
     private suspend fun SignedIn.askAll() {
         var removed = false
         for (candidate in due()) {
+            // A press may have heard of a limit meanwhile. Its end asks again.
+            if (isLimited()) break
             val asked = sync.membership(candidate.id)
             val notices = sync.notices(candidate.id)
             // Before the note is looked at: what comes in between is no part of the question. Without a note, from before
@@ -189,7 +193,8 @@ internal class LostChannels(
                     messages.lostTexts.noteBack(candidate.id)
                     messages.doubt(candidate.id)
                 }
-                pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable)
+                // Refused again while it was asked: that is newer than this answer.
+                pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id !in messages.closedChannels)
                 if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs)
                 // The next channel would hear the same.
                 if (cause == null && answer != ChannelAnswer.Readable) break
@@ -232,9 +237,11 @@ internal class LostChannels(
         }
     }
 
+    private fun isLimited() = synchronized(pauses) { limits.isNotEmpty() }
+
     /** Whom to ask about now: those not asked for longest first, so one that never answers holds up no other. */
     private suspend fun due(): List<Candidate> {
-        if (synchronized(pauses) { limit != null }) return emptyList()
+        if (isLimited()) return emptyList()
         val changes = removals.allChanges()
         val noted = removals.notes.filterNot { it.held }.map { it.channelId }
         val known = noted.mapTo(mutableSetOf()) { it.lowercase() }
@@ -295,18 +302,21 @@ internal class LostChannels(
         synchronized(pauses) {
             guessedLimit = if (named != null) 0 else (guessedLimit * 2).coerceIn(FIRST_PAUSE_MS, LONGEST_PAUSE_MS)
             val length = named ?: guessedLimit
-            limit?.cancel()
-            limit = scope.launch {
+            // Beside those that run: a shorter time ends no longer one.
+            val next = scope.launch(start = CoroutineStart.LAZY) {
                 delay(length)
-                synchronized(pauses) { limit = null }
-                askOnceConnected()
+                val ended = currentCoroutineContext()[Job]
+                val isLast = synchronized(pauses) { limits.remove(ended) && limits.isEmpty() }
+                if (isLast) askOnceConnected()
             }
+            limits += next
+            next.start()
         }
     }
 
     /** One without a time makes a wait that has begun no longer: presses are not held back, and any number of them may hear it. */
     suspend fun SignedIn.limitAfterPress(named: Long?) {
-        if (named != null || synchronized(pauses) { limit == null }) limit(named)
+        if (named != null || !isLimited()) limit(named)
     }
 
     private suspend fun askOnceConnected() {

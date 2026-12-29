@@ -103,6 +103,8 @@ data class ChatsUi(
     /** Sent into channels that are lost (UL-1055). */
     val lost: List<LostText> = emptyList(),
     val onCloseLost: (keys: List<String>) -> Unit = {},
+    /** The closed channels, listed or not, by id in lower case. */
+    val closed: Set<String> = emptySet(),
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
 
@@ -241,7 +243,7 @@ fun ChannelListPane(
         ConnectionBanner(chats.connection)
         notice()
         // The closed channel beside the list tells its own.
-        val told = selectedId?.takeIf { chats.rowOf(it)?.isClosed != false }
+        val told = selectedId?.takeIf { it.lowercase() in chats.closed }
         LostTextsNotice(chats.lost.filterNot { it.channelId.equals(told, ignoreCase = true) }, chats.onCloseLost, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), isInList = true)
         PullToRefreshBox(isRefreshing = chats.refreshing, onRefresh = chats.onRefresh, modifier = Modifier.fillMaxSize()) {
             // Always a list, even when empty, so that a pull works on every state.

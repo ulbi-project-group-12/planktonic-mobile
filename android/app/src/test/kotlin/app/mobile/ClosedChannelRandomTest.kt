@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.SendResult
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
@@ -112,6 +113,25 @@ class ClosedChannelRandomTest {
 
         fun mendDeletion() = db.openHelper.writableDatabase.execSQL("DROP TRIGGER room_fails")
 
+        /** When a refusal was heard last, and when the user last wrote something that was taken. */
+        val refusalHeardAt = mutableMapOf<UUID, Int>()
+        val writtenAt = mutableMapOf<UUID, Int>()
+
+        /**
+         * A certain loss was the last word on the channel and took all that was in it: the next process has nothing of it to show, and
+         * does not know it. After a refusal that came later, or with a text that the loss may not take, it has to stay closed.
+         */
+        fun isGoneWithoutTrace(id: UUID): Boolean {
+            val lost = lostAt[id] ?: return false
+            return (goneAt[id] ?: 0) > (refusalHeardAt[id] ?: 0) && lost > (writtenAt[id] ?: 0) && id !in leftBehind
+        }
+
+        /** A deletion was repeated, and took nothing of what was written after it had been decided. */
+        val leftBehind = mutableSetOf<UUID>()
+
+        /** When the word of a certain loss was heard. */
+        val goneAt = mutableMapOf<UUID, Int>()
+
         /** When that word was heard: it empties the channel, and a page that was asked for before does not open it again. */
         val emptiedAt = mutableMapOf<UUID, Int>()
 
@@ -125,10 +145,15 @@ class ClosedChannelRandomTest {
             if (isSlow) delay(random.nextLong(0, 4_000))
             // Of another sign-in, or of a process that has ended.
             if (signIn == tokens.signIns.current && app === process) {
-                if (isRefusal && at >= (readAt[channelId] ?: 0)) refusedAt.merge(channelId, at, ::maxOf)
+                if (isRefusal && at >= (readAt[channelId] ?: 0)) {
+                    refusedAt.merge(channelId, at, ::maxOf)
+                    refusalHeardAt[channelId] = ++clock
+                }
                 if (isRefusal && isQuestion) {
                     lostAt.merge(channelId, at, ::maxOf)
                     emptiedAt[channelId] = ++clock
+                    goneAt[channelId] = clock
+                    leftBehind -= channelId
                 }
                 if (failure == null && isRead && at > (refusedAt[channelId] ?: 0)) readAt.merge(channelId, at, ::maxOf)
             }
@@ -245,12 +270,11 @@ class ClosedChannelRandomTest {
         suspend fun restart() {
             process.end()
             // A refusal that a read has overtaken is over for good.
-            refusedAt.keys.removeAll { !isLost(it) }
+            refusedAt.keys.removeAll { !isLost(it) || isGoneWithoutTrace(it) }
             preferences.restart()
-            // What was answered but not heard is gone, and what was removed has left nothing.
+            // What was answered but not heard is gone.
             readAt.clear()
             start()
-            for (id in ids) if ("$id" !in process.closed && rows(id).none { it.id != null }) refusedAt -= id
         }
 
         fun later(millis: Long) {
@@ -276,6 +300,8 @@ class ClosedChannelRandomTest {
             // Any page that was asked for before proves nothing.
             refusedAt[id] = ++clock
             lostAt[id] = clock
+            goneAt[id] = clock
+            leftBehind -= id
             process.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive("$id")) }) })
         }
 
@@ -324,7 +350,7 @@ class ClosedChannelRandomTest {
             log += "$text to ${world.ids.indexOf(id)}"
             sent[text] = id
             sentAt[text] = ++world.clock
-            world.process.messages.send("$id", text)
+            if (world.process.messages.send("$id", text) == SendResult.Queued) world.writtenAt[id] = sentAt.getValue(text)
             world.drain(id)
         }
         try {
@@ -372,6 +398,13 @@ class ClosedChannelRandomTest {
                             assertTrue("$where\nit took what was written later", has("later text $step"))
                             assertTrue("$where\nwithout a word", "text $step" in world.told)
                             assertFalse("$where\ntold, but it is still here", "later text $step" in world.told)
+                            world.leftBehind += id
+                            if (random.nextBoolean()) {
+                                log += "restart"
+                                world.restart()
+                                world.connect()
+                                world.process.feed.open("$open")
+                            }
                         }
                     }
                     // Left and back at once with a text that waits, then a loss.
@@ -493,7 +526,7 @@ class ClosedChannelRandomTest {
 
     @Test
     fun whatIsLostNeverShowsAndWhatIsBackDoes() {
-        (1..150).forEach(::run)
+        (1..(System.getenv("CLOSED_SEEDS")?.toInt() ?: 150)).forEach(::run)
         assertTrue("$leaves leaves, $returns returns, $edits edits, $gone told, $repeats repeated", listOf(leaves, returns, edits, gone, repeats).all { it > 30 })
     }
 

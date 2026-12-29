@@ -525,20 +525,27 @@ class FeedViewModel @Inject constructor(
         .flatMapLatest { id -> id?.let { messages.closedChannels.observe(it, conversations.observeLost(it)) } ?: flowOf(ChannelClosure.OPEN) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ChannelClosure.OPEN)
 
+    /** "Try again" is asking about it. */
+    val asking: StateFlow<Boolean> = combine(channel, messages.closedChannels.asking) { id, all -> id != null && id.lowercase() in all }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     /** Something unsent or attached is in the channel: the words of a closed one say that it is kept. */
-    val keepsText: StateFlow<Boolean> = combine(
+    val keepsText: StateFlow<Boolean?> = combine(
         channel.flatMapLatest { id -> id?.let { messages.observeConfirmed(it) }?.map { rows -> rows.any { it.status != MessageStatus.SENT } }?.observedAgain() ?: flowOf(false) }.onStart { emit(false) },
-        uploads,
-    ) { unsent, files -> unsent || files.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+        uploads, signIn,
+    ) { unsent, files, signIn -> OfSignIn<Boolean?>(signIn, unsent || files.isNotEmpty()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor(signIn) { tokens.session.value?.signIn }
 
     /** What was sent here and went with the channel. */
-    val lostTexts: StateFlow<List<LostText>> = combine(channel, messages.lostTexts.of(signIn)) { id, all -> all.filter { it.channelId.equals(id, ignoreCase = true) } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val lostTexts: StateFlow<List<LostText>?> = combine(channel, messages.lostTexts.of(signIn)) { id, all -> all.copy(value = all.value?.filter { it.channelId.equals(id, ignoreCase = true) }) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .onlyFor(signIn) { tokens.session.value?.signIn }
 
     fun closeLost(keys: List<String>) = messages.lostTexts.close(keys)
 
     private suspend fun tellLost(edit: MessageEdit) {
-        if (!edit.isUnsaved || edit.token == toldEdit) return
+        if (edit.token == toldEdit) return
         val signIn = tokens.session.value?.signIn ?: return
         toldEdit = edit.token
         messages.tellLost(listOf(edit.lost(signIn, rootId = null)))
@@ -745,6 +752,9 @@ class FeedViewModel @Inject constructor(
     /** The jump that failed, which [refresh] tries again until [endFailedJump]. */
     private var failedJump: FailedJump? = null
 
+    /** "Try again" was pressed under the closed channel: [failedJump] is repeated once it opens. */
+    private var isJumpOwed = false
+
     /** The feed went to the end instead of the message, and the newest page was read there. */
     private var endReadInstead = false
     private var conversationSeen = false
@@ -934,6 +944,13 @@ class FeedViewModel @Inject constructor(
                     }
                     checkVisibleLater()
                     noteCaughtUp()
+                    if (isJumpOwed) {
+                        isJumpOwed = false
+                        refresh()
+                    } else if (failedJump == null) {
+                        // A failure of before is over: the catch-up has its own word.
+                        noteSync(failed = false)
+                    }
                 }
             }
         }
@@ -1285,6 +1302,13 @@ class FeedViewModel @Inject constructor(
     }
 
     fun refresh() {
+        val closed = channel.value?.takeIf { isClosed() }
+        if (closed != null) {
+            // The one question for a closed channel, with its limits. What was asked for waits until it opens.
+            isJumpOwed = failedJump != null
+            messages.closedChannels.retry(closed)
+            return
+        }
         val retry = failedJump
         if (retry != null) {
             startJump(retry.seq, retried = true, toFirstUnread = retry.toFirstUnread)
@@ -1667,6 +1691,7 @@ class FeedViewModel @Inject constructor(
      * loads by itself do not end it. "Retry" goes with it, unless the end could not be read either.
      */
     private fun endFailedJump() {
+        isJumpOwed = false
         failedJump = null
         clearJumpError()
     }
@@ -2630,6 +2655,8 @@ class FeedViewModel @Inject constructor(
     /** The messages of the open channel, from Room or from the window on screen. */
     private inner class ChannelEdits : EditTarget {
         override fun noteWriting(edit: MessageEdit) = messages.noteWriting(edit.channelId)
+
+        override fun noteSave(edit: MessageEdit, body: String?) = messages.noteSave(edit.authorId, edit.clientMsgId, body)
 
         override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
             val inWindow = windowEntity(edit.key) ?: return messages.edit(edit.authorId, edit.clientMsgId, body, edit.message)

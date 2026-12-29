@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -157,6 +158,8 @@ data class FeedUi(
     val readerId: String? = null,
     /** Unless it is open, nothing of the channel shows (UL-1055). */
     val closure: ChannelClosure = ChannelClosure.OPEN,
+    /** "Try again" of the closed channel is out. */
+    val asking: Boolean = false,
     /** Told in the closed channel. */
     val lost: List<LostText> = emptyList(),
     /** Something unsent, attached or edited is kept in the closed channel. */
@@ -228,6 +231,7 @@ fun ChannelFeedRoute(
     LaunchedEffect(requests?.waiting) { requests?.take(channelId)?.let(viewModel::jumpTo) }
     val items by viewModel.items.collectAsStateWithLifecycle()
     val closure by viewModel.closure.collectAsStateWithLifecycle()
+    val asking by viewModel.asking.collectAsStateWithLifecycle()
     val lost by viewModel.lostTexts.collectAsStateWithLifecycle()
     val keepsText by viewModel.keepsText.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
@@ -274,8 +278,9 @@ fun ChannelFeedRoute(
             memberNames = memberNames,
             readerId = readerId,
             closure = closure,
-            lost = lost,
-            keepsText = keepsText,
+            asking = asking,
+            lost = lost.orEmpty(),
+            keepsText = keepsText == true,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -355,6 +360,7 @@ fun ChannelFeed(
     val isClosed = state.closure != ChannelClosure.OPEN
     SideEffect {
         if (isClosed) {
+            if (!place.isKept) place.saveAnchor()
             place.isKept = true
         } else if (state.items == null && !place.isKept) {
             if (place.isUsed) listVisit += 1
@@ -385,7 +391,7 @@ fun ChannelFeed(
         Column(modifier.fillMaxSize()) {
             ConnectionBanner(state.connection)
             val keepsText = state.keepsText || state.editing != null || composer.draft.text.isNotBlank()
-            ClosedChannel(state.closure, isTrying = state.refreshing || state.navigationLoading, keepsText = keepsText, onRetry = onRefresh, lost = state.lost, onCloseLost = actions.onCloseLost)
+            ClosedChannel(state.closure, isTrying = state.asking || state.refreshing || state.navigationLoading, keepsText = keepsText, onRetry = onRefresh, lost = state.lost, onCloseLost = actions.onCloseLost)
         }
         return
     }
@@ -620,7 +626,10 @@ private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
 }
 
 /** Where the reader is in the feed, and which moves of the list are done. */
-private class FeedPlace(val listState: LazyListState, val handledJumpToken: MutableIntState, val handledOwnSendToken: MutableIntState) {
+private class FeedPlace(
+    val listState: LazyListState, val handledJumpToken: MutableIntState, val handledOwnSendToken: MutableIntState,
+    private val anchor: MutableState<String?>,
+) {
     val composed = ComposedRows()
 
     /** A list was shown with it. */
@@ -629,6 +638,20 @@ private class FeedPlace(val listState: LazyListState, val handledJumpToken: Muta
     /** The channel was closed, and the list has not come back yet. */
     var isKept = false
     var isAtEnd = false
+
+    /** For a screen made anew while the channel is closed, by a rotation for one: its list knows only an index. Null: the end. */
+    fun saveAnchor() {
+        // A list that was not shown on this screen has nothing newer to save.
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex } ?: return
+        anchor.value = if (isAtEnd) null else first.key as? String
+    }
+
+    /** The list is back on such a screen. */
+    fun restoreAnchor(newestFirst: List<FeedItem>, newerRows: Int) {
+        val key = anchor.value ?: return
+        val index = newestFirst.indexOfFirst { it.key == key }
+        if (index >= 0) listState.requestScrollToItem(index + newerRows, listState.firstVisibleItemScrollOffset)
+    }
 }
 
 @Composable
@@ -636,7 +659,8 @@ private fun rememberFeedPlace(restorationId: String, visit: Int): FeedPlace {
     val listState = rememberSaveable(visit, saver = LazyListState.Saver) { LazyListState() }
     val jumps = key(restorationId) { rememberSaveable(visit) { mutableIntStateOf(0) } }
     val ownSends = key(restorationId) { rememberSaveable(visit) { mutableIntStateOf(0) } }
-    return remember(listState, jumps, ownSends) { FeedPlace(listState, jumps, ownSends) }
+    val anchor = rememberSaveable(visit) { mutableStateOf<String?>(null) }
+    return remember(listState, jumps, ownSends, anchor) { FeedPlace(listState, jumps, ownSends, anchor) }
 }
 
 /** What the list composed last, for [keepPlace]. */
@@ -776,7 +800,8 @@ private fun MessageList(
     SideEffect {
         place.isUsed = true
         // A jump in the same composition is placed after this and decides the position itself.
-        if (place.isKept && place.isAtEnd && !state.windowActive && !state.hasMoreAfter) listState.requestScrollToItem(0) else keepPlace(listState, composed, newestFirst, newerRows)
+        if (place.isKept && composed.newestFirst.isEmpty()) place.restoreAnchor(newestFirst, newerRows)
+        else if (place.isKept && place.isAtEnd && !state.windowActive && !state.hasMoreAfter) listState.requestScrollToItem(0) else keepPlace(listState, composed, newestFirst, newerRows)
         place.isKept = false
         composed.newestFirst = newestFirst
         composed.inWindow = state.windowActive || state.hasMoreAfter

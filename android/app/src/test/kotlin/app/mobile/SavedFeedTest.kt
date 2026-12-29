@@ -734,6 +734,7 @@ class SavedFeedTest {
             assertEquals(text, listOf(true), seen)
             watching.cancel()
             world.api.listFailure = null
+            world.api.accessAnswer = { null }
             model.refresh()
             settle()
             assertFalse(text, model.isShut)

@@ -1,5 +1,9 @@
 package app.mobile
 
+import kotlinx.coroutines.flow.first
+import app.mobile.ui.feed.EditProblem
+import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.infrastructure.Serializer
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ChannelClosure
@@ -33,13 +37,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.time.OffsetDateTime
 import kotlin.coroutines.EmptyCoroutineContext
 
 /** What the user has just sent into a channel they are out of is deleted with it (UL-889), but not without a word (UL-1055). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LostTextsTest {
     private class Feed(val world: SavedWorld, val model: FeedViewModel) {
-        val lost: List<LostText> get() = model.lostTexts.value
+        val lost: List<LostText> get() = model.lostTexts.value.orEmpty()
         val unsent get() = world.messageDao.messages.value.filter { it.id == null }.map { it.body }
 
         /** The server has dropped the reader, and no event came. */
@@ -212,17 +217,141 @@ class LostTextsTest {
     @Test
     fun whatGoesAfterTheAnswerIsPartOfTheLeave() {
         val lost = LostTexts()
-        fun add(key: String) {
-            lost.press(key)
-            lost.add(listOf(LostText(key, "$CHANNEL", rootId = null, signIn = 1, key)))
-        }
+        lost.press("before")
         lost.noteLeave("$CHANNEL")
         lost.noteLeaveAnswer("$CHANNEL", isLeft = true)
-        add("before")
+        lost.add(listOf(text("before")))
         assertEquals(emptyList<LostText>(), lost.all.value)
-        lost.noteBack("$CHANNEL")
-        add("later")
+        // Nor by a later leave that is not taken.
+        lost.noteLeave("$CHANNEL")
+        lost.noteLeaveAnswer("$CHANNEL", isLeft = false)
+        assertEquals(emptyList<LostText>(), lost.all.value)
+        lost.press("later")
+        lost.add(listOf(text("later")))
         assertEquals(listOf("later"), lost.all.value.map { it.key })
+    }
+
+    private fun text(key: String, body: String? = null) = LostText(key, "$CHANNEL", rootId = null, signIn = 1, key, isEdit = body != null, body = body)
+
+    /** The user was added again and wrote before the answer to the leave came: only what was there before goes with it. */
+    @Test
+    fun whatIsWrittenDuringALeaveIsNoPartOfIt() {
+        for (isLeft in listOf(true, false)) for (isLostFirst in listOf(true, false)) {
+            val lost = LostTexts()
+            lost.press("before")
+            lost.noteLeave("$CHANNEL")
+            lost.press("after")
+            if (isLostFirst) lost.add(listOf(text("before"), text("after")))
+            if (isLostFirst) assertEquals(listOf("after"), lost.all.value.map { it.key })
+            lost.noteLeaveAnswer("$CHANNEL", isLeft)
+            if (!isLostFirst) lost.add(listOf(text("before"), text("after")))
+            assertEquals("204: $isLeft, lost first: $isLostFirst", if (isLeft) listOf("after") else listOf("before", "after"), lost.all.value.map { it.key })
+        }
+    }
+
+    /** Whenever the server's copy comes, and only by that very text. */
+    @Test
+    fun anEditIsClosedByItsOwnTextOnly() {
+        val key = LostTexts.editKey("$ME", "m")
+        for (isHeardFirst in listOf(true, false)) for (heard in listOf("A", "B")) {
+            val lost = LostTexts()
+            lost.press(key, "B")
+            if (isHeardFirst) lost.hear("$ME", "m", heard)
+            lost.add(listOf(text(key, body = "B")))
+            if (!isHeardFirst) lost.hear("$ME", "m", heard)
+            assertEquals("heard first: $isHeardFirst, $heard", if (heard == "A") 1 else 0, lost.all.value.size)
+        }
+    }
+
+    /** The copy is heard from an event, and the answer to the save never comes. */
+    @Test
+    fun anEditHeardOfBeforeTheLossIsNotTold() = feedTest {
+        val gate = CompletableDeferred<Unit>()
+        world.api.changeFailure = { gate.await(); IOException("reset") }
+        model.startEdit(model.items.value!!.first { it.canEdit })
+        assertTrue(model.saveEdit(ComposerText("new words")))
+        settle()
+        world.messages.entityFromWire(world.api.server.last().copy(body = "new words", version = 2))
+        drop()
+        removed()
+        world.later(20_000)
+        assertEquals(ChannelClosure.LOST, model.closure.value)
+        assertTrue(model.editing.value!!.saving)
+        assertEquals(emptyList<LostText>(), lost)
+        gate.complete(Unit)
+        world.later(1_000)
+        assertEquals(emptyList<LostText>(), world.messages.lostTexts.all.value)
+    }
+
+    /** The message was deleted by somebody: a problem of the editor, but no Save. */
+    @Test
+    fun aTypedEditOfADeletedMessageIsNotTold() = feedTest {
+        // A save of an earlier edit is no save of this one.
+        world.api.changeFailure = { httpError(400) }
+        model.startEdit(model.items.value!!.first { it.canEdit })
+        model.saveEdit(ComposerText("refused"))
+        settle()
+        model.cancelEdit()
+        model.startEdit(model.items.value!!.first { it.canEdit })
+        model.setEditText(ComposerText("half"))
+        world.sync.onEvent("message:deleted", buildJsonObject { put("message", Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), world.api.server.last().copy(deletedAt = OffsetDateTime.now(), version = 2, body = ""))) })
+        settle()
+        assertEquals(EditProblem.GONE, model.editing.value?.problem)
+        drop()
+        removed()
+        world.later(20_000)
+        assertEquals(ChannelClosure.LOST, model.closure.value)
+        assertEquals(emptyList<LostText>(), lost)
+    }
+
+    /** Typed on after Save: the server takes the first text, and the word about the second stays. */
+    @Test
+    fun whatWasTypedAfterTheSaveStaysTold() = feedTest {
+        val gate = CompletableDeferred<Unit>()
+        model.startEdit(model.items.value!!.first { it.canEdit })
+        world.api.changeFailure = { gate.await(); null }
+        assertTrue(model.saveEdit(ComposerText("first")))
+        model.setEditText(ComposerText("first and second"))
+        drop()
+        removed()
+        world.later(20_000)
+        assertEquals(listOf("first and second" to true), lost.map { it.text to it.mayBeSent })
+        gate.complete(Unit)
+        world.later(20_000)
+        assertEquals("first", world.api.server.last().body)
+        assertEquals(listOf("first and second"), lost.map { it.text })
+    }
+
+    /** A screen that was away through the change of the account: its first frame. */
+    @Test
+    fun theFirstLookOfTheNextAccountShowsNothingOfTheLast() = feedTest {
+        world.api.createFailure = { IOException("offline") }
+        send("my text")
+        val idle = FeedViewModel(
+            world.messages, world.workspaces, FakeRealtime(onState = world.messages::noteConnection), world.conversations, world.tokens, Clock { 1L },
+        )
+        try {
+            idle.open(world.channel, "visit")
+            val screen = world.scope.launch {
+                launch { idle.lostTexts.collect {} }
+                launch { idle.keepsText.collect {} }
+            }
+            settle()
+            assertEquals(true, idle.keepsText.value)
+            drop()
+            removed()
+            assertEquals(listOf("my text"), idle.lostTexts.value?.map { it.text })
+            screen.cancel()
+            world.later(60_000)
+            world.signOut()
+            assertEquals(null, idle.lostTexts.value)
+            world.signIn("next")
+            assertEquals(null, idle.lostTexts.value)
+            assertEquals(null, idle.keepsText.value)
+            assertEquals(emptyList<LostText>(), idle.lostTexts.first().orEmpty())
+        } finally {
+            idle.viewModelScope.cancel()
+        }
     }
 
     /** Without a 204 the event was no sign of the leave. */

@@ -620,6 +620,55 @@ class LostChannelsTest {
         assertTrue(messageDao.messages.value.isEmpty())
     }
 
+    /** A press is told of the limit while the loop asks about another channel: the loop goes no further, and goes on after it. */
+    @Test
+    fun aLimitThatAPressHearsOfStopsTheRound() = runLostTest {
+        val (app, ids) = withUnlisted(3)
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { id ->
+            if (id == lost) httpError(429, """{"retryAfterMs":120000}""") else gate.await().let { refusal(404, "channel.not_found") }
+        }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+        app.messages.closedChannels.retry(lost)
+        runCurrent()
+        assertEquals(2, questions.size)
+        gate.complete(Unit)
+        advanceTimeBy(119_000)
+        assertEquals("nothing before the server's time", 2, questions.size)
+        advanceTimeBy(1_001)
+        assertEquals(ids.toSet(), questions.toSet() - lost)
+        assertTrue(messageDao.messages.value.isEmpty())
+    }
+
+    /** The channel can be read when it is asked about, and is refused before that answer comes: the refusal is the news. */
+    @Test
+    fun aGoodAnswerOlderThanARefusalMakesNoLongPause() = runLostTest {
+        val app = process()
+        app.start()
+        listing(lost)
+        app.conversations.refresh("team")
+        messagesApi.seed(2)
+        app.messages.refreshLatest(lost)
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { gate.await().let { null } }
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        runCurrent()
+        assertEquals(1, questions.size)
+        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(lost in app.messages.closedChannels)
+        advanceTimeBy(10_001)
+        assertEquals("asked again after the first pause", 2, questions.size)
+        assertFalse(lost in app.messages.closedChannels)
+    }
+
     /** A noted channel, one whose feed is refused and one that no list has. */
     @Test
     fun oneLimitHoldsEveryKindOfQuestionForAsLongAsTheServerSays() = runLostTest {
