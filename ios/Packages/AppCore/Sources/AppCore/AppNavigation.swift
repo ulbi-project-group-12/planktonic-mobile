@@ -98,9 +98,11 @@ public final class AppNavigation {
     /// Differs once the reader wanted something else.
     var place: [Int] { [moves, wishes] }
 
-    /// False once the shell has gone: another screen took its place, like the one of a password-reset link, or the
-    /// window was closed. A new shell has a navigation of its own, so what is said to this one reaches nobody.
-    @ObservationIgnored public var isOnScreen = true
+    /// The shell has gone for good: another screen took its place, like the one of a password-reset link, or the
+    /// window was closed. What is said to this navigation reaches nobody then. Said by whoever takes the shell away,
+    /// never by `onDisappear`: that one also comes when a sheet covers the whole screen, as on an iPhone in landscape.
+    @ObservationIgnored public private(set) var isGone = false
+    public func shellIsGone() { isGone = true }
 
     /// An opened link: its sheet shows once the present one has gone.
     public func noteWish() { wishes += 1 }

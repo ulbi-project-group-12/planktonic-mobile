@@ -6,8 +6,28 @@ import SwiftUI
 struct RootView: View {
     let model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    /// Of the shell on screen, or of the next one.
+    @State private var navigation = AppNavigation()
 
     var body: some View {
+        // A real container, not a Group: the change must be seen by a view that outlives the shell.
+        ZStack { screen }
+            .onChange(of: showsShell) { _, shows in
+                guard !shows else { return }
+                navigation.shellIsGone()
+                navigation = AppNavigation()
+            }
+    }
+
+    /// The conditions of `MainShell` in `screen`.
+    private var showsShell: Bool {
+        guard case .ready(_, let gate, let session, _, _, _) = model else { return false }
+        if case .updateRequired = gate.state { return false }
+        guard session.passwordReset == nil, case .signedIn = session.state else { return false }
+        return true
+    }
+
+    @ViewBuilder private var screen: some View {
         switch model {
         case .misconfigured(let failure):
             ConfigurationErrorView(failure: failure)
@@ -32,7 +52,7 @@ struct RootView: View {
             } else if case .signedIn(let user) = session.state {
                 MainShell(
                     configuration: configuration, session: session, workspaces: workspaces,
-                    directory: directory, user: user)
+                    directory: directory, user: user, navigation: navigation)
                     .environment(realtime)
             } else {
                 AuthFlowView(configuration: configuration, session: session)

@@ -16,10 +16,11 @@ struct MainShell: View {
     let workspaces: WorkspaceStore
     let directory: ChannelDirectory
     let user: CurrentUser?
+    /// Of this shell alone: see `RootView`.
+    let navigation: AppNavigation
     @Environment(RealtimeStore.self) private var realtime
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @State private var navigation = AppNavigation()
     @State private var showsCreate = false
     /// "New message" (UL-624), and "About channel" of a group or of a project's channel (UL-620).
     @State private var newMessage: NewConversation?
@@ -54,15 +55,12 @@ struct MainShell: View {
         }
         .background {
             WindowEnd { [weak session, weak directory, weak navigation, id = navigation.windowID] in
-                navigation?.isOnScreen = false
+                navigation?.shellIsGone()
                 session?.attachments?.windowClosed(id)
                 directory?.windowClosed(id)
                 session?.quietTime?.windowClosed(id)
             }
         }
-        // Another screen can take the place of this one, with a request still out.
-        .onAppear { navigation.isOnScreen = true }
-        .onDisappear { navigation.isOnScreen = false }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
         .focusedSceneValue(\.appNavigation, navigation)
         .task {
@@ -679,6 +677,8 @@ extension AppConfiguration {
 
 /// Both size classes, as the ticket asks: compact (iPhone) and regular (iPad).
 private struct MainShellPreview: View {
+    @State private var navigation = AppNavigation()
+
     var body: some View {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a", refreshToken: "r"))
         let client = APIFactory.authenticatedClient(
@@ -688,7 +688,8 @@ private struct MainShellPreview: View {
             session: SessionStore(client: client, tokens: tokens),
             workspaces: WorkspaceStore(client: client, defaults: UserDefaults(suiteName: "preview")!),
             directory: ChannelDirectory(client: client),
-            user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: true))
+            user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: true),
+            navigation: navigation)
         .environment(
             RealtimeStore(
                 apiBaseURL: AppConfiguration.preview.apiBaseURL, directory: ChannelDirectory(client: client),

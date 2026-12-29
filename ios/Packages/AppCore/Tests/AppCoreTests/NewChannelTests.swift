@@ -262,7 +262,7 @@ private final class ChannelWorld {
 
     /// A password-reset link: another screen instead of the shells, and new shells once it is done.
     func replaceShells() {
-        for window in windows { window.isOnScreen = false }
+        for window in windows { window.shellIsGone() }
         for sheet in sheets { sheet?.close() }
         sheets = [nil, nil]
         windows = [AppNavigation(), AppNavigation()]
@@ -1299,7 +1299,7 @@ struct NewChannelTests {
         let world = await ChannelWorld()
         let press = await world.pressed(try world.sheet("new"))
         let other = try world.sheet("", in: 1)
-        world.navigation.isOnScreen = false
+        world.navigation.shellIsGone()
         await world.answer(press)
         #expect(other.isDone && world.made(in: 1) == "new" && world.windows[1].channelID == nil)
         #expect(try !world.sheet("", in: 1).mayExist)
@@ -1318,12 +1318,47 @@ struct NewChannelTests {
         #expect(!next.mayExist && next.name.isEmpty)
     }
 
-    @Test func aSheetWithoutItsShellSendsNothing() async throws {
+    /// Covered by its own sheet, also by one that takes the whole screen, the shell is still there.
+    @Test func aShellUnderItsSheetOpensTheChannel() async throws {
         let world = await ChannelWorld()
         let sheet = try world.sheet("new")
-        world.navigation.isOnScreen = false
+        world.navigation.cover(UUID(), shown: true)
+        let press = await world.pressed(sheet)
+        await world.answer(press)
+        #expect(sheet.isDone && !sheet.mayExist)
+        #expect(world.navigation.channelID == (try await world.id("new")))
+    }
+
+    /// A press on a sheet that is still seen counts, whatever became of the shell. Only the answer has no reader.
+    @Test func aPressWithoutAShellIsSent() async throws {
+        let world = await ChannelWorld()
+        let sheet = try world.sheet("new")
+        world.navigation.shellIsGone()
         await sheet.submit()
-        #expect(await world.server.posts.isEmpty)
+        #expect(await world.server.posts.count == 1)
+        #expect(sheet.mayExist && sheet.found?.name == "new" && !sheet.isDone)
+        #expect(sheet.openFound() && sheet.isDone)
+        let draft = try world.sheet("draft")
+        draft.cancel()
+        #expect(try world.sheet().name.isEmpty)
+    }
+
+    /// The sheet of a closed window may never hear of it: no text is kept for it, and nobody is told there.
+    @Test(arguments: [false, true])
+    func theSheetOfAClosedWindowDoesNotCount(isSent: Bool) async throws {
+        let world = await ChannelWorld()
+        let sheet = try world.sheet("new")
+        _ = try world.sheet("", in: 1)
+        world.windows[1].shellIsGone()
+        if isSent {
+            let press = await world.pressed(sheet)
+            world.navigation.shellIsGone()
+            await world.answer(press)
+            #expect(sheet.found?.name == "new")
+        } else {
+            sheet.cancel()
+            #expect(try world.sheet().name.isEmpty)
+        }
     }
 
     // MARK: two windows

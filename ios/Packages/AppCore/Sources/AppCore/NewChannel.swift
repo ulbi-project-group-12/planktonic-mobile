@@ -62,7 +62,7 @@ final class ChannelCreation {
     /// The sheet whose window the channel opens in: the one of the press, or the first one opened after that has gone.
     @ObservationIgnored fileprivate weak var opener: NewChannel?
 
-    var shown: [NewChannel] { stays.compactMap(\.sheet).filter(\.isShown) }
+    var shown: [NewChannel] { stays.compactMap(\.sheet).filter(\.hasReader) }
 
     func add(_ sheet: NewChannel) { stays = stays.filter { $0.sheet != nil } + [Stay(sheet: sheet)] }
 
@@ -213,7 +213,7 @@ public final class NewChannel: Identifiable {
         creation = directory.channelCreations.creation(
             at: .init(slug: ticket.slug, projectKey: projectKey), signIn: ticket.signIn)
         place = navigation.place
-        if creation.sending != nil, creation.opener?.isShown != true { creation.opener = self }
+        if creation.sending != nil, creation.opener?.hasReader != true { creation.opener = self }
         creation.add(self)
     }
 
@@ -279,8 +279,12 @@ public final class NewChannel: Identifiable {
     }
 
     var isShown: Bool {
-        !closed && navigation.isOnScreen && directory.isSameSignIn(ticket) && !navigation.hasLeft(workspace: ticket.slug)
+        !closed && directory.isSameSignIn(ticket) && !navigation.hasLeft(workspace: ticket.slug)
     }
+
+    /// Somebody can be told through it. Only what is done for an answer or for another window asks this: a press on the
+    /// sheet itself always counts.
+    var hasReader: Bool { isShown && !navigation.isGone }
 
     /// The sheet opened. A project whose channels could not be read with it is asked for once more.
     public func prepare() async {
@@ -339,7 +343,7 @@ public final class NewChannel: Identifiable {
         let others = creation.shown.filter { $0 !== opener }
         let isListed = isHere && directory.noteCreated(made, in: projectKey, after: removals)
         // The shell of the press has gone, and nobody else can be told: as good as lost, so the next sheet names it.
-        let isUntold = isListed && !opener.navigation.isOnScreen && others.isEmpty
+        let isUntold = isListed && opener.navigation.isGone && others.isEmpty
         creation.end(isLost: isUntold)
         if !isUntold {
             directory.channelCreations.remove(creation)
