@@ -799,6 +799,19 @@ struct TaskOnceTests {
         #expect(world.form().title == "X")
     }
 
+    /// W was in doubt as well. A task with a key to open is not W's own, so it is X.
+    @Test func aNamedTaskCanOnlyBeTheOtherText() async throws {
+        let world = await OnceWorld()
+        let (form, other) = (world.form("X"), world.form("W"))
+        await world.server.next(.answerLost(), .answerLost())
+        await world.press(form)
+        form.close()
+        await world.pressLater(other)
+        await world.pressLater(other)
+        #expect(other.notice == .earlierExists("WEB-1"))
+        #expect(world.form().title.isEmpty)
+    }
+
     /// The task of the second text was made, and that says that the first one was not.
     @Test func aTextFromBeforeTheTaskThatWasMadeComesBack() async throws {
         let world = await OnceWorld()
