@@ -194,7 +194,7 @@ struct DraftTests {
         #expect(device.app.directory.sendDraft(of: device.app.feed()).id != nil)
         #expect(device.app.feed().draft.isEmpty)
         #expect(device.drafts == ["a reply", "kept"])
-        #expect(device.app.directory.sendReply(of: try composer(device), in: device.app.feed()) != nil)
+        #expect(device.app.directory.sendReply(of: try composer(device), in: device.app.feed()).id != nil)
         #expect(device.drafts == ["kept"])
     }
 
@@ -603,33 +603,52 @@ struct DraftTests {
     @Test(arguments: 0..<60) func anyOrderKeepsTheRules(seed: UInt64) async {
         var random = SeededRandom(mixing: seed)
         let device = await Device.started()
-        let channels = [World.general, World.random]
-        /// What each field has to show, once the device can be read.
-        var expected = [World.general: "", World.random: ""]
         var over: Set<String> = []
+        let fields = [
+            DraftPlace(channelID: World.general), DraftPlace(channelID: World.random),
+            DraftPlace(channelID: World.general, rootID: World.root),
+        ]
+        func draft(_ field: DraftPlace) -> any ComposerDraft {
+            field.rootID.map { device.app.thread(field.channelID, $0) } ?? device.app.feed(field.channelID)
+        }
+        /// What each field has to show, once the device can be read.
+        var expected = Dictionary(uniqueKeysWithValues: fields.map { ($0, "") })
+        /// The loss of a channel takes its threads too.
+        func lose(_ channel: String) {
+            for field in fields where field.channelID == channel {
+                over.formUnion([expected[field] ?? "", draft(field).draft].filter { !$0.isEmpty })
+                expected[field] = ""
+            }
+        }
         for step in 0..<40 {
-            let channel = channels[Int.random(in: 0..<2, using: &random)]
-            let feed = device.app.feed(channel)
-            var what = "\(seed)/\(step) \(channel.suffix(2)) "
+            let field = fields[Int.random(in: 0..<3, using: &random)]
+            let channel = field.channelID
+            let feed = draft(field)
+            var what = "\(seed)/\(step) \(channel.suffix(2)) \(field.rootID == nil ? "" : "thread ")"
             switch Int.random(in: 0..<11, using: &random) {
             case 0...2:
                 what += "type"
                 if !feed.draft.isEmpty { over.insert(feed.draft) }
                 feed.draft = "text \(step)"
-                expected[channel] = feed.draft
+                expected[field] = feed.draft
             case 3:
                 what += "empty"
                 // An empty field says nothing about a draft that is not read yet.
                 guard !feed.draft.isEmpty else { continue }
                 over.insert(feed.draft)
                 feed.draft = ""
-                expected[channel] = ""
+                expected[field] = ""
             case 4:
                 what += "send"
                 let text = feed.draft
-                if device.app.directory.sendDraft(of: feed).id != nil {
+                let directory = device.app.directory
+                let sent =
+                    if let thread = feed as? ThreadComposer {
+                        directory.sendReply(of: thread, in: device.app.feed(channel))
+                    } else { directory.sendDraft(of: device.app.feed(channel)) }
+                if sent.id != nil {
                     over.insert(text)
-                    expected[channel] = ""
+                    expected[field] = ""
                 }
             case 5, 6:
                 what += "restart"
@@ -644,21 +663,20 @@ struct DraftTests {
                 for name in (try? FileManager.default.contentsOfDirectory(atPath: device.draftsDirectory.path)) ?? [] {
                     let file = device.draftsDirectory.appending(path: name)
                     let draft = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(StoredDraft.self, from: $0) }
-                    if draft?.channelId == channel { try? Data("{".utf8).write(to: file) }
+                    if draft?.channelId == channel, draft?.rootId == field.rootID { try? Data("{".utf8).write(to: file) }
                 }
-                expected[channel] = ""
+                expected[field] = ""
                 await device.restart()
             case 10:
                 what += "lose before the profile"
                 device.app.session.outbox?.saveDrafts()
                 device.startDraftFaults.delete = false
-                over.formUnion([expected[channel] ?? ""].filter { !$0.isEmpty })
+                lose(channel)
                 await device.server.failProfile(true)
                 await device.restart()
                 device.app.directory.forget(channels: [channel])
                 await device.server.failProfile(false)
                 await device.open()
-                expected[channel] = ""
             case 7:
                 what += "heal"
                 device.app.drafts.faults.withLock { $0 = .init() }
@@ -667,17 +685,15 @@ struct DraftTests {
                 what += "lose"
                 // Known limit: neither read nor deleted, a draft is there again after a restart.
                 guard device.app.drafts.faults.withLock({ !$0.hide || !$0.delete }) else { continue }
-                if !feed.draft.isEmpty { over.insert(feed.draft) }
-                over.formUnion([expected[channel] ?? ""].filter { !$0.isEmpty })
+                lose(channel)
                 device.app.directory.forget(channels: [channel])
                 await device.app.directory.load(workspace: "team")
-                expected[channel] = ""
             }
             let isHidden = device.app.drafts.faults.withLock { $0.hide }
-            for channel in channels {
-                let shown = device.app.feed(channel).draft
+            for field in fields {
+                let shown = draft(field).draft
                 #expect(!over.contains(shown), "\(what) shows \(shown)")
-                #expect(shown == expected[channel] || (isHidden && shown.isEmpty), "\(what) shows \(shown), not \(expected[channel] ?? "")")
+                #expect(shown == expected[field] || (isHidden && shown.isEmpty), "\(what) shows \(shown), not \(expected[field] ?? "")")
             }
         }
         await device.settle()

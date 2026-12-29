@@ -459,6 +459,7 @@ public final class ChannelDirectory {
             presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
+            tellLists(lost: Set(lost.map { $0.lowercased() }))
             return true
         } catch {
             guard started == generation else {
@@ -738,10 +739,12 @@ public final class ChannelDirectory {
         return feed.sendDraft(evenIfNotStored: reviewed == feed.reviewedDraft)
     }
 
-    /// Sends the draft of a thread in [feed], unless its composer is closed. Returns the id of its row;
-    /// nil: nothing was sent, and the draft stays.
-    public func sendReply(of thread: ThreadComposer, in feed: MessageFeed) -> String? {
-        composerBlock(for: feed) == nil ? thread.send() : nil
+    /// Sends the draft of a thread in [feed], unless its composer is closed. [evenIfNotStored]: as in `sendDraft`.
+    public func sendReply(
+        of thread: ThreadComposer, in feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
+    ) -> MessageFeed.SendOutcome {
+        guard composerBlock(for: feed) == nil else { return .refused }
+        return thread.send(evenIfNotStored: reviewed == thread.reviewedDraft)
     }
 
     /// Retry of a failed message of [feed], or of a [thread] in it. Not in a closed composer: the channel may
@@ -998,16 +1001,26 @@ public final class ChannelDirectory {
         var ids = outbox.notes.channels
         // Until the lists of a workspace are there, nothing is missing from them.
         if let workspaceSlug, loadedSlug == workspaceSlug {
-            // Once removed, a thread's draft is no more a reason to ask than the channel's own.
+            // Once removed, a thread's draft or edit is no more a reason to ask than the channel's own.
             ids.formUnion(
                 outbox.channels.subtracting(listedIDs).filter {
                     !removed.contains($0) || !outbox.messages(in: $0).isEmpty
+                        || !outbox.threadWork(in: $0).unsent.isEmpty
                 })
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
         } else {
             ids.formUnion(outbox.overdueChannels)
         }
         return ids.filter { !outbox.notes.isLeaving($0) }
+    }
+
+    /// The outbox may send what waited for a list of this run. Only a start leaves such replies: after a sign-in all
+    /// of them wait for the reader.
+    private func tellLists(lost: Set<String> = []) {
+        guard let outbox = outbox?(), loadedSlug != nil, loadedSlug == workspaceSlug else { return }
+        // Not what `noteOpened` added: no list has named that yet.
+        let named = listedIDs.intersection(namedAt.keys).subtracting(removed)
+        outbox.noteLists(named, archived: archivedChannels, lost: lost)
     }
 
     private var listedIDs: Set<String> {
@@ -1024,6 +1037,8 @@ public final class ChannelDirectory {
             outbox.forget(channels: lostBeforeProfile)
             lostBeforeProfile = []
         }
+        // The lists may have come before the profile.
+        tellLists()
         lostChannels.askNow()
     }
 

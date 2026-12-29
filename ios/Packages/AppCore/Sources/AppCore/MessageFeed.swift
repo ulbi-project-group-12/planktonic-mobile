@@ -2027,6 +2027,7 @@ public final class MessageFeed: ComposerDraft {
         for thread in threads.values { thread.noteChannelBack() }
         uploads.noteChannelBack()
         checkEnd()
+        unsent.noteReopened(channelID)
     }
 
     /// The rows go from the screen: the reader reads none of them, and their place is kept.
@@ -2623,6 +2624,9 @@ public final class MessageFeed: ComposerDraft {
     public func discard(_ clientMsgId: String) -> Bool {
         unsent.discard(clientMsgId, in: channelID)
     }
+
+    /// After a failed `discard`: a restart may send it all the same, which the user is told.
+    public func mayStillGo(_ clientMsgId: String) -> Bool { unsent.mayStillGo(clientMsgId) }
 
     /// Longest body (MESSAGE_BODY_MAX_LENGTH), counted as the server counts: UTF-16 units.
     public static let maxLength = 4000

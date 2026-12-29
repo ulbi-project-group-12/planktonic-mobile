@@ -57,6 +57,60 @@ struct OutboxRetryTests {
         #expect(await until { await device.server.rows.map(\.key) == [id] })
     }
 
+    /// No time is named: 10 s, for the other channels too.
+    @Test func aLimitWithoutATimeHoldsEveryChannel() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: "", header: nil)
+        await device.server.fail([.limited], in: World.general)
+        let first = try #require(device.app.feed().send("first").id)
+        #expect(await until { device.clock.waiting == 1 })
+        #expect(device.app.feed().outbox.map(\.delivery) == [.sending])
+        let other = try #require(device.app.feed(World.random).send("other").id)
+        await quiet(rounds: 10)
+        #expect(await device.server.posts.map(\.key) == [first])
+        device.clock.advance(by: .seconds(10))
+        #expect(await until { await Set(device.server.rows.map(\.key)) == [first, other] })
+    }
+
+    /// One that the device could neither delete nor mark goes only by its own Retry, also when that could not
+    /// be written at once.
+    @Test(arguments: [false, true]) func aMessageNotDeletedGoesOnlyByItsOwnRetry(recordFails: Bool) async throws {
+        let device = await Device.started()
+        await device.server.fail([.unavailable], in: World.general)
+        let id = try #require(device.app.feed().send("unwanted").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, recordFails) }
+        #expect(!device.app.feed().discard(id))
+        #expect(device.app.feed().mayStillGo(id) == recordFails)
+        device.app.storage.faults.withLock { $0 = .init() }
+        await device.app.directory.load(workspace: "team")
+        for text in ["now", "after a restart"] {
+            _ = device.app.feed().send(text)
+            #expect(await until { await device.server.bodies().contains(text) })
+            device.clock.advance(by: .seconds(3600))
+            await quiet(rounds: 10)
+            #expect(await device.server.posts.count { $0.key == id } == 1)
+            await device.restart()
+        }
+        #expect(device.app.unsent().map(\.body) == ["unwanted"])
+        device.app.feed().retry(id)
+        #expect(await until { device.files.isEmpty })
+    }
+
+    /// The device takes the record at the second Delete.
+    @Test func theSecondDeleteOfAMessageTellsTheTruth() async throws {
+        let device = await Device.started()
+        await device.server.fail([.unavailable], in: World.general)
+        let id = try #require(device.app.feed().send("unwanted").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, true) }
+        #expect(!device.app.feed().discard(id))
+        #expect(device.app.feed().mayStillGo(id))
+        device.app.storage.faults.withLock { $0.save = false }
+        #expect(!device.app.feed().discard(id))
+        #expect(!device.app.feed().mayStillGo(id))
+    }
+
     /// Longer than a day: no timer, the user decides.
     @Test func aWaitLongerThanADayIsLeftToTheUser() async throws {
         let device = await Device.started()

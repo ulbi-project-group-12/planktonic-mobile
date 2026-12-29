@@ -1801,6 +1801,16 @@
         }
       }
     },
+    "It stays here, but may be sent after the app restarts. Free up some storage and delete it again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оно останется здесь, но после перезапуска приложения может отправиться. Освободите место и удалите его ещё раз."
+          }
+        }
+      }
+    },
     "It stays here and is not sent unless you tap Retry. Free up some storage and try again.": {
       "localizations": {
         "ru": {
