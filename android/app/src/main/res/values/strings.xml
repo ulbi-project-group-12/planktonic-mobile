@@ -783,4 +783,37 @@
     <string name="task_made_open">Open</string>
     <string name="task_plaque_label">Task %1$s, %2$s, %3$s</string>
     <string name="task_plaque_open">open the task</string>
+
+    <!-- Forwarding a message (UL-608). -->
+    <string name="forward_action">Forward</string>
+    <string name="forward_title">Forward message</string>
+    <string name="forward_submit">Forward</string>
+    <string name="forward_choose">Choose a channel or conversation</string>
+    <string name="forward_loading">Loading channels…</string>
+    <string name="forward_lists_failed">Couldn’t load the channels.</string>
+    <string name="forward_nothing_found">No channels or conversations found.</string>
+    <string name="forward_public_hint">Public channels are not offered: a message from a private channel or a conversation stays out of them.</string>
+    <string name="forward_project_with_key">%1$s (%2$s)</string>
+    <string name="forward_groups">Groups</string>
+    <string name="forward_group">Group conversation</string>
+    <string name="forward_public_channel">Public channel</string>
+    <string name="forward_note">Note</string>
+    <string name="forward_note_placeholder">Add a note (optional)</string>
+    <string name="forward_note_too_long">Shorten the note to %1$d characters</string>
+    <string name="forward_failed">Couldn’t forward the message</string>
+    <string name="forward_unclear">No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy. Sending elsewhere does not take it back.</string>
+    <string name="forward_unclear_gone">No clear answer: the message may have been forwarded. The chosen channel is not available to you any more, so it cannot be sent there again. Sending elsewhere does not take it back.</string>
+    <string name="forward_unclear_archived">No clear answer: the message may have been forwarded. The chosen channel is archived now, so it cannot be sent there again. Sending elsewhere does not take it back.</string>
+    <string name="forward_unclear_closed">No clear answer: the message may have been forwarded. The chosen channel or conversation cannot take this message now, so it cannot be sent there again. Sending elsewhere does not take it back.</string>
+    <string name="forward_unclear_source">No clear answer: the message may have been forwarded. It cannot be sent again.</string>
+    <string name="forward_other_may_exist">An earlier try with another target or note may have gone through. Forwarding now may make a second copy.</string>
+    <string name="forward_send_forbidden">You cannot send messages to this channel.</string>
+    <string name="forward_forbidden">A message from a private channel or a conversation cannot be forwarded to a public channel.</string>
+    <string name="forward_target_gone">The chosen channel is not available to you.</string>
+    <string name="forward_rate_limited">You are going too fast. Try again in a few seconds.</string>
+    <string name="forward_unconfirmed">The message is hidden until the channel can be checked.</string>
+    <string name="forward_done">Message forwarded</string>
+    <string name="forward_mark">Forwarded · %1$s</string>
+    <string name="forward_open_original">Open original</string>
+    <string name="forward_original_failed">Couldn’t open the message.</string>
 </resources>

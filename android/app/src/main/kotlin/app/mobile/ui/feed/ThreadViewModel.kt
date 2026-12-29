@@ -17,6 +17,7 @@ import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.attachments
+import app.mobile.data.local.forwarded
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentDownloader
 import app.mobile.files.AttachmentLinkState
@@ -376,7 +377,7 @@ class ThreadViewModel @Inject constructor(
         fun MessageEntity.toItem(names: Map<String, String>, reader: String?) = FeedItem(
             authorId = authorId, clientMsgId = clientMsgId, authorName = names[authorId.lowercase()], body = body, createdAt = createdAt,
             edited = editedAt != null, deleted = deleted, deletedByModerator = deletedByModerator, status = MessageStatus.SENT, seq = seq,
-            own = authorId.equals(reader, ignoreCase = true), attachments = attachments(), id = id, version = version,
+            own = authorId.equals(reader, ignoreCase = true), attachments = attachments(), id = id, version = version, forwarded = forwarded(),
         )
 
         /** Without a `seq`: it has none in the channel. */

@@ -71,6 +71,9 @@ import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.chats.rememberOnlinePeople
 import app.mobile.ui.feed.ChannelFeedRoute
+import app.mobile.ui.feed.ForwardHost
+import app.mobile.ui.feed.ForwardNoticeHost
+import app.mobile.ui.feed.ForwardViewModel
 import app.mobile.ui.feed.PinsRoute
 import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadTextsViewModel
@@ -105,6 +108,7 @@ fun SessionRoot(
             val chatsViewModel: ChatsViewModel = viewModel()
             val tasksViewModel: TasksViewModel = viewModel()
             val newChannelViewModel: NewChannelViewModel = viewModel()
+            val forwardViewModel: ForwardViewModel = viewModel()
             val host = rememberChatsHost(chatsViewModel, newChannelViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
             val tasksNow by tasksViewModel.now.collectAsStateWithLifecycle()
@@ -113,6 +117,7 @@ fun SessionRoot(
             val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
             val taskProjects by tasksViewModel.taskProjects.collectAsStateWithLifecycle()
             val taskProjectsFailed by tasksViewModel.taskProjectsFailed.collectAsStateWithLifecycle()
+            val forward by forwardViewModel.state.collectAsStateWithLifecycle()
             val madeTask by tasksViewModel.madeTask.collectAsStateWithLifecycle()
             Box(Modifier.fillMaxSize()) {
                 MainScaffold(
@@ -133,9 +138,11 @@ fun SessionRoot(
                             onOpenThread,
                             onMakeTask = { item -> item.id?.let { tasksViewModel.startTaskFromMessage(channelId, it, item.body) } },
                             onOpenTask = { tasksViewModel.openTask(it.projectKey, it.key) },
+                            onForward = { item -> forwardViewModel.start(channelId, item) },
+                            onOpenOriginal = forwardViewModel::openOriginal,
                         )
                     },
-                    thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose) },
+                    thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose, forwardViewModel::openOriginal) },
                     pins = { channelId -> PinsRoute(channelId) },
                     notice = { NotificationPrompt() },
                     channelInfo = { channelId, title, onBack ->
@@ -160,16 +167,21 @@ fun SessionRoot(
                     },
                     openedTask = openedTask,
                     onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
-                    onLeave = tasksViewModel::leaveMessages,
+                    onLeave = {
+                        tasksViewModel.leaveMessages()
+                        forwardViewModel.leave()
+                    },
                     onPlace = host.onPlace,
                     onOpen = host.onOpen,
                     onPick = host.onPick,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask) }
-                MadeChannelHost(newChannelViewModel, chatsViewModel, hasOtherSheet = newTask != null, isCovered = madeTask != null)
+                val isForwardTold = ForwardNoticeHost(forwardViewModel, isCovered = madeTask != null || newTask != null)
+                MadeChannelHost(newChannelViewModel, chatsViewModel, hasOtherSheet = newTask != null || forward != null, isCovered = madeTask != null || isForwardTold)
             }
             NewMessageHost(chatsViewModel)
             NewChannelHost(newChannelViewModel)
+            ForwardHost(forwardViewModel)
             newTask?.let { state ->
                 NewTaskSheet(
                     state,

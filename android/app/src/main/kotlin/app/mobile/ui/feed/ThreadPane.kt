@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ThreadFailure
+import app.mobile.data.local.ForwardedOriginal
 import app.mobile.data.local.MessageStatus
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentLinkState
@@ -90,7 +91,7 @@ data class ThreadActions(
 
 /** The thread of [rootId] wired to its [ThreadViewModel]. [beside]: next to its conversation, not over it. */
 @Composable
-fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) {
+fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit, onOpenOriginal: ((ForwardedOriginal) -> Unit)? = null) {
     val viewModel: ThreadViewModel = viewModel(key = "thread:$rootId")
     val activity = LocalActivity.current
     DisposableEffect(viewModel) {
@@ -121,6 +122,7 @@ fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () 
             onSend = viewModel::send,
             onSendAgain = viewModel::retry,
             writing = MessageActions(
+                onOpenOriginal = onOpenOriginal,
                 onEdit = viewModel::startEdit,
                 onDelete = viewModel::delete,
                 onSaveEdit = { viewModel.saveEdit(it) },
@@ -280,7 +282,7 @@ private fun Replies(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, contentPadding = PaddingValues(vertical = 8.dp), modifier = Modifier.fillMaxSize()) {
             item(key = "root") {
-                Message { MessageContent(root, mentions, links, downloads, actions.attachments, onOpenImage = { openedImage = it }) }
+                Message { MessageContent(root, mentions, links, downloads, actions.attachments, onOpenImage = { openedImage = it }, onOpenOriginal = actions.writing.onOpenOriginal) }
             }
             item(key = "count") {
                 Row(

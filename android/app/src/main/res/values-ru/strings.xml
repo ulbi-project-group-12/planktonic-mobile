@@ -806,4 +806,37 @@
     <string name="task_made_open">Открыть</string>
     <string name="task_plaque_label">Задача %1$s, %2$s, %3$s</string>
     <string name="task_plaque_open">открыть задачу</string>
+
+    <!-- Пересылка сообщения (UL-608). -->
+    <string name="forward_action">Переслать</string>
+    <string name="forward_title">Переслать сообщение</string>
+    <string name="forward_submit">Переслать</string>
+    <string name="forward_choose">Выберите канал или переписку</string>
+    <string name="forward_loading">Загружаем каналы…</string>
+    <string name="forward_lists_failed">Не удалось загрузить каналы.</string>
+    <string name="forward_nothing_found">Каналы и переписки не найдены.</string>
+    <string name="forward_public_hint">Открытых каналов в списке нет: сообщение из закрытого канала или переписки в них не пересылается.</string>
+    <string name="forward_project_with_key">%1$s (%2$s)</string>
+    <string name="forward_groups">Группы</string>
+    <string name="forward_group">Групповой чат</string>
+    <string name="forward_public_channel">Открытый канал</string>
+    <string name="forward_note">Заметка</string>
+    <string name="forward_note_placeholder">Добавьте заметку (необязательно)</string>
+    <string name="forward_note_too_long">Сократите заметку до %1$d символов</string>
+    <string name="forward_failed">Не удалось переслать сообщение</string>
+    <string name="forward_unclear">Нет ясного ответа: сообщение могло быть переслано. Повторная попытка с тем же получателем и той же заметкой не создаст вторую копию. Отправка в другое место её не отменяет.</string>
+    <string name="forward_unclear_gone">Нет ясного ответа: сообщение могло быть переслано. Выбранный канал вам больше недоступен, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет.</string>
+    <string name="forward_unclear_archived">Нет ясного ответа: сообщение могло быть переслано. Выбранный канал теперь в архиве, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет.</string>
+    <string name="forward_unclear_closed">Нет ясного ответа: сообщение могло быть переслано. Выбранный канал или переписка сейчас не может принять это сообщение, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет.</string>
+    <string name="forward_unclear_source">Нет ясного ответа: сообщение могло быть переслано. Отправить его ещё раз нельзя.</string>
+    <string name="forward_other_may_exist">Прошлая попытка с другим получателем или другой заметкой могла пройти. Если переслать сейчас, может появиться вторая копия.</string>
+    <string name="forward_send_forbidden">Вы не можете отправлять сообщения в этот канал.</string>
+    <string name="forward_forbidden">Сообщение из закрытого канала или переписки нельзя переслать в открытый канал.</string>
+    <string name="forward_target_gone">Выбранный канал вам недоступен.</string>
+    <string name="forward_rate_limited">Слишком часто. Повторите через несколько секунд.</string>
+    <string name="forward_unconfirmed">Сообщение скрыто, пока канал не удастся проверить.</string>
+    <string name="forward_done">Сообщение переслано</string>
+    <string name="forward_mark">Переслано · %1$s</string>
+    <string name="forward_open_original">Открыть оригинал</string>
+    <string name="forward_original_failed">Не удалось открыть сообщение.</string>
 </resources>

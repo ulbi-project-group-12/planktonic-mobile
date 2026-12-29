@@ -646,6 +646,21 @@ Versions without a path in their filter leave its links to the browser.
     reaches the next, also when it comes while the sign-out runs.
   - A row opens its conversation at the message: `OpenRequest(channelId, seq)`, which the shell keeps in its saved state until
     the feed takes it (`ui/feed/OpenRequests.kt`), once. Any other screen can do the same.
+- **Forwarding a message** (UL-608, `chats/Forward.kt`, `ui/feed/ForwardViewModel.kt`): "Forward" in the menu of a message
+  the server has (and as a TalkBack action), also in an archived channel, but not in a thread and not while an own edit or
+  deletion is on its way. The sheet offers what the web offers (`ForwardTargets.kt`). A target and a note, compared as the
+  server keeps it, have one `clientMsgId` as long as the sheet lives, so a press after a lost answer makes no second copy;
+  the keys in doubt, the note and the target are saved for the next process (`ForwardDrafts`), nothing of the message is.
+  Only an answer that the server gives after it looked for the copy ends a doubt (`ForwardAnswer.endsDoubt`). The request
+  goes through the `@SingleShot` client: a repeat by OkHttp itself could make "offline" a lie, and that client does not
+  note the access of the channel in the path, which a refusal of the target would close. `channel.not_found` does not say
+  which channel: the source is read once by the message's id, within the same 30 seconds, and nothing of the message shows
+  until that read, or a later one, has it. A refused source is closed as by any read, and "Try again" is then the question
+  of UL-1055; after it the message is read before it shows. A refused target is left out until a list asked for later has
+  it (`ConversationRepository.listAnswers`). Another workspace puts the sheet away with its request, note and keys.
+  A copy shows a card with its original (`MessageEntity.forwarded()`), without the name of the channel, as on the web.
+  "Open original" asks the server where the message is; the last tap counts, and what cannot be read opens nothing and says
+  so. It and "Open" of "Message forwarded" are openings with a `seq` (`ChannelOpening`).
 - **Opening a channel that cannot be read** (UL-606): Room may fail at any read on the way, and the server's page is shown
   without it; what the feed observes in Room is asked for again after a pause, and the server's page or the last rows stay meanwhile, never over an account change. Room may know a message's number and still fail to hand over its row, so a jump goes by the row, and what is not on screen then comes from the server. A state that a screen collects only while it shows (`WhileSubscribed`) keeps its last value: what is of an account goes through `onlyFor` (`auth/OfSignIn.kt`), or the next account's first frame has it. When a message is to be opened and the server
   refuses the channel, it is closed (UL-1055), and "Try again" opens the message. After such a jump the newest page is read too if its own read had failed.
