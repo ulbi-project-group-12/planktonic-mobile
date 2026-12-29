@@ -444,17 +444,7 @@ struct ChannelPinsOrderTests {
         let world = await PinWorld()
         let refusal = PinServer.Failure.answer(403, "channel.forbidden")
         await world.server.fail(refusal, refusal, refusal, refusal)
-        func refusedAndOpened() async {
-            let closings = world.feed.closings
-            await world.answer()
-            #expect(world.feed.closings == closings + 1)
-            // The pause between two checks grows.
-            for _ in 0..<61 where world.feed.accessRefused {
-                world.clock.advance(by: .seconds(1))
-                await quiet()
-            }
-            #expect(!world.feed.accessRefused)
-        }
+        func refusedAndOpened() async { await answerAndOpen(world) }
         world.pins.refetch()
         for isLast in [false, true] {
             await world.expectOut("list")
@@ -474,6 +464,39 @@ struct ChannelPinsOrderTests {
             await world.server.fail(refusal, refusal, refusal, refusal)
             await world.store.handle(await world.server.pin(4))
         }
+    }
+
+    /// The list is refused, the channel closes, and its page opens it.
+    private func answerAndOpen(_ world: PinWorld) async {
+        let closings = world.feed.closings
+        await world.answer()
+        #expect(world.feed.closings == closings + 1)
+        // The pause between two checks grows.
+        for _ in 0..<7 where world.feed.accessRefused {
+            world.clock.advance(by: .seconds(10))
+            await quiet()
+        }
+        #expect(!world.feed.accessRefused)
+    }
+
+    /// An event during a list that is then refused is news of its own, also after the tries.
+    @Test func anEventDuringARefusedListAsksOnceMore() async {
+        let world = await PinWorld()
+        let refusal = PinServer.Failure.answer(403, "channel.forbidden")
+        await world.server.fail(refusal, refusal, refusal, refusal, refusal)
+        world.pins.refetch()
+        for _ in 0..<4 {
+            await world.expectOut("list")
+            await answerAndOpen(world)
+        }
+        await world.expectNoneOut()
+        await world.store.handle(await world.server.pin(4))
+        await world.expectOut("list")
+        await world.store.handle(await world.server.pin(4))
+        await answerAndOpen(world)
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.shown == [4, 3])
     }
 
     /// The channel came back after the press was made: its own read decides.

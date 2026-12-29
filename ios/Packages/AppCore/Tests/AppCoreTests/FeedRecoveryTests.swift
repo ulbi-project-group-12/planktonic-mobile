@@ -3582,6 +3582,26 @@ struct RefusedAskerTests {
         #expect(feed.closings == 0 && !feed.isClosed && world.seqs() == [1, 2, 3])
     }
 
+    /// The names are never let in, while the pages are: three closings, then the channel stays open until a visit.
+    @Test func namesRefusedForGoodAreNoFlicker() async {
+        let world = await RecoveryWorld()
+        await world.server.fail(Asker.members.part, .missing)
+        let feed = world.feed
+        for visit in 1...2 {
+            await world.open()
+            for _ in 0..<200 {
+                await world.pass(seconds: 1)
+                #expect(await until { await world.server.out == 0 })
+            }
+            #expect(feed.closings == 3 * visit && !feed.isClosed)
+            feed.endVisit(on: world.screen)
+        }
+        #expect(feed.names[grace] == nil)
+        await world.server.heal()
+        await world.open()
+        #expect(await until { feed.names[grace] != nil })
+    }
+
     /// Each return of the channel tries the file again, but a file that is refused each time closes it only so often.
     @Test func aFileRefusedForGoodIsNoFlicker() async {
         let world = await RecoveryWorld()
