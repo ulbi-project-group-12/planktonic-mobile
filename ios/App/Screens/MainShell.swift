@@ -27,6 +27,8 @@ struct MainShell: View {
     @State private var channelAbout: ChannelAbout?
     /// "New task" (UL-634).
     @State private var newTask: NewTask?
+    /// "New channel" (UL-618).
+    @State private var newChannel: NewChannel?
 
     /// Three columns need room both ways: a large iPhone in landscape is regular wide but compact
     /// tall, and keeps its tabs.
@@ -40,13 +42,13 @@ struct MainShell: View {
                 SplitShell(
                     configuration: configuration, session: session, workspaces: workspaces,
                     directory: directory, user: user, navigation: navigation, onAbout: showAbout,
-                    onNewTask: showNewTask
+                    onNewTask: showNewTask, onNewChannel: showNewChannel
                 ) { showsCreate = true }
             } else {
                 TabShell(
                     configuration: configuration, session: session, workspaces: workspaces,
                     directory: directory, user: user, navigation: navigation, onAbout: showAbout,
-                    onNewTask: showNewTask
+                    onNewTask: showNewTask, onNewChannel: showNewChannel
                 ) { showsCreate = true }
             }
         }
@@ -92,8 +94,14 @@ struct MainShell: View {
                 about = nil
                 channelAbout = nil
                 newTask = nil
+                // At once: gone from the screen, it may say so only after its workspace is back.
+                newChannel?.close()
+                newChannel = nil
             }
         }
+        // A link opened meanwhile is a newer wish than a channel that is still being created.
+        .onChange(of: workspaces.channelInvite?.id) { _, id in if id != nil { navigation.noteWish() } }
+        .onChange(of: workspaces.pendingInvite) { _, invite in if invite != nil { navigation.noteWish() } }
         .alert("The files were not added.", isPresented: Bindable(navigation).filesNotAdded) {
             Button("OK", role: .cancel) {}
         }
@@ -145,7 +153,17 @@ struct MainShell: View {
         .sheet(item: Bindable(navigation).makingTask) { model in
             NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
-        .overlay(alignment: .top) { MadeTaskBanner(navigation: navigation, store: directory.tasks) }
+        .sheet(item: $newChannel) { model in
+            NewChannelSheet(model: model).coversFeed(navigation)
+        }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                MadeTaskBanner(navigation: navigation, store: directory.tasks)
+                MadeChannelBanner(navigation: navigation, directory: directory)
+            }
+            // Under the navigation bar.
+            .padding(.top, 52)
+        }
         .sheet(item: Bindable(navigation).forwarding) { model in
             ForwardSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
@@ -179,6 +197,11 @@ struct MainShell: View {
         newTask = NewTask(store: store, projectKey: projectKey)
     }
 
+    private func showNewChannel(_ projectKey: String) {
+        guard newChannel == nil, !navigation.feedIsCovered else { return }
+        newChannel = NewChannel(directory: directory, projectKey: projectKey, navigation: navigation)
+    }
+
     /// Where the sign-in asked to go (an emailed link with `next`, UL-501).
     private func openDestination() async {
         let destination = session.consumeDestination()
@@ -206,6 +229,7 @@ private struct TabShell: View {
     let navigation: AppNavigation
     let onAbout: (String) -> Void
     let onNewTask: (String) -> Void
+    let onNewChannel: (String) -> Void
     let onCreateWorkspace: () -> Void
 
     var body: some View {
@@ -215,7 +239,7 @@ private struct TabShell: View {
                 NavigationStack(path: $navigation.chatsPath) {
                     ChannelListColumn(
                         workspaces: workspaces, directory: directory, navigation: navigation, user: user,
-                        showsWorkspaceSwitcher: true, onCreateWorkspace: onCreateWorkspace
+                        showsWorkspaceSwitcher: true, onNewChannel: onNewChannel, onCreateWorkspace: onCreateWorkspace
                     )
                     .navigationDestination(for: ChatsRoute.self) { route in
                         switch route {
@@ -268,6 +292,7 @@ private struct SplitShell: View {
     let navigation: AppNavigation
     let onAbout: (String) -> Void
     let onNewTask: (String) -> Void
+    let onNewChannel: (String) -> Void
     let onCreateWorkspace: () -> Void
 
     var body: some View {
@@ -294,7 +319,7 @@ private struct SplitShell: View {
                 // The switcher is in the sidebar here.
                 ChannelListColumn(
                     workspaces: workspaces, directory: directory, navigation: navigation, user: user,
-                    showsWorkspaceSwitcher: false, onCreateWorkspace: onCreateWorkspace)
+                    showsWorkspaceSwitcher: false, onNewChannel: onNewChannel, onCreateWorkspace: onCreateWorkspace)
             case .tasks:
                 TasksRootView(
                     workspaces: workspaces, directory: directory, navigation: navigation, pushes: false,
@@ -351,6 +376,7 @@ private struct ChannelListColumn: View {
     let user: CurrentUser?
     /// Not from the size class: a split view reports its columns as compact.
     let showsWorkspaceSwitcher: Bool
+    let onNewChannel: (String) -> Void
     let onCreateWorkspace: () -> Void
     @State private var showsSaved = false
 
@@ -375,8 +401,8 @@ private struct ChannelListColumn: View {
                     }
                     .accessibilityHint("Shows the messages you saved for yourself")
                 }
-                ForEach(directory.projects) { project in
-                    Section(project.name) {
+                ForEach(directory.chatProjects) { project in
+                    Section {
                         ForEach(project.channels) { channel in
                             ChannelRow(
                                 title: channel.name,
@@ -384,9 +410,11 @@ private struct ChannelListColumn: View {
                                 unreadCount: channel.unreadCount, mentionCount: channel.mentionCount, id: channel.id,
                                 pushes: showsWorkspaceSwitcher, closed: directory.hidesName(channel.id))
                         }
-                        if project.channels.isEmpty {
+                        if project.channels.isEmpty, project.channelsAreRead {
                             Text("No channels yet.").foregroundStyle(.secondary)
                         }
+                    } header: {
+                        ProjectHeader(project: project, onNewChannel: onNewChannel)
                     }
                 }
                 if !directory.conversations.isEmpty {
@@ -407,7 +435,7 @@ private struct ChannelListColumn: View {
                     if directory.loadFailure == nil {
                         ProgressView().frame(maxWidth: .infinity)
                     }
-                } else if directory.projects.isEmpty, directory.conversations.isEmpty {
+                } else if directory.chatProjects.isEmpty, directory.conversations.isEmpty {
                     Text("No channels yet.").foregroundStyle(.secondary)
                 }
             }
@@ -433,6 +461,28 @@ private struct ChannelListColumn: View {
                     Label("New message", systemImage: "square.and.pencil")
                 }
                 .disabled(!navigation.canCompose)
+            }
+        }
+    }
+}
+
+/// The name of a project over its channels, and "New channel" (UL-618) for whoever may create one there.
+private struct ProjectHeader: View {
+    let project: ProjectChannels
+    let onNewChannel: (String) -> Void
+
+    var body: some View {
+        HStack {
+            Text(verbatim: project.name).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if project.canCreateChannel {
+                Button {
+                    onNewChannel(project.key)
+                } label: {
+                    Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("New channel in \(project.name)")
             }
         }
     }
@@ -508,7 +558,7 @@ private struct ChannelSwitcherSheet: View {
     }
 
     private var entries: [Entry] {
-        let channels = directory.projects.flatMap { project in
+        let channels = directory.chatProjects.flatMap { project in
             project.channels.map {
                 Entry(id: $0.id, title: $0.name, systemImage: $0.access == .private ? "lock" : "number")
             }

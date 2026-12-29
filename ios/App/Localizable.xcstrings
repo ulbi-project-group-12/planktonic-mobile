@@ -7600,6 +7600,268 @@
           }
         }
       }
+    },
+    "New channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый канал"
+          }
+        }
+      }
+    },
+    "New channel in %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый канал в проекте %@"
+          }
+        }
+      }
+    },
+    "In project %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В проекте %@"
+          }
+        }
+      }
+    },
+    "Channel name": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Название канала"
+          }
+        }
+      }
+    },
+    "general": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "общий"
+          }
+        }
+      }
+    },
+    "What this channel is about": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "О чём этот канал"
+          }
+        }
+      }
+    },
+    "Only invited people see it.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Его видят только приглашённые."
+          }
+        }
+      }
+    },
+    "Create channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать канал"
+          }
+        }
+      }
+    },
+    "Loading the channel list…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем список каналов…"
+          }
+        }
+      }
+    },
+    "Enter a channel name": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите название канала"
+          }
+        }
+      }
+    },
+    "This text contains a character that can’t be saved.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В тексте есть символ, который нельзя сохранить."
+          }
+        }
+      }
+    },
+    "This name is already used in the workspace.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это название уже занято в пространстве."
+          }
+        }
+      }
+    },
+    "The server didn’t accept this name.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не принял это название."
+          }
+        }
+      }
+    },
+    "The server didn’t accept this description.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не принял это описание."
+          }
+        }
+      }
+    },
+    "Couldn’t create the channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось создать канал."
+          }
+        }
+      }
+    },
+    "This project isn’t available to you any more.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот проект вам больше недоступен."
+          }
+        }
+      }
+    },
+    "You can’t create channels in this project.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет права создавать каналы в этом проекте."
+          }
+        }
+      }
+    },
+    "The channel may have been created. Check the list before trying again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возможно, канал уже создан. Прежде чем пробовать снова, проверьте список."
+          }
+        }
+      }
+    },
+    "The channel “%@” is in this project’s list now. It may be the one you asked for.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал «%@» сейчас есть в списке этого проекта. Возможно, это тот, что вы создавали."
+          }
+        }
+      }
+    },
+    "Open it": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть его"
+          }
+        }
+      }
+    },
+    "Channel “%@” created": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал «%@» создан"
+          }
+        }
+      }
+    },
+    "Channel name must be %lld characters or fewer": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Channel name must be %lld character or fewer"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Channel name must be %lld characters or fewer"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символа"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символов"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символов"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символа"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "version": "1.0"
