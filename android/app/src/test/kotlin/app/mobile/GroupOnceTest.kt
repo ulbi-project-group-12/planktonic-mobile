@@ -28,6 +28,7 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -43,6 +45,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -150,7 +153,7 @@ private class KeyedServer(private val author: () -> Int) {
         val made = groups.firstOrNull { !ignoresKeys && post.key != null && it.author == post.author && it.key == post.key }
         if (made != null) {
             if (made.people == post.people && !made.isLeft) return ChannelOpenDirectMessage200Response(made.id)
-            val id = if (made.isLeft) "null" else "\"${made.id}\""
+            val id = if (made.isLeft) "null" else "\"${made.id.toString().uppercase()}\""
             throw httpError(409, """{"statusCode":409,"code":"channel.client_request_id_reused","message":"No","channelId":$id}""")
         }
         return ChannelOpenDirectMessage200Response(idOf("made:${groups.size + 1}").also { groups += Group(it, post.slug, post.author, post.key, post.people) })
@@ -579,6 +582,181 @@ class GroupOnceTest {
         assertEquals(server.made.single(), window.opened())
     }
 
+    /**
+     * Both things happen, in either order and with any few steps of other work between them. Returns whether the
+     * shell was given a conversation and took it; one that it has to refuse is a failure.
+     */
+    private fun atAnyMoment(event: World.() -> Unit, test: suspend World.(window: World.Window, both: (() -> Unit) -> Boolean) -> Unit): Set<Boolean> {
+        val outcomes = mutableSetOf<Boolean>()
+        for (moment in -12..12) {
+            Dispatchers.setMain(StandardTestDispatcher())
+            once {
+                val window = window()
+                test(window) { other ->
+                    var isTaken = false
+                    val shell = scope.launch(UnconfinedTestDispatcher(scope.testScheduler)) {
+                        window.model.opened.collect {
+                            if (it == null) return@collect
+                            assertTrue("$moment: offered too late", window.model.take(it))
+                            isTaken = true
+                        }
+                    }
+                    val change = { event() }
+                    val (first, second) = if (moment < 0) change to other else other to change
+                    scope.launch(StandardTestDispatcher(scope.testScheduler)) {
+                        first()
+                        repeat(abs(moment)) { yield() }
+                        second()
+                    }
+                    scope.runCurrent()
+                    shell.cancel()
+                    outcomes += isTaken
+                    isTaken
+                }
+            }
+        }
+        return outcomes
+    }
+
+    private val switches: Map<String, World.() -> Unit> = mapOf(
+        "workspace" to { current.set("other") },
+        "sign-in" to { tokens.save(Tokens("next", "refresh")) },
+    )
+
+    /** A group that did not open is found by the next press, and nothing of the last account is stored. */
+    @Test
+    fun aSwitchAroundTheAnswerLosesNothing() {
+        for ((name, event) in switches) {
+            val outcomes = atAnyMoment(event) { window, both ->
+                window.open("Ada", "Alan")
+                val gate = CompletableDeferred<Unit>().also { server.gate = it }
+                window.press()
+                val isOpen = both { gate.complete(Unit) }
+                server.gate = null
+                if (name == "sign-in") {
+                    if (!isOpen) assertTrue(dao.rows.value.isEmpty())
+                    return@atAnyMoment
+                }
+                go("team")
+                window.open("Ada", "Alan")
+                assertEquals(!isOpen, window.ready.hasDoubt)
+                window.pressLater()
+                if (!isOpen) assertEquals(1, keys.toSet().size)
+            }
+            assertEquals("both came about", setOf(true, false), outcomes)
+        }
+    }
+
+    /** The same while the new group is being stored. */
+    @Test
+    fun aSwitchAroundTheStoringLosesNothing() {
+        val outcomes = atAnyMoment(switches.getValue("workspace")) { window, both ->
+            window.open("Ada", "Alan")
+            val stored = CompletableDeferred<Unit>()
+            dao.beforeRows = { stored.await() }
+            window.press()
+            assertEquals("made", server.heard.single())
+            val isOpen = both { stored.complete(Unit) }
+            dao.beforeRows = {}
+            go("team")
+            window.open("Ada", "Alan")
+            assertEquals(!isOpen, window.ready.hasDoubt)
+        }
+        assertEquals("both came about", setOf(true, false), outcomes)
+    }
+
+    /** That a group exists already is said in the sheet, or found again by the next press. */
+    @Test
+    fun aSwitchAroundTheNewsOfAnEarlierGroupLosesNothing() {
+        val outcomes = mutableSetOf<Boolean>()
+        atAnyMoment(switches.getValue("workspace")) { window, both ->
+            window.open("Ada", "Alan")
+            server.next(Fate.AnswerLost())
+            window.press()
+            window.toggle("Alan", "Grace")
+            val gate = CompletableDeferred<Unit>().also { server.gate = it }
+            window.pressLater()
+            var isSaid = false
+            var shown: String? = "team"
+            val workspace = scope.launch(StandardTestDispatcher(scope.testScheduler)) { workspaces.current.collect { shown = it?.slug } }
+            scope.runCurrent()
+            val screen = scope.launch(UnconfinedTestDispatcher(scope.testScheduler)) {
+                window.model.newMessage.collect {
+                    val notice = (it as? NewMessageState.Ready)?.notice
+                    if (notice is GroupNotice.EarlierExists && shown == "team") isSaid = true
+                }
+            }
+            both { gate.complete(Unit) }
+            screen.cancel()
+            workspace.cancel()
+            server.gate = null
+            outcomes += isSaid
+            go("team")
+            window.open("Ada", "Grace")
+            assertEquals(!isSaid, window.ready.hasDoubt)
+        }
+        assertEquals("both came about", setOf(true, false), outcomes)
+    }
+
+    /** What was ticked in one workspace is never asked for in another, or by another account. */
+    @Test
+    fun aSwitchAroundThePressSendsNothingElsewhere() {
+        for ((_, event) in switches) atAnyMoment(event) { window, both ->
+            window.open("Ada", "Alan")
+            val signIn = tokens.signIns.current
+            both { window.model.submitNewMessage() }
+            assertTrue("${server.posts}", server.posts.all { it.slug == "team" && it.author == signIn })
+        }
+    }
+
+    /** The press waits for a list that is being stored. */
+    @Test
+    fun aSwitchWhileThePressWaitsSendsNothingElsewhere() {
+        for ((_, event) in switches) atAnyMoment(event) { window, both ->
+            window.open("Ada", "Alan")
+            val signIn = tokens.signIns.current
+            val held = CompletableDeferred<Unit>()
+            dao.beforeReplace = { held.await() }
+            window.model.refresh()
+            scope.runCurrent()
+            window.press()
+            assertTrue(server.posts.isEmpty())
+            both { held.complete(Unit) }
+            assertTrue("${server.posts}", server.posts.all { it.slug == "team" && it.author == signIn })
+        }
+    }
+
+    @Test
+    fun aSwitchAroundTheAnswerOfTheEarlierGroupOpensNothingElsewhere() {
+        for ((_, event) in switches) {
+            val outcomes = atAnyMoment(event) { _, both ->
+                val window = unlisted()
+                val gate = CompletableDeferred<Unit>()
+                api.byId = {
+                    gate.await()
+                    server.read(it)
+                }
+                window.openEarlier()
+                both { gate.complete(Unit) }
+            }
+            assertTrue("nothing opens after a switch", false in outcomes)
+        }
+    }
+
+    /** While the repeat is out nothing is said, and the room for the words is kept. */
+    @Test
+    fun aRepeatThatIsOutSaysNothing() = once {
+        val window = window()
+        window.open("Ada", "Alan")
+        server.next(Fate.AnswerLost())
+        window.press()
+        server.gate = CompletableDeferred()
+        window.pressLater()
+        assertTrue(window.ready.creating)
+        assertNull(window.notice)
+        assertTrue(window.ready.hasDoubt)
+    }
+
     @Test
     fun aKeyIsOfOneWorkspaceAndOneSignIn() {
         for (event in listOf("workspace", "sign-in", "same account")) once {
@@ -604,7 +782,7 @@ class GroupOnceTest {
         assertTrue(attempts.of(1, "team") === of)
         attempts.onSignOut()
         assertTrue(of.state.value.unanswered.isEmpty())
-        assertTrue(attempts.of(1, "team").state.value.unanswered.isEmpty())
+        assertFalse("nothing of it is kept", attempts.of(1, "team") === of)
     }
 
     @Test
@@ -729,6 +907,8 @@ class GroupOnceTest {
         val window = unlisted()
         api.byId = { kotlinx.coroutines.awaitCancellation() }
         window.openEarlier()
+        window.openEarlier()
+        assertEquals("the second tap asks for nothing", 1, api.read.size)
         assertTrue(window.ready.finding && !window.ready.canSubmit && !window.ready.canOpenEarlier)
         assertFalse("it can be put away", window.ready.creating)
         scope.advanceTimeBy(30_001)

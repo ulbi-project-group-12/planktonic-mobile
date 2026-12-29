@@ -39,7 +39,7 @@ import kotlin.coroutines.CoroutineContext
 
 /**
  * The groups being created, one [CreateAttempt] for each sign-in and workspace (UL-1061); the content is the ids of the people
- * ticked, in lower case. Kept here and not in a view model: a closed app window or another workspace does not end the doubt.
+ * ticked. Kept here and not in a view model: a closed app window or another workspace does not end the doubt.
  */
 @Singleton
 class GroupAttempts(private val now: () -> Long) : SignOutHook {

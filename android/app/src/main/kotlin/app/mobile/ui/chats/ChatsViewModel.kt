@@ -84,7 +84,7 @@ sealed interface NewMessageState {
         val notice: GroupNotice? = null,
         /** A group may exist, whoever is ticked now: the sheet keeps the room for the words about it. */
         val hasDoubt: Boolean = false,
-        /** An earlier sheet's group is still being asked for. */
+        /** A group is being asked for, by this sheet or another one. */
         val waits: Boolean = false,
         /** What is out is not a new conversation: the group of [notice] is being opened. */
         val finding: Boolean = false,
@@ -102,9 +102,6 @@ sealed interface NewMessageState {
 
         /** The sheet says that a group exists which the user can read. */
         val canOpenEarlier: Boolean get() = !opening && (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade)
-
-        /** The same people under the same key are the same request. */
-        val people: Set<String> get() = picked.mapTo(mutableSetOf()) { it.lowercase() }
     }
 
     data object Failed : NewMessageState
@@ -354,8 +351,7 @@ class ChatsViewModel @Inject constructor(
      */
     private fun NewMessageState.Ready.told(form: Form): NewMessageState.Ready {
         val state = form.attempt.state.value
-        val people = people
-        val earlier = state.earlier(form.opening, people)
+        val earlier = state.earlier(form.opening, picked)
         val notice = when {
             earlier != null -> when {
                 earlier.id == null -> GroupNotice.EarlierLeft
@@ -364,14 +360,14 @@ class ChatsViewModel @Inject constructor(
             }
             // One person is a direct message, which is never made twice.
             !isGroup || state.isSending || state.unanswered.isEmpty() -> null
-            state.unanswered.all { it == people } -> GroupNotice.MayExist
+            state.unanswered.all { it == picked } -> GroupNotice.MayExist
             else -> GroupNotice.EarlierMayExist
         }
-        return copy(notice = notice, hasDoubt = state.unanswered.isNotEmpty(), waits = state.isSending && form.sending == null)
+        return copy(notice = notice, hasDoubt = state.unanswered.isNotEmpty(), waits = state.isSending)
     }
 
     private fun NewMessageState.Ready.namesOf(earlier: CreateAttempt.Earlier<Set<String>>, form: Form): String? {
-        val names = earlier.content?.let { made -> members.filter { it.userId.lowercase() in made }.joinToString(", ") { it.name } }
+        val names = earlier.content?.let { made -> members.filter { it.userId in made }.joinToString(", ") { it.name } }
             ?: form.row?.takeIf { it.first == earlier.id }?.second
         if (names.isNullOrBlank()) return null
         if (names.length <= NAMES_MAX) return names
@@ -388,7 +384,6 @@ class ChatsViewModel @Inject constructor(
     /** The user closes the sheet: not while a group's POST is out. */
     fun dismissNewMessage() {
         if (creating()) return
-        form?.let { it.attempt.close(it.opening) }
         cancelNewMessage()
     }
 
@@ -428,12 +423,13 @@ class ChatsViewModel @Inject constructor(
      * opens the group it has made (UL-1061).
      */
     fun submitNewMessage() {
-        val current = slug.value ?: return
-        val form = form?.takeIf { it.signIn == signIns.current && it.slug == current } ?: return
+        // The sheet's own workspace, also when the user is just leaving it.
+        val form = form ?: return
+        val current = form.slug
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
         if (!ready.canSubmit) return
         if (ready.isGroup) {
-            form.sending = form.attempt.begin(ready.people, form.opening) ?: return
+            form.sending = form.attempt.begin(ready.picked, form.opening) ?: return
         }
         val asked = nextRequest(current)
         show(ready.copy(opening = true, failed = null))
@@ -445,7 +441,7 @@ class ChatsViewModel @Inject constructor(
                 val sent = conversations.asking()
                 if (sending != null) {
                     val result = groups.create(current, ready.picked.toList(), sending.key)
-                    if (!form.isStillAsking(asked)) return@boundOr
+                    if (!asked.stillCurrent) return@boundOr
                     groupAnswered(result, form, sending, ready, asked, sent, wish)
                 } else {
                     val result = conversations.openDirectMessage(current, ready.picked.single())
@@ -455,9 +451,6 @@ class ChatsViewModel @Inject constructor(
             }
         }
     }
-
-    /** False when the sheet is gone, also when its workspace has changed and nobody has closed it yet. */
-    private fun Form.isStillAsking(asked: Asked): Boolean = asked.stillCurrent.also { if (!it) giveUp() }
 
     private suspend fun groupAnswered(
         result: CreateGroupResult,
@@ -492,7 +485,7 @@ class ChatsViewModel @Inject constructor(
         conversations.noteSeen(channelId)
         // Named and known for a group even when the list cannot be read.
         val isThere = list(asked.slug, channelId, ready, sent)
-        if (!form.isStillAsking(asked)) return
+        if (!asked.stillCurrent) return
         // Only now: until here the sheet could go without a word of the group.
         form.sending?.let { form.attempt.made(channelId, it, isShown = true) }
         form.sending = null
@@ -520,11 +513,12 @@ class ChatsViewModel @Inject constructor(
      * heard meanwhile says that the user is out.
      */
     fun openEarlierGroup() {
-        val current = slug.value ?: return
-        val form = form?.takeIf { it.signIn == signIns.current && it.slug == current } ?: return
+        // The sheet's own workspace, also when the user is just leaving it.
+        val form = form ?: return
+        val current = form.slug
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
         if (ready.opening) return
-        val id = form.attempt.state.value.earlier(form.opening, ready.people)?.id ?: return
+        val id = form.attempt.state.value.earlier(form.opening, ready.picked)?.id ?: return
         val asked = nextRequest(current)
         show(ready.copy(opening = true, finding = true, failed = null))
         val wish = openings.ask()
@@ -533,7 +527,6 @@ class ChatsViewModel @Inject constructor(
                 val failed = if (id !in closedChannels && isListed(current, id)) null else ask(form, id)
                 if (!asked.stillCurrent) return@boundOr
                 if (failed != null) return@boundOr show(ready.copy(opening = false, failed = failed.reason))
-                form.attempt.close(form.opening)
                 show(null)
                 openings.offer(ChannelOpening(id, form.signIn, current, wish, yields = true))
                 // The group answers: its messages are asked for again, and that opens it.
@@ -582,8 +575,6 @@ class ChatsViewModel @Inject constructor(
         conversations.addCreated(slug, channelId, kind, name, asked = sent)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (ended: SignInChangedException) {
-        throw ended
     } catch (_: Exception) {
         // It exists on the server; the list read brings it.
         true

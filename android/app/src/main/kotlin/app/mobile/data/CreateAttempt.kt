@@ -175,7 +175,6 @@ class CreateAttempt<Content : Any>(
     /** The sign-in is over: nothing of it is kept, and an answer still on its way changes nothing. */
     @Synchronized
     fun clear() {
-        sends++
         key = null
         mutableState.value = State()
     }

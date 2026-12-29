@@ -213,8 +213,8 @@ class ConversationRepository @Inject constructor(
     /** The server named the channel as one the user is in: an older "not found" that is still on its way says nothing any more. */
     fun noteSeen(channelId: String) = access.note(channelId)
 
-    /** Whether the stored list of [slug] has the channel, and nothing says that it is lost. */
-    suspend fun isListed(slug: String, channelId: String): Boolean = !isLost(channelId) && dao.workspaceRows(slug).any { it.id == channelId }
+    /** Whether the stored list of [slug] has the channel. A removal takes the row away. */
+    suspend fun isListed(slug: String, channelId: String): Boolean = dao.workspaceRows(slug).any { it.id == channelId }
 
     /** See [ChannelAccess.observeLosses]. */
     fun observeLosses(channelId: String): Flow<Int> = access.observeLosses(channelId)
