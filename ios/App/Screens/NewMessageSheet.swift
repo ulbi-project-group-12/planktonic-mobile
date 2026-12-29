@@ -85,10 +85,15 @@ struct NewMessageSheet: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            // In place of the hint, so the list keeps its room.
-            ForEach(model.notices, id: \.self) { failure in
-                Text(text(failure))
-                    .foregroundStyle(.red)
+            // In place of the hint, so the list keeps its room. All of it is above the button, which stays
+            // where it is.
+            ForEach(model.notices, id: \.self) { notice($0) }
+            if model.earlierGroupID != nil {
+                Button("Open conversation") {
+                    Task { await model.openEarlier(in: navigation) { dismiss() } }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.submitting)
             }
             if model.notices.isEmpty {
                 Text("Choose two to \(NewConversation.maxOthers) people from this workspace.")
@@ -128,11 +133,41 @@ struct NewMessageSheet: View {
         .background(.bar)
     }
 
+    @ViewBuilder private func notice(_ failure: NewConversation.Failure) -> some View {
+        switch failure {
+        case .mayHaveBeenCreated, .earlierMayExist:
+            // As tall as the taller of the two: a tap on a person switches them.
+            ZStack {
+                ForEach([NewConversation.Failure.mayHaveBeenCreated, .earlierMayExist], id: \.self) { one in
+                    Text(text(one))
+                        .foregroundStyle(.red)
+                        .opacity(one == failure ? 1 : 0)
+                        .accessibilityHidden(one != failure)
+                }
+            }
+        default:
+            Text(text(failure)).foregroundStyle(.red)
+        }
+    }
+
     private func text(_ failure: NewConversation.Failure) -> LocalizedStringResource {
         switch failure {
         case .forbidden: "You cannot write to this person."
         case .groupRefused: "Could not create the group conversation."
-        case .mayHaveBeenCreated: "The conversation may have been created. Check the list before trying again."
+        case .mayHaveBeenCreated:
+            "The conversation may already be created. “Create group” repeats the same request, so it should open that one, not make another."
+        case .earlierMayExist:
+            "A conversation with the people you chose before may already be created. If it is, this one may not be created, and you will see that here."
+        case .earlierExists:
+            if let names = model.earlierNames {
+                "A conversation with your earlier choice already exists: \(names). A new one will be a separate conversation."
+            } else {
+                "A conversation with your earlier choice already exists. A new one will be a separate conversation."
+            }
+        case .earlierLeft:
+            "The conversation was already created, and you are no longer in it. If you create it now, it will be a new conversation."
+        case .createdElsewhere:
+            "This conversation has just been created in another window. A new one will be a separate conversation."
         case .offline: "No connection. Check the network and try again."
         case .unavailable: "The server cannot do this right now. Try again later."
         }

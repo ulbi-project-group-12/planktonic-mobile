@@ -148,11 +148,9 @@ public final class ChannelDirectory {
     private var reconnects = 0
     /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
-    /// Every conversation listed so far, in any workspace: one that a list left out is no new one when
-    /// it is back.
-    @ObservationIgnored private var knownConversations: Set<String> = []
-    /// The new groups asked for (UL-624). They outlive the sheet, which goes with its workspace.
-    private var groupCreations: [GroupCreationKey: GroupCreation] = [:]
+    /// The new group being created in each workspace, by slug, and the sign-in it is of (UL-1060). It outlives
+    /// the sheet, which goes with its workspace.
+    @ObservationIgnored private var groupAttempts: [String: (signIn: Int, attempt: CreateAttempt<Set<String>>)] = [:]
     /// Which request last named each channel (lowercased ids), kept once it is no longer listed: the
     /// "Saved" list may still show its rows, and that request's answer says when it was lost.
     @ObservationIgnored private var listSources: [String: ListSource] = [:]
@@ -397,7 +395,6 @@ public final class ChannelDirectory {
             filterChannels = channelsForFilter
             projects = loadedProjects
             conversations = loadedConversations
-            knownConversations.formUnion(loadedConversations.map { $0.id.lowercased() })
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
             for (projectID, named) in channelsForFilter {
@@ -1135,87 +1132,19 @@ public final class ChannelDirectory {
         if unavailable.remove(id) != nil { feeds[id]?.resume() }
     }
 
-    private struct GroupCreationKey: Hashable {
-        let signIn: Int
-        let slug: String
-
-        init(_ ticket: RequestTicket) { (signIn, slug) = (ticket.signIn, ticket.slug) }
-    }
-
-    /// The group POSTs of one sign-in in one workspace, one at a time.
-    private struct GroupCreation {
-        var pending = false
-        /// The conversations known when the POST went out.
-        var known: Set<String> = []
-        /// One for each set of people, the newest last.
-        var doubts: [Doubt] = []
-
-        /// A group that may exist without the reader knowing.
-        struct Doubt {
-            let userIDs: Set<String>
-            let known: Set<String>
+    /// The new group of [ticket]'s workspace, by the lowercased ids of its people.
+    func groupAttempt(for ticket: RequestTicket) -> CreateAttempt<Set<String>> {
+        for (slug, kept) in groupAttempts where kept.signIn != ticket.signIn {
+            kept.attempt.clear()
+            groupAttempts[slug] = nil
         }
-
-        mutating func settle(_ userIDs: Set<String>) { doubts.removeAll { $0.userIDs == userIDs } }
+        let attempt = groupAttempts[ticket.slug]?.attempt ?? CreateAttempt()
+        groupAttempts[ticket.slug] = (ticket.signIn, attempt)
+        return attempt
     }
 
-    enum GroupPostEnd {
-        /// Made, and the reader sees it.
-        case shown(userIDs: [String])
-        case notMade
-        /// No clear answer, or an answer with its sheet gone.
-        case unclear(userIDs: [String])
-    }
-
-    func isCreatingGroup(_ ticket: RequestTicket) -> Bool {
-        groupCreations[GroupCreationKey(ticket)]?.pending == true
-    }
-
-    func mayHaveCreatedGroup(_ ticket: RequestTicket, of userIDs: Set<String>) -> Bool {
-        guard let creation = groupCreations[GroupCreationKey(ticket)], !creation.pending else { return false }
-        let people = Set(userIDs.map { $0.lowercased() })
-        return creation.doubts.contains { $0.userIDs == people }
-    }
-
-    /// The lists of the workspace on screen have loaded: a new group in them can be told from the old.
+    /// The lists of the workspace on screen have loaded.
     func hasLists(_ ticket: RequestTicket) -> Bool { isCurrent(ticket) && loadedSlug == ticket.slug }
-
-    /// Only with the lists loaded.
-    func groupPostBegan(_ ticket: RequestTicket) {
-        groupCreations = groupCreations.filter { $0.key.signIn == ticket.signIn }
-        groupCreations[GroupCreationKey(ticket), default: GroupCreation()].pending = true
-        groupCreations[GroupCreationKey(ticket)]?.known = knownConversations
-    }
-
-    func groupPostEnded(_ ticket: RequestTicket, _ end: GroupPostEnd) {
-        let key = GroupCreationKey(ticket)
-        guard var creation = groupCreations[key] else { return }
-        creation.pending = false
-        switch end {
-        case .shown(let userIDs): creation.settle(Set(userIDs.map { $0.lowercased() }))
-        // An earlier attempt may still have made one.
-        case .notMade: break
-        case .unclear(let userIDs):
-            let people = Set(userIDs.map { $0.lowercased() })
-            creation.settle(people)
-            creation.doubts.append(.init(userIDs: people, known: creation.known))
-        }
-        groupCreations[key] = creation
-    }
-
-    /// A doubt is over once the list has a new group of exactly those people. Asked when a sheet
-    /// opens, so a warning on screen does not go away by itself.
-    func settleGroupDoubt(_ ticket: RequestTicket) {
-        let key = GroupCreationKey(ticket)
-        guard isCurrent(ticket), let doubts = groupCreations[key]?.doubts, !doubts.isEmpty else { return }
-        let groups = conversations.filter(\.isGroup).map { conversation in
-            let id = conversation.id.lowercased()
-            return (id: id, userIDs: Set((conversationNames[id] ?? [:]).keys.map { $0.lowercased() }))
-        }
-        groupCreations[key]?.doubts = doubts.filter { doubt in
-            !groups.contains { !doubt.known.contains($0.id) && $0.userIDs == doubt.userIDs }
-        }
-    }
 
     public func conversation(for channelID: String) -> Conversation? {
         conversations.first { $0.id.lowercased() == channelID.lowercased() }
@@ -1230,7 +1159,6 @@ public final class ChannelDirectory {
         guard conversation(for: id) == nil else { return }
         let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         conversations.append(opened)
-        knownConversations.insert(id)
         conversationNames[id] = names
         conversationMembers[id] = members
         if !opened.isGroup { directPeers[id] = members.first?.userId }
@@ -1359,6 +1287,8 @@ public final class ChannelDirectory {
         lostBeforeProfile = []
         for kept in unsavedTasks.values { kept.clear() }
         unsavedTasks = [:]
+        for kept in groupAttempts.values { kept.attempt.clear() }
+        groupAttempts = [:]
     }
 
     /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the

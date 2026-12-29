@@ -305,7 +305,9 @@ struct NewConversationTests {
 
         #expect(await model.submit(opening: world.navigation))
         #expect(world.navigation.channelID == newGroup)
-        #expect(await world.posts(groupsPath).map(\.body) == [#"{"userIds":["\#(grace)","\#(linus)"]}"#])
+        let bodies = await world.posts(groupsPath).map(\.body)
+        #expect(bodies.count == 1)
+        #expect(bodies[0].hasSuffix(#""userIds":["\#(grace)","\#(linus)"]}"#))
         #expect(await world.posts(directPath).isEmpty)
         // The list's own row, not one made up here.
         #expect(world.directory.conversation(for: newGroup)?.people == ["Grace"])
@@ -334,7 +336,7 @@ struct NewConversationTests {
         let reads = await world.listReads()
 
         #expect(await model.submit(opening: world.navigation) == false)
-        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.notices == [.mayHaveBeenCreated])
         #expect(world.navigation.channelID == nil)
         #expect(await world.posts(groupsPath).count == 1)
         #expect(await world.listReads() == reads + 1)
@@ -355,7 +357,7 @@ struct NewConversationTests {
         let model = try await world.sheet([linus, grace])
         await world.server.update { $0.createGroup = refusal(status) }
         #expect(await model.submit(opening: world.navigation) == false)
-        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.notices == [.mayHaveBeenCreated])
         #expect(await world.posts(groupsPath).count == 1)
     }
 
@@ -599,146 +601,6 @@ struct NewConversationTests {
         #expect(try world.choosing([grace, linus]).notices == [])
     }
 
-    /// Only a group that was not there before, of the same people, is the one in doubt.
-    @Test func theWarningEndsOnceTheListHasTheGroup() async throws {
-        let world = GroupWorld()
-        let both = listed(oldGroup, [grace, linus])
-        await world.server.update { $0.groups = "[\(both)]" }
-        let first = try await world.sheet([grace, linus])
-        await world.server.update { $0.createGroup = (timeout, "") }
-        _ = await first.submit(opening: world.navigation)
-        #expect(try world.choosing([grace, linus]).notices == [.mayHaveBeenCreated])
-
-        let other = listed(newGroup, [grace])
-        await world.server.update { $0.groups = "[\(both),\(other)]" }
-        await world.load()
-        let open = try world.choosing([grace, linus])
-        #expect(open.notices == [.mayHaveBeenCreated])
-
-        let made = listed(newGroup, [linus.uppercased(), grace])
-        await world.server.update { $0.groups = "[\(both),\(made)]" }
-        await world.load()
-        // Not under the reader's eyes.
-        #expect(open.notices == [.mayHaveBeenCreated])
-        #expect(try world.choosing([grace, linus]).notices == [])
-    }
-
-    private func listed(_ id: String, _ people: [String]) -> String {
-        let people = people.map { #"{"userId":"\#($0)","name":"P","active":true}"# }.joined(separator: ",")
-        return #"{"channelId":"\#(id)","participants":[\#(people)],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
-    }
-
-    /// It is about one set of people, and hangs over nothing else: also in the sheet that asked.
-    @Test func theWarningShowsOnlyForItsOwnPeople() async throws {
-        let world = GroupWorld()
-        await world.server.update {
-            $0.members = "[\(person(linus, "Linus")),\(person(grace, "Grace")),\(person(mary, "Mary"))]"
-            $0.createGroup = (500, "")
-        }
-        let asked = try await world.sheet([grace, linus])
-        _ = await asked.submit(opening: world.navigation)
-        for sheet in [asked, try world.choosing([linus, grace])] {
-            #expect(sheet.notices == [.mayHaveBeenCreated])
-            sheet.toggle(mary)
-            #expect(sheet.notices == [])
-            sheet.toggle(linus)
-            #expect(sheet.notices == [])
-            sheet.toggle(mary)
-            // A direct message.
-            #expect(sheet.notices == [])
-            sheet.toggle(linus)
-            #expect(sheet.notices == [.mayHaveBeenCreated])
-        }
-        #expect(try world.newConversation().notices == [])
-    }
-
-    /// Each group in doubt has its own warning: what becomes of one says nothing about the other.
-    @Test(arguments: [201, 500])
-    func aLaterGroupDoesNotEndTheWarningOfAnother(status: Int) async throws {
-        let world = GroupWorld()
-        await world.server.update {
-            $0.members = "[\(person(linus, "Linus")),\(person(grace, "Grace")),\(person(mary, "Mary"))]"
-            $0.createGroup = (500, "")
-        }
-        let first = try await world.sheet([grace, linus])
-        _ = await first.submit(opening: world.navigation)
-        let second = try await world.sheet([grace, mary])
-        await world.server.update { $0.createGroup = (status, status == 201 ? opened(newGroup) : "") }
-        _ = await second.submit(opening: world.navigation)
-
-        let theirs = listed(newGroup, [grace, mary])
-        await world.server.update { $0.groups = "[\(theirs)]" }
-        await world.load()
-        #expect(try world.choosing([grace, linus]).notices == [.mayHaveBeenCreated])
-
-        #expect(try world.choosing([grace, mary]).notices == [])
-
-        let both = "[\(theirs),\(listed(oldDoubt, [grace, linus]))]"
-        await world.server.update { $0.groups = both }
-        await world.load()
-        #expect(try world.choosing([grace, linus]).notices == [])
-    }
-
-    /// However many there are, none is forgotten.
-    @Test func everyWarningIsRemembered() async throws {
-        let world = GroupWorld()
-        let ids = (0..<12).map { String(format: "00000000-0000-4000-8000-%012d", $0 + 100) }
-        await world.server.update {
-            $0.members = "[\(([grace] + ids).map { person($0, "P") }.joined(separator: ","))]"
-            $0.createGroup = (500, "")
-        }
-        for id in ids { _ = await (try await world.sheet([grace, id])).submit(opening: world.navigation) }
-        for id in ids { #expect(try world.choosing([grace, id]).notices == [.mayHaveBeenCreated]) }
-    }
-
-    private enum Missing: CaseIterable { case fromTheLastList, overAWorkspaceSwitch }
-
-    /// An old group of the same people that a list left out is not the new one when it is back.
-    @Test(arguments: Missing.allCases)
-    private func anOldGroupThatWasMissingIsNotTheNewOne(missing: Missing) async throws {
-        let world = GroupWorld()
-        let old = listed(oldGroup, [grace, linus])
-        await world.server.update {
-            $0.groups = "[\(old)]"
-            $0.createGroup = (500, "")
-        }
-        await world.load()
-        if missing == .overAWorkspaceSwitch {
-            await world.server.update { $0.groups = "[]" }
-            await world.directory.load(workspace: "other")
-        }
-        await world.server.update { $0.groups = "[]" }
-        let model = try await world.sheet([grace, linus])
-        _ = await model.submit(opening: world.navigation)
-
-        await world.server.update { $0.groups = "[\(old)]" }
-        await world.load()
-        #expect(try world.choosing([grace, linus]).notices == [.mayHaveBeenCreated])
-        let made = listed(newGroup, [grace, linus])
-        await world.server.update { $0.groups = "[\(old),\(made)]" }
-        await world.load()
-        #expect(try world.choosing([grace, linus]).notices == [])
-    }
-
-    /// Nor is one made here that no list has brought yet.
-    @Test func aGroupMadeBeforeTheUnclearOneIsNotTheNewOne() async throws {
-        let world = GroupWorld()
-        let first = try await world.sheet([grace, linus])
-        await world.server.update { $0.groupsStatus = 500 }
-        #expect(await first.submit(opening: world.navigation))
-        let second = try await world.sheet([grace, linus])
-        await world.server.update { $0.createGroup = (500, "") }
-        _ = await second.submit(opening: world.navigation)
-
-        let made = listed(newGroup, [grace, linus])
-        await world.server.update {
-            $0.groupsStatus = 200
-            $0.groups = "[\(made)]"
-        }
-        await world.load()
-        #expect(try world.choosing([grace, linus]).notices == [.mayHaveBeenCreated])
-    }
-
     /// Nothing is out any more while the list is read: the reader can change the people and press again.
     @Test func theSheetIsFreeWhileTheListIsReadAfterAnUnclearAnswer() async throws {
         let world = GroupWorld()
@@ -784,66 +646,6 @@ struct NewConversationTests {
         second.toggle(linus)
         #expect(second.notices == [.mayHaveBeenCreated, .forbidden])
         #expect(second.canSubmit)
-    }
-
-    /// Without the lists from before the POST a group made by it could not be told from an old one.
-    @Test func aGroupIsNotAskedForBeforeTheListsAreLoaded() async throws {
-        let world = GroupWorld()
-        await world.server.update {
-            $0.groupsStatus = 500
-            $0.createGroup = (500, "")
-        }
-        let model = try await world.sheet([grace, linus])
-        _ = await model.submit(opening: world.navigation)
-        #expect(model.notices == [.unavailable])
-        #expect(await world.posts(groupsPath).isEmpty)
-        #expect(model.canSubmit)
-
-        // The lists come with the next press, and the doubt then ends as always.
-        await world.server.update { $0.groupsStatus = 200 }
-        _ = await model.submit(opening: world.navigation)
-        #expect(model.notices == [.mayHaveBeenCreated])
-        #expect(await world.posts(groupsPath).count == 1)
-        let people = [grace, linus].map { #"{"userId":"\#($0)","name":"P","active":true}"# }.joined(separator: ",")
-        await world.server.update {
-            $0.groups = #"[{"channelId":"\#(newGroup)","participants":[\#(people)],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
-        }
-        await world.load()
-        #expect(try world.choosing([grace, linus]).notices == [])
-    }
-
-    /// Two windows, each with its sheet, pressed before the lists are there.
-    @Test func twoSheetsWaitingForTheListsSendOneGroup() async throws {
-        let world = GroupWorld()
-        await world.server.update { $0.groupsStatus = 500 }
-        let sheets = [try await world.sheet([grace, linus]), try await world.sheet([grace, linus])]
-        await world.server.update { $0.groupsStatus = 200 }
-        let post = await world.server.hold("createGroup")
-        let list = await world.server.hold(groupsPath)
-        let first = Task { await sheets[0].submit(opening: world.navigation) }
-        await list.arrived.untilRaised()
-        let second = Task { await sheets[1].submit(opening: world.navigation) }
-        await post.arrived.untilRaised()
-        await list.release.raise()
-        _ = await first.value
-        await post.release.raise()
-        _ = await second.value
-        #expect(await world.posts(groupsPath).count == 1)
-    }
-
-    @Test func aSheetClosedWhileTheListsLoadMakesNoGroup() async throws {
-        let world = GroupWorld()
-        await world.server.update { $0.groupsStatus = 500 }
-        let model = try await world.sheet([grace, linus])
-        await world.server.update { $0.groupsStatus = 200 }
-        let list = await world.server.hold(groupsPath)
-        let submit = Task { await model.submit(opening: world.navigation) }
-        await list.arrived.untilRaised()
-        model.close()
-        await list.release.raise()
-        #expect(await submit.value == false)
-        #expect(world.directory.loadedSlug == "team")
-        #expect(await world.posts(groupsPath).isEmpty)
     }
 
     @Test func aDirectMessageNeedsNoLists() async throws {
@@ -899,23 +701,6 @@ struct NewConversationTests {
         await load.value
         #expect(model.people == nil)
         #expect(model.loadFailure == nil)
-    }
-
-    /// Before the POST: nothing goes out for a sheet that has no say any more.
-    @Test(arguments: GroupInterruption.allCases)
-    private func theListsReadBeforeAGroupCanBeOvertaken(interruption: GroupInterruption) async throws {
-        let world = GroupWorld()
-        await world.server.update { $0.groupsStatus = 500 }
-        let model = try await world.sheet([grace, linus])
-        await world.server.update { $0.groupsStatus = 200 }
-        let list = await world.server.hold(groupsPath)
-        let submit = Task { await model.submit(opening: world.navigation) }
-        await list.arrived.untilRaised()
-        await interruption.happen(world, model)
-        await list.release.raise()
-        #expect(await submit.value == false)
-        #expect(await world.posts(groupsPath).isEmpty)
-        #expect(model.notices == [])
     }
 
     /// After an unclear one: nothing opens, and the warning stays with its workspace and sign-in.
@@ -995,7 +780,7 @@ struct NewConversationTests {
         // Lets a request that was not given up end the test.
         await gate.release.raise()
         #expect(await submit.value == false)
-        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.notices == [.mayHaveBeenCreated])
         #expect(await world.posts(groupsPath).count == 1)
     }
 
@@ -1013,7 +798,7 @@ struct NewConversationTests {
         #expect(model.canClose)
         await refresh.release.raise()
         #expect(await submit.value == false)
-        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.notices == [.mayHaveBeenCreated])
         // The POST given up is not sent again with the new token.
         for _ in 0..<20 { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(await world.posts(groupsPath).count == 1)
