@@ -3004,6 +3004,48 @@ struct ClosedChannelScreensTests {
         #expect(!feed.isClosed && feed.saved.mark(of: messageID(2)) == nil)
     }
 
+    /// A request of the feed is refused after a later page was let in. The rows wait for the next page, the marks go.
+    @Test func aLateRefusalOfTheFeedIsCheckedByTheMarks() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        let old = feed.accessMoment
+        await feed.loadLatest()
+        #expect(!feed.noteRefused(askedAt: old))
+        #expect(feed.saved.mark(of: messageID(2)) == nil && !feed.isClosed)
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+    }
+
+    /// The first "Saved" list lacks a message that the feed marks: the marks are read again.
+    @Test func theFirstSavedListChecksTheMarksOfTheFeed() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false, empty: true)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        func asked() async -> Int { await world.server.asked.count { $0.hasSuffix("\(channel)/saved-messages") } }
+        let before = await asked()
+        await world.directory.savedMessages()?.load()
+        try await savedEventually { await asked() == before + 1 }
+    }
+
+    /// A save is answered after ids that were asked for later and lack it. The reader has left by then: the ids are read
+    /// all the same, or the mark would stay unknown.
+    @Test func aDoubtfulPressIsLookedUpOffScreenToo() async throws {
+        let world = await RecoveryWorld()
+        await world.server.save(more: false)
+        let feed = await world.open()
+        try await savedEventually { feed.saved.isSaved(messageID(2)) }
+        let answer = await world.server.hold("\(messageID(3))/saved")
+        let press = Task { try await feed.saved.setSaved(true, messageID: messageID(3)) }
+        try await savedEventually { await answer.reached.raised == 1 }
+        await feed.saved.load()
+        feed.endVisit(leaving: true, on: world.screen)
+        await answer.release.raise()
+        try await press.value
+        #expect(feed.saved.mark(of: messageID(3)) == false)
+    }
+
     /// Off screen the marks are not read again before the feed is back, and a pause of the server is for all of one
     /// sign-in: the marks and the list.
     @Test func savedMarksWaitForTheScreenAndForTheServer() async throws {

@@ -730,7 +730,7 @@ public final class ChannelDirectory {
             channelSaves: { [weak self] channelID in
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
-            }, seen: noteSeen)
+            }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
         savedMessagesList = list
         return list
     }

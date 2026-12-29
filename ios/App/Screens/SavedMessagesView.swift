@@ -33,6 +33,7 @@ struct SavedMessagesSheet: View {
         .presentationDetents([.medium, .large])
         // Another window can switch the workspace under this sheet.
         .task(id: directory.workspaceSlug) {
+            removeFailure = nil
             list = directory.savedMessages()
             await list?.load()
         }

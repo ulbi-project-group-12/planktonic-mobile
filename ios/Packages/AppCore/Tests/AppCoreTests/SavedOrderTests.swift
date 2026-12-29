@@ -54,6 +54,8 @@ private actor SavedTruth: ClientTransport {
     /// The held requests, the oldest first.
     func out() -> [Int] { gates.keys.sorted() }
     func names() -> [String] { out().map { asked[$0].name } }
+    /// The server comes to a held request only now, and the access is lost.
+    func refuse(_ index: Int) { asked[index].fault = .status(404, "channel.not_found") }
     func answer(_ index: Int) {
         asked[index].isOut = false
         gates.removeValue(forKey: index)?.resume()
@@ -89,7 +91,7 @@ private actor SavedTruth: ClientTransport {
         if holds { await withCheckedContinuation { gates[index] = $0 } } else { asked[index].isOut = false }
         try Task.checkCancellation()
         let rows = asked[index].rows
-        switch fault {
+        switch asked[index].fault {
         case .status(let status, let code): return reply(status, #"{"statusCode":\#(status),"code":"\#(code)","message":"no"}"#)
         case .limited(let seconds): return reply(429, #"{"statusCode":429,"retryAfterSeconds":\#(seconds),"message":"slow"}"#)
         case .lost: throw URLError(.networkConnectionLost)
@@ -126,12 +128,12 @@ private final class SavedWorld {
     let client: Client
     private(set) var stores: [Int: ChannelSavedMessages] = [:]
     private(set) var list: SavedMessagesList!
+    let pause = ListsPause()
     private var unstarted = 0
 
     init(_ saved: [Int] = [2, 1]) {
         server = SavedTruth(saved)
         client = AppCoreTests.client(server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
-        let pause = ListsPause()
         for (channel, id) in [(1, savedChannel), (2, otherChannel)] {
             stores[channel] = ChannelSavedMessages(
                 client: client, channelID: id, clock: clock, pause: pause,
@@ -140,7 +142,8 @@ private final class SavedWorld {
         }
         list = SavedMessagesList(
             client: client, workspaceSlug: savedSlug, clock: clock, pause: pause,
-            channelSaves: { [unowned self] in stores[$0 == otherChannel ? 2 : 1]! })
+            channelSaves: { [unowned self] in stores[$0 == otherChannel ? 2 : 1]! },
+            allSaves: { [unowned self] in Array(stores.values) })
     }
 
     var saved: ChannelSavedMessages { stores[1]! }
@@ -183,7 +186,7 @@ private final class SavedWorld {
             }
             await Task.yield()
         }
-        Issue.record("It never settled: \(await server.names())", sourceLocation: sourceLocation)
+        Issue.record("It never settled: \(await server.names()), \(unstarted) \(stores.values.map(\.out)) \(list.out), timers \(clock.waiting) \(stores.values.map(\.isWaiting)) \(list.isWaiting)", sourceLocation: sourceLocation)
     }
 
     func expectOut(_ names: String..., sourceLocation: SourceLocation = #_sourceLocation) async {
@@ -211,6 +214,11 @@ private final class SavedWorld {
 
     func load() async {
         start { [self] in await list.load() }
+        await settle()
+    }
+
+    func loadMore() async {
+        start { [self] in await list.loadMore() }
         await settle()
     }
 
@@ -280,32 +288,45 @@ struct SavedOrderTests {
         await world.expectOut()
     }
 
-    /// The feed was refused by a request older than what is known here: nothing goes.
-    @Test func anOlderRefusalTakesNothingBack() async {
+    /// The list was asked for after the ids, but the server answered it before the access was lost.
+    @Test func aRefusalHidesWhatWasAskedForLaterToo() async {
+        let world = SavedWorld([4, 2, 1])
+        world.saved.refetch()
+        await world.load()
+        await world.expectOut("ids 1", "list")
+        await world.server.refuse(0)
+        await world.server.close(1)
+        await world.answer(1)
+        #expect(world.rows == [4, 2, 1] && world.marks == [true, true, nil])
+        await world.server.fail(.status(503), .limited(60))
+        await world.answer()
+        // At once, and also while nothing can be read.
+        #expect(world.rows == [4] && world.marks == [nil, nil, nil] && !world.list.refused.isEmpty)
+        await world.answerAll()
+        #expect(world.rows == [4] && world.marks == [nil, nil, nil])
+        world.clock.advance(by: .seconds(60))
+        await world.answerAll()
+        await world.server.close(1, false)
+        world.saved.refetch()
+        await world.answerAll()
+        #expect(world.rows == [4, 2, 1] && world.marks == [true, true, false] && world.list.refused.isEmpty)
+    }
+
+    /// The feed was refused by a request older than what is known here: one more read tells.
+    @Test func anOlderRefusalIsCheckedByOneRead() async {
         let world = SavedWorld()
         let old = SavedOrder.next()
         await world.open()
         world.saved.noteChannelRefused(askedAt: old)
-        #expect(world.marks == [true, true, false] && world.rows == [2, 1])
-        world.saved.noteChannelRefused(askedAt: SavedOrder.next())
         #expect(world.marks == [nil, nil, nil] && world.rows == [])
+        await world.expectOut("ids 1", "list")
         await world.answerAll()
-        // An older refusal that comes last does not let in what was asked for before the newest.
-        await world.load()
+        #expect(world.marks == [true, true, false] && world.rows == [2, 1])
+        // Let in by a request older than the refusal: that shows nothing, but the ids are asked for.
         world.saved.noteChannelRefused(askedAt: SavedOrder.next())
-        world.saved.noteChannelRefused(askedAt: old)
-        await world.expectOut("list", "list")
-        await world.answer(1)
-        #expect(world.rows == [2, 1])
-        world.saved.noteChannelRefused(askedAt: SavedOrder.next())
-        await world.answer()
-        #expect(world.rows == [])
         await world.answerAll()
-        // Let in by a request older than the refusal: that says nothing. Then by a later one.
         world.saved.noteChannelGranted(askedAt: old)
-        await world.expectOut()
-        world.saved.noteChannelGranted(askedAt: SavedOrder.next())
-        // The list has been read since.
+        #expect(world.marks == [true, true, nil])
         await world.expectOut("ids 1")
         await world.answerAll()
         #expect(world.marks == [true, true, false] && world.rows == [2, 1])
@@ -314,8 +335,8 @@ struct SavedOrderTests {
         await world.expectOut()
     }
 
-    /// A refused read that was asked for before the newest refusal hides nothing that was read since.
-    @Test func aRefusalThatComesLateHidesNothing() async {
+    /// A refused read that was asked for before the newest refusal hides what was read since until the next read.
+    @Test func aRefusalThatComesLateHidesUntilTheNextRead() async {
         let world = SavedWorld()
         await world.open()
         await world.server.fail(.status(404, "channel.not_found"))
@@ -326,8 +347,27 @@ struct SavedOrderTests {
         await world.answer(1)
         #expect(world.rows == [2, 1])
         await world.answer()
-        #expect(world.rows == [2, 1] && world.marks == [true, true, nil])
-        await world.expectOut()
+        #expect(world.rows == [] && world.marks == [nil, nil, nil])
+        await world.expectOut("ids 1", "list")
+        await world.answerAll()
+        #expect(world.rows == [2, 1] && world.marks == [true, true, false])
+    }
+
+    /// The ids were on their way when the refusal of a press was heard. Their success tells nothing; one more read does.
+    @Test func idsFromBeforeARefusalAreAskedForAgain() async {
+        let world = SavedWorld()
+        await world.open()
+        world.saved.refetch()
+        await world.expectOut("ids 1")
+        await world.server.fail(.status(404, "channel.not_found"))
+        await world.press(3, true)
+        await world.answer(1)
+        await world.server.hold(true)
+        #expect(world.marks == [nil, nil, nil])
+        await world.answer()
+        #expect(world.saved.mark(of: savedMessageID(1)) == nil)
+        await world.answerAll()
+        #expect(world.marks == [true, true, false] && world.rows == [2, 1])
     }
 
     /// The list could not be read after the refusal either.
@@ -356,11 +396,12 @@ struct SavedOrderTests {
         world.saved.refetch()
         await world.expectOut("ids 1", "ids 1")
         await world.answer()
-        #expect(world.marks == [nil, nil, nil])
+        #expect(world.marks == [nil, nil, nil] && world.rows == [])
+        // Asked for before the refusal was heard: that may be from before the loss.
         await world.answer()
-        #expect(world.marks == [true, true, false])
+        #expect(world.marks == [nil, nil, nil])
         await world.answerAll()
-        #expect(world.rows == [2, 1])
+        #expect(world.marks == [true, true, false] && world.rows == [2, 1])
     }
 
     /// The list could not be read after the refusal: the next ids that come send it once more.
@@ -420,7 +461,7 @@ struct SavedOrderTests {
         #expect(world.marks == [nil, nil, nil])
     }
 
-    /// The read that would have told of the lost answer counts no more.
+    /// The read that would have told of the lost answer counts no more. The next one tells, or is refused.
     @Test func aRefusalEndsTheWaitForALostAnswer() async {
         let world = SavedWorld()
         await world.open()
@@ -430,9 +471,11 @@ struct SavedOrderTests {
         await world.expectOut("ids 1")
         #expect(press.told == nil)
         world.saved.noteChannelRefused(askedAt: SavedOrder.next())
-        await world.settle()
-        #expect(press.told == .failure(.unclear) && world.marks == [nil, nil, nil])
+        await world.server.close(1)
+        await world.answer()
+        #expect(press.told == nil && world.marks == [nil, nil, nil])
         await world.answerAll()
+        #expect(press.told == .failure(.unclear))
     }
 
     @Test func aRemovalEndsThePressesWithoutAWord() async {
@@ -718,6 +761,131 @@ struct SavedOrderTests {
         #expect(world.marks == [false, false, false] && world.rows == [])
     }
 
+    /// The first list there is, and nothing on screen before: what it lacks is looked up in every channel.
+    @Test func theFirstWholeListChecksTheMarksToo() async {
+        let world = SavedWorld([4, 2, 1])
+        let old = SavedOrder.next()
+        for store in world.stores.values { store.refetch() }
+        await world.answerAll()
+        await world.server.set(1, false)
+        // A list asked for before the ids tells nothing of them.
+        #expect(!world.saved.noteWhole([], readAt: old))
+        await world.load()
+        await world.answer()
+        #expect(world.rows == [4, 2])
+        await world.expectOut("ids 1")
+        await world.answerAll()
+        #expect(world.marks == [false, true, false])
+    }
+
+    /// The whole list lacks a channel that turns out to be refused: "Saved" says so, and reads again on its return.
+    @Test func aChannelThatTheListLacksCanBeRefused() async {
+        let world = SavedWorld([4, 2, 1])
+        await world.open()
+        await world.server.close(1)
+        await world.load()
+        await world.answer()
+        #expect(world.rows == [4] && world.list.refused.isEmpty)
+        await world.answerAll()
+        #expect(world.marks == [nil, nil, nil] && !world.list.refused.isEmpty)
+        await world.server.close(1, false)
+        world.saved.noteChannelGranted(askedAt: SavedOrder.next())
+        await world.answerAll()
+        #expect(world.rows == [4, 2, 1] && world.list.refused.isEmpty)
+    }
+
+    /// Removed from the channel and back in it: what is asked for from then on shows, in the open list too.
+    @Test func aReturnAfterARemovalShowsAgain() async {
+        let world = SavedWorld([4, 2, 1])
+        await world.open()
+        world.saved.refetch()
+        world.saved.noteRemoved()
+        world.list.forget(channels: [savedChannel])
+        await world.answerAll()
+        #expect(world.rows == [4, 2, 1] && world.marks == [true, true, false])
+    }
+
+    // MARK: pages
+
+    /// The span of two pages is read again by itself, and a 429 comes with the first page.
+    @Test func aPauseHoldsTheNextPageToo() async {
+        let world = SavedWorld()
+        await world.server.setMore(true)
+        await world.load()
+        await world.answerAll()
+        await world.loadMore()
+        await world.answerAll()
+        world.list.refetch()
+        await world.expectOut("list")
+        world.pause.hold(until: world.clock.now + .seconds(60))
+        await world.answer()
+        await world.expectOut()
+        #expect(world.rows == [2, 1] && !world.list.loading)
+        // The reader does not wait for it.
+        world.start { await world.list.catchUp() }
+        await world.expectOut("list")
+        await world.answer()
+        await world.expectOut("list")
+        await world.answer()
+        world.clock.advance(by: .seconds(60))
+        await world.expectOut("list")
+        await world.answerAll()
+    }
+
+    /// The 429 of another list comes after a read was decided on and before it left.
+    @Test func aQueuedReadLooksAtThePauseAgain() async {
+        let world = SavedWorld()
+        world.saved.refetch()
+        world.list.refetch()
+        world.pause.hold(until: world.clock.now + .seconds(60))
+        await world.expectOut()
+        world.clock.advance(by: .seconds(60))
+        await world.settle()
+        #expect(await world.server.names().sorted() == ["ids 1", "list"])
+        await world.answerAll()
+        #expect(world.marks == [true, true, false] && world.rows == [2, 1])
+    }
+
+    /// The channel was refused before the second page was asked for: that one shows its row.
+    @Test func everyPageCountsFromItsOwnMoment() async {
+        let world = SavedWorld([4])
+        await world.server.setMore(true)
+        await world.load()
+        await world.answerAll()
+        await world.loadMore()
+        await world.answerAll()
+        world.list.refetch()
+        await world.expectOut("list")
+        world.saved.noteChannelRefused(askedAt: SavedOrder.next())
+        await world.server.set(1, true)
+        await world.answer()
+        await world.expectOut("list")
+        await world.answer()
+        #expect(world.rows == [4, 1] && world.mark(1) == true && world.list.refused.isEmpty)
+        await world.expectOut()
+    }
+
+    // MARK: a press and a read that cross
+
+    /// Ids asked for after the press say otherwise and come first: which came last to the server is not known.
+    @Test(arguments: [true, false]) func aPressAnsweredAfterLaterIdsIsLookedUp(on: Bool) async {
+        let world = SavedWorld([2, 1])
+        await world.open()
+        let seq = on ? 3 : 1
+        let press = await world.press(seq, on)
+        await world.server.set(seq, !on)
+        world.saved.refetch()
+        await world.expectOut("\(on ? "PUT" : "DELETE") \(seq)", "ids 1")
+        await world.answer(1)
+        #expect(world.mark(seq) == on)
+        await world.answer()
+        #expect(world.mark(seq) == nil)
+        // The row of a removal does not come back for the moment.
+        #expect(world.rows == (on ? [2, 1] : [2]))
+        await world.answerAll()
+        #expect(press.told == .nothing && world.mark(seq) == !on)
+    }
+
     /// The sheet of one window closes while another one waits for the same list.
     @Test func aListGoesOnWhenItsWindowCloses() async {
         let world = SavedWorld()
@@ -757,8 +925,12 @@ private final class SavedChaos {
     private var random: SeededRandom
     private let world = SavedWorld([5, 4, 2, 1])
     private var log: [String] = []
-    /// By channel: how many requests had been asked for at its newest refusal or removal that was heard.
+    /// By channel: how many requests had been asked for when its newest refusal was heard.
     private var refused: [Int: Int] = [:]
+    /// By request: how many had been asked for when it was answered.
+    private var askedBy: [Int: Int] = [:]
+    /// Ids that a later read had replaced by the time they came.
+    private var replaced: Set<Int> = []
     /// The answers in the order they were let go.
     private var answered: [Int] = []
     private var lastWish: [Int: Bool] = [:]
@@ -793,7 +965,7 @@ private final class SavedChaos {
     /// True when the reader asked for a list.
     private func step() async -> Bool {
         let (seq, channel) = (pick(1...6), pick(1...2))
-        switch pick(0...15) {
+        switch pick(0...17) {
         case 0...2:
             let on = pick(0...1) == 0
             log.append("press \(seq) \(on)")
@@ -837,6 +1009,14 @@ private final class SavedChaos {
             log.append("load")
             await world.load()
             return true
+        case 15:
+            let more = pick(0...1) == 0
+            log.append("more \(more)")
+            await world.server.setMore(more)
+        case 16:
+            log.append("load more")
+            await world.loadMore()
+            return true
         default:
             let seconds = pick(1...40)
             log.append("advance \(seconds)")
@@ -846,48 +1026,87 @@ private final class SavedChaos {
     }
 
     private func answer(_ index: Int) async {
-        let request = await world.server.asked[index]
+        var request = await world.server.asked[index]
+        // The server may have come to it only after the access was lost.
+        let isClosed = await world.server.closed.contains { request.name == "ids \($0)" }
+        if isClosed, request.isDone, pick(0...1) == 0 {
+            log.append("refused late")
+            await world.server.refuse(index)
+            request = await world.server.asked[index]
+        }
         if case .limited(let seconds)? = request.fault {
             pausedUntil = max(pausedUntil ?? world.clock.now, world.clock.now + .seconds(seconds))
         }
+        let asked = await world.server.asked
         answered.append(index)
+        askedBy[index] = asked.count
+        if asked[(index + 1)...].contains(where: { $0.name == request.name }) { replaced.insert(index) }
         if request.isRefusal, let number = request.name.split(separator: " ").last.flatMap({ Int($0) }) {
-            let channel = request.name.hasPrefix("ids") ? number : channelOf(number)
-            refused[channel] = max(refused[channel] ?? 0, index + 1)
+            refused[request.name.hasPrefix("ids") ? number : channelOf(number)] = asked.count
         }
         await world.server.answer(index)
+    }
+
+    /// What an answer says of a message.
+    private struct Evidence {
+        let saved: Bool
+        let isWrite: Bool
+        let index: Int
+        /// A read tells of when it was asked for, a write of when it was answered.
+        let time: Int
+        /// In the order of the answers.
+        let place: Int
+        let isReplaced: Bool
+
+        /// Whether this one takes the place of [other], or leaves it in doubt.
+        func overrules(_ other: Evidence) -> Bool {
+            guard saved != other.saved, !isReplaced else { return false }
+            return time > other.time || other.isWrite && !isWrite && index > other.index && place < other.place
+        }
+    }
+
+    private func evidence(of seq: Int, _ asked: [SavedTruth.Request]) -> [Evidence] {
+        answered.enumerated().compactMap { place, index in
+            let request = asked[index]
+            guard request.isDone, index >= refused[channelOf(seq)] ?? 0 else { return nil }
+            @MainActor func says(_ saved: Bool, isWrite: Bool = false) -> Evidence {
+                Evidence(
+                    saved: saved, isWrite: isWrite, index: index, time: isWrite ? askedBy[index]! : index, place: place,
+                    isReplaced: replaced.contains(index))
+            }
+            switch request.name {
+            case "ids \(channelOf(seq))": return says(request.rows.contains(seq))
+            // One that lacks it may be a page of more, or the channel is closed.
+            case "list": return request.rows.contains(seq) ? says(true) : nil
+            case "PUT \(seq)": return says(true, isWrite: true)
+            case "DELETE \(seq)": return says(false, isWrite: true)
+            default: return nil
+            }
+        }
     }
 
     private func check(_ asked: [SavedTruth.Request]) async {
         let writes = asked.filter { $0.isOut && !$0.isRead }.compactMap { $0.name.split(separator: " ").last }
         expect(Set(writes).count == writes.count, "two requests for one message")
         for seq in 1...6 {
-            let (channel, mark) = (channelOf(seq), world.mark(seq))
+            let mark = world.mark(seq)
+            let known = evidence(of: seq, asked)
+            if world.rows?.contains(seq) == true {
+                expect(known.contains { asked[$0.index].name == "list" }, "\(seq): a row without a list since the refusal")
+            }
             // Of a press that is out the wish shows.
             guard !writes.contains("\(seq)") else {
                 expect(mark == lastWish[seq], "\(seq): the last wish does not show")
                 continue
             }
-            let since = refused[channel] ?? 0
-            let told = answered.filter { index in
-                let request = asked[index]
-                guard index >= since, request.isDone else { return false }
-                return ["list", "ids \(channel)", "PUT \(seq)", "DELETE \(seq)"].contains(request.name)
+            if let mark {
+                expect(
+                    known.contains { one in one.saved == mark && !known.contains { $0.overrules(one) } },
+                    "\(seq): \(mark) against the newest answer, or without one since the refusal")
             }
-            if told.isEmpty {
-                expect(mark == nil, "\(seq): \(String(describing: mark)) without an answer since the refusal")
-                expect(world.rows?.contains(seq) != true, "\(seq): a row without an answer since the refusal")
-            }
-            if mark == false {
-                // A list may lack it because the channel is closed.
-                expect(told.contains { asked[$0].name == "DELETE \(seq)" || asked[$0].name == "ids \(channel)" && !asked[$0].rows.contains(seq) }, "\(seq): not saved, says nobody")
-            }
-            if mark == true {
-                expect(told.contains { asked[$0].rows.contains(seq) || asked[$0].name == "PUT \(seq)" }, "\(seq): saved, says nobody")
-            }
-            // Nothing but a read asked for later tells what became of a lost answer.
+            // Nothing but an answer about it to what was asked for later tells what became of a lost one.
             if let lost = answered.last(where: { asked[$0].isLost && asked[$0].name.hasSuffix(" \(seq)") && !asked[$0].isRead }),
-                let place = answered.firstIndex(of: lost), !answered[place...].contains(where: { $0 > lost && asked[$0].isDone })
+                !known.contains(where: { $0.index >= askedBy[lost]! })
             {
                 expect(mark == nil, "\(seq): \(String(describing: mark)) after a lost answer")
             }
@@ -897,6 +1116,7 @@ private final class SavedChaos {
 
     private func end() async {
         await world.server.heal()
+        await world.server.setMore(false)
         for channel in 1...2 { await world.server.close(channel, false) }
         world.clock.advance(by: .seconds(60))
         await world.settle()

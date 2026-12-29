@@ -2095,9 +2095,11 @@ public final class MessageFeed: ComposerDraft {
     /// refusal still counts: nothing asked for before it opens the channel.
     @discardableResult
     func noteRefused(askedAt moment: [Int]) -> Bool {
-        guard decides(moment) else { return false }
+        // The marks go also when a later request was let in: then they ask again by themselves.
+        let isNews = decides(moment)
+        if let askedAt = moment.first { saved.noteChannelRefused(askedAt: askedAt, isDoubtful: !isNews) }
+        guard isNews else { return false }
         refusedAt = max(refusedAt, moment[0])
-        saved.noteChannelRefused(askedAt: moment[0])
         if accessRefused {
             // What a list from before it gave back goes again.
             if !retired { onRefused(moment[0]) }
