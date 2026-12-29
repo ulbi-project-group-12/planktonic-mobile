@@ -1283,6 +1283,23 @@ struct NewChannelTests {
         #expect(try world.sheet().found?.name == "new")
     }
 
+    /// Another workspace is on screen by then: as with the old shell, nothing is said. The answer was clear, so there is
+    /// no doubt to keep, and the lists have the channel on the way back, if it is still the reader's.
+    @Test(arguments: [false, true])
+    func anAnswerWithoutAShellInAnotherWorkspaceLeavesNoDoubt(isLost: Bool) async throws {
+        let world = await ChannelWorld()
+        let press = await world.pressed(try world.sheet("new"))
+        world.replaceShells()
+        await world.go("other")
+        await world.answer(press)
+        if isLost { await world.server.change(try await world.id("new")) { $0.isHidden = true } }
+        await world.go("team")
+        #expect(world.rows() == (isLost ? ["general"] : ["general", "new"]))
+        #expect(world.navigation.channelID == nil && world.made() == nil)
+        let next = try world.sheet()
+        #expect(next.name.isEmpty && !next.mayExist && next.found == nil && next.canSubmit)
+    }
+
     @Test func theSheetOfTheNewShellGetsTheAnswer() async throws {
         let world = await ChannelWorld()
         let press = await world.pressed(try world.sheet("new"))

@@ -160,7 +160,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - A 201 lists the channel and opens it at once; the lists are read behind it. If the reader wanted something else
   since the press (another channel, tab, sheet, link or workspace; `AppNavigation.place`), it is not opened: a
   banner says "Channel … created" and offers it, once no sheet covers the window and while a list has the channel. With
-  another workspace on screen nothing is said. If the shell of the press has gone (a password-reset link takes its
+  another workspace on screen nothing is said, now or later: the lists have the channel on the way back. If the
+  project's workspace is on screen, but the shell of the press has gone (a password-reset link takes its
   place) and no other window shows the sheet, the answer counts as lost, and the next sheet names the channel.
   `RootView` owns the navigation of its shell and says when the shell goes; `onDisappear` would not do, since a sheet
   that covers the whole screen (an iPhone in landscape) causes it too. A `channel:removed`, a list that lacks the channel again or a lost
