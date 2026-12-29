@@ -3,7 +3,7 @@ import Testing
 
 @testable import AppCore
 
-/// `UserDefaults` that never reach the disk. A suite with a random name leaves a file in
+/// `UserDefaults` that keep what is set in memory (not for `register` or `setPersistentDomain`). A suite with a random name leaves a file in
 /// `~/Library/Preferences` on every run, also after `removePersistentDomain`, and many thousands of them
 /// stop the settings service of the whole Mac.
 final class InMemoryDefaults: UserDefaults, @unchecked Sendable {
@@ -65,8 +65,10 @@ struct InMemoryDefaultsTests {
         #expect(files.count > 50)
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(!text.contains(/UserDefaults\s*\(|UserDefaults\.standard/), "\(file.lastPathComponent)")
-            for store in ["SessionStore(", "WorkspaceStore("] {
+            // Not inside `#expect`: a failure would print the whole file.
+            let usesDisk = text.contains(/suiteName:|\.standard\b|UserDefaults\s*[.(]/)
+            #expect(!usesDisk, "\(file.lastPathComponent)")
+            for store in ["SessionStore(", "WorkspaceStore(", "ProfileLanguage.apply("] {
                 // The arguments, up to the end of the statement's nested brackets.
                 for call in text.components(separatedBy: store).dropFirst() {
                     var depth = 1
@@ -74,7 +76,8 @@ struct InMemoryDefaultsTests {
                         depth += $0 == "(" ? 1 : $0 == ")" ? -1 : 0
                         return depth > 0
                     }
-                    #expect(arguments.contains("defaults:"), "\(file.lastPathComponent): \(store)\(arguments))")
+                    let hasOwn = arguments.contains("defaults:")
+                    #expect(hasOwn, "\(file.lastPathComponent): \(store)\(arguments))")
                 }
             }
         }
