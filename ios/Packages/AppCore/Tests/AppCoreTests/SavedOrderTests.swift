@@ -370,14 +370,39 @@ struct SavedOrderTests {
         #expect(world.marks == [true, true, false] && world.rows == [2, 1])
     }
 
+    /// The older of two reads of the ids is refused after the newer one came.
+    @Test func theRefusalOfOlderIdsIsCheckedByOneRead() async {
+        let world = SavedWorld()
+        world.saved.refetch()
+        await world.settle()
+        world.saved.refetch()
+        await world.expectOut("ids 1", "ids 1")
+        await world.server.refuse(0)
+        await world.answer(1)
+        #expect(world.marks == [true, true, false])
+        await world.answer()
+        #expect(world.marks == [nil, nil, nil])
+        await world.expectOut("ids 1")
+        await world.answer()
+        #expect(world.marks == [true, true, false])
+        await world.expectOut()
+    }
+
     /// The list could not be read after the refusal either.
     @Test func theReturnOfTheFeedReadsTheListToo() async {
         let world = SavedWorld()
+        let old = SavedOrder.next()
         await world.open()
         await world.server.fail(.status(503))
         world.saved.noteChannelRefused(askedAt: SavedOrder.next())
         await world.answerAll()
         #expect(world.rows == [])
+        // Let in before the refusal was heard: the ids have to tell first.
+        await world.server.fail(.status(503))
+        world.saved.noteChannelGranted(askedAt: old)
+        await world.expectOut("ids 1")
+        await world.answer()
+        #expect(world.list.refused == [savedChannel])
         world.saved.noteChannelGranted(askedAt: SavedOrder.next())
         await world.settle()
         #expect(await world.server.names().sorted() == ["ids 1", "list"])
