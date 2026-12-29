@@ -1859,12 +1859,11 @@ class MessageRepository @Inject constructor(
      * it names or, null, all; it is given the ones there are): when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
      * a Send waits, and is refused when the user is out. [closesChat], asked once the rows are gone:
-     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`. [isLoss]: nobody
-     * asked the user, so what they have just sent is told, see [LostTexts].
+     * false when the user did not ask for it, and the chat stays with its draft, as after `channel:removed`. What
+     * the user has just sent is told, but not what a leave took along: [LostTexts] knows which it is.
      */
     suspend fun leaveChannel(
         channelId: String,
-        isLoss: Boolean = false,
         closesChat: () -> Boolean = { true },
         removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean,
     ): Boolean =
@@ -1875,7 +1874,7 @@ class MessageRepository @Inject constructor(
                 var keepsRows = false
                 val isRemoved = removeRow(unsent) { only ->
                     keepsRows = only != null && !only.containsAll(unsent)
-                    if (isLoss) lost = justSent(channelId, only)
+                    lost = justSent(channelId, only)
                     dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only)
                 }
                 if (!isRemoved) return@withContext false

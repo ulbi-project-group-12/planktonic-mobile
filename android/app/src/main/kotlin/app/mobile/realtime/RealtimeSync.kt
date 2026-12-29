@@ -483,7 +483,7 @@ class RealtimeSync @Inject constructor(
                 counting {
                     val noted = signIns.currentId?.let { removals.note(it, ids) }.orEmpty()
                     uploads?.removeChannels(ids)
-                    ids.forEach { threadWork?.removeChannel(it, isLoss = true) }
+                    ids.forEach { threadWork?.removeChannel(it) }
                     val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
                     if (done { conversations.removeChannels(ids) }) {
                         noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
@@ -603,8 +603,6 @@ class RealtimeSync @Inject constructor(
         // What comes after this is a change that [isLeft] sees.
         val closesEmpty = cause == RemovalCause.LEAVE && isEmptied(channelId)
         val isLeave = cause == RemovalCause.LEAVE || cause == RemovalCause.CONFIRMED_LEAVE
-        // Without a 204 it was not the leave, as far as is known.
-        val isLoss = cause != RemovalCause.CONFIRMED_LEAVE
         var closesChat = isLeave
         var removed = false
         counting {
@@ -617,7 +615,7 @@ class RealtimeSync @Inject constructor(
                 if (closesChat && note.only != null) closesChat = messages.writings(channelId) == writings && uploads?.closeIfEmpty(channelId) != false
                 return closesChat
             }
-            removed = messages.leaveChannel(channelId, isLoss = isLoss, ::closes) { unsent, delete ->
+            removed = messages.leaveChannel(channelId, ::closes) { unsent, delete ->
                 // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
                 conversations.removeChannels(
                     listOf(channelId),
@@ -639,7 +637,7 @@ class RealtimeSync @Inject constructor(
             }
             if (removed) {
                 // Before the note is done: else a process that ends here would leave them to the next one.
-                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null }, isLoss = isLoss)
+                threadWork?.removeChannel(channelId, only = replies.takeUnless { closesChat && note.only == null })
                 removals.finish(note)
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it

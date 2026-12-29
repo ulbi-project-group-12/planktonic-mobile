@@ -1,23 +1,31 @@
 package app.mobile
 
-import app.mobile.chats.of
+import app.mobile.auth.SessionApi
+import app.mobile.chats.GroupMembership
 import app.mobile.chats.ThreadFailure
+import app.mobile.chats.of
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.thread
+import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.EditProblem
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.ThreadComposer
 import app.mobile.ui.feed.ThreadViewModel
+import java.io.IOException
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 /** Replies written, edited and deleted in a thread (UL-989). */
 class ThreadComposerTest {
@@ -561,9 +569,9 @@ class ThreadComposerTest {
         fail(offline())
         send(model, "not sent")
         val told = { base.messages.lostTexts.all.value.map { it.text } }
-        composers.removeChannel(base.channel, emptySet(), isLoss = true)
+        composers.removeChannel(base.channel, emptySet())
         assertEquals("nothing went", emptyList<String>(), told())
-        composers.removeChannel(base.channel, composers.of(base.channel).names, isLoss = true)
+        composers.removeChannel(base.channel, composers.of(base.channel).names)
         now()
         assertEquals(listOf("not sent"), told())
         base.messages.lostTexts.clear()
@@ -571,20 +579,52 @@ class ThreadComposerTest {
         reconnect()
         model.startEdit(model.item("old"))
         model.setEditText(ComposerText("typed"))
-        composers.removeChannel(base.channel, composers.of(base.channel).names, isLoss = true)
+        composers.removeChannel(base.channel, composers.of(base.channel).names)
         now()
         assertEquals("only typed", emptyList<String>(), told())
         fail(offline())
         edit(model, "old", "newer")
-        composers.removeChannel(base.channel, composers.of(base.channel).names, isLoss = true)
+        composers.removeChannel(base.channel, composers.of(base.channel).names)
         now()
         assertEquals(listOf("newer"), told())
         base.messages.lostTexts.clear()
         fail(offline())
         send(model, "left")
+        base.messages.lostTexts.noteLeave(base.channel)
+        base.messages.lostTexts.noteLeaveAnswer(base.channel, isLeft = true)
         composers.removeChannel(base.channel)
         now()
         assertEquals(emptyList<String>(), told())
+    }
+
+    /** The 204 takes what was written while the request was out, and only that is told (UL-1055). */
+    @Test
+    fun aReplySentWhileTheLeaveIsOutIsTold() {
+        for (event in listOf("before the 204", "after the 204", "never")) for (isEdit in listOf(false, true)) threadWorld {
+            api.put(serverReply(6, author = ME, body = "old"))
+            reconnect()
+            val model = shown()
+            fail(offline())
+            send(model, "before the leave")
+            val sync = RealtimeSync(base.messages, base.conversations, base.workspaces, base.tokens.signIns, base.scope, threadWork = composers)
+            suspend fun removed() {
+                sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(base.channel)))) })
+                now()
+            }
+            val channels = FakeChannelsApi().apply {
+                byId = { throw noChannel() }
+                leave = {
+                    fail(offline())
+                    if (isEdit) edit(model, "old", "during it") else send(model, "during it")
+                    if (event == "before the 204") removed()
+                }
+            }
+            GroupMembership(SessionApi(channels), SessionApi(channels), sync, base.messages, base.tokens.signIns, EmptyCoroutineContext).leave("team", base.channel)
+            now()
+            if (event == "after the 204") removed()
+            assertTrue(composers.of(base.channel).names.isEmpty())
+            assertEquals("event $event, edit: $isEdit", listOf("during it"), base.messages.lostTexts.all.value.map { it.text })
+        }
     }
 
     /** What is known of a reply that goes, and the server's copy closes the word (UL-1055). */
@@ -594,12 +634,12 @@ class ThreadComposerTest {
         val told = { base.messages.lostTexts.all.value.map { it.text to it.mayBeSent } }
         api.writes += FakeThreadsApi.Write(java.io.IOException("reset"), isDone = true)
         send(model, "stored")
-        composers.removeChannel(base.channel, null, isLoss = true)
+        composers.removeChannel(base.channel, null)
         now()
         assertEquals(listOf("stored" to true), told())
         api.writes += FakeThreadsApi.Write(httpError(400))
         send(model, "refused")
-        composers.removeChannel(base.channel, null, isLoss = true)
+        composers.removeChannel(base.channel, null)
         now()
         assertEquals(listOf("stored" to true, "refused" to false), told())
         reconnect()
@@ -613,7 +653,7 @@ class ThreadComposerTest {
         api.heldWrite = gate
         send(model, "on its way")
         send(model, "behind it")
-        composers.removeChannel(base.channel, null, isLoss = true)
+        composers.removeChannel(base.channel, null)
         now()
         assertEquals(listOf("on its way" to true, "behind it" to false), base.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
         gate.complete(Unit)
@@ -629,7 +669,7 @@ class ThreadComposerTest {
         val gate = CompletableDeferred<Unit>()
         api.heldWrite = gate
         edit(model, "old", "newer")
-        composers.removeChannel(base.channel, null, isLoss = true)
+        composers.removeChannel(base.channel, null)
         now()
         assertEquals(listOf("newer" to true), base.messages.lostTexts.all.value.map { it.text to it.mayBeSent })
         gate.complete(Unit)

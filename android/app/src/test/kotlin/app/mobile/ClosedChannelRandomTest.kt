@@ -185,6 +185,9 @@ class ClosedChannelRandomTest {
         /** The event of a leave comes before its answer. */
         var isEventFirst = false
 
+        /** What the user does while the request of a leave is out. */
+        var duringLeave: (suspend () -> Unit)? = null
+
         /** The user is added again before the leave is through. */
         var isBackAtOnce = false
         val channelsApi: FakeChannelsApi = FakeChannelsApi().apply {
@@ -194,6 +197,7 @@ class ClosedChannelRandomTest {
                 readable -= id
                 lostAt[id] = ++clock
                 left += rows(id).filter { it.id == null }.map { it.body }
+                duringLeave?.invoke()
                 if (isEventFirst) hearRemoval(id)
                 if (isBackAtOnce) {
                     readable += id
@@ -453,7 +457,9 @@ class ClosedChannelRandomTest {
                     }
                     14 -> if (id in world.readable && id != open && world.trouble == null) {
                         val isEventFirst = random.nextBoolean()
+                        if (random.nextBoolean()) world.duringLeave = { send(id, "text $step") }
                         val result = world.leave(id, isEventFirst)
+                        world.duringLeave = null
                         leaves++
                         log += "leave ${world.ids.indexOf(id)}, event first: $isEventFirst, $result"
                     }

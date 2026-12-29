@@ -396,7 +396,8 @@ Versions without a path in their filter leave its links to the browser.
     the channel's name: "was not sent" when it never left or was clearly refused, "may not have been sent" when a request left without a clear
     answer. In memory only, until it is closed, the sign-in ends or the server turns out to have it, whichever is heard first. Files are named,
     not copied. The one rule: told is what was pressed and not heard of from the server since, in whichever order the loss, the server's copy
-    and the answer come; an edit is closed only by its very text. A leave with a 204 takes along what was pressed before it. Its own
+    and the answer come; an edit is closed only by its very text. A leave with a 204 takes along what was pressed before it; what is sent while
+    its request is out is told. Its own
     `channel:removed` may come before that answer, so what goes meanwhile waits for it, and is told when the answer is another one. A leave
     that ends with the user in the group is over: a later loss is told. What was told stays told when the user leaves afterwards.
   - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.

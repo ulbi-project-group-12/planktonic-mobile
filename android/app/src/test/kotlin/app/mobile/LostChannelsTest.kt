@@ -103,7 +103,7 @@ class LostChannelsTest {
         /** Notes on the disk at the last removal. */
         var noted: String? = null
 
-        override suspend fun removeChannel(channelId: String, only: Set<String>?, isLoss: Boolean) {
+        override suspend fun removeChannel(channelId: String, only: Set<String>?) {
             noted = preferences.file("channels").read()?.decodeToString()
             items.update { all ->
                 if (only == null) all - channelId else mapOf(channelId to ThreadItems(unsent = all[channelId]?.names.orEmpty() - only))

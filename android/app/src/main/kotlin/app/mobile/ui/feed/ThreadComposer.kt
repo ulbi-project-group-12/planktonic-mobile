@@ -631,11 +631,11 @@ class ThreadComposers @Inject constructor(
     }
 
     /** On any thread. */
-    override suspend fun removeChannel(channelId: String, only: Set<String>?, isLoss: Boolean) {
+    override suspend fun removeChannel(channelId: String, only: Set<String>?) {
         removals.note(channelId, only)
         withContext(Dispatchers.Main.immediate) {
             val gone = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
-            val lost = if (isLoss) gone.flatMap { it.justSent(only) } else emptyList()
+            val lost = gone.flatMap { it.justSent(only) }
             gone.forEach { it.remove(only) }
             messages.tellLost(lost)
         }

@@ -11,11 +11,8 @@ import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
 import app.mobile.chats.LostText
 import app.mobile.chats.LostTexts
-import app.mobile.chats.ThreadItems
-import app.mobile.chats.ThreadWork
 import app.mobile.data.Clock
 import app.mobile.data.local.MemberEntity
-import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.chats.ChannelInfoViewModel
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedViewModel
@@ -23,7 +20,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -166,17 +162,6 @@ class LostTextsTest {
         assertEquals(emptyList<LostText>(), lost)
     }
 
-    /** The user agreed to lose it. */
-    @Test
-    fun aLeaveTellsNothing() = feedTest {
-        world.api.createFailure = { IOException("offline") }
-        send("my text")
-        world.sync.removeMembership(world.channel, RealtimeSync.RemovalCause.CONFIRMED_LEAVE) { true }
-        settle()
-        assertTrue(unsent.isEmpty())
-        assertEquals(emptyList<LostText>(), world.messages.lostTexts.all.value)
-    }
-
     private suspend fun Feed.leave() = GroupMembership(
         SessionApi(world.channelsApi), SessionApi(world.channelsApi), world.sync, world.messages, world.tokens.signIns, EmptyCoroutineContext,
     ).leave("team", world.channel).also { world.later(20_000) }
@@ -210,6 +195,34 @@ class LostTextsTest {
             assertEquals(listOf("later"), unsent)
             removed()
             assertEquals("event first: $eventFirst", listOf("later"), world.messages.lostTexts.all.value.map { it.text })
+        }
+    }
+
+    /** Written while the request is out: the 204 takes it too, and says nothing of it. The leave's own event may come at any time, or never. */
+    @Test
+    fun whatIsSentWhileTheLeaveIsOutIsTold() {
+        for (event in listOf("before the text", "before the 204", "after the 204", "never")) for (isEdit in if (event == "before the text") listOf(false) else listOf(false, true)) feedTest {
+            world.api.createFailure = { IOException("offline") }
+            world.api.changeFailure = { IOException("reset") }
+            send("before the leave")
+            world.channelsApi.leave = {
+                if (event == "before the text") removed()
+                if (isEdit) {
+                    model.startEdit(model.items.value!!.first { it.canEdit })
+                    assertTrue(model.saveEdit(ComposerText("during it")))
+                    settle()
+                } else {
+                    send("during it")
+                }
+                drop()
+                if (event == "before the 204") removed()
+            }
+            world.channelsApi.byId = { throw noChannel() }
+            assertEquals(LeaveResult.LEFT, leave())
+            if (event == "after the 204") removed()
+            assertEquals(null, model.editing.value)
+            assertTrue(unsent.isEmpty())
+            assertEquals("event $event, edit: $isEdit", listOf("during it"), world.messages.lostTexts.all.value.map { it.text })
         }
     }
 
@@ -583,23 +596,6 @@ class LostTextsTest {
             assertEquals("new words", world.api.server.last().body)
             assertEquals("elsewhere: $closed", emptyList<LostText>(), world.messages.lostTexts.all.value)
         }
-    }
-
-    /** The threads are told which it is. */
-    @Test
-    fun theThreadsHearWhetherItIsALoss() = feedTest {
-        val heard = mutableListOf<Boolean>()
-        val threads = object : ThreadWork {
-            override val items = MutableStateFlow(emptyMap<String, ThreadItems>())
-
-            override suspend fun removeChannel(channelId: String, only: Set<String>?, isLoss: Boolean) {
-                heard += isLoss
-            }
-        }
-        val sync = RealtimeSync(world.messages, world.conversations, world.workspaces, world.tokens.signIns, world.scope, threadWork = threads)
-        for (cause in listOf(RealtimeSync.RemovalCause.LOSS, RealtimeSync.RemovalCause.REFUSAL, RealtimeSync.RemovalCause.LEAVE, RealtimeSync.RemovalCause.CONFIRMED_LEAVE)) sync.removeMembership(world.channel, cause) { true }
-        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(world.channel)))) })
-        assertEquals(listOf(true, true, true, false, true), heard)
     }
 
     @Test
