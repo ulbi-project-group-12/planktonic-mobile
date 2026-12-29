@@ -702,6 +702,21 @@ struct GroupOnceTests {
         #expect(await world.server.channelReads == 1)
     }
 
+    /// A listed group that is not closed here opens without a question.
+    @Test func aListedGroupOpensAtOnce() async throws {
+        let world = OnceWorld()
+        let sheet = try await world.sheet([grace, linus])
+        await world.server.next(.answerLost())
+        await world.press(sheet)
+        sheet.toggle(mary)
+        await world.pressLater(sheet)
+        let id = try #require(sheet.earlierGroupID)
+        #expect(world.directory.conversation(for: id) != nil)
+        await sheet.openEarlier(in: world.navigation)
+        #expect(world.navigation.channelID == id)
+        #expect(await world.server.channelReads == 0)
+    }
+
     /// As in the lists: who left the workspace is named, and nobody can mention them.
     @Test func whoIsInTheGroupIsAsTheServerSays() async throws {
         let world = OnceWorld()
@@ -1058,6 +1073,25 @@ struct GroupOnceTests {
 @MainActor
 struct CreateAttemptTests {
     private let now = ContinuousClock.now
+
+    /// Until the reader knows, or a form shows the content again; not after `clear`.
+    @Test func aKeyIsOpenUntilTheReaderIsTold() throws {
+        let attempt = CreateAttempt<String>()
+        let form = attempt.open()
+        let first = try #require(attempt.begin("a", in: form, now: now))
+        #expect(attempt.isOpen(first.key))
+        attempt.failed(.refused, first, isShown: true, now: now)
+        #expect(!attempt.isOpen(first.key))
+        let second = try #require(attempt.begin("a", in: form, now: now))
+        attempt.failed(.refused, second, isShown: false, now: now)
+        #expect(attempt.isOpen(second.key) && !attempt.isOpen(first.key))
+        attempt.isShownAgain(second.key)
+        #expect(!attempt.isOpen(second.key))
+        let third = try #require(attempt.begin("a", in: form, now: now))
+        attempt.failed(.refused, third, isShown: false, now: now)
+        attempt.clear()
+        #expect(!attempt.isOpen(third.key))
+    }
 
     @Test func aLateAnswerAfterClearChangesNothing() throws {
         let attempt = CreateAttempt<String>()

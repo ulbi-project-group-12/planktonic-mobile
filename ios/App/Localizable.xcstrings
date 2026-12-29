@@ -391,12 +391,12 @@
         }
       }
     },
-    "%@ has the same text and may be this task.": {
+    "%@ is already created with this text. If you create it again, it will be a separate task.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "У задачи %@ такой же текст: возможно, это она."
+            "value": "%@ уже создана с этим текстом. Если создать ещё раз, получится отдельная задача."
           }
         }
       }
@@ -3085,12 +3085,62 @@
         }
       }
     },
-    "The task may have been created. Check the list.": {
+    "The task may already be created. “Create task” repeats the same request, so it should find that one, not make another.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Возможно, задача создана. Проверьте список."
+            "value": "Возможно, задача уже создана. «Создать задачу» повторит тот же запрос: должна найтись она, а не появиться ещё одна."
+          }
+        }
+      }
+    },
+    "The task may already be created with the earlier text or project. If it is, this version may not be created, and you will see that here.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возможно, задача уже создана с прежним текстом или проектом. Тогда этот вариант может не создаться, и вы увидите это здесь."
+          }
+        }
+      }
+    },
+    "An earlier version is already created: %@. This version was not created. If you create it now, it will be a separate task.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прежний вариант уже создан: %@. Этот вариант не создан. Если создать его сейчас, получится отдельная задача."
+          }
+        }
+      }
+    },
+    "The task was already created, but you can’t open it now. If you create it now, it will be a separate task.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача уже была создана, но открыть её сейчас нельзя. Если создать сейчас, получится отдельная задача."
+          }
+        }
+      }
+    },
+    "Open %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть %@"
+          }
+        }
+      }
+    },
+    "Couldn’t open the task. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открыть задачу. Попробуйте ещё раз."
           }
         }
       }

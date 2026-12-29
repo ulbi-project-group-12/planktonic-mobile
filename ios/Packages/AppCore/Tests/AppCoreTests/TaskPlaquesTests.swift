@@ -306,7 +306,7 @@ private final class PlaqueWorld {
     func sheet(_ seq: Int = 2) throws -> NewTask {
         try #require(
             NewTask(
-                directory: directory, feed: feed, message: row(seq), currentUserID: { ada }, clock: sheetClock))
+                directory: directory, feed: feed, message: row(seq), clock: sheetClock))
     }
 }
 
@@ -334,7 +334,7 @@ struct TaskPlaquesTests {
         sheet.details = details
         #expect(!sheet.hidesDetails)
         // Without a message there is nothing to hide.
-        let plain = NewTask(store: world.store, projectKey: "WEB", currentUserID: { ada })
+        let plain = NewTask(store: world.store, projectKey: "WEB")
         world.feed.noteRefused()
         #expect(!plain.hidesTitle && !plain.hidesDetails)
     }
@@ -940,8 +940,6 @@ struct TaskPlaquesTests {
 
     @Test func aMessageDeletedMeanwhileSendsNothingAndKeepsTheText() async throws {
         let world = await PlaqueWorld()
-        // The project is known, so nothing is waited for.
-        await world.store.readList("WEB").value
         let sheet = try world.sheet()
         sheet.title = "Typed"
         await world.hear(event("message:deleted", #"{"message":\#(await world.server.wire(2, version: 2, deleted: true))}"#))
@@ -949,22 +947,6 @@ struct TaskPlaquesTests {
         #expect(await !sheet.submit(opening: world.navigation))
         #expect(await world.server.count(.create) == 0)
         #expect(sheet.title == "Typed")
-    }
-
-    /// The same while the project's list is waited for.
-    @Test func aMessageDeletedDuringTheWaitSendsNothing() async throws {
-        let world = await PlaqueWorld()
-        await world.server.hold(.list)
-        let sheet = try world.sheet()
-        let submit = Task { await sheet.submit(opening: world.navigation) }
-        await world.waits(.list)
-        #expect(sheet.isLocked)
-        sheet.pick("OPS")
-        #expect(sheet.projectKey == "WEB")
-        await world.hear(event("message:deleted", #"{"message":\#(await world.server.wire(2, version: 2, deleted: true))}"#))
-        await world.server.release()
-        #expect(await !submit.value)
-        #expect(await world.server.count(.create) == 0)
     }
 
     @Test func aLostChannelSendsNothing() async throws {
@@ -995,19 +977,18 @@ struct TaskPlaquesTests {
         #expect(await sheet.submit(opening: world.navigation))
     }
 
-    /// Another press says nothing new about the one without an answer.
-    @Test func anUnclearPressStaysUnclearInAnArchivedChannel() async throws {
+    /// The server looks for the task before it looks at the message, so the repeat finds it (UL-1062).
+    @Test func anUnclearPressIsRepeatedInAnArchivedChannel() async throws {
         let world = await PlaqueWorld()
         await world.server.update { $0.createFailure = (lost, "", true) }
         let sheet = try world.sheet()
         #expect(await !sheet.submit(opening: world.navigation))
-        #expect(sheet.lookalike == "WEB-1")
         await world.server.update { $0.archived = true }
         await world.directory.load(workspace: "team")
+        #expect(sheet.block == nil && sheet.canSubmit)
+        #expect(sheet.notice == .mayHaveBeenCreated)
         #expect(await !sheet.submit(opening: world.navigation))
-        #expect(sheet.block == .channelArchived && sheet.failure == .mayHaveBeenCreated)
-        #expect(sheet.lookalike == "WEB-1")
-        #expect(await world.server.count(.create) == 1)
+        #expect(await world.server.count(.create) == 2)
     }
 
     /// The token was too old, and the message, its channel or the workspace went while a new one was fetched.
@@ -1059,7 +1040,7 @@ struct TaskPlaquesTests {
         await world.store.readList("WEB").value
         await world.server.update { ($0.expired, $0.archived) = (1, true) }
         await world.server.hold(.refresh)
-        let sheet = NewTask(store: world.store, projectKey: "WEB", currentUserID: { ada }, clock: world.sheetClock)
+        let sheet = NewTask(store: world.store, projectKey: "WEB", clock: world.sheetClock)
         sheet.title = "Plain"
         let submit = Task { await sheet.submit(opening: world.navigation) }
         await world.waits(.refresh)
@@ -1109,26 +1090,25 @@ struct TaskPlaquesTests {
         #expect(sheet.failure == .sourceGone)
     }
 
-    /// The task was made and nobody said so: the plaque comes with the event, and the sheet names the task.
+    /// The task was made and nobody said so: the plaque comes with the event, which ends no doubt of the sheet.
     @Test(arguments: [lost, 503]) func aLostAnswerKeepsTheSheet(status: Int) async throws {
         let world = await PlaqueWorld { await $0.write("Fix it", at: 2) }
-        // Stored after the list was read again.
         await world.server.update { $0.createFailure = (status, "server.internal", false) }
         let sheet = try world.sheet()
         #expect(await !sheet.submit(opening: world.navigation))
-        #expect(sheet.failure == .mayHaveBeenCreated)
-        #expect(sheet.lookalike == nil && !sheet.isLocked)
+        #expect(sheet.notice == .mayHaveBeenCreated && !sheet.isLocked)
         #expect(await world.server.count(.create) == 1)
 
         await world.hear(await world.server.make(from: 2, "Fix it", details: "Fix it", author: ada).created)
         #expect(world.plaques(2) == ["WEB-1 Fix it TODO"])
-        #expect(await until { sheet.lookalike == "WEB-1" })
+        #expect(sheet.notice == .mayHaveBeenCreated && sheet.earlierKey == nil)
         #expect(world.navigation.madeTask == nil)
         sheet.pick("OPS")
-        #expect(sheet.lookalike == nil && sheet.failure == .mayHaveBeenCreated)
+        #expect(sheet.notice == .earlierMayExist)
         sheet.pick("WEB")
+        #expect(sheet.notice == .mayHaveBeenCreated)
         sheet.title = "Another"
-        #expect(sheet.lookalike == nil)
+        #expect(sheet.notice == .earlierMayExist)
     }
 
     @Test func aTextChangedMeanwhileStays() async throws {
@@ -1141,7 +1121,7 @@ struct TaskPlaquesTests {
         sheet.title = "Another"
         await world.server.release()
         #expect(await !submit.value)
-        #expect(sheet.title == "Another" && sheet.failure == .mayHaveBeenCreated)
+        #expect(sheet.title == "Another" && sheet.notice == .earlierExists("WEB-1"))
         #expect(world.navigation.madeTask == nil)
         #expect(world.plaques(2) == ["WEB-1 hi TODO"])
     }
@@ -1154,7 +1134,7 @@ struct TaskPlaquesTests {
         await world.waits(.create)
         world.sheetClock.advance(by: .seconds(30))
         #expect(await !submit.value)
-        #expect(sheet.failure == .mayHaveBeenCreated)
+        #expect(sheet.notice == .mayHaveBeenCreated)
         await world.server.release()
         await world.settle()
         #expect(await world.server.count(.create) == 1)
@@ -1170,9 +1150,11 @@ struct TaskPlaquesTests {
         await world.server.update { $0.isMember = false }
         await world.membership("project:removed")
         await world.server.release()
-        #expect(await submit.value)
+        #expect(await !submit.value)
         #expect(world.plaques(2) == [])
         #expect(world.navigation.madeTask == nil)
+        // The project leaves the picker, and then the form holds something else.
+        #expect(await until { sheet.notice == .earlierMayExist })
     }
 
     @Test func aSheetOfAnotherWorkspaceSendsNothing() async throws {
@@ -1333,7 +1315,7 @@ private final class PlaqueModel {
             let seq = pick(1..<(newest + 1))
             guard world.feed.messages.contains(where: { $0.seq == Int64(seq) }),
                 let sheet = NewTask(
-                    directory: world.directory, feed: world.feed, message: world.row(seq), currentUserID: { ada },
+                    directory: world.directory, feed: world.feed, message: world.row(seq),
                     clock: world.sheetClock)
             else { break }
             sheet.title = title

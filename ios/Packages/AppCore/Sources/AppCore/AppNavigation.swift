@@ -216,6 +216,12 @@ public final class AppNavigation {
     /// The workspace this window shows, as last told.
     private var workspaceSlug: String?
 
+    /// A workspace was shown once: before that the window has left none.
+    private var hasShownWorkspace = false
+
+    /// The window has gone to another workspace than [slug], or to none. The directory follows a moment later.
+    func hasLeft(workspace slug: String) -> Bool { hasShownWorkspace && workspaceSlug != slug }
+
     /// Told by the shell once the choice has changed, and before that by whoever chose it to open a channel
     /// there: the second word must not close that channel again.
     public func shows(workspace slug: String?) {
@@ -223,6 +229,7 @@ public final class AppNavigation {
         // Not the first settling of the list at launch.
         if workspaceSlug != nil { workspaceChanged() }
         workspaceSlug = slug
+        hasShownWorkspace = true
     }
 
     /// Another workspace: its channels are different ones.

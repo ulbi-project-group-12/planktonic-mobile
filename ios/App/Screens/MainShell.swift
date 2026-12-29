@@ -176,7 +176,7 @@ struct MainShell: View {
 
     private func showNewTask(_ projectKey: String) {
         guard let store = directory.tasks else { return }
-        newTask = NewTask(store: store, projectKey: projectKey, currentUserID: { [session] in session.user?.id })
+        newTask = NewTask(store: store, projectKey: projectKey)
     }
 
     /// Where the sign-in asked to go (an emailed link with `next`, UL-501).

@@ -274,13 +274,26 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   of other fields is not answered there, it is a failure with Retry. Being left without any workspace keeps it
   too. Signing out and the end of the app drop everything: nothing is written to disk and there is no offline
   queue.
-- **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
-  idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free
-  again, keeps its text and says that the task may have been created. The list is then read once: a single new
-  task of the reader with the same texts is named ("WEB-7 has the same text and may be this task."), but it
-  neither opens nor closes anything, since the api does not say which request made a task (UL-1047). A form
-  changed meanwhile stays open with that warning, whatever the answer. Create waits only when the project has no
-  rows here (its first read, or the one after a loss): 30 seconds at most, and nothing is sent before.
+- **New task** takes a title (80) and a description (1000), all the route takes. **A task is created once, also
+  after a lost answer** (UL-1062; the api and the web: UL-1022), by the rules of a group (UL-1060, above): the POST
+  carries a `clientRequestId`, and `CreateAttempt` keeps it until it is known what was made, whatever text or
+  project the form holds by then. There is one for each project's list and one for each message, as on the web, in
+  `UnsavedTasks`: for the sign-in, in memory only. A press sends one request, and never waits for a list.
+- After a lost answer the sheet says that the task may exist, and the next press finds it. The 409
+  `task.client_request_id_reused` means that an earlier version exists and this one was not made: the sheet offers
+  "Open WEB-7", or says that the task cannot be opened (`taskKey: null`). Only a press after that makes a separate
+  task. "Open" shows a task that is here at once and asks for any other one itself; only its refusal says that it is
+  not available.
+- The form can be typed in while the POST is out. What was typed since is not in the task: the sheet stays with it
+  and names the task. A task whose project was lost meanwhile is not shown, and the sheet says that it may exist.
+- The next form of the same list or message starts with one text (`TaskCreation.draft`): the text of a form that
+  went before the reader could learn what became of it, or, after "Open", the text on the sheet, since it is in no
+  task. It is told by the key it was sent under, so a form whose text was settled long ago cannot put it over a later
+  one. It goes when the reader is told that a task was made of it. Of two such forms the last one that closed counts.
+  Closed by the reader after a clear answer, a text is gone. A refusal that came with the form gone brings the text
+  back, without its reason.
+- The words of a message stay hidden with a closed channel also when they come back after the message was edited.
+- An event, a list or a task that looks the same ends no doubt: none of them says which request made a task.
 - **Task from message** (UL-642): "Create task" in the menu of a stored message of an active channel (not in a
   thread). It is the same `NewTask` and goes the same way, with three differences. The project can be picked
   among those the reader is a member of, the channel's own first; a refusal goes when another one is picked. The
@@ -288,7 +301,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   (`TaskSourceText.swift`, the web's rules). The reader stays with the messages: the plaque is there at once and
   a banner offers to open the task while the project still has it. The project and the texts are locked while it
   is sent. A message that is deleted or lost meanwhile, or whose channel is archived, sends nothing, also not
-  again after a token refresh, and what was typed stays.
+  again after a token refresh, and what was typed stays. A press after a lost answer goes out all the same: the
+  server looks for the task before it looks at the message, so it finds the first one or refuses the lost message.
+  In a channel archived meanwhile it can still make the task that was asked for before.
 - **Plaques under messages** (UL-642, `TaskPlaques.swift`): key, title and status of the tasks made from a message,
   by number; a tap opens the card. They are kept apart from the messages, since only a history page tells all of
   them: an edit or a sent message without `tasks` tells nothing. `TaskLedger` (one per workspace and sign-in) keeps the
