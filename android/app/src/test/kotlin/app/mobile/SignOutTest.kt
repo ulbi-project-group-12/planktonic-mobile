@@ -2,8 +2,16 @@ package app.mobile
 
 import app.mobile.api.apis.LoginApi
 import app.mobile.api.models.AuthLoginRequest
+import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
+import app.mobile.auth.EncryptedPendingGitHubStore
+import app.mobile.auth.GitHubSignIn
+import app.mobile.auth.GoogleOutcome
+import app.mobile.auth.GoogleSignInRepository
+import app.mobile.auth.OAuthRedirects
+import app.mobile.auth.PasskeyOutcome
+import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenResponse
@@ -11,6 +19,7 @@ import app.mobile.auth.Tokens
 import app.mobile.auth.alone
 import app.mobile.auth.contextOfOwnWork
 import app.mobile.data.local.CurrentUserDao
+import app.mobile.ui.auth.AuthViewModel
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.Notice
 import java.io.IOException
@@ -194,6 +203,83 @@ class SignOutTest {
         loaded.complete(Unit)
         runCurrent()
         assertEquals(FormState(), viewModel.form.value)
+    }
+
+    /** Each way in: the session has begun, its profile is still loading, and the server ends it. */
+    @Test
+    fun aSignInWhoseSessionEndsBeforeItsProfileLeavesAFreeForm() = onMain {
+        val twoFactorNeeded = httpError(401, """{"code":"auth.two_factor_required","twoFactorTicket":"ticket"}""")
+        val redirects = OAuthRedirects()
+        val passkeyApi = FakePasskeyApi()
+        val gitHubFiles = EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile())
+        val github = GitHubSignIn(FakeGitHubNativeApi(), gitHubFiles, store, repository, "app.example.dev")
+        val appleFiles = EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile())
+        val apple = AppleSignIn(FakeAppleAndroidApi(), appleFiles, store, repository, "app.example.dev")
+        val ways = listOf<Pair<String, suspend (AuthViewModel) -> Unit>>(
+            "password" to { it.signIn("a@example.com", "password") },
+            "two-factor" to {
+                val password = login
+                login = { throw twoFactorNeeded }
+                it.signIn("a@example.com", "password")
+                login = password
+                assertTrue(it.twoFactorPending.value)
+                it.completeTwoFactor("123456")
+            },
+            "letter" to {
+                it.requestEmailLink("a@example.com")
+                it.signInWithEmailCode("012345")
+            },
+            "passkey" to {
+                it.signInWithPasskey()
+                it.onPasskeyAnswered(PasskeyOutcome.Answered("{}"))
+            },
+            "Google" to {
+                it.signInWithGoogle()
+                it.onGoogleAnswered(GoogleOutcome.Answered("id.token.jwt"))
+            },
+            "GitHub" to {
+                it.signInWithGitHub()
+                it.onBrowserOpened()
+                redirects.deliver("app.example.dev:/oauth/github?code=abc&state=${gitHubFiles.load()?.state}")
+            },
+            "Apple" to {
+                it.signInWithApple()
+                it.onBrowserOpened()
+                redirects.deliver("app.example.dev:/oauth/apple?code=${"c".repeat(43)}&state=${appleFiles.load()?.state}")
+            },
+        )
+        val viewModel = authViewModel(
+            repository, store, redirects = redirects, github = github, apple = apple,
+            passkeys = PasskeyRepository(passkeyApi, SessionApi(passkeyApi), store.signIns, store, repository),
+            google = GoogleSignInRepository(FakeGoogleApi(), store, repository, "client"),
+        )
+        val signedIn = login
+        for ((name, way) in ways) {
+            val loaded = CompletableDeferred<Unit>()
+            profile.answer = { loaded.await(); me() }
+            way(viewModel)
+            runCurrent()
+            assertTrue("$name: signed in", store.session.value != null)
+            assertTrue(name, viewModel.form.value.busy)
+
+            store.rotate(store.current.tokens.refreshToken, null)
+            runCurrent()
+            assertEquals(name, FormState(), viewModel.form.value)
+            assertFalse(name, viewModel.twoFactorPending.value)
+            assertNull(name, viewModel.emailLinkSentTo.value)
+
+            // The next form is not touched by what the last one still waited for.
+            val answer = CompletableDeferred<Unit>()
+            login = { answer.await(); throw IOException("offline") }
+            viewModel.signIn("b@example.com", "password")
+            loaded.complete(Unit)
+            runCurrent()
+            assertTrue("$name: the next form", viewModel.form.value.busy)
+            answer.complete(Unit)
+            runCurrent()
+            assertEquals(name, AuthResult.Offline, viewModel.form.value.result)
+            login = signedIn
+        }
     }
 
     @Test
