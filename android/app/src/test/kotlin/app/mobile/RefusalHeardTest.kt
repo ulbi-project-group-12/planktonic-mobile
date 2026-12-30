@@ -565,15 +565,15 @@ class RefusalHeardTest {
     /** One that no list has, but messages of it are here. Room answers when nobody waits for the read any more. */
     @Test
     fun aRefusalIsHeardAlthoughItsReaderIsGone() {
-        for (isSameUser in listOf(true, false)) world {
+        for ((isLockTaken, isSameUser) in listOf(false to true, true to true, true to false)) world {
             conversationDao.rows.value = emptyList()
             fails["page"] = ::noChannel
             hold("question")
             val room = CompletableDeferred<Unit>()
             dao.afterFind = { room.await() }
             begin { messages.retry("$ME", "nothing") }
-            // The next sign-in has begun by the time the refusal is written down.
-            if (!isSameUser) scope.launch { tokens.signIns.change { room.await(); tokens.save(Tokens("next", "next")) } }
+            // Taken by the time the refusal is written down, and by the next sign-in in one case.
+            if (isLockTaken) scope.launch { tokens.signIns.change { room.await(); if (!isSameUser) tokens.save(Tokens("next", "next")) } }
             val job = scope.launch { runCatching { messages.readById(channel, root, isListed = false) } }
             now()
             job.cancel()
@@ -671,6 +671,23 @@ class RefusalHeardTest {
             release(list)
             assertEquals("the list, later: $isLater", !isLater, isClosed)
             assertTrue(conversationDao.rows.value.any { it.id == channel })
+        }
+    }
+
+    /** So is a message read by its id. */
+    @Test
+    fun anOlderListDoesNotOutweighALaterMessage() {
+        for (isLater in listOf(true, false)) world(isShown = false) {
+            workspaces.refresh()
+            val list = hold("list")
+            begin { conversations.refresh("team") }
+            hold("question")
+            fails["rights"] = ::noChannel
+            begin { groups.find("team", channel) }
+            if (isLater) messages.readById(channel, root, isListed = false)
+            release(list)
+            assertTrue(conversationDao.rows.value.any { it.id == channel })
+            assertEquals("later: $isLater", !isLater, isClosed)
         }
     }
 
