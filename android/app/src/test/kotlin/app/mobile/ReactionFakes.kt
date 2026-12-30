@@ -123,7 +123,7 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
     val channelsApi = FakeChannelsApi()
     val taskApi = FakeTasksApi()
     val tasks = TaskRepository(SessionApi(taskApi), SessionApi(taskApi), tokens.signIns, test.backgroundScope, messages.plaques)
-    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access, tasks = tasks)
+    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access, tasks = tasks, closed = messages.closedChannels)
     val realtime = FakeRealtime(onState = messages::noteConnection)
     val reactions = ReactionRepository(messages, conversations, SessionApi(server), tokens.signIns, test.backgroundScope)
     lateinit var feed: FeedViewModel

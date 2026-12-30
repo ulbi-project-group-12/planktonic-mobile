@@ -465,7 +465,7 @@ class ThreadsTest {
 
     @Test
     fun aRefusalOlderThanAnAccessIsAskedForAgain() = threadWorld {
-        for (refusal in listOf(::noChannel, ::noMessage)) {
+        for (refusal in listOf(::noMessage, ::noChannel)) {
             api.asked.clear()
             val gate = hold()
             api.failures += refusal()
@@ -473,6 +473,11 @@ class ThreadsTest {
             base.comeBack()
             release(gate)
             settle()
+            if (base.channel in base.messages.closedChannels) {
+                assertEquals("not while the channel is closed", 1, api.asked.size)
+                base.messages.refreshLatest(base.channel)
+                settle()
+            }
             assertEquals(replyBodies(1..3), thread.now.bodies())
             assertEquals(2, api.asked.size)
             assertEquals(3, counter())
@@ -491,8 +496,10 @@ class ThreadsTest {
         assertNull(counter())
 
         // Opened while the channel is refused already.
+        val asked = api.asked.size
         val other = open()
-        assertEquals(ThreadFailure.NOT_AVAILABLE, other.now.failure)
+        assertNull(other.now.root)
+        assertEquals("not asked for", asked, api.asked.size)
         base.api.listFailure = null
         api.failure = null
         base.messages.refreshLatest(base.channel)
@@ -577,9 +584,10 @@ class ThreadsTest {
     fun aChannelRemovedAfterARefusalEmptiesItsThread() = threadWorld {
         base.api.listFailure = ::noChannel
         runCatching { base.messages.refreshLatest(base.channel) }
+        base.api.listFailure = null
+        base.messages.refreshLatest(base.channel)
         val thread = open()
         assertEquals(3, thread.now.replies.size)
-        assertTrue(base.messages.reactions.isRefused(base.channel))
         // The removal may be heard before the refusal is forgotten.
         thread.noteChannel(base.messages.reactions.refusedAt(base.channel), removed = true)
         assertEquals(listOf(ThreadFailure.NOT_AVAILABLE, null), listOf(thread.now.failure, thread.now.root))

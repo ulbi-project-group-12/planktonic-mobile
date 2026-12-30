@@ -3,6 +3,7 @@ package app.mobile.ui.chats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
@@ -141,8 +142,15 @@ class ChannelInfoViewModel @Inject constructor(
     /** "Try again" of a channel that is not open. */
     fun retryAccess() = closedChannels.retry(mutableState.value.channelId)
 
+    /** "Try again". */
+    fun reload(channelId: String) {
+        closedChannels.renew(channelId, ChannelAsk.PARTICIPANTS)
+        load(channelId)
+    }
+
     /** Reads who is in [channelId], again when the screen or the name in the list changes. */
     fun load(channelId: String) {
+        if (mutableState.value.channelId != channelId) closedChannels.renew(channelId, ChannelAsk.PARTICIPANTS)
         loadJob?.cancel()
         show(channelId)
         mutableState.update { it.copy(loadFailed = false, closed = false) }
@@ -162,6 +170,10 @@ class ChannelInfoViewModel @Inject constructor(
                 }
                 mutableState.update { it.copy(slug = slug, kind = row?.kind ?: it.kind, isPrivate = row?.isPrivate ?: it.isPrivate) }
                 if (mutableState.value.kind == ConversationKind.CHANNEL || channelId in closedChannels) return@launch
+                if (!membership.mayAsk(channelId)) {
+                    mutableState.update { it.copy(loadFailed = true) }
+                    return@launch
+                }
                 val participants = membership.participants(slug, channelId)
                 mutableState.update { it.copy(participants = participants.takeUnless { _ -> channelId in closedChannels }) }
             } catch (cancelled: CancellationException) {

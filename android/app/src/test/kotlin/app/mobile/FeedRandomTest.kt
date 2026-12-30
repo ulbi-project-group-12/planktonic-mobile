@@ -100,7 +100,7 @@ class FeedRandomTest {
         private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { 1L }, tokens.signIns)
         private val channelsApi = FakeChannelsApi()
         private val readApi = FakeReadStateApi()
-        private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readApi), tokens.signIns)
+        private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readApi), tokens.signIns, closed = messages.closedChannels)
         private val channel = CHANNEL.toString()
         private val job = SupervisorJob()
         private val scope = CoroutineScope(job + StandardTestDispatcher(test.testScheduler))

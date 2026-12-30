@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import app.mobile.auth.Tokens
 import app.mobile.chats.ForwardKeys
 import app.mobile.chats.LiveMessageKind
@@ -355,7 +356,7 @@ class ForwardTest {
     }
 
     private suspend fun World.closeAndOpen() {
-        process.messages.noteRefused(source, process.messages.reactions.nextMoment())
+        process.messages.noteRefused(source, ChannelAsk.Page)
         runNow()
         assertEquals(ForwardHidden.CHANNEL, sheet?.hidden)
         process.messages.askAccess(source)
@@ -419,7 +420,7 @@ class ForwardTest {
             process.messages.refreshLatest(source)
             start()
             if (isParked) process.currentWorkspace.set("other")
-            process.messages.noteRefused(source, process.messages.reactions.nextMoment())
+            process.messages.noteRefused(source, ChannelAsk.Page)
             runNow()
             if (isParked) {
                 process.messages.askAccess(source)
@@ -639,6 +640,8 @@ class ForwardTest {
         // Back in the channel.
         server.unreadable.clear()
         process.channelsApi.channels = now
+        assertTrue("it closed for its refusal", "$DESIGN" in process.messages.closedChannels)
+        process.messages.refreshLatest("$DESIGN")
         process.conversations.refresh("team")
         runNow()
         assertTrue("$DESIGN" in offered())
@@ -677,7 +680,7 @@ class ForwardTest {
         start()
         val asked = mutableListOf<String>()
         val hearing = test.launch { process.messages.closedChannels.presses.collect { asked += it } }
-        process.messages.noteRefused(source, process.messages.reactions.nextMoment())
+        process.messages.noteRefused(source, ChannelAsk.Page)
         runNow()
         assertEquals(ForwardHidden.CHANNEL to true, sheet?.hidden to sheet?.canCheck)
         model.check()
@@ -786,7 +789,7 @@ class ForwardTest {
         process.conversations.refresh("team")
         runNow()
         assertEquals(ForwardFailure.UNCLEAR_TARGET_GONE, failure)
-        process.messages.noteRefused(source, process.messages.reactions.nextMoment())
+        process.messages.noteRefused(source, ChannelAsk.Page)
         runNow()
         assertEquals(ForwardFailure.UNCLEAR_SOURCE_GONE, failure)
     }
@@ -795,7 +798,7 @@ class ForwardTest {
     fun aTargetWhoseFeedIsClosedIsNotOffered() = forwardTest {
         start()
         assertTrue("$DESIGN" in offered())
-        process.messages.noteRefused("$DESIGN", process.messages.reactions.nextMoment())
+        process.messages.noteRefused("$DESIGN", ChannelAsk.Page)
         runNow()
         assertFalse("$DESIGN" in offered())
         assertEquals("m1", sheet?.preview)
@@ -984,7 +987,7 @@ class ForwardTest {
         assertNull(model.notice.value)
 
         for (lose in listOf<suspend () -> Unit>(
-            { process.messages.noteRefused("$SECRET", process.messages.reactions.nextMoment()) },
+            { process.messages.noteRefused("$SECRET", ChannelAsk.Page) },
             { server.unreadable += SECRET; process.conversations.refresh("team") },
         )) {
             server.unreadable.clear()

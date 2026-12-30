@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import app.mobile.auth.Tokens
 import app.mobile.chats.ReactionNotice
 import app.mobile.chats.ReactionRepository
@@ -440,6 +441,8 @@ class ReactionRepositoryTest {
             assertNull("the page of before the refusal", feed.items.value)
             assertEquals("", stored(3))
 
+            // By then the notice is of the past.
+            testAdvance(10_000)
             api.listFailure = null
             messages.refreshLatest(channel)
             testAdvance(1)
@@ -464,18 +467,19 @@ class ReactionRepositoryTest {
         assertEquals(emptyList<ReactionNotice.Kind>(), notices)
     }
 
-    /** The reader was let in again while the request was out. */
+    /** The reader was let in again while the request was out: it closes the channel all the same, for one read. */
     @Test
-    fun aRefusalOfBeforeTheAccessDoesNotDecide() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+    fun aRefusalOfBeforeTheAccessCloses() = reactionWorld(before = { react(BOB, "👍", 3) }) {
         val gate = hold(this)
         server.failures += refusal(403, "channel.forbidden")
         tap("🎉", 3)
         comeBack()
-        val page = holdPages()
         gate.complete(Unit)
         testAdvance(1)
+        assertEquals("", chips(3))
+        messages.refreshLatest(channel)
+        testAdvance(1)
         assertEquals("👍1", chips(3))
-        page.complete(Unit)
     }
 
     /** All tries of the reader failed: the row is left to the check of what is on screen. */
@@ -493,17 +497,19 @@ class ReactionRepositoryTest {
         assertEquals("👍1*", chips(3))
     }
 
-    /** The feed is not on screen, so nobody else asks: the refusal is known, and what watches refused channels takes over. */
+    /** What watches closed channels takes over, and nobody else asks. */
     @Test
-    fun aRefusedTapAsksForTheChannelOnce() = reactionWorld {
+    fun aRefusedTapClosesTheChannelAndAsksNothing() = reactionWorld {
         val gate = hold(this)
         server.failures += refusal(403, "channel.forbidden")
         tap("👍", 3)
         feed.noteHidden()
         api.listFailure = { refusal(403, "channel.forbidden") }
+        val before = reads
         gate.complete(Unit)
         testAdvance(1)
-        assertEquals(setOf(channel), messages.refused.value)
+        assertTrue(channel in messages.closedChannels)
+        assertEquals(before, reads)
     }
 
     /** The newest page lets the reader in again, but does not have this row. */
@@ -514,7 +520,7 @@ class ReactionRepositoryTest {
         assertEquals("👍1*", chips(4))
         // On screen the feed would read all its rows again.
         feed.noteHidden()
-        messages.noteRefused(channel, messages.reactions.asking())
+        messages.noteRefused(channel, ChannelAsk.Page)
         messages.refreshLatest(channel)
         testAdvance(1)
         assertEquals("", chips(4))
@@ -531,19 +537,22 @@ class ReactionRepositoryTest {
         assertEquals("👍2*", chips(4))
     }
 
-    /** The channel was read after the request went out: that knows better, and one more read decides. */
+    /** The channel was read after the request went out: nobody knows which answer was given last, and one more read decides. */
     @Test
-    fun aRefusalOlderThanAReadDoesNotDecide() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+    fun aRefusalOlderThanAReadIsDecidedByOneMore() = reactionWorld(before = { react(BOB, "👍", 3) }) {
         val gate = hold(this)
         server.failures += refusal(404, "channel.not_found")
         tap("🎉", 3)
         messages.refreshLatest(channel)
         val before = reads
         gate.complete(Unit)
+        testAdvance(1)
+        assertEquals("", chips(3))
+        assertEquals(before, reads)
+        messages.refreshLatest(channel)
         settle()
         assertEquals("👍1", chips(3))
         assertTrue(item(3).canReact)
-        assertEquals(before + 1, reads)
         assertEquals(FeedNotice.REACTION_FAILED, feed.notice.value)
     }
 

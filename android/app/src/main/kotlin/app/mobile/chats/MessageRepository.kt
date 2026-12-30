@@ -337,6 +337,7 @@ class MessageRepository @Inject constructor(
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
+        closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> if (!onlyIfHere || isHere(channelId)) noteRefused(channelId, ask, signIn) }
     }
 
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
@@ -520,9 +521,6 @@ class MessageRepository @Inject constructor(
 
     /** Under [runMutex]: channels that were opened and could not be loaded; [repair] loads them. */
     private val unopened = mutableSetOf<String>()
-
-    /** Under [runMutex]: how often each channel was read or listed, so that a late refusal shows as such. */
-    private val accessProofs = mutableMapOf<String, Int>()
 
     /** Channels whose run may lack messages the server has, or that could not be loaded; [repair] reads them. */
     val behind: StateFlow<Set<String>> = behindState.asStateFlow()
@@ -797,7 +795,7 @@ class MessageRepository @Inject constructor(
             val page = try {
                 messagesApi(request)
             } catch (error: HttpException) {
-                if (error.isChannelRefusal()) hideReactions(channelId, askedAt, tasksAskedAt)
+                if (error.isChannelRefusal()) noteRefused(channelId, ChannelAsk.Page, signIn)
                 throw error
             }
             // Here no reactions means that there are none.
@@ -826,36 +824,35 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    /** See [ReactionLedger.refuse]. The rows on screen are read again, which ends it once the server allows that. */
-    private suspend fun SignedIn.hideReactions(channelId: String, askedAt: Long, tasksAskedAt: Long? = null): Boolean {
-        // In its own sign-in, or the next one would find the channel closed.
-        val isNews = write { reactions.refuse(channelId.lowercase(), askedAt) }
-        if (isNews) {
-            plaques.refuse(listOf(channelId), tasksAskedAt)
-            doubt(channelId)
+    /**
+     * The server refused [ask] because of the channel, see [ReactionLedger.refuse]: the one way in for everybody who asks. It counts for
+     * [signIn], the one of the caller's work by default, and for no other, or the next user would find the channel closed. A caller that
+     * is cancelled now has heard it all the same. `LostChannels` reads the channel then, and nobody else has to.
+     */
+    suspend fun noteRefused(channelId: String, ask: ChannelAsk, signIn: Int? = null): Unit = withContext(NonCancellable) {
+        signIns.boundOr(Unit, signIn) {
+            write {
+                val isNews = reactions.refuse(channelId.lowercase(), ask)
+                plaques.refuse(listOf(channelId))
+                if (isNews) doubt(channelId)
+            }
+            // While Room fails they are hidden all the same, and this or the next write tries again.
+            saveReactions()
         }
-        // While Room fails they are hidden all the same, and this or the next write tries again.
-        saveReactions()
-        return isNews
     }
-
-    /** The server refused a request beside the history, sent at [askedAt], because of the channel. False when that is no news. */
-    suspend fun noteRefused(channelId: String, askedAt: Long): Boolean = signIns.boundOr(true) { hideReactions(channelId, askedAt) }
 
     /** The same of a write, whose refusal may also be about the right to write: only "no such channel" counts. */
-    private suspend fun noteLost(channelId: String, askedAt: Long, error: HttpException) {
-        if (error.code() == 404 && error.peekCode() == "channel.not_found") noteRefused(channelId, askedAt)
+    private suspend fun noteLost(channelId: String, error: HttpException) {
+        if (error.saysNoChannel()) noteRefused(channelId, ChannelAsk.Press)
     }
 
-    /** Something beside the messages (pins, saved ones) was refused, asked for at [askedAt]: that alone closes nothing, a read of the messages decides. */
-    suspend fun askAfterRefusal(channelId: String, askedAt: Long) = signIns.boundOr(Unit) {
-        if (!reactions.isDoubted(channelId.lowercase(), askedAt)) return@boundOr
-        try {
-            refreshLatest(channelId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-        }
+    /** Something of the channel is on the device, or it is closed. When Room fails nobody knows, and that is no. */
+    private suspend fun isHere(channelId: String): Boolean = channelId in closedChannels || try {
+        dao.workspaceOf(channelId) != null || hasStored(channelId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     /** `reaction:changed` (UL-602). Whose reaction it is, is known from the session: no event waits for the profile. */
@@ -1112,7 +1109,6 @@ class MessageRepository @Inject constructor(
                 store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null, isRead = true)
             }
         }
-        accessProofs.merge(channelId, 1, Int::plus)
         // Only such a page can tell that nothing is missing any more.
         if (!noteBehind(channelId) && asked.failures == (failedCatchUps[channelId] ?: 0)) {
             val complete = noteCaughtUp(channelId, asked.connection)
@@ -1529,7 +1525,8 @@ class MessageRepository @Inject constructor(
      * One pass over the channel's queue, oldest first. A refusal (400/403/404/409) fails that message
      * for good and the pass goes on; a network error, a 401 the refresh did not cure, a 429, a 5xx,
      * an answer that cannot be read or a failure of Room stops the pass for a later retry, so the order
-     * of what is left stays; the [last] pass gives that up instead. An exception here would fail the
+     * of what is left stays; the [last] pass gives that up instead. A closed channel stops it too (UL-1077): what is written there waits,
+     * since a refusal that comes late closes a channel for no longer than one read. An exception here would fail the
      * worker and all that wait behind it. A pass ends with its sign-in: what is left was written by
      * the user who signed out, and goes with the account.
      */
@@ -1556,18 +1553,18 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun mayLeave(message: MessageEntity): Boolean {
         val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
-        return signIns.mayLeave(row.authorId, row.signInId)
+        return message.channelId !in closedChannels && signIns.mayLeave(row.authorId, row.signInId)
     }
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
         val user = signIns.user.value ?: return DrainResult.Done
         for (message in dao.pending(channelId, user, signIns.currentId ?: return DrainResult.Done)) {
+            if (channelId in closedChannels) return DrainResult.Retry
             if (message.writtenAfterSeq == MessageEntity.NEVER_SENT) {
                 // On disk before the request, or nothing would tell the next process that one went out.
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
             var isFirst = false
-            val sentAt = reactions.nextMoment()
             try {
                 val askedAt = verified.now
                 val saved = leaving({ mayLeave(message) }) {
@@ -1594,6 +1591,9 @@ class MessageRepository @Inject constructor(
                     write { storeAnswer(row, askedAt = askedAt) }
                 }
             } catch (_: NotSentException) {
+                // Nothing of it went out: the next attempt is the first one again.
+                if (isFirst) neverSent += message.clientMsgId
+                if (channelId in closedChannels) return DrainResult.Retry
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.
@@ -1601,7 +1601,7 @@ class MessageRepository @Inject constructor(
                 // The replies wait for it too; the next pass is later than that anyway.
                 if (error.code() == 429) sendLimit.note(UploadApiException.of(error).retryAfterMs, clock.elapsedRealtime())
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
-                noteLost(channelId, sentAt, error)
+                noteLost(channelId, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
                     write { refuseFiles(message) }
                 } else {
@@ -1663,13 +1663,18 @@ class MessageRepository @Inject constructor(
 
     /**
      * The server's copy of the message [messageId] now, wherever it is in the history; null when the page lacks it. The feeds
-     * and Room take it. With [isListed] false the channel is none of those here, and its refusal closes nothing.
+     * and Room take it. With [isListed] false the channel is none of those here, and its refusal is news only when something of it is all the same.
      */
     suspend fun readById(channelId: String, messageId: String, isListed: Boolean = true): MessageEntity? = signIns.bound {
         val removals = removals(channelId)
         val request: suspend MessagesApi.() -> MessagesList200Response =
             { messagesList(UUID.fromString(channelId), aroundMessageId = UUID.fromString(messageId), limit = "1") }
-        val rows = if (isListed) readPage(channelId, isSingle = true, request).rows else messagesApi(request).messages.map(::entityFromWire)
+        val rows = if (isListed) readPage(channelId, isSingle = true, request).rows else try {
+            messagesApi(request).messages.map(::entityFromWire)
+        } catch (error: HttpException) {
+            if (error.isChannelRefusal()) closedChannels.refuse(channelId, ChannelAsk.Page, signIn, onlyIfHere = true)
+            throw error
+        }
         rows.firstOrNull { it.id.equals(messageId, ignoreCase = true) }?.also { row ->
             storeReread(channelId, listOf(row), removals)
             write {
@@ -1732,12 +1737,11 @@ class MessageRepository @Inject constructor(
     ): WindowChangeResult {
         var result: WindowChangeResult? = null
         ownChangesState.update { it.started(before, change) }
-        val sentAt = reactions.nextMoment()
         try {
             result = try {
                 WindowChangeResult.Done(entityFromWire(request()))
             } catch (error: HttpException) {
-                noteLost(before.channelId, sentAt, error)
+                noteLost(before.channelId, error)
                 when (error.code()) {
                     400, 413, 422 -> WindowChangeResult.Refused
                     401 -> WindowChangeResult.Unauthorized
@@ -1820,7 +1824,6 @@ class MessageRepository @Inject constructor(
     /** [opens]: a channel that is not loaded yet is to be loaded by [repair], should [read] fail. */
     private suspend fun <T> SignedIn.notingFailure(channelId: String, opens: Boolean, read: suspend () -> T): T {
         val removals = removals(channelId)
-        val proofs = runMutex.withLock { accessProofs[channelId] ?: 0 }
         try {
             return read()
         } catch (cancelled: CancellationException) {
@@ -1836,9 +1839,8 @@ class MessageRepository @Inject constructor(
                         if (opens) unopened += channelId
                         if (channelId !in unopened) return@withLock
                     }
-                    // A refusal from before the channel could be read again is only a failed read.
-                    val refusal = (error as? HttpException)?.isChannelRefusal() == true && proofs == (accessProofs[channelId] ?: 0)
-                    noteFailedCatchUp(channelId, refusal)
+                    // Its channel is closed, and [catchUpOpened] has it read again, at once if it is open by now.
+                    noteFailedCatchUp(channelId, refusal = (error as? HttpException)?.isChannelRefusal() == true)
                 }
             }
             throw error
@@ -1852,9 +1854,6 @@ class MessageRepository @Inject constructor(
         if (refusal) refusedState.update { it + channelId }
         behindState.update { if (refusal) it - channelId else it + channelId }
     }
-
-    /** The conversation list has these channels: a refusal from before counts no more. */
-    suspend fun noteListed(listed: Set<String>) = runMutex.withLock { listed.forEach { accessProofs.merge(it, 1, Int::plus) } }
 
     /**
      * [opened] were closed in [signIn] and can be read again: their feeds read at once what came meanwhile, and so do those whose
@@ -2007,7 +2006,7 @@ class MessageRepository @Inject constructor(
             // The whole wait: nobody looks at it, and nothing may be asked before.
             val refusal = UploadApiException.of(error, longestWaitMs = Double.MAX_VALUE)
             when {
-                refusal.status == 404 && refusal.code == "channel.not_found" -> ChannelAnswer.Lost
+                refusal.status == 404 && refusal.code == CHANNEL_NOT_FOUND -> ChannelAnswer.Lost
                 refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Refused
                 refusal.status == 429 -> ChannelAnswer.Limited(refusal.retryAfterMs)
                 else -> ChannelAnswer.Unclear
@@ -2054,7 +2053,6 @@ class MessageRepository @Inject constructor(
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()
             unopened -= id.lowercase()
-            accessProofs -= id.lowercase()
         }
         verified.forget(ids)
         reactions.forget(ids, isDeleted)
@@ -2205,7 +2203,6 @@ class MessageRepository @Inject constructor(
                     newestLive.clear()
                     failedCatchUps.clear()
                     unopened.clear()
-                    accessProofs.clear()
                     sendLimit.clear()
                     liveDuringReads.clear()
                     for (state in listOf(behindState, failingState, refusedState)) state.value = emptySet()

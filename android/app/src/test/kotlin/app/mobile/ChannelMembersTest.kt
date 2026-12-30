@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ClosedChannels
+import app.mobile.chats.ChannelAsk
 import app.mobile.api.models.ChannelCreateInvite201Response
 import app.mobile.api.models.ChannelListInvites200ResponseInner
 import app.mobile.api.models.ChannelListMembers200Response
@@ -120,7 +122,7 @@ class ChannelMembersTest {
     fun aClosedChannelNamesNobody() = runTest {
         start()
         assertTrue("Ada" in names.orEmpty())
-        ledger.refuse(channelId.toString(), ledger.nextMoment())
+        ledger.refuse(channelId.toString(), ChannelAsk.Page)
         runCurrent()
         assertNull(state.roster)
         assertNull(state.invitations)
@@ -142,7 +144,7 @@ class ChannelMembersTest {
         viewModel.start("team", other)
         runCurrent()
         assertTrue("Ada" in names.orEmpty())
-        ledger.refuse(channelId.toString(), ledger.nextMoment())
+        ledger.refuse(channelId.toString(), ChannelAsk.Page)
         runCurrent()
         assertTrue("another one was closed", "Ada" in names.orEmpty())
         start()

@@ -79,8 +79,10 @@ fun List<ChannelPin>.withoutPin(messageId: String): List<ChannelPin> = filterNot
  *
  * One read is out at a time and at most one follows it, so a burst of events is no burst of requests. What was heard
  * after a read was asked for ([heard], [copies]) is laid over its answer. The order in which things were asked for
- * decides, by the moments of [ReactionLedger], which the feed's own reads share. After a 403 or 404 nothing shows until
- * a read asked for later succeeds. No read is repeated by itself but the ones in [recovered] and [readAfterRefusal].
+ * decides, by the moments of [ReactionLedger], which the feed's own reads share. A 403 or 404 closes the whole channel at
+ * once (UL-1077), whatever has become of the read or the press by then. While it is closed the list is not asked for; it is
+ * read once when the channel opens, unless it was refused too often ([ClosedChannels.mayAsk]). No other read is repeated by
+ * itself but the one in [recovered].
  */
 @Singleton
 class PinRepository @Inject constructor(
@@ -104,6 +106,7 @@ class PinRepository @Inject constructor(
     }
 
     private val ledger = messages.reactions
+    private val closed = messages.closedChannels
 
     private val stateFlow = MutableStateFlow<PinsState?>(null)
 
@@ -140,14 +143,8 @@ class PinRepository @Inject constructor(
     /** The server has asked for them (429); each is kept to its end. */
     private val pauses = mutableSetOf<Job>()
 
-    /** When the read that brought the list was asked for, and the last request that the server answered in full. */
-    private var listAt = 0L
-    private var answeredAt = 0L
-
-    /** Refused, and since when; the reads made because the channel can be read all the same. */
-    private var isRefused = false
-    private var triesAfterRefusal = 0
-    private var isRemoved = false
+    /** The last refusal or removal of the channel that was seen here: the list of before it is gone, and a read is owed. */
+    private var bar = 0L
 
     /** When the server was found to answer again on this connection, see [recovered]. */
     private var recoveredAt = 0L
@@ -159,11 +156,6 @@ class PinRepository @Inject constructor(
 
     init {
         scope.launch { messages.answers.collect(::applyCopy) }
-        scope.launch {
-            conversations.storedLists.collect { listed ->
-                synchronized(lock) { if (isRemoved && listed.any { it.equals(channelId, ignoreCase = true) }) want() }
-            }
-        }
     }
 
     // The screen.
@@ -180,13 +172,14 @@ class PinRepository @Inject constructor(
             this.channelId = id
             signIn = current
             removals = messages.removals(id)
+            bar = ledger.refusedAt(id)
             stateFlow.value = PinsState(id)
             watcher = watch(id)
         } else if (isShown) {
             return
         }
         isShown = true
-        ask()
+        want()
     }
 
     /**
@@ -203,18 +196,17 @@ class PinRepository @Inject constructor(
 
     /** The reader asks: the list was opened, or its read had failed. */
     fun reload(channelId: String): Unit = synchronized(lock) {
-        if (channelId.lowercase() == this.channelId && reading == null) ask()
-    }
-
-    /** Under [lock]: a new reason to believe that the server answers. */
-    private fun ask() {
-        triesAfterRefusal = 0
+        if (channelId.lowercase() != this.channelId || reading != null) return
+        closed.renew(channelId, ChannelAsk.PINS)
         want()
     }
 
+    /** Under [lock]. */
+    private fun mayRead(): Boolean = channelId?.let { closed.mayAsk(it, ChannelAsk.PINS) } == true
+
     /** What anybody hears of the channel counts for its pins. */
     private fun watch(channelId: String): Job = scope.launch {
-        combine(ledger.changes, messages.observeRemovals(channelId)) { _, _ -> }.collect {
+        combine(ledger.changes, messages.observeRemovals(channelId), closed.renewals) { _, _, _ -> }.collect {
             synchronized(lock) { if (channelId == this@PinRepository.channelId) checkChannel() }
         }
     }
@@ -225,31 +217,25 @@ class PinRepository @Inject constructor(
         if (now == removals) return false
         removals = now
         empty()
-        isRemoved = true
+        bar = ledger.refusedAt(channelId ?: return true)
+        isWanted = isShown
         return true
     }
 
     /** Under [lock]. Also before an answer is taken: the [watcher] may not have run yet. */
     private fun checkChannel() {
-        val id = channelId ?: return
-        if (noteRemoval()) return
-        // A refusal is as old as its answer. It counts also when the channel was read since: the pins were not.
-        if (stateFlow.value?.pins != null && ledger.refusedAt(id) > listAt) refuse()
-        readAfterRefusal()
+        noteRemoval()
+        noteRefusal()
+        if (isWanted) want()
     }
 
-    /** Under [lock]. */
-    private fun refuse() {
-        isRefused = true
+    /** Under [lock]: whether the channel was refused since the last look. It may be open again: the list was not read since. */
+    private fun noteRefusal() {
+        val now = ledger.refusedAt(channelId ?: return)
+        if (now <= bar) return
+        bar = now
+        isWanted = isShown
         show { it.copy(pins = null, failed = true) }
-    }
-
-    /** Under [lock]: refused, but the channel can be read. */
-    private fun readAfterRefusal() {
-        val id = channelId ?: return
-        if (!isRefused || reading != null || ledger.isRefused(id) || triesAfterRefusal >= REFUSED_TRIES) return
-        triesAfterRefusal += 1
-        want()
     }
 
     // The connection, from its one owner.
@@ -262,7 +248,8 @@ class PinRepository @Inject constructor(
         isLive = true
         recoveredAt = 0
         reading = null
-        ask()
+        // The refusal of the one before counts all the same.
+        want()
     }
 
     fun disconnected(): Unit = synchronized(lock) {
@@ -275,7 +262,7 @@ class PinRepository @Inject constructor(
      * more, also a read that is still out.
      */
     fun recovered(slug: String): Unit = synchronized(lock) {
-        if (!isLive || slug != this.slug || isRefused || isRemoved) return
+        if (!isLive || slug != this.slug) return
         if (reading != null) recoveredAt = ledger.nextMoment() else if (stateFlow.value?.failed == true) want()
     }
 
@@ -284,8 +271,10 @@ class PinRepository @Inject constructor(
     /** Under [lock]. The [watcher] may not have run yet, and what is asked for now is asked for after the removal. */
     private fun want() {
         noteRemoval()
+        noteRefusal()
         if (!isShown) return
-        if (reading == null && pauses.isEmpty()) return read()
+        if (reading == null && pauses.isEmpty() && mayRead()) return read()
+        if (reading == null && !mayRead()) giveUpLost()
         isWanted = true
         show { it }
     }
@@ -294,8 +283,6 @@ class PinRepository @Inject constructor(
     private fun read() {
         val id = channelId ?: return
         isWanted = false
-        isRefused = false
-        isRemoved = false
         val next = Reading(ledger.nextMoment())
         reading = next
         show { it }
@@ -321,22 +308,16 @@ class PinRepository @Inject constructor(
 
     private fun land(reading: Reading, answer: List<PinsList200ResponsePinsInner>): Unit = synchronized(lock) {
         if (!isCurrent(reading)) return
-        val id = channelId ?: return
         this.reading = null
-        if (ledger.refusedAt(id) > reading.at) {
-            // The channel was refused since; it may be readable again by now.
-            refuse()
-            readAfterRefusal()
-        } else {
+        // Else the channel was refused since, and another read is owed.
+        if (reading.at > bar) {
+            closed.noteAnswered(channelId ?: return, ChannelAsk.PINS)
             var pins = answer.mapNotNull(::pinOf).mapNotNull { it.withNewest(copies[it.messageId]) }
             for ((messageId, news) in heard) {
                 if (news.at <= reading.at) continue
                 val pin = news.pin?.withNewest(pins.copyOf(messageId))?.withNewest(copies[messageId])
                 pins = if (pin == null) pins.withoutPin(messageId) else pins.withPin(pin)
             }
-            listAt = reading.at
-            answeredAt = maxOf(answeredAt, reading.at)
-            triesAfterRefusal = 0
             show { it.copy(pins = pins, failed = false) }
         }
         settleLost(reading)
@@ -346,26 +327,18 @@ class PinRepository @Inject constructor(
     private suspend fun fail(channelId: String, signIn: Int, reading: Reading, error: Exception) {
         val answer = (error as? HttpException)?.let(UploadApiException::of)
         val isRefusal = answer?.isChannelRefusal == true
-        val isNews = synchronized(lock) {
+        // First, and also when nobody waits for this read any more.
+        if (isRefusal) messages.noteRefused(channelId, ChannelAsk.PINS, signIn)
+        synchronized(lock) {
             val isCurrent = isCurrent(reading)
             hold(answer, signIn)
             if (!isCurrent) return
             this.reading = null
-            val isOutdated = answeredAt > reading.at
-            if (isRefusal && !isOutdated) refuse() else show { it.copy(failed = true) }
+            show { it.copy(failed = true) }
             settleLost(reading)
             if (isWanted || (!isRefusal && recoveredAt > reading.at)) want()
-            isRefusal && !isOutdated
         }
-        if (isNews) noteRefused(channelId, signIn, reading.at)
     }
-
-    /** The feed's own read decides whether the channel is lost. One asked for since may have done so already, and then the [watcher] hears nothing. */
-    private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) =
-        signIns.boundOr(Unit, signIn) {
-            messages.askAfterRefusal(channelId, askedAt)
-            write { synchronized(lock) { if (channelId == this@PinRepository.channelId) checkChannel() } }
-        }
 
     /**
      * Under [lock]: after a 429, of a list or of a write, no list is asked for before the server's time, whatever the
@@ -385,6 +358,11 @@ class PinRepository @Inject constructor(
         pauses += pause
         pause.start()
         // The read that would tell is far off now, unless it is out already.
+        giveUpLost()
+    }
+
+    /** Under [lock]: no read tells soon what became of them. */
+    private fun giveUpLost() {
         for (write in writes.values.filter { write -> write.lostAt.let { it != null && it > (reading?.at ?: 0) } }) {
             end(write)
             tell(write, PinNotice.Kind.UNCLEAR)
@@ -399,6 +377,7 @@ class PinRepository @Inject constructor(
         synchronized(lock) {
             if (wire.channelId.toString() != channelId) return
             checkChannel()
+            closed.renew(wire.channelId.toString(), ChannelAsk.PINS, isEvent = true)
             if (pin != null) hear(pin.messageId, pin, isEvent = true)
             want()
         }
@@ -408,6 +387,7 @@ class PinRepository @Inject constructor(
     fun applyRemoved(channelId: String, messageId: String): Unit = synchronized(lock) {
         if (channelId.lowercase() != this.channelId) return
         checkChannel()
+        closed.renew(channelId, ChannelAsk.PINS, isEvent = true)
         hear(messageId.lowercase(), null, isEvent = true)
         want()
     }
@@ -510,13 +490,11 @@ class PinRepository @Inject constructor(
             writes.remove(write.messageId, write)
             if (write.channelId == channelId) {
                 if (isHere(write)) {
-                    answeredAt = maxOf(answeredAt, write.at)
                     // Of what was heard meanwhile nobody knows whether it came before; the read tells.
                     val isOvertaken = heard[write.messageId].let { it != null && it.at > write.at }
                     if (!isOvertaken && (pin != null || !write.on)) hear(write.messageId, pin, isEvent = false)
                 }
-                // An answer from before a removal is no sign that the user is back.
-                if (!isRemoved) want()
+                want()
             }
             show { it }
         }
@@ -528,14 +506,13 @@ class PinRepository @Inject constructor(
         val code = answer?.code.orEmpty()
         val failed = if (write.on) PinNotice.Kind.PIN_FAILED else PinNotice.Kind.UNPIN_FAILED
         val isUnclear = status == null || status >= 500 || status == 408
-        val isNews = synchronized(lock) {
+        if (answer?.isChannelRefusal == true) messages.noteRefused(write.channelId, ChannelAsk.Press, signIn)
+        synchronized(lock) {
             checkChannel()
             hold(answer, signIn)
             // The channel is gone from the device, and the message with it.
             if (write.removals != messages.removals(write.channelId)) return end(write)
             if (isUnclear) return lose(write)
-            val isOfChannel = answer.isChannelRefusal
-            val isRefusal = isOfChannel && !(write.channelId == channelId && answeredAt > write.at)
             end(write)
             tell(
                 write,
@@ -545,10 +522,8 @@ class PinRepository @Inject constructor(
                     else -> failed
                 },
             )
-            if (write.channelId == channelId) if (isRefusal) refuse() else if (status != 429) want()
-            isRefusal
+            if (write.channelId == channelId && status != 429) want()
         }
-        if (isNews) noteRefused(write.channelId, signIn, write.at)
     }
 
     /**
@@ -559,7 +534,7 @@ class PinRepository @Inject constructor(
         write.lostAt = ledger.nextMoment()
         if (write.channelId == channelId) want()
         // Nothing is read for a channel that is not on screen, nor now after a 429.
-        if (!isHere(write) || !isShown || pauses.isNotEmpty()) {
+        if (writes[write.messageId] === write && (!isHere(write) || !isShown || pauses.isNotEmpty())) {
             end(write)
             tell(write, PinNotice.Kind.UNCLEAR)
         }
@@ -585,7 +560,7 @@ class PinRepository @Inject constructor(
     private fun show(change: (PinsState) -> PinsState) {
         val id = channelId ?: return
         stateFlow.value = stateFlow.value?.let(change)?.copy(
-            loading = reading != null || (isShown && isWanted),
+            loading = reading != null || (isShown && isWanted && mayRead()),
             changing = writes.values.filter { it.channelId == id && !it.isDone }.mapTo(mutableSetOf()) { it.messageId },
         )
     }
@@ -595,8 +570,6 @@ class PinRepository @Inject constructor(
         visit += 1
         reading = null
         isWanted = false
-        isRefused = false
-        triesAfterRefusal = 0
         recoveredAt = 0
         heard.clear()
         copies.clear()
@@ -612,9 +585,7 @@ class PinRepository @Inject constructor(
         watcher = null
         channelId = null
         isShown = false
-        isRemoved = false
-        listAt = 0
-        answeredAt = 0
+        bar = 0
         stateFlow.value = null
     }
 
@@ -633,8 +604,6 @@ class PinRepository @Inject constructor(
     }
 
     internal companion object {
-        /** Reads after a refusal that the rest of the channel does not share. */
-        const val REFUSED_TRIES = 3
         private const val DEFAULT_PAUSE_MS = 10_000L
 
         /** Only what races an answer matters. */

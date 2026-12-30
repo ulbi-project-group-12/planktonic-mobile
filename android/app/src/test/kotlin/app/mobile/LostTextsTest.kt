@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import kotlinx.coroutines.flow.first
 import app.mobile.ui.feed.EditProblem
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
@@ -786,7 +787,7 @@ class LostTextsTest {
         try {
             about.load(world.channel)
             settle()
-            world.messages.noteRefused(world.channel, world.messages.reactions.nextMoment())
+            world.messages.noteRefused(world.channel, ChannelAsk.Page)
             assertEquals(true to false, about.state.value.let { it.isRefused to it.isLost })
             drop()
             runCatching { world.messages.refreshLatest(world.channel) }

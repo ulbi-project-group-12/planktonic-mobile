@@ -78,7 +78,7 @@ fun ChannelInfoRoute(
         ChannelInfoScreen(
             state,
             onBack = onBack,
-            onRetry = { if (state.isRefused) viewModel.retryAccess() else viewModel.load(channelId) },
+            onRetry = { if (state.isRefused) viewModel.retryAccess() else viewModel.reload(channelId) },
             onLeave = viewModel::leave,
             typed = typed,
             isKnown = state.kind != null || state.loadFailed,

@@ -219,6 +219,15 @@ class ThreadViewModel @Inject constructor(
             conversations.storedLists.collect { listed -> if (listed.any { it.equals(open.value?.channelId, ignoreCase = true) }) moderation.ask() }
         }
         viewModelScope.launch {
+            // Not asked for while it is closed.
+            var last: Pair<String?, Boolean> = null to false
+            combine(open, messages.closedChannels.ids) { thread, _ -> thread?.channelId to (thread != null && thread.channelId in messages.closedChannels) }.distinctUntilChanged().collect { now ->
+                val opens = last == now.first to true && !now.second
+                last = now
+                if (now.second) moderation.forget() else if (opens) moderation.ask()
+            }
+        }
+        viewModelScope.launch {
             messages.moderationRefusals.filter { it.equals(open.value?.channelId, ignoreCase = true) }.collect {
                 moderation.forget()
                 moderation.ask()

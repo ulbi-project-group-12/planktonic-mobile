@@ -44,7 +44,7 @@ class FakePinsApi(private val messages: FakeMessagesApi) : PinsApi {
     private var minutes = 0L
 
     /** A request whose answer the server has given, and the app gets once [answer] says so. */
-    class Held(val name: String, val failure: Throwable?) {
+    class Held(val name: String, val failure: Throwable?, val channelId: UUID) {
         val gate = CompletableDeferred<Unit>()
     }
 
@@ -74,28 +74,28 @@ class FakePinsApi(private val messages: FakeMessagesApi) : PinsApi {
         if (!on) pinned -= id else if (id !in pinned) pinned[id] = PINNED_AT.plusMinutes(++minutes)
     }
 
-    private suspend fun <T> answer(name: String, failure: Throwable?, answer: T): T {
-        val held = Held(name, failure).also { asked += it }
+    private suspend fun <T> answer(name: String, failure: Throwable?, channelId: UUID, answer: T): T {
+        val held = Held(name, failure, channelId).also { asked += it }
         if (holds) held.gate.await()
         failure?.let { throw it }
         return answer
     }
 
     override suspend fun pinsList(channelId: UUID): PinsList200Response =
-        answer("list", failures.removeFirstOrNull() ?: failure?.invoke(), PinsList200Response(if (channelId == CHANNEL) list() else emptyList()))
+        answer("list", failures.removeFirstOrNull() ?: failure?.invoke(), channelId, PinsList200Response(if (channelId == CHANNEL) list() else emptyList()))
 
-    private suspend fun write(name: String, messageId: UUID, on: Boolean): PinsList200ResponsePinsInner? {
+    private suspend fun write(name: String, channelId: UUID, messageId: UUID, on: Boolean): PinsList200ResponsePinsInner? {
         val row = messages.server.firstOrNull { it.id == messageId && it.deletedAt == null }
         val fate = writes.removeFirstOrNull()
         if (row != null && fate?.second != false) set(row.seq.toLong(), on)
         val failure = fate?.first ?: if (row == null) noMessage() else null
-        return answer("$name ${row?.seq}", failure, if (row != null && on && messageId in pinned) wire(messageId) else null)
+        return answer("$name ${row?.seq}", failure, channelId, if (row != null && on && messageId in pinned) wire(messageId) else null)
     }
 
-    override suspend fun pinsPin(channelId: UUID, messageId: UUID): PinsList200ResponsePinsInner = write("pin", messageId, on = true)!!
+    override suspend fun pinsPin(channelId: UUID, messageId: UUID): PinsList200ResponsePinsInner = write("pin", channelId, messageId, on = true)!!
 
     override suspend fun pinsUnpin(channelId: UUID, messageId: UUID) {
-        write("unpin", messageId, on = false)
+        write("unpin", channelId, messageId, on = false)
     }
 }
 
@@ -115,7 +115,7 @@ class PinWorld(val test: TestScope, val scope: CoroutineScope, count: Int = 4) {
     val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns)
     val conversationDao = FakeConversationDao()
     val channelsApi = FakeChannelsApi()
-    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, closed = messages.closedChannels)
     val pins = PinRepository(messages, conversations, SessionApi(server), tokens.signIns, scope)
     val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, pins = pins)
     val notices = mutableListOf<PinNotice.Kind>()

@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ClosedChannels
 import app.mobile.auth.Tokens
 import app.mobile.chats.ChannelPin
 import app.mobile.chats.PinNotice.Kind
@@ -428,15 +429,15 @@ class PinRepositoryTest {
         now()
         assertNull(shown())
         assertTrue(state!!.failed)
-        // The feed is read at once, and can be: so the pins are asked for again, a few times.
-        assertEquals(2 + PinRepository.REFUSED_TRIES, server.lists())
+        // The channel is read at once, and can be: so the pins are asked for again, a few times.
+        assertEquals(1 + ClosedChannels.REFUSED_TRIES, server.lists())
         later(3_600_000)
-        assertEquals(2 + PinRepository.REFUSED_TRIES, server.lists())
+        assertEquals(1 + ClosedChannels.REFUSED_TRIES, server.lists())
         assertFalse(messages.reactions.isRefused(channel))
         // When the reader asks, all of it once more.
         pins.reload(channel)
         later(3_600_000)
-        assertEquals(3 + 2 * PinRepository.REFUSED_TRIES, server.lists())
+        assertEquals(1 + 2 * ClosedChannels.REFUSED_TRIES, server.lists())
         server.failure = null
         somebodyPins(2)
         assertEquals(listOf(2L, 1L), shown())
@@ -458,7 +459,7 @@ class PinRepositoryTest {
                 now()
                 assertEquals(2, server.lists())
                 // Any number of times.
-                repeat(PinRepository.REFUSED_TRIES + 1) {
+                repeat(ClosedChannels.REFUSED_TRIES + 1) {
                     messages.refreshLatest(channel)
                     now()
                     assertEquals(listOf(1L), shown())
@@ -489,7 +490,7 @@ class PinRepositoryTest {
             val lists = server.lists()
             answer(next)
             assertEquals(if (isOver) listOf(1L) else null, shown())
-            assertEquals(lists + if (isOver) 1 else PinRepository.REFUSED_TRIES, server.lists())
+            assertEquals(lists + if (isOver) 1 else ClosedChannels.REFUSED_TRIES - 1, server.lists())
         }
     }
 
@@ -536,8 +537,9 @@ class PinRepositoryTest {
         assertEquals(listOf(1L), shown())
     }
 
+    /** Of a list that a write has replaced: the list that is out was asked for before the refusal was heard. */
     @Test
-    fun anOlderRefusalChangesNothing() = pinWorld(before = { pinned(1) }) {
+    fun aRefusalOfAReplacedListCounts() = pinWorld(before = { pinned(1) }) {
         val next = hold()
         server.failures += noChannel()
         pins.reload(channel)
@@ -546,10 +548,11 @@ class PinRepositoryTest {
         answer(next + 1)
         assertEquals(listOf(2L, 1L), shown())
         answer(next)
+        assertNull(shown())
+        assertFalse("read again at once", messages.reactions.isRefused(channel))
+        for (index in next + 2..server.asked.lastIndex) answer(index)
+        for (index in next + 2..server.asked.lastIndex) answer(index)
         assertEquals(listOf(2L, 1L), shown())
-        assertFalse(messages.reactions.isRefused(channel))
-        assertEquals("list", server.asked.last().name)
-        answer(next + 2)
         assertFalse(state!!.failed)
     }
 
@@ -698,6 +701,7 @@ class PinRepositoryTest {
         pin(2)
         server.writes += pinForbidden() to false
         pin(3)
+        api.listFailure = { noChannel() }
         repeat(2) { messages.removeChannels(listOf(channel)) }
         now()
         assertNull(shown())
@@ -713,6 +717,8 @@ class PinRepositoryTest {
         now()
         assertEquals(next + 3, server.asked.size)
         channelsApi.directMessages = { listOf(directMessage("Ada").copy(channelId = CHANNEL)) }
+        api.listFailure = null
+        messages.refreshLatest(channel)
         conversations.refresh("team")
         now()
         assertEquals(listOf(2L, 1L), shown())
@@ -734,6 +740,9 @@ class PinRepositoryTest {
                 assertNull(shown())
                 now()
                 assertNull(shown())
+                assertEquals("closed", next, server.asked.size)
+                messages.refreshLatest(channel)
+                now()
                 answer(next)
                 assertNull(shown())
                 pins.reload(channel)
@@ -750,6 +759,9 @@ class PinRepositoryTest {
             pins.reload(channel)
             assertNull(shown())
             now()
+            messages.refreshLatest(channel)
+            now()
+            assertNull(shown())
             later(21_000)
             assertEquals(listOf(1L), shown())
         }
@@ -840,16 +852,19 @@ class PinRepositoryTest {
         messages.refreshLatest(channel)
         now()
         assertEquals(listOf(1L), shown())
-        // A read asked for later was answered: the refusal is old.
+        // Also when a read asked for later was answered: one more is.
         val next = hold()
         server.writes += noChannel() to false
         pin(2)
         pins.reload(channel)
         now()
         answer(next + 1)
-        answer(next)
         assertEquals(listOf(1L), shown())
+        answer(next)
+        assertNull(shown())
         assertFalse(messages.reactions.isRefused(channel))
+        answer(next + 2)
+        assertEquals(listOf(1L), shown())
         assertEquals(listOf(Kind.PIN_FAILED, Kind.PIN_FAILED), notices)
     }
 
@@ -1110,7 +1125,6 @@ class PinRepositoryTest {
                 var refused = -1
                 var landed = -1
                 // The newest request that the server answered in full: an older refusal says nothing against it.
-                var proved = -1
                 // Of this account, and of this visit of the channel.
                 var account = 0
                 var visit = 0
@@ -1121,7 +1135,6 @@ class PinRepositoryTest {
                 fun enter() {
                     refused = -1
                     landed = -1
-                    proved = -1
                     visit = server.asked.size
                     lost.clear()
                 }
@@ -1139,6 +1152,7 @@ class PinRepositoryTest {
                     when (random.nextInt(6)) {
                         0, 1 -> server.writes += IOException() to random.nextBoolean()
                         2 -> server.writes += limited(90_000) to false
+                        3 -> server.writes += noChannel() to false
                     }
                 }
                 // A later wish takes the place of the one before.
@@ -1147,14 +1161,19 @@ class PinRepositoryTest {
                     write()
                     if (server.writeNames().size > writes) lost -= seq
                 }
+                // Any refusal of the channel counts from when it is heard: only a list asked for after that shows anything.
+                fun hearRefusal(index: Int) {
+                    if (index < account || server.asked[index].channelId != CHANNEL) return
+                    refused = server.asked.size - 1
+                    landed = -1
+                }
                 fun receive(index: Int) {
                     val request = server.asked[index]
                     val code = (request.failure as? retrofit2.HttpException)?.code()
                     // One that was replaced by a later read, or is of an earlier visit, changes nothing: only the last counts.
                     val isLast = index == server.asked.indexOfLast { it.name == "list" }
-                    if (request.name == "list" && isLast && code == 404 && index > proved) refused = index
-                    if (request.name == "list" && request.failure == null) landed = maxOf(landed, index)
-                    if (request.failure == null) proved = maxOf(proved, index)
+                    if (code == 404) hearRefusal(index)
+                    if (request.name == "list" && request.failure == null && index > refused) landed = maxOf(landed, index)
                     val asked = server.asked.size
                     val before = notices.size
                     val listsBefore = server.lists()
@@ -1172,6 +1191,11 @@ class PinRepositoryTest {
                         val due = lost.filterValues { it.second <= index }
                         told += due.count { (lostSeq, wish) -> request.failure != null || (lostSeq in shown().orEmpty()) != wish.first }
                         lost -= due.keys
+                    }
+                    if (code == 404 && index >= account && request.channelId == CHANNEL && out().none { server.asked[it].name == "list" && it < asked }) {
+                        // Nothing is asked for while the channel is closed.
+                        told += lost.size
+                        lost.clear()
                     }
                     if (code == 429 && index >= account) {
                         // Only a list that is out already can still tell.
@@ -1249,6 +1273,10 @@ class PinRepositoryTest {
                             // Nothing shows until a list asked for from now on has come.
                             refused = visit - 1
                             now()
+                            // Nothing is asked for before the channel is open again.
+                            assertEquals("seed $seed: $log", visit, server.asked.size)
+                            if (random.nextBoolean()) messages.refreshLatest(channel)
+                            now()
                         }
                         19 -> { log += "waits"; later(random.nextLong(1, 60) * 1_000) }
                     }
@@ -1261,11 +1289,17 @@ class PinRepositoryTest {
                 disconnect()
                 events.clear()
                 connect()
+                messages.refreshLatest(channel)
+                now()
                 while (out().isNotEmpty()) {
                     receive(out().random(random))
                     check()
                     later(100_000)
                 }
+                // Refused too often: the reader asks.
+                pins.reload(channel)
+                later(1_000)
+                while (out().isNotEmpty()) receive(out().first())
                 val text = "seed $seed: $log"
                 assertEquals(text, onServer(), shown())
                 assertEquals(text, server.list().map { it.message.body }, bodies())

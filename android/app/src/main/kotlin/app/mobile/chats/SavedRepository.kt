@@ -119,15 +119,13 @@ class SavedRepository @Inject constructor(
         var isWanted = false
         var failed = false
 
-        /** When the last request was asked for that proves that the reader may read it. */
-        var provenAt = 0L
-        var refusedAt = 0L
-        var triesAfterRefusal = 0
+        /** The last refusal of the channel that was seen here: a read is owed after it. */
+        var bar = 0L
 
         /** When the reader was last removed from it. */
         var goneAt = 0L
 
-        /** Removed, and in no list of conversations since. */
+        /** Removed, and in no list of conversations since: then the "Saved" list is read again. */
         var awaitsListing = false
     }
 
@@ -171,6 +169,7 @@ class SavedRepository @Inject constructor(
     private class ListReading(val at: Long, val isOlder: Boolean)
 
     private val ledger = messages.reactions
+    private val closed = messages.closedChannels
 
     private val marksState = MutableStateFlow<Map<String, SavedMarks>>(emptyMap())
 
@@ -211,13 +210,12 @@ class SavedRepository @Inject constructor(
 
     init {
         scope.launch { messages.answers.collect(::applyCopy) }
-        scope.launch { combine(ledger.changes, messages.removalCounts, signIns.changes) { _, _, _ -> }.collect { change {} } }
+        scope.launch { combine(ledger.changes, messages.removalCounts, signIns.changes, closed.renewals) { _, _, _, _ -> }.collect { change {} } }
         scope.launch {
             conversations.storedLists.collect { listed ->
                 change {
                     val back = channels.values.filter { it.awaitsListing && it.id in listed }
                     back.forEach { it.awaitsListing = false }
-                    back.forEach(::want)
                     if (back.isNotEmpty()) wantList()
                 }
             }
@@ -258,7 +256,10 @@ class SavedRepository @Inject constructor(
     private fun channel(id: String): Channel = channels.getOrPut(id) { Channel(id) }
 
     /** What was asked for up to this moment says nothing of the channel any more. */
-    private fun bar(channel: Channel): Long = maxOf(channel.refusedAt, ledger.refusedAt(channel.id))
+    private fun bar(channel: Channel): Long = ledger.refusedAt(channel.id)
+
+    /** The channel is open, and its saves were not refused too often. */
+    private fun mayRead(channel: Channel): Boolean = closed.mayAsk(channel.id, ChannelAsk.SAVED)
 
     private fun checkChannels() {
         val now = messages.removalCounts.value
@@ -267,7 +268,7 @@ class SavedRepository @Inject constructor(
             removals = now
             gone.forEach(::forget)
         }
-        channels.values.forEach(::readAfterRefusal)
+        channels.values.forEach(::noteRefusal)
         readListAfterRefusal()
     }
 
@@ -277,7 +278,8 @@ class SavedRepository @Inject constructor(
         channel.goneAt = ledger.nextMoment()
         channel.awaitsListing = true
         channel.reading = null
-        channel.isWanted = false
+        channel.isWanted = channel.isShown
+        channel.bar = bar(channel)
         channel.ids = null
         channel.words.clear()
         writes.values.removeAll { it.channelId == channelId }
@@ -287,22 +289,16 @@ class SavedRepository @Inject constructor(
         }
     }
 
-    /** A request asked for at [askedAt] was refused because of the channel. False when a later one was answered. */
-    private fun refuse(channel: Channel, askedAt: Long): Boolean {
-        if (channel.provenAt > askedAt) return false
-        channel.refusedAt = maxOf(channel.refusedAt, askedAt)
-        channel.ids = null
-        channel.words.clear()
-        return true
-    }
-
-    /** Refused, but the channel can be read. */
-    private fun readAfterRefusal(channel: Channel) {
-        val refusedAt = maxOf(channel.refusedAt, ledger.refusedAt(channel.id))
-        if (!channel.isShown || refusedAt <= channel.idsAt || channel.reading != null) return
-        if (channel.isWanted || ledger.isRefused(channel.id) || channel.triesAfterRefusal >= REFUSED_TRIES) return
-        channel.triesAfterRefusal += 1
-        want(channel)
+    /** The channel was refused, whoever asked: what was known is gone, and it is read once when the channel is open. */
+    private fun noteRefusal(channel: Channel) {
+        val now = bar(channel)
+        if (now > channel.bar) {
+            channel.bar = now
+            channel.ids = null
+            channel.words.clear()
+            if (channel.isShown) channel.isWanted = true
+        }
+        if (channel.isWanted && channel.reading == null) want(channel)
     }
 
     /** Once for each refusal: the rows it hides may be the reader's again. */
@@ -325,7 +321,6 @@ class SavedRepository @Inject constructor(
         val channel = channel(channelId.lowercase())
         if (channel.isShown) return
         channel.isShown = true
-        channel.triesAfterRefusal = 0
         want(channel)
     }
 
@@ -375,7 +370,6 @@ class SavedRepository @Inject constructor(
         recoveredAt = 0
         for (channel in channels.values.filter(::isNeeded)) {
             channel.reading = null
-            channel.triesAfterRefusal = 0
             want(channel)
         }
         if (isListShown) {
@@ -406,7 +400,9 @@ class SavedRepository @Inject constructor(
 
     private fun want(channel: Channel) {
         if (!isNeeded(channel)) return
-        if (channel.reading == null && pauses.isEmpty()) read(channel) else channel.isWanted = true
+        // No read tells what became of them.
+        if (channel.reading == null && !mayRead(channel)) giveUpLost { it.channelId == channel.id }
+        if (channel.reading == null && pauses.isEmpty() && mayRead(channel)) read(channel) else channel.isWanted = true
     }
 
     private fun read(channel: Channel) {
@@ -414,18 +410,18 @@ class SavedRepository @Inject constructor(
         val reading = Reading(ledger.nextMoment())
         channel.reading = reading
         channel.isWanted = false
-        channel.awaitsListing = false
         scope.launch {
             val failure = attempt(signIn) {
                 val ids = savedApi { savedMessageListInChannel(UUID.fromString(channel.id)) }.messageIds
                 write { change { land(channel, reading, ids.mapTo(HashSet()) { it.toString() }) } }
             } ?: return@launch
             val answer = answerOf(failure)
-            val isNews = land(signIn) {
+            // First, and also when nobody waits for this read any more.
+            if (answer?.isChannelRefusal == true) messages.noteRefused(channel.id, ChannelAsk.SAVED, signIn)
+            land(signIn) {
                 hold(answer)
                 fail(channel, reading, answer)
             }
-            if (isNews == true) noteRefused(channel.id, signIn, reading.at)
         }
     }
 
@@ -449,34 +445,22 @@ class SavedRepository @Inject constructor(
         limited = 0
         channel.failed = false
         if (reading.at > bar(channel)) {
+            closed.noteAnswered(channel.id, ChannelAsk.SAVED)
             channel.ids = ids
             channel.idsAt = reading.at
-            channel.provenAt = maxOf(channel.provenAt, reading.at)
-            channel.triesAfterRefusal = 0
             channel.words.values.removeAll { it.at <= reading.at }
         }
         settleLost(channel, reading)
-        if (channel.isWanted) want(channel) else readAfterRefusal(channel)
+        if (channel.isWanted) want(channel)
     }
 
-    /** True when the rest of the app is to hear that the channel was refused. */
-    private fun fail(channel: Channel, reading: Reading, answer: UploadApiException?): Boolean {
-        if (channel.reading !== reading) return false
+    private fun fail(channel: Channel, reading: Reading, answer: UploadApiException?) {
+        if (channel.reading !== reading) return
         channel.reading = null
         channel.failed = true
-        val isRefusal = answer?.isChannelRefusal == true
-        val isRefused = isRefusal && refuse(channel, reading.at)
         settleLost(channel, reading)
-        if (channel.isWanted || (!isRefusal && recoveredAt > reading.at)) want(channel)
-        return isRefused
+        if (channel.isWanted || (answer?.isChannelRefusal != true && recoveredAt > reading.at)) want(channel)
     }
-
-    /** The feed's own read decides whether the channel is lost. One asked for since may have done so already, and then nobody else tells. */
-    private suspend fun noteRefused(channelId: String, signIn: Int, askedAt: Long) =
-        signIns.boundOr(Unit, signIn) {
-            messages.askAfterRefusal(channelId, askedAt)
-            write { change {} }
-        }
 
     /**
      * After a 429 no read goes out by itself before the server's time, or after a pause that grows. What the reader
@@ -499,7 +483,11 @@ class SavedRepository @Inject constructor(
         pauses += pause
         pause.start()
         // The read that would tell is far off now, unless it is out already.
-        for (write in writes.values.filter { write -> write.lostAt.let { it != null && it > (channel(write.channelId).reading?.at ?: 0) } }) {
+        giveUpLost()
+    }
+
+    private fun giveUpLost(which: (Write) -> Boolean = { true }) {
+        for (write in writes.values.filter { write -> which(write) && write.lostAt.let { it != null && it > (channel(write.channelId).reading?.at ?: 0) } }) {
             end(write, SavedNotice.Kind.UNCLEAR)
         }
     }
@@ -534,18 +522,12 @@ class SavedRepository @Inject constructor(
                 val message = UUID.fromString(write.messageId)
                 val failure = attempt(signIn) { savedApi { if (wish) savedMessageSave(channel, message) else savedMessageRemove(channel, message) } }
                 val answer = failure?.let(::answerOf)
-                var isNews = false
+                if (answer?.isChannelRefusal == true) messages.noteRefused(write.channelId, ChannelAsk.Press, signIn)
                 val goesOn = land(signIn) {
                     hold(answer)
                     // Else the reader was removed from the channel.
-                    if (writes[write.messageId] === write) {
-                        isNews = answer != null && answer.isChannelRefusal && refuse(channel(write.channelId), write.at)
-                        settle(write, isDone = failure == null, answer)
-                    } else {
-                        false
-                    }
+                    if (writes[write.messageId] === write) settle(write, isDone = failure == null, answer) else false
                 }
-                if (isNews) noteRefused(write.channelId, signIn, write.at)
             } while (goesOn == true)
         }
     }
@@ -560,8 +542,6 @@ class SavedRepository @Inject constructor(
         // Refused since it went out: it does not prove that the channel can be read again.
         if ((isOff || isLost) && write.at > bar(channel)) {
             channel.words[write.messageId] = Evidence(ledger.nextMoment(), write.sent.takeUnless { isLost })
-            // The server removes a save without a look at the channel.
-            if (isDone && write.sent) channel.provenAt = maxOf(channel.provenAt, write.at)
         }
         if (write.sent && (isDone || isLost)) write.listLacks = true
         if (write.wish != write.sent) return true
@@ -670,7 +650,6 @@ class SavedRepository @Inject constructor(
             .mapValues { (id, row) -> Row(row.at, row.entry.withNewest(list.copies[id]).withNewest(list.rows?.get(id)?.entry?.message)) }
         for ((id, row) in rows) {
             val channel = channel(row.entry.message.channelId)
-            channel.provenAt = maxOf(channel.provenAt, row.at)
             // Of its own: the next list may have it on a page that is not read.
             if ((channel.words[id]?.at ?: 0) < row.at) channel.words[id] = Evidence(row.at, true)
         }
@@ -798,9 +777,6 @@ class SavedRepository @Inject constructor(
         private const val PAGE_LIMIT = "50"
         private const val MESSAGE_GONE = "message.not_found"
         private val REFUSALS = setOf(403, 404)
-
-        /** Reads after a refusal that the rest of the channel does not share. */
-        const val REFUSED_TRIES = 3
         const val FIRST_PAUSE_MS = 10_000L
         const val LONGEST_PAUSE_MS = 300_000L
         private const val PAUSE_DOUBLINGS = 5

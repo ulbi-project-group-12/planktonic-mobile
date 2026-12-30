@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
@@ -148,19 +149,25 @@ class ClosedChannelTest {
         world.now()
     }
 
-    /** And a refusal that was asked for before a read that worked closes nothing. */
+    /** Nobody knows which answer the server gave last: the refusal closes the channel, and one read asked for from then on opens it (UL-1077). */
     @Test
-    fun aRefusalOlderThanAReadHidesNothing() = feedTest {
+    fun aRefusalCountsFromWhenItIsHeard() = feedTest {
         val gate = CompletableDeferred<Unit>()
         api.beforeList = { _, _, _ -> gate.await().also { throw noChannel() } }
         backgroundRead()
         api.beforeList = null
         read()
-        // A question would open it again at once.
-        api.accessAnswer = { httpError(403) }
+        val question = CompletableDeferred<Unit>()
+        api.accessAnswer = { question.await().let { null } }
         gate.complete(Unit)
         world.now()
+        assertTrue(isClosed)
+        val questions = api.accessQuestions.size
+        question.complete(Unit)
+        world.now()
         assertTrue(isOpen)
+        world.later(60_000)
+        assertEquals("one read", questions, api.accessQuestions.size)
     }
 
     /** One loop with growing pauses, which asks nobody twice at a time. */
@@ -322,6 +329,7 @@ class ClosedChannelTest {
         world.remove()
         assertTrue(isClosed)
         allows()
+        world.server.readable += CHANNEL
         world.messageDao.beforeSeqs = { throw IOException("disk") }
         read()
         assertEquals(ChannelClosure.OPEN, model.closure.value)
@@ -366,24 +374,6 @@ class ClosedChannelTest {
         allows()
         read()
         assertTrue(isOpen)
-    }
-
-    /** Pins, saved ones and members have refusals of their own: the messages are read, and that decides. */
-    @Test
-    fun aRefusalOfSomethingElseIsAskedAbout() = feedTest {
-        val reads = api.listArgs.size
-        world.messages.askAfterRefusal(world.channel, world.messages.reactions.nextMoment())
-        world.now()
-        assertTrue(isOpen)
-        assertEquals(reads + 1, api.listArgs.size)
-        val old = world.messages.reactions.nextMoment()
-        read()
-        world.messages.askAfterRefusal(world.channel, old)
-        assertEquals("a read asked for later has answered that", reads + 2, api.listArgs.size)
-        refuses()
-        world.messages.askAfterRefusal(world.channel, world.messages.reactions.nextMoment())
-        world.now()
-        assertTrue(isClosed)
     }
 
     @Test
@@ -455,7 +445,7 @@ class ClosedChannelTest {
             }
         }
         val messages = MessageRepository(watched, SessionApi(FakeMessagesApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), FakeSendScheduler(), Clock { 0L }, tokens.signIns, closedChannels = closed)
-        messages.noteRefused("$CHANNEL", messages.reactions.nextMoment())
+        messages.noteRefused("$CHANNEL", ChannelAsk.Page)
         tokens.signIns.change {
             messages.onSignOut()
             tokens.save(null)
@@ -476,7 +466,7 @@ class ClosedChannelTest {
         val api = FakeMessagesApi().apply { seed(3) }
         val messages = MessageRepository(full, SessionApi(api), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), FakeSendScheduler(), Clock { 0L }, tokens.signIns, closedChannels = closed)
         messages.refreshLatest("$CHANNEL")
-        messages.noteRefused("$CHANNEL", messages.reactions.nextMoment())
+        messages.noteRefused("$CHANNEL", ChannelAsk.Page)
         tokens.signIns.change {
             assertTrue(runCatching { messages.onSignOut() }.exceptionOrNull() is IOException)
             tokens.save(null)
@@ -538,8 +528,8 @@ class ClosedChannelTest {
     fun aRefusedChannelIsClosedInTheNextProcess() {
         val preferences = FakePreferences()
         val before = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
-        before.refuse("a", before.nextMoment())
-        before.refuse("b", before.nextMoment())
+        before.refuse("a", ChannelAsk.Page)
+        before.refuse("b", ChannelAsk.Page)
         before.forget(listOf("c"))
         val old = before.asking()
         before.take("b", emptyList(), old)
@@ -560,7 +550,7 @@ class ClosedChannelTest {
         val ledger = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
         ledger.forget(listOf("a"))
         val old = ledger.asking()
-        ledger.refuse("a", ledger.nextMoment())
+        ledger.refuse("a", ChannelAsk.Page)
         ledger.take("a", emptyList(), old)
         preferences.restart()
         assertTrue("a" in ClosedChannels(preferences.file("closed")))
@@ -570,8 +560,8 @@ class ClosedChannelTest {
     fun aWriteThatFailedIsRepeatedWithTheNextChange() {
         val preferences = FakePreferences().apply { failing = 1 }
         val ledger = ReactionLedger(closing = ClosedChannels(preferences.file("closed")))
-        ledger.refuse("a", ledger.nextMoment())
-        ledger.refuse("a", ledger.nextMoment())
+        ledger.refuse("a", ChannelAsk.Page)
+        ledger.refuse("a", ChannelAsk.Page)
         preferences.restart()
         assertEquals(setOf("a"), ClosedChannels(preferences.file("closed")).ids.value)
     }

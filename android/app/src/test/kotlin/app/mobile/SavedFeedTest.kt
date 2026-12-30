@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import androidx.lifecycle.viewModelScope
 import app.mobile.chats.ChannelClosure
 import app.mobile.auth.Tokens
@@ -770,7 +771,7 @@ class SavedFeedTest {
         assertFalse(model.isShut)
         assertTrue(items().any { it.seq == 99L })
         world.api.listFailure = { IOException() }
-        world.messages.noteRefused(world.channel, world.messages.reactions.nextMoment())
+        world.messages.noteRefused(world.channel, ChannelAsk.Page)
         settle()
         assertTrue(model.isShut)
         assertNull(model.items.value)
@@ -805,9 +806,9 @@ class SavedFeedTest {
         assertTrue(items().any { it.seq == 99L })
     }
 
-    /** The refusal is older than a read that worked. */
+    /** The refusal was asked for before a read that worked: it closes the channel until one that is asked for from then on. */
     @Test
-    fun anOlderRefusalSaysNothing() = feedTest(count = 99) {
+    fun anOlderRefusalClosesTheChannel() = feedTest(count = 99) {
         val gate = CompletableDeferred<Unit>()
         world.api.beforeList = { _, _, around -> if (around != null) gate.await() }
         world.api.listFailureFor = { _, _, around -> if (around != null) noChannel() else null }
@@ -820,11 +821,15 @@ class SavedFeedTest {
         world.api.beforeList = { _, _, around -> if (around != null) gate.await() else newest.await() }
         gate.complete(Unit)
         settle()
-        assertFalse(model.isShut)
+        assertTrue(model.isShut)
         newest.complete(Unit)
         settle()
+        assertTrue(model.isShut)
+        world.api.listFailureFor = null
+        world.api.beforeList = null
+        model.refresh()
+        settle()
         assertFalse(model.isShut)
-        assertTrue(model.syncFailed.value)
     }
 
     @Test

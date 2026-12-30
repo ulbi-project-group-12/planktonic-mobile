@@ -89,7 +89,7 @@ class ClosedChannelRandomTest {
         var lists = 0
         var questions = 0
 
-        /** The model: when the newest refusal and the newest good read of each channel that were answered had been asked for. */
+        /** The model: when the newest refusal of each channel was heard, and when its newest good read had been asked for. */
         var clock = 0
         val refusedAt = mutableMapOf<UUID, Int>()
         val readAt = mutableMapOf<UUID, Int>()
@@ -145,9 +145,10 @@ class ClosedChannelRandomTest {
             if (isSlow) delay(random.nextLong(0, 4_000))
             // Of another sign-in, or of a process that has ended.
             if (signIn == tokens.signIns.current && app === process) {
-                if (isRefusal && at >= (readAt[channelId] ?: 0)) {
-                    refusedAt.merge(channelId, at, ::maxOf)
-                    refusalHeardAt[channelId] = ++clock
+                // From when it is heard (UL-1077), whatever was read since it was asked for.
+                if (isRefusal) {
+                    refusedAt[channelId] = ++clock
+                    refusalHeardAt[channelId] = clock
                 }
                 if (isRefusal && isQuestion) {
                     lostAt.merge(channelId, at, ::maxOf)
@@ -186,6 +187,9 @@ class ClosedChannelRandomTest {
                 }
         }
 
+        /** The channel of a leave that is not through. */
+        var leaving: UUID? = null
+
         /** The event of a leave comes before its answer. */
         var isEventFirst = false
 
@@ -212,10 +216,15 @@ class ClosedChannelRandomTest {
                     process.conversations.refresh("team")
                 }
             }
+            // The rights in it, and after a leave whether the user is still in: then its refusal is held, see [leave].
             byId = { id ->
-                trouble?.let { throw it() }
-                if (id !in readable) throw noChannel()
-                channelDetails(id = id)
+                if (leaving == id) {
+                    trouble?.let { throw it() }
+                    if (id !in readable) throw noChannel()
+                    channelDetails(id = id)
+                } else {
+                    answer(id, isRead = false) { channelDetails(id = id) }
+                }
             }
             channels = {
                 lists++
@@ -243,7 +252,7 @@ class ClosedChannelRandomTest {
                 tokens.signIns, departed, removals, closedChannels = closed,
             )
             val conversations = ConversationRepository(
-                db.conversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), db.currentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns, access, removals,
+                db.conversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), db.currentUserDao(), SessionApi(FakeReadStateApi()), tokens.signIns, access, removals, closed = closed,
             )
             val workspaces = WorkspaceRepository(
                 db.workspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, access,
@@ -326,8 +335,10 @@ class ClosedChannelRandomTest {
         suspend fun leave(id: UUID, isEventFirst: Boolean, isBackAtOnce: Boolean = false): LeaveResult {
             this.isEventFirst = isEventFirst
             this.isBackAtOnce = isBackAtOnce
+            leaving = id
             val result = process.scope.async { process.membership.leave("team", "$id") }
             while (!result.isCompleted) later(100)
+            leaving = null
             // It took nothing: a later loss is another matter.
             if (isBackAtOnce) left -= rows(id).map { it.body }.toSet()
             if (id !in readable && !isEventFirst) hearRemoval(id)

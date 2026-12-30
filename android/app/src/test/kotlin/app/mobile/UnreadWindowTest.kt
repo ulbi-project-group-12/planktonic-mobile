@@ -53,7 +53,7 @@ class UnreadWindowTest {
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
     private val conversationDao = FakeConversationDao()
-    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns, closed = messages.closedChannels)
     private val channel = CHANNEL.toString()
 
     @After

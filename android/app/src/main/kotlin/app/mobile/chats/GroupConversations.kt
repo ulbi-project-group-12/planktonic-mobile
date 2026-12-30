@@ -34,6 +34,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.CoroutineContext
@@ -77,6 +78,7 @@ class NewGroups @Inject constructor(
     @param:SingleShot private val channelsApi: SessionApi<ChannelsApi>,
     private val signIns: SignIns,
     private val readApi: SessionApi<ChannelsApi> = channelsApi,
+    private val closed: ClosedChannels = ClosedChannels(),
 ) {
     /**
      * One POST, never repeated here: the user decides about another one, and [key] makes it the same request (UL-1061).
@@ -113,7 +115,12 @@ class NewGroups @Inject constructor(
             } catch (ended: SignInChangedException) {
                 throw ended
             } catch (error: HttpException) {
-                if (error.isChannelRefusal()) FoundGroup.Gone else FoundGroup.Unknown(OpenResult.Unavailable)
+                if (error.isChannelRefusal()) {
+                    closed.refuse(channelId, ChannelAsk.Press, signIn, onlyIfHere = true)
+                    FoundGroup.Gone
+                } else {
+                    FoundGroup.Unknown(OpenResult.Unavailable)
+                }
             } catch (_: IOException) {
                 FoundGroup.Unknown(OpenResult.Offline)
             } catch (_: Exception) {
@@ -169,11 +176,36 @@ class GroupMembership(
         threadWork: ThreadWork,
     ) : this(channelsApi, leaveApi, sync, messages, signIns, Dispatchers.IO, uploads.items, threadWork.items)
 
+    /**
+     * The groups that are being left, by lowercase id: a refusal that is heard meanwhile may be the leave's own doing, so it is told
+     * ([Leave.isRefused]) only if the leave ends with the group still here.
+     */
+    private val leaves = ConcurrentHashMap<String, Leave>()
+
+    private class Leave {
+        @Volatile
+        var isRefused = false
+    }
+
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
-        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.groupParticipants.orEmpty()
-            .map { Participant(it.userId.toString(), it.name, it.active) }
+        val group = try {
+            channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+        } catch (error: HttpException) {
+            if (error.isChannelRefusal()) {
+                val leave = leaves[channelId.lowercase()]
+                leave?.isRefused = true
+                // Over by now: nobody else tells.
+                if (leave == null || leaves[channelId.lowercase()] !== leave) messages.noteRefused(channelId, ChannelAsk.PARTICIPANTS)
+            }
+            throw error
+        }
+        messages.closedChannels.noteAnswered(channelId, ChannelAsk.PARTICIPANTS)
+        group.groupParticipants.orEmpty().map { Participant(it.userId.toString(), it.name, it.active) }
     }
+
+    /** Whether [participants] may be asked for, see [ClosedChannels.mayAsk]. */
+    fun mayAsk(channelId: String): Boolean = messages.closedChannels.mayAsk(channelId, ChannelAsk.PARTICIPANTS)
 
     /**
      * As it is now, and again with every change. A queued, a failed and a message being sent are all still not
@@ -232,23 +264,30 @@ class GroupMembership(
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         var note: PendingRemovals.Note? = null
         var open = true
+        val key = channelId.lowercase()
+        val leave = Leave()
+        leaves[key] = leave
+        var result: LeaveResult? = null
         try {
             withContext(io) { note = sync.holdRemoval(this@boundOr, channelId) }
-            leave(slug, channelId) { open = false }
+            leave(slug, channelId, leave) { open = false }.also { result = it }
         } finally {
             withContext(NonCancellable + io) { note?.let { sync.releaseRemoval(it, open) } }
+            leaves.remove(key, leave)
+            // The group is still here: the refusal counts as any other.
+            if (leave.isRefused && (result == null || result == LeaveResult.FAILED)) messages.noteRefused(channelId, ChannelAsk.Press, signIn)
         }
     }
 
     /** [stays]: the server's last word is that the user is in the group. */
-    private suspend fun SignedIn.leave(slug: String, channelId: String, stays: () -> Unit): LeaveResult {
+    private suspend fun SignedIn.leave(slug: String, channelId: String, heard: Leave, stays: () -> Unit): LeaveResult {
         val before = sync.membership(channelId)
         var asked = before
         var accepted = false
         // Its own `channel:removed` may come before its answer, and is no loss.
         messages.lostTexts.noteLeave(channelId)
         var inGroup = try {
-            isInGroupAfter {
+            isInGroupAfter(heard) {
                 leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
                 accepted = true
             }
@@ -266,7 +305,7 @@ class GroupMembership(
         fun isStillOver(now: RealtimeSync.Membership) = ended?.let { now.counted().hasNoSignOfReturnSince(it.counted()) } == true
         suspend fun ask() {
             asked = sync.membership(channelId)
-            inGroup = isInChannel(channelsApi, slug, channelId)
+            inGroup = isInChannel(channelsApi, slug, channelId) { heard.isRefused = true }
             if (accepted && inGroup == false) eventsCount = false
             val now = sync.membership(channelId)
             if (accepted && inGroup == false && isAsAsked(now)) ended = asked
@@ -326,7 +365,7 @@ class GroupMembership(
     }
 
     /** What the answer to the [leave] request says; null when it is not clear. */
-    private suspend fun isInGroupAfter(leave: suspend () -> Unit): Boolean? = try {
+    private suspend fun isInGroupAfter(heard: Leave, leave: suspend () -> Unit): Boolean? = try {
         leave()
         false
     } catch (cancelled: CancellationException) {
@@ -335,7 +374,7 @@ class GroupMembership(
         throw ended
     } catch (error: HttpException) {
         when {
-            error.isChannelNotFound() -> false
+            error.isChannelNotFound() -> false.also { heard.isRefused = true }
             // A 408 is a proxy giving up on the answer, not a refusal.
             error.code() in 400..499 && error.code() != 404 && error.code() != 408 -> true
             else -> null
@@ -347,15 +386,16 @@ class GroupMembership(
 }
 
 /** What the server says of the channel itself; null without a clear answer. */
-internal suspend fun SignedIn.isInChannel(channelsApi: SessionApi<ChannelsApi>, slug: String, channelId: String): Boolean? =
-    askChannel(channelsApi, slug, channelId, gone = false) { true }
+internal suspend fun SignedIn.isInChannel(channelsApi: SessionApi<ChannelsApi>, slug: String, channelId: String, onGone: suspend () -> Unit): Boolean? =
+    askChannel(channelsApi, slug, channelId, gone = false, onGone) { true }
 
-/** What [seen] makes of the channel, [gone] when the user is not in it; null without a clear answer. */
+/** What [seen] makes of the channel, [gone] when the user is not in it, which [onGone] hears; null without a clear answer. */
 internal suspend fun <T : Any> SignedIn.askChannel(
     channelsApi: SessionApi<ChannelsApi>,
     slug: String,
     channelId: String,
     gone: T,
+    onGone: suspend () -> Unit,
     seen: (ChannelGetById200Response) -> T,
 ): T? = try {
     seen(channelsApi { channelGetById(slug, UUID.fromString(channelId)) })
@@ -364,11 +404,11 @@ internal suspend fun <T : Any> SignedIn.askChannel(
 } catch (ended: SignInChangedException) {
     throw ended
 } catch (error: HttpException) {
-    if (error.isChannelNotFound()) gone else null
+    if (error.isChannelNotFound()) gone.also { onGone() } else null
 } catch (_: Exception) {
     null
 }
 
 /** The server's word that the user is not in the channel; another 404 may be a proxy's. Reads the body: ask once. */
 internal fun HttpException.isChannelNotFound(): Boolean =
-    code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
+    code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == CHANNEL_NOT_FOUND

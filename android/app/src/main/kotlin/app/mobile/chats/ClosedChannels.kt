@@ -3,6 +3,7 @@ package app.mobile.chats
 import android.content.Context
 import app.mobile.auth.PreferencesSecretFile
 import app.mobile.auth.SecretFile
+import app.mobile.auth.SignedIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
+import retrofit2.HttpException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,6 +29,35 @@ enum class ChannelClosure {
     /** It was removed from the device, and no list has it since: the loss is certain. */
     LOST,
 }
+
+/** Which request the server refused because of the channel (UL-1077). */
+sealed interface ChannelAsk {
+    /** A read of the messages. */
+    data object Page : ChannelAsk
+
+    /** The read mark, which goes out by itself again, as a page does. */
+    data object Mark : ChannelAsk
+
+    /** Something the reader did: nobody repeats it. */
+    data object Press : ChannelAsk
+
+    /** A part of the channel that is read beside its messages, see [ClosedChannels.mayAsk]. */
+    data class Part(private val name: String) : ChannelAsk
+
+    companion object {
+        val PINS = Part("pins")
+        val SAVED = Part("saved")
+        val NAMES = Part("names")
+        val RIGHTS = Part("rights")
+        val MEMBERS = Part("members")
+        val PARTICIPANTS = Part("participants")
+
+        fun thread(rootId: String) = Part("thread ${rootId.lowercase()}")
+    }
+}
+
+/** The newest refusal of a closed channel: when it was heard, whether a page or the read mark was refused then or since it closed, and since when that is. */
+data class Closing(val at: Long, val isOfPages: Boolean, val since: Long = at)
 
 /**
  * The channels of which nothing shows (UL-1055), by id in lower case: the server refused the reader, or they were removed. Each opens
@@ -44,17 +76,125 @@ class ClosedChannels(private val file: SecretFile? = null) {
     private val idsState = MutableStateFlow(written)
     val ids: StateFlow<Set<String>> = idsState.asStateFlow()
 
-    /** Those of [ids] that the server refused: they are asked about. */
-    @Volatile
-    var refused: Set<String> = written
-        private set
+    private val closingsState = MutableStateFlow(written.associateWith { Closing(at = 0, isOfPages = true) })
+
+    /** Those of [ids] that the server refused: they are asked about, and again when a refusal is heard meanwhile. */
+    val closings: StateFlow<Map<String, Closing>> = closingsState.asStateFlow()
+
+    /** The ids of [closings]. */
+    val refused: Set<String> get() = closingsState.value.keys
+
+    /** How often a part was refused with the whole channel although a page was let in right after. */
+    private class Tries {
+        var contradicted = 0
+        var isRefused = false
+    }
+
+    /** By channel and part. */
+    private val tries = mutableMapOf<String, MutableMap<ChannelAsk.Part, Tries>>()
+
+    /** Channels of which a page was refused since they were last open. */
+    private val pagesRefused = mutableSetOf<String>()
+    private val renewalsState = MutableStateFlow(0L)
+
+    /** Grows when a part that was given up may be asked for again. */
+    val renewals: StateFlow<Long> = renewalsState.asStateFlow()
+
+    /** Where a refusal goes: the repository of the messages, which closes the channel. */
+    internal var onRefused: suspend (channelId: String, ask: ChannelAsk, signIn: Int, onlyIfHere: Boolean) -> Unit = { _, _, _, _ -> }
+
+    /**
+     * The server refused [ask] because of the channel, in [signIn]: nothing of it shows until a page asked for from now on is let in,
+     * whoever asked and whatever has become of their screen. [onlyIfHere]: the channel may be none of those on the device, and is no news then.
+     */
+    suspend fun refuse(channelId: String, ask: ChannelAsk, signIn: Int, onlyIfHere: Boolean = false) = onRefused(channelId, ask, signIn, onlyIfHere)
+
+    /** [request] for [ask] of the channel: a refusal of the channel is told, and thrown on. */
+    internal suspend fun <T> SignedIn.telling(channelId: String, ask: ChannelAsk, isRefusal: (HttpException) -> Boolean = HttpException::isChannelRefusal, request: suspend () -> T): T {
+        val answer = try {
+            request()
+        } catch (error: HttpException) {
+            if (isRefusal(error)) refuse(channelId, ask, signIn)
+            throw error
+        }
+        if (ask is ChannelAsk.Part) noteAnswered(channelId, ask)
+        return answer
+    }
+
+    /**
+     * Whether [part] may be asked for now: the channel is open, and the part was not refused with it [REFUSED_TRIES] times while
+     * pages were let in. Each such refusal closes the channel for one read, so without an end a part that is refused for good
+     * would close it with every connect. New tries come with [renew], and with a page that was refused and is let in again.
+     */
+    @Synchronized
+    fun mayAsk(channelId: String, part: ChannelAsk.Part): Boolean =
+        channelId !in this && (tries[channelId.lowercase()]?.get(part)?.contradicted ?: 0) < REFUSED_TRIES
+
+    /** [part] was let in. Not while the channel is closed: that request is older than the refusal. */
+    @Synchronized
+    fun noteAnswered(channelId: String, part: ChannelAsk.Part) {
+        if (channelId !in this) tries[channelId.lowercase()]?.remove(part)
+    }
+
+    /**
+     * New tries for [part], or for all parts: after a visit or the reader's own wish all of them, after an event about the channel or the
+     * part ([isEvent]) one, since a busy thread that is refused for good would close the channel three times with each reply.
+     * Never after a connect or a resume.
+     */
+    @Synchronized
+    fun renew(channelId: String, part: ChannelAsk.Part? = null, isEvent: Boolean = false) {
+        val limit = if (isEvent) REFUSED_TRIES - 1 else 0
+        val all = tries[channelId.lowercase()] ?: return
+        val renewed = if (part == null) all.values.toList() else listOfNotNull(all[part])
+        if (renewed.none { it.contradicted > limit }) return
+        renewed.forEach { it.contradicted = minOf(it.contradicted, limit) }
+        renewalsState.update { it + 1 }
+    }
+
+    /** Under the lock of the ledger, as the next two. */
+    @Synchronized
+    internal fun noteRefused(channelId: String, ask: ChannelAsk) {
+        when (ask) {
+            ChannelAsk.Page -> pagesRefused += channelId
+            is ChannelAsk.Part -> tries.getOrPut(channelId) { mutableMapOf() }.getOrPut(ask) { Tries() }.isRefused = true
+            ChannelAsk.Mark, ChannelAsk.Press -> Unit
+        }
+    }
+
+    /** A page asked for after the last refusal was let in. */
+    @Synchronized
+    internal fun noteLetIn(channelId: String) {
+        // The whole channel was refused: the parts were right.
+        if (pagesRefused.remove(channelId)) {
+            tries -= channelId
+            return
+        }
+        tries[channelId]?.values?.filter { it.isRefused }?.forEach {
+            it.isRefused = false
+            it.contradicted += 1
+        }
+    }
+
+    /** Null: of all channels. */
+    @Synchronized
+    internal fun forgetTries(channelIds: Collection<String>?) {
+        if (channelIds == null) {
+            tries.clear()
+            pagesRefused.clear()
+        } else {
+            tries -= channelIds.toSet()
+            pagesRefused -= channelIds.toSet()
+        }
+    }
 
     private val pressesFlow = MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** The reader asks to try again: `RealtimeSync` reads the channel. */
     val presses: SharedFlow<String> = pressesFlow
 
-    fun retry(channelId: String) {
+    /** Not [isAsked]: the app came to the front, which gives the parts no new tries. */
+    fun retry(channelId: String, isAsked: Boolean = true) {
+        if (isAsked) renew(channelId)
         pressesFlow.tryEmit(channelId)
     }
 
@@ -63,8 +203,8 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     /** Under the lock of the ledger. [stored]: those of which something may be on the device in the next process. */
     @Synchronized
-    internal fun set(ids: Set<String>, refused: Set<String>, stored: Set<String>) {
-        this.refused = refused.toSet()
+    internal fun set(ids: Set<String>, refused: Map<String, Closing>, stored: Set<String>) {
+        closingsState.value = refused.toMap()
         if (idsState.value != ids) idsState.value = ids.toSet()
         this.stored = stored.toSet()
         write()
@@ -82,4 +222,9 @@ class ClosedChannels(private val file: SecretFile? = null) {
     fun observe(channelId: String, lost: Flow<Boolean>): Flow<ChannelClosure> = combine(ids, lost) { ids, isLost ->
         if (channelId.lowercase() !in ids) ChannelClosure.OPEN else if (isLost) ChannelClosure.LOST else ChannelClosure.REFUSED
     }.distinctUntilChanged()
+
+    companion object {
+        /** See [mayAsk]. */
+        const val REFUSED_TRIES = 3
+    }
 }

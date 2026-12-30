@@ -88,7 +88,7 @@ class RealtimeSyncTest {
     }
     private val messages = MessageRepository(messageDao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns)
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, closed = messages.closedChannels)
     private val channel = CHANNEL.toString()
     private lateinit var taskApi: FakeTasksApi
     private lateinit var tasks: TaskRepository

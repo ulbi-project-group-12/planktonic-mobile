@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.chats.SavedNotice.Kind
 import app.mobile.data.local.ConversationKind
@@ -381,7 +382,7 @@ class SavedListTest {
         openList()
         val next = hold()
         openList()
-        messages.noteRefused(channel, messages.reactions.nextMoment())
+        messages.noteRefused(channel, ChannelAsk.Page)
         now()
         assertEquals(listOf(101L), rows())
         answer(next)
@@ -396,7 +397,7 @@ class SavedListTest {
         repeat(3) { messages.refreshLatest(channel); now() }
         assertEquals(next + 2, server.asked.size)
         // Not before it can be read, and once also when that read fails.
-        messages.noteRefused(channel, messages.reactions.nextMoment())
+        messages.noteRefused(channel, ChannelAsk.Page)
         now()
         saved.close(channel)
         now()
@@ -413,7 +414,7 @@ class SavedListTest {
         saves(1, 101)
         // No newer refusal, after which the list would be asked for again.
         api.accessAnswer = { IOException("offline") }
-        messages.noteRefused(channel, messages.reactions.nextMoment())
+        messages.noteRefused(channel, ChannelAsk.Page)
         openList()
         assertEquals(listOf(101L), rows())
         assertTrue(list!!.hidesClosed)
