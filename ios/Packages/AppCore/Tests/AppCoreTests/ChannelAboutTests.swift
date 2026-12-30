@@ -1029,6 +1029,28 @@ struct ChannelAboutTests {
         #expect(exit.leaveFailed && feed.closings == 1)
     }
 
+    /// The answer to the leave is lost, and the reader is in the channel, as the server said before the refusal was heard.
+    @Test(arguments: [false, true]) func aRefusalHeardDuringTheQuestionOfALeaveCounts(heardFirst: Bool) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await about.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", refusal(500))
+        await world.server.set("GET \(base)", (200, #"{\#(theChannel),"canManageChannel":false}"#))
+        let gate = await world.server.hold(heardFirst ? "POST \(leavePath)" : "GET \(base)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.leaveFailed && feed.closings == (heardFirst ? 0 : 1))
+    }
+
     @Test func nothingIsReadWhileALeaveIsOut() async throws {
         let world = ChannelWorld()
         let about = try await world.about()

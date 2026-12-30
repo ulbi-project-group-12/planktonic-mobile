@@ -3471,6 +3471,25 @@ struct RefusedAskerTests {
         #expect(await until { feed.isClosed })
     }
 
+    /// Nobody holds the old feed any more when the answer comes, not even the request itself.
+    @Test(arguments: [Asker.upload, .thread]) fileprivate func aRefusalAfterItsFeedWasReleasedCounts(asker: Asker) async {
+        let world = await RecoveryWorld()
+        let release = await ask(asker, world)
+        weak var old: MessageFeed?
+        old = world.feed
+        await world.directory.load(workspace: "other")
+        // The thread's request keeps its feed until the answer, the upload has a way of its own.
+        if asker == .upload { #expect(await until { old == nil }) } else { await quiet() }
+        await world.directory.load(workspace: "team")
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail("/messages", .unavailable)
+        #expect(feed.closings == 0 && old !== feed)
+        await release.raise()
+        #expect(await until { feed.isClosed })
+        #expect(await until { old == nil })
+    }
+
     /// A feed that ends sends the read mark it still owes.
     @Test func theLastReadMarkClosesTheNextFeed() async {
         let world = await RecoveryWorld()
@@ -3694,6 +3713,47 @@ struct RefusedAskerTests {
             #expect(await isBack(asker, world))
         }
         #expect(feed.closings == 3 && !feed.isClosed)
+    }
+
+    /// The reader opens the panel. A refusal that passes is made up for, as after a visit.
+    @Test(arguments: [Asker.pins, .marks, .thread]) fileprivate func theReadersOwnWishGivesNewTries(asker: Asker) async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail(asker.part, .missing)
+        asker.ask(world, feed)
+        _ = await closedSeconds(world, of: 10)
+        #expect(await !isBack(asker, world))
+        await world.server.heal()
+        await world.server.fail(asker.part, .missing, times: 1)
+        switch asker {
+        case .pins: await feed.pins.load()
+        case .marks: await feed.saved.load()
+        default: feed.threads[messageID(1)]?.reload()
+        }
+        #expect(await world.pass(upTo: 10) { await isBack(asker, world) })
+        #expect(feed.closings == 4 && !feed.isClosed)
+    }
+
+    /// "Try again" on the closed screen reads the lists first, and the channel can be open again before they come.
+    @Test func tryAgainGivesNewTriesAlsoWhenTheChannelOpensFirst() async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail(Asker.pins.part, .missing)
+        feed.pins.refetch()
+        _ = await closedSeconds(world, of: 10)
+        await world.server.heal()
+        #expect(!feed.isClosed && feed.pins.pins == nil)
+        await world.server.fail("/messages", .unavailable, times: 1)
+        feed.noteRefused()
+        let lists = await world.server.hold("/BE/channels")
+        let retry = Task { await world.directory.retryClosed(feed) }
+        #expect(await until { await lists.reached.raised == 1 })
+        #expect(await world.pass(upTo: 10) { !feed.isClosed })
+        await lists.release.raise()
+        await retry.value
+        #expect(await world.pass(upTo: 10) { feed.pins.pins != nil })
     }
 
     /// An event about a thread that was given up asks for it again.
