@@ -53,7 +53,8 @@ import kotlinx.coroutines.launch
  * that wait. One that can be read waits [LONGEST_PAUSE_MS], unless a list has had it since or it is noted again; when it is
  * refused again in that time, it goes on with the growing pauses, but at once and without a longer one when only a part of it was
  * refused (UL-1077): those are not asked for without end, see [app.mobile.chats.ClosedChannels.mayAsk]. An answer to a question from before the last
- * refusal was heard opens nothing: it is asked once more, by the same rule. The
+ * refusal was heard opens nothing: it is asked once more, by the same rule. When somebody else's read has opened a channel, also while
+ * its question was out, a later refusal of a part or a press is asked about at once. Any refusal after the end of a wait is. The
  * end of a wait is an occasion too, while connected. When Room fails the next occasion tries again,
  * and the end of such a pause is one. After a 429
  * nothing is asked before the server's time.
@@ -90,8 +91,11 @@ internal class LostChannels(
         /** Read by somebody else since the question. */
         var wasOpened = false
 
+        /** That was while the question was out, and it had no clear answer: this pause is of the server's trouble, not of refused pages. */
+        var wasOpenedMeanwhile = false
+
         /** Could be read when it was last asked for, whoever asked. */
-        val couldBeRead get() = readable || wasOpened
+        val couldBeRead get() = readable || wasOpened || wasOpenedMeanwhile
     }
 
     /** As it was when its turn was planned. [changes] of [PendingRemovals], for one without a note; null: it has one. */
@@ -130,16 +134,20 @@ internal class LostChannels(
 
     /** These were refused: whoever could be read a while ago is asked again, but not without end if it answers both ways. */
     fun noteClosed(closings: Map<String, Closing>) {
-        val ids = closings.keys
-        if (ids.isEmpty()) return
+        if (closings.isEmpty()) return
         synchronized(pauses) {
             for ((id, closing) in closings) {
                 val pause = pauses[id]?.takeIf { it.couldBeRead && !it.over && id != asking && closing.at > it.refusedAt } ?: continue
-                if (closing.pagesAt > pause.refusedAt) start(id, Pause(longer(if (pause.readable) pause.refusals else pause.length), pause.listings, readable = false)) else pause.over = true
+                when {
+                    closing.pagesAt <= pause.refusedAt -> pause.over = true
+                    // Its end is soon enough.
+                    pause.wasOpenedMeanwhile && !pause.wasOpened -> Unit
+                    else -> start(id, Pause(longer(if (pause.readable) pause.refusals else pause.length), pause.listings, readable = false))
+                }
             }
-            // Those that wait were not let in: the refusal is the answer to the question itself, or says the same. The one that is
-            // asked about now is dealt with there.
-            if (ids.none { id -> id != asking && pauses[id].let { it == null || it.couldBeRead && it.over } }) return
+            // Those that wait were not let in: the refusal is the answer to the question itself, or says the same. After the end of
+            // a wait nobody else asks about one that is newer. The one that is asked about now is dealt with there.
+            if (closings.none { (id, closing) -> id != asking && pauses[id].let { it == null || it.over && (it.couldBeRead || closing.at > it.refusedAt) } }) return
         }
         ask()
     }
@@ -197,6 +205,7 @@ internal class LostChannels(
                     turns[candidate.id.lowercase()] = ++questions
                     asking = candidate.id.lowercase()
                 }
+                val wasClosed = candidate.id in messages.closedChannels
                 val askedAt = messages.reactions.nextMoment()
                 val answer = messages.askAccess(candidate.id)
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
@@ -225,7 +234,7 @@ internal class LostChannels(
                 val closed = messages.closedChannels.snapshot()
                 val closing = closed.closings[candidate.id.lowercase()]?.takeIf { answer == ChannelAnswer.Readable }
                 if (closing != null) askAgain(candidate.id, asked.listings, closing, isOfPages = closing.pagesAt > askedAt)
-                else pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id.lowercase() !in closed.ids, refusedAt = if (answer == ChannelAnswer.Readable) 0 else null)
+                else pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id.lowercase() !in closed.ids, refusedAt = if (answer == ChannelAnswer.Readable) 0 else null, wasOpened = wasClosed && candidate.id.lowercase() !in closed.ids)
                 synchronized(pauses) { asking = null }
                 // One heard since that look was left to this question.
                 messages.closedChannels.closings.value[candidate.id.lowercase()]?.takeIf { it != closing }?.let { noteClosed(mapOf(candidate.id.lowercase() to it)) }
@@ -312,13 +321,13 @@ internal class LostChannels(
         return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
-    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean, removal: Boolean = false, isOver: Boolean = false, refusedAt: Long? = null) = write {
+    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean, removal: Boolean = false, isOver: Boolean = false, refusedAt: Long? = null, wasOpened: Boolean = false) = write {
         val key = channelId.lowercase()
         synchronized(pauses) {
             val last = pauses[key]
             val refusals = last?.let { if (it.readable) it.refusals else it.length } ?: 0
             val isFirm = !readable && last != null && !last.readable && (last.isFirm || !last.over && (last.removal || last.listings != listings))
-            start(key, Pause(if (readable) LONGEST_PAUSE_MS else longer(refusals), listings, readable, refusals, removal, isFirm).also { it.over = isOver }, refusedAt)
+            start(key, Pause(if (readable) LONGEST_PAUSE_MS else longer(refusals), listings, readable, refusals, removal, isFirm).also { it.over = isOver; it.wasOpenedMeanwhile = wasOpened }, refusedAt)
         }
     }
 

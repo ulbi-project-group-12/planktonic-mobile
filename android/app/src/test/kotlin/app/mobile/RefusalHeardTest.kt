@@ -71,7 +71,7 @@ import kotlin.random.Random
 /** A refusal of the channel counts from when it is heard, whoever asked (UL-1077): the real repositories and the real decider, over fakes. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RefusalHeardTest {
-    private class World(val test: TestScope, val scope: CoroutineScope) {
+    private class World(val test: TestScope, val scope: CoroutineScope, seed: Int) {
         val channel = "$CHANNEL"
         val root = "${idOf("message:1")}"
 
@@ -180,7 +180,7 @@ class RefusalHeardTest {
         val threads = ThreadRepository(messages, conversations, SessionApi(threadsWire), tokens.signIns, scope)
         val reactions = ReactionRepository(messages, conversations, SessionApi(reactionsWire), tokens.signIns, scope)
         val members = ChannelMembers(SessionApi(channelsWire), tokens.signIns, AppConfiguration.Ready(AppEnvironment.PROD, "https://app.example.com"), closed)
-        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, pins = pins, saved = saved, threads = threads)
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(seed), pins = pins, saved = saved, threads = threads)
         val membership = GroupMembership(SessionApi(aboutWire), SessionApi(aboutWire), sync, messages, tokens.signIns, StandardTestDispatcher(test.testScheduler))
         val groups = NewGroups(SessionApi(channelsWire), tokens.signIns, closed = closed)
         var thread: OpenThread? = null
@@ -273,9 +273,9 @@ class RefusalHeardTest {
         Asker("an earlier group", "rights") { groups.find("team", channel) },
     )
 
-    private fun world(isShown: Boolean = true, test: suspend World.() -> Unit) = runTest {
+    private fun world(isShown: Boolean = true, seed: Int = 0, test: suspend World.() -> Unit) = runTest {
         val job = SupervisorJob()
-        val world = World(this, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        val world = World(this, CoroutineScope(job + StandardTestDispatcher(testScheduler)), seed)
         try {
             if (isShown) {
                 world.show()
@@ -1000,7 +1000,50 @@ class RefusalHeardTest {
         }
     }
 
+    /**
+     * A page opens the channel while the question is out, and the question ends without a clear answer. What is refused later, in the
+     * pause of that question or after it, is asked about.
+     */
+    @Test
+    fun aRefusalAfterAnUnclearQuestionIsAskedAbout() {
+        val troubles = listOf({ httpError(503) }, { IOException("offline") }, { httpError(429, """{"retryAfterSeconds":3}""") })
+        for (trouble in troubles) for (seconds in listOf(5L, 11L, 60L)) each { asker ->
+            fails["pins"] = ::noChannel
+            fails["question"] = trouble
+            val question = hold("question")
+            begin { pins.reload(channel) }
+            fails.clear()
+            begin { messages.refreshLatest(channel) }
+            assertFalse("a page has opened it", isClosed)
+            release(question)
+            later(seconds * 1_000)
+            assertFalse(isClosed)
+            val questions = count("question")
+            fails[asker.kind] = ::noChannel
+            val next = hold("question")
+            begin { asker.run(this) }
+            assertHidden("$seconds s later")
+            fails.clear()
+            // A page and the read mark go out by themselves again: they wait for the end of the pause. Any other is asked about at once.
+            if (asker.kind in listOf("page", "mark") && seconds == 5L) later(5_100)
+            assertEquals("$seconds s later", questions + 1, count("question"))
+            release(next)
+            later(1_000)
+            assertShown("$seconds s later")
+        }
+    }
+
     // In any order.
+
+    /**
+     * Seeds, each with the seed of the pauses that the app itself draws: the same two give the same run each time. REFUSAL_SEEDS: how
+     * many, or one with so many different pauses, "1123x500".
+     */
+    private fun seeds(vararg known: Pair<Int, Int>): List<Pair<Int, Int>> {
+        val wanted = System.getenv("REFUSAL_SEEDS") ?: "200"
+        if ('x' in wanted) return wanted.split('x').let { (seed, times) -> (1..times.toInt()).map { seed.toInt() to it } }
+        return known.toList() + (1..wanted.toInt()).map { it to it }
+    }
 
     /**
      * The server lets the user in and out, everybody asks, and answers take their time. The model knows only when the newest refusal was
@@ -1009,7 +1052,7 @@ class RefusalHeardTest {
     @Test
     fun inAnyOrderOnlyAReadAskedForAfterTheLastRefusalShows() {
         var closings = 0
-        for (seed in 1..(System.getenv("REFUSAL_SEEDS")?.toInt() ?: 200)) world {
+        for ((seed, pauses) in seeds()) world(seed = pauses) {
             val random = Random(seed)
             val log = mutableListOf<String>()
             var clock = 0
@@ -1036,7 +1079,7 @@ class RefusalHeardTest {
                 }
                 // Also at the very moment of an answer.
                 later(random.nextLong(0, 2_000))
-                val where = "seed $seed step $step\n${log.joinToString("\n")}"
+                val where = "seed $seed/$pauses step $step\n${log.joinToString("\n")}"
                 assertEquals(where, refusedAt > readAt, isClosed)
                 if (isClosed) {
                     closings++
@@ -1050,11 +1093,11 @@ class RefusalHeardTest {
             thread!!.reload()
             pins.reload(channel)
             later(10_000)
-            val where = "seed $seed at the end\n${log.joinToString("\n")}"
+            val where = "seed $seed/$pauses at the end\n${log.joinToString("\n")}"
             assertShown(where)
             assertTrue(where, dao.messages.value.any { it.body == "waits" })
         }
-        assertTrue("$closings", closings > 1_000)
+        assertTrue("$closings", System.getenv("REFUSAL_SEEDS") != null || closings > 1_000)
     }
 
     /**
@@ -1065,7 +1108,8 @@ class RefusalHeardTest {
     fun inAnyOrderWithLeavesNothingShowsTooEarlyAndNothingStaysClosed() {
         var leaves = 0
         var held = 0
-        for (seed in 1..(System.getenv("REFUSAL_SEEDS")?.toInt() ?: 200)) world {
+        // A refusal after a question without a clear answer, and nobody asked again.
+        for ((seed, pauses) in seeds(1123 to 6, 1123 to 13)) world(seed = pauses) {
             val random = Random(seed)
             val log = mutableListOf<String>()
             var clock = 0
@@ -1109,12 +1153,12 @@ class RefusalHeardTest {
                     else -> askers.filterNot { it.isWrite }.random(random).let { asker -> log += asker.name; scope.launch { runCatching { asker.run(this@world) } } }
                 }
                 later(random.nextLong(0, 2_000))
-                val where = "seed $seed step $step\n${log.joinToString("\n")}"
+                val where = "seed $seed/$pauses step $step\n${log.joinToString("\n")}"
                 if (refusedAt > readAt || heldAt > readAt && out?.isActive != true) assertHidden(where)
             }
             server(null)
             later(1_300_000)
-            val where = "seed $seed at the end, taken: $isTaken\n${log.joinToString("\n")}"
+            val where = "seed $seed/$pauses at the end, taken: $isTaken\n${log.joinToString("\n")}"
             if (isTaken) assertFalse(where, channel in closed.refused) else assertFalse(where, isClosed)
             if (!isTaken) assertTrue(where, dao.messages.value.any { it.body == "waits" })
             reconnect0()
@@ -1131,7 +1175,7 @@ class RefusalHeardTest {
             later(5_000)
             assertHidden(where)
         }
-        assertTrue("$leaves $held", leaves > 1_000 && held > 100)
+        assertTrue("$leaves $held", System.getenv("REFUSAL_SEEDS") != null || leaves > 1_000 && held > 100)
     }
 }
 

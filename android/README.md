@@ -442,7 +442,8 @@ Versions without a path in their filter leave its links to the browser.
     stays or is written. The sign-out clears them after the rows.
   - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A refusal that is
     heard while a question is out neither cancels nor repeats it: when that lets the user in, one more is asked, at once, and after a pause when pages
-    are refused again and again. The refusal of a part never makes a pause longer. A deletion that Room
+    are refused again and again. The refusal of a part never makes a pause longer. When another read opens the channel while the question is
+    out, and that ends without a clear answer, its pause holds back no later refusal of a part or a press, and once it is over none at all. A deletion that Room
     refuses is repeated in the same rhythm, and so are the look for what is on the device, when Room fails, and a write of `closed_channels` that failed.
     A removed channel is not asked about, but one that is refused at "Try again" after that is. A list
     that keeps naming a refused channel does not shorten that a second time. "Try again" goes out at once, also in the time of a 429, one at
