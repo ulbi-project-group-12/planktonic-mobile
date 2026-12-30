@@ -119,9 +119,12 @@ func quiet(rounds: Int = 60) async {
     }
 }
 
+/// The connection is never found dead.
+@Sendable private func neverSilent(_: Double) async throws { try await Task.sleep(for: .seconds(3600)) }
+
 private func socket(
     _ connector: FakeConnector, _ recorder: Recorder,
-    deadline: @escaping @Sendable (Double) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }
+    deadline: @escaping @Sendable (Double) async throws -> Void
 ) -> RealtimeSocket {
     RealtimeSocket(
         url: URL(string: "ws://localhost/socket.io/?EIO=4&transport=websocket")!, connector: connector,
@@ -144,7 +147,7 @@ struct RealtimeSocketTests {
     @Test func handshakeAuthPingAndEvents() async {
         let server = acceptingSocket(after: ["2", #"42["message:new",{"message":{}}]"#, #"423["channel:changed",{}]"#])
         let recorder = Recorder()
-        let realtime = socket(FakeConnector([server]), recorder)
+        let realtime = socket(FakeConnector([server]), recorder, deadline: neverSilent)
         await realtime.start()
 
         #expect(await eventually { await recorder.events.count == 2 })
@@ -163,7 +166,7 @@ struct RealtimeSocketTests {
     @Test func aRefusedTokenIsRefreshedOnceThenUsed() async {
         let connector = FakeConnector([refusingSocket("auth.unauthorized"), acceptingSocket()])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 1 })
         #expect(await recorder.refreshes == 1)
@@ -175,7 +178,7 @@ struct RealtimeSocketTests {
     @Test func aSecondRefusalBacksOffInsteadOfRefreshingForever() async {
         let connector = FakeConnector([refusingSocket("auth.unauthorized"), refusingSocket("auth.unauthorized")])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.delays.count >= 2 })
         // Refreshed before each retry after a refusal, not only the first.
@@ -187,7 +190,7 @@ struct RealtimeSocketTests {
     @Test func anUnconfirmedEmailStopsTheAttempts() async {
         let connector = FakeConnector([refusingSocket("auth.email_not_verified"), acceptingSocket()])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.statuses.last == .refused })
         try? await Task.sleep(for: .milliseconds(50))
@@ -197,7 +200,7 @@ struct RealtimeSocketTests {
     @Test func aDroppedConnectionReconnectsAndCatchesUpAgain() async {
         let connector = FakeConnector([acceptingSocket(after: ["1"]), acceptingSocket()])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 2 })
         #expect(await recorder.statuses == [.connecting, .connected, .reconnecting, .connected])
@@ -230,7 +233,7 @@ struct RealtimeSocketTests {
     @Test func connectionsDroppedBeforeTheFirstPingKeepBackingOff() async {
         let connector = FakeConnector([acceptingSocket(after: ["1"]), acceptingSocket(after: ["1"]), acceptingSocket(after: ["1"])])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.delays.count >= 3 })
         #expect(Array(await recorder.delays.prefix(3)) == [0.5, 1.0, 2.0])
@@ -240,7 +243,7 @@ struct RealtimeSocketTests {
     @Test func aConnectionThatLivedToAPingResetsTheBackoff() async {
         let connector = FakeConnector([acceptingSocket(after: ["1"]), acceptingSocket(after: ["2", "1"]), acceptingSocket(after: ["1"])])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.delays.count >= 3 })
         #expect(Array(await recorder.delays.prefix(3)) == [0.5, 0.5, 0.5])
@@ -250,7 +253,7 @@ struct RealtimeSocketTests {
     @Test func failedAttemptsBackOffAndShowOffline() async {
         let connector = FakeConnector([])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.delays.count >= 3 })
         let delays = await recorder.delays
@@ -285,7 +288,7 @@ struct RealtimeSocketTests {
         let first = acceptingSocket()
         let connector = FakeConnector([first, acceptingSocket()])
         let recorder = Recorder()
-        let realtime = socket(connector, recorder)
+        let realtime = socket(connector, recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 1 })
         await realtime.reconnect()
@@ -305,7 +308,7 @@ struct RealtimeSocketTests {
     @Test func anEmitGoesOutAsOneFrame() async {
         let server = acceptingSocket()
         let recorder = Recorder()
-        let realtime = socket(FakeConnector([server]), recorder)
+        let realtime = socket(FakeConnector([server]), recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 1 })
         #expect(await realtime.emit("typing", Typing()))
@@ -316,7 +319,7 @@ struct RealtimeSocketTests {
     @Test func nothingIsEmittedBeforeTheServerAccepted() async {
         // Open, but the server has not answered CONNECT.
         let server = FakeSocket()
-        let realtime = socket(FakeConnector([server]), Recorder())
+        let realtime = socket(FakeConnector([server]), Recorder(), deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await server.sent.count == 1 })
         #expect(await realtime.emit("typing", Typing()) == false)
@@ -381,7 +384,7 @@ struct RealtimeSocketTests {
 
     @Test func anUnwantedEmitIsNotWritten() async {
         let (server, recorder) = (acceptingSocket(), Recorder())
-        let realtime = socket(FakeConnector([server]), recorder)
+        let realtime = socket(FakeConnector([server]), recorder, deadline: neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 1 })
         #expect(await realtime.emit("typing", Typing(), if: { false }) == false)

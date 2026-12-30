@@ -113,7 +113,7 @@ struct MainShell: View {
             newMessage = NewConversation(
                 directory: directory, currentSlug: { [workspaces] in workspaces.currentSlug },
                 currentUserID: { [session] in session.user?.id },
-                loadUser: { [session] in await session.refreshProfile() })
+                profile: session)
         }
         // The thread on screen (UL-599). It ends with its channel, or when the reader closes it.
         .onChange(of: navigation.thread, initial: true) { _, thread in
