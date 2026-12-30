@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.SerializationException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -313,7 +314,7 @@ class DeviceSessionsTest {
     @Test
     fun withoutAnAnswerAndAListItIsNotClear() {
         devices.enter()
-        for (lost in listOf(SocketTimeoutException(), httpError(502))) {
+        for (lost in listOf(SocketTimeoutException(), httpError(502), SerializationException("unreadable"))) {
             server.onList = { throw IOException() }
             server.onEnd = { throw lost }
             end(OTHER_LAPTOP.id)
