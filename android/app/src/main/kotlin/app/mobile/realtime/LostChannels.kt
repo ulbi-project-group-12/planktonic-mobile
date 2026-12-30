@@ -45,7 +45,8 @@ import kotlinx.coroutines.launch
  * What the user writes and live events are such a change, and no more than that: the chat may still be open,
  * and an event late. They do not outweigh a later "not found". What is added to a chat while its channel is being
  * deleted, or after, was no part of the question, and is not asked about again before a list or a read has the channel, it
- * is noted, or the app starts anew: a message goes back to the composer or stays as not sent, a file stays with the server's refusal.
+ * is noted, or the app starts anew. When the server refuses the removed channel once more, that is asked about, but takes nothing
+ * of it ([RealtimeSync.removeMembership], UL-1083): a message goes back to the composer or stays as not sent, a file stays with the server's refusal.
  *
  * Asked at the start (the noted ones), on each connect, after every stored list and when a feed is refused. An answer
  * that is not clear ends the round, as the next channel would hear the same, and the next round begins with those that
@@ -301,7 +302,8 @@ internal class LostChannels(
     }
 
     private suspend fun missing(): List<String> {
-        // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved].
+        // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved]: also when the
+        // channel was refused since, which is asked about only to open it again.
         val now = messages.closedChannels.snapshot()
         val closed = now.ids
         val attached = uploads?.items?.value.orEmpty().keys + threadWork?.items?.value.orEmpty().keys

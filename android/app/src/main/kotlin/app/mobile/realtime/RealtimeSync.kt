@@ -684,19 +684,22 @@ class RealtimeSync @Inject constructor(
      *
      * | [cause] | no note | names | without names |
      * |---|---|---|---|
-     * | [RemovalCause.LOSS] | names what is [there] | the names | everything: repeats that removal (UL-902, UL-941) |
-     * | [RemovalCause.REFUSAL] | names what is [there] | the names | nothing |
+     * | [RemovalCause.LOSS] | nothing newer than a removal that is done, else names what is [there] | the names | everything: repeats that removal (UL-902, UL-941) |
+     * | [RemovalCause.REFUSAL] | the same | the names | nothing |
      * | [RemovalCause.LEAVE] | nothing newer than a removal that is done, else everything | the names | everything |
      * | [RemovalCause.CONFIRMED_LEAVE] | everything | everything | everything |
      */
     private fun noteFor(cause: RemovalCause, channelId: String, there: Set<String>): PendingRemovals.Note? {
         val signInId = signIns.currentId.orEmpty()
         val noted = removals.of(channelId)?.takeIf { it.signInId == signInId }
+        val nothingNewer = emptySet<String>().takeIf { conversations.isRemoved(channelId) }
         fun note(only: Set<String>?) = removals.note(signInId, listOf(channelId), only).single()
+        // Asked about although it is removed: it was refused once more since, and that is no loss of what came after the removal (UL-1083).
+        fun named() = removals.noteOnDisk(signInId, channelId, nothingNewer ?: there)
         return when (cause) {
-            RemovalCause.LOSS -> noted ?: removals.noteOnDisk(signInId, channelId, there)
-            RemovalCause.REFUSAL -> if (noted == null) removals.noteOnDisk(signInId, channelId, there) else noted.takeIf { it.only != null }
-            RemovalCause.LEAVE -> noted ?: note(only = emptySet<String>().takeIf { conversations.isRemoved(channelId) })
+            RemovalCause.LOSS -> noted ?: named()
+            RemovalCause.REFUSAL -> if (noted == null) named() else noted.takeIf { it.only != null }
+            RemovalCause.LEAVE -> noted ?: note(only = nothingNewer)
             RemovalCause.CONFIRMED_LEAVE -> noted?.takeIf { it.only == null } ?: note(only = null)
         }
     }

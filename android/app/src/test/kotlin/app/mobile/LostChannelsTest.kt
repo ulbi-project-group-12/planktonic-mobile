@@ -1950,6 +1950,103 @@ class LostChannelsTest {
         assertFalse(lost in app.messages.closedChannels)
     }
 
+    /** The question that a refusal after the removal brings may open the channel, but takes nothing: the loss was known before what is there now (UL-1083). */
+    @Test
+    fun aRefusalAfterARemovalTakesNothingWrittenSince() {
+        for ((status, code) in listOf(404 to "channel.not_found", 403 to "channel.read_forbidden")) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                app.sync.onState(ConnectionState.CONNECTED)
+                serverSaysOut()
+                messagesApi.accessAnswer = { refusal(status, code) }
+                app.removedByEvent()
+                assertEquals(emptyList<String>(), stored().map { it.body })
+                app.messages.send(lost, "after it")
+                threadWork.write("reply after it")
+
+                repeat(2) {
+                    app.messages.noteRefused(lost, ChannelAsk.Press)
+                    advanceTimeBy(600_001)
+                }
+
+                assertEquals("each refusal", 2, questions.size)
+                assertEquals(listOf("after it"), stored().map { it.body })
+                assertEquals(setOf("reply after it"), threadWork.names)
+                assertTrue(app.removals.notes.isEmpty())
+                assertTrue(lost in app.messages.closedChannels)
+
+                // Only the next process knows nothing of the removal: it asks anew, and names what is there.
+                val next = process()
+                next.start()
+                next.conversations.refresh("team")
+                advanceTimeBy(600_001)
+                assertGone(next)
+            }
+        }
+    }
+
+    /** The order in which it was found: the event comes while the leave is out, and the leave then fails with a refusal. */
+    @Test
+    fun whatIsWrittenAfterALeaveThatARemovalOvertookStays() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        channelsApi.leave = {
+            app.removedByEvent()
+            throw refusal(404, "channel.not_found")
+        }
+        channelsApi.byId = { throw IOException("offline") }
+        assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+        app.messages.send(lost, "after it")
+
+        app.conversations.refresh("team")
+        advanceTimeBy(600_001)
+
+        assertEquals(listOf(lost), questions)
+        assertEquals(listOf("after it"), stored().map { it.body })
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    /** Room refuses what that answer deletes, and the user asks to leave, without a 204: the note of the check names nothing newer, so the leave takes nothing newer. */
+    @Test
+    fun aLeaveOverTheCheckOfARemovedChannelTakesNothingWrittenSince() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        app.removedByEvent()
+        app.messages.send(lost, "after it")
+        messageDao.deleteChannelFailure = IOException("disk full")
+        app.messages.noteRefused(lost, ChannelAsk.Press)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(emptySet<String>(), app.removals.of(lost)?.only)
+        messageDao.deleteChannelFailure = null
+        channelsApi.leave = { throw refusal(404, "channel.not_found") }
+
+        assertEquals(LeaveResult.OUT, app.membership.leave("team", lost))
+
+        assertEquals(listOf("after it"), stored().map { it.body })
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    /** Back in the channel since the removal: what is there is part of the next loss again. */
+    @Test
+    fun aLossAfterAReturnTakesWhatIsThere() = runLostTest {
+        val app = loaded()
+        app.sync.onState(ConnectionState.CONNECTED)
+        app.removedByEvent()
+        app.messages.send(lost, "after it")
+        messagesApi.accessAnswer = { null }
+        app.conversations.refresh("team")
+        advanceTimeBy(600_001)
+        assertEquals(listOf("after it"), stored().filter { it.seq == null }.map { it.body })
+
+        serverSaysOut()
+        app.messages.noteRefused(lost, ChannelAsk.Press)
+        app.conversations.refresh("team")
+        advanceTimeBy(600_001)
+
+        assertGone(app)
+    }
+
     /** The disk fails once, and so does every question: the next process still knows that the channel is closed. */
     @Test
     fun aClosureThatTheDiskMissedIsWrittenByTheLoop() = runLostTest {
@@ -2082,7 +2179,7 @@ class LostChannelsTest {
         }
 
         private suspend fun step() {
-            val op = random.nextInt(14)
+            val op = random.nextInt(15)
             log += "$op inside $inside, wide $wide/$diskWide, note ${note()?.let { it.only ?: "all" }}, $newer"
             when (op) {
                 0, 1 -> write()
@@ -2100,6 +2197,8 @@ class LostChannelsTest {
                     if (random.nextBoolean()) app.sync.releaseRemoval(held, open = random.nextBoolean())
                 }
                 12 -> duringDeletion = { preferences.broken = "channels" }
+                // A request that was on its way, or "Try again": the channel is asked about, also when it is removed already.
+                13 -> if (!inside) app.messages.noteRefused(lost, ChannelAsk.Press)
                 else -> restart()
             }
             scope.runCurrent()
