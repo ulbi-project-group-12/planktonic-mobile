@@ -380,9 +380,7 @@ Versions without a path in their filter leave its links to the browser.
   touched (UL-876); those that Room could not put aside yet are put aside in the deletion itself, for `channel:removed`
   and a leave too, or nothing is deleted. What is added to the open chat while the channel is being deleted, or after,
   was no part of the question: a message sent in that moment goes back to the composer, a later one stays as not sent,
-  and a file or a photo stays with "You cannot upload files here". The server may refuse the removed channel once more, to "Try again" or
-  to a request that was on its way: it is asked about again, to open it, and nothing newer than the removal goes by the answer (UL-1083).
-  That holds as well when Room refuses the deletion:
+  and a file or a photo stays with "You cannot upload files here". That holds as well when Room refuses the deletion:
   the note names the unsent messages and files that it was to take (`PendingRemovals.Note.only`), and the repeated
   deletion takes no others. That note is on the disk before Room is touched; when it cannot be written nothing is
   deleted, and the channel is asked about again. The note of an event or a leave names none, takes what is there then
@@ -390,7 +388,9 @@ Versions without a path in their filter leave its links to the browser.
   `channel.not_found` repeats it; after a 403 it stays and nothing goes (`RealtimeSync.noteFor`). A leave over a note with names keeps them, on the disk too, until the server
   confirms it with a 204: then everything goes. Without a 204, a leave of a channel that is known as lost by the time
   of the deletion is a loss: by such a note no more than was named goes, and after a removal that is done, also one that
-  `channel:removed` brought during the leave, nothing newer. The chat stays open with the rest. What stayed is
+  `channel:removed` brought during the leave, nothing newer. The server may refuse a removed channel once more, to "Try
+  again" or to a request that was on its way: the channel is then asked about, so that it can open, and nothing newer
+  than the removal goes by the answer (UL-1083). The chat stays open with the rest. What stayed is
   asked about again once a list has the channel, it is opened as a direct message, a read of it that was sent after the
   removal succeeds (`ChannelAccess.isRemoved`; no write, tap, push or live event ends that), a leave or a removal of it
   is noted, or after the next start or sign-in. Only a leave, which closes the chat, takes such a file along.
