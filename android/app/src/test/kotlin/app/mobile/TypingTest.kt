@@ -2,6 +2,9 @@ package app.mobile
 
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.chats.ChannelAsk
 import app.mobile.chats.Typist
 import app.mobile.chats.TypingRepository
@@ -30,8 +33,8 @@ private val CY: UUID = idOf("user:Cy")
 class TypingTest {
     private class World(val base: ReactionWorld) {
         val typing = TypingRepository(base.messages, base.conversations, base.clock(), base.scope)
-        val sync = RealtimeSync(base.messages, base.conversations, base.workspaces, base.tokens.signIns, base.scope, typing = typing)
         val threads = ThreadWorld(base, 1)
+        val sync = RealtimeSync(base.messages, base.conversations, base.workspaces, base.tokens.signIns, base.scope, threads = threads.threads, typing = typing)
         val feed = model()
         val emitted get() = base.realtime.emitted
         val line get() = names(feed)
@@ -195,11 +198,18 @@ class TypingTest {
 
     @Test
     fun aReplyInAThreadEndsNothing() = typingTest {
+        val thread = threads.open()
+        assertEquals(listOf("reply 1"), thread.state.value.bodies())
         hears(ADA)
-        val reply = buildJsonObject { put("channelId", base.channel); put("authorId", "$ADA") }
-        runCatching { sync.onEvent("thread:reply", buildJsonObject { put("reply", reply) }) }
+        val json = Serializer.kotlinxSerializationJson
+        sync.onEvent(RealtimeSync.THREAD_REPLY_NEW, buildJsonObject {
+            put("reply", json.encodeToJsonElement(ThreadsList200ResponseRepliesInner.serializer(), serverReply(2, ADA)))
+            put("thread", json.encodeToJsonElement(MessagesList200ResponseMessagesInnerThread.serializer(), summaryOf(2)))
+        })
         now()
+        assertEquals("the event was applied", listOf("reply 1", "reply 2"), thread.state.value.bodies())
         assertEquals("Ada", line)
+        threads.threads.close(thread)
     }
 
     @Test
