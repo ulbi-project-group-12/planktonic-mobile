@@ -403,6 +403,7 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 - On `auth.email_not_verified` it stops trying.
 - The server pings and the client answers. If nothing arrives for `pingInterval + pingTimeout`, the socket is treated as dead and opened again.
 - Retries back off exponentially with ±50 % jitter (0.5 s doubling to 30 s).
+- The time comes from `SocketClock`, for the event store too, and what the store asks of the session goes through `RealtimeAccount`: protocols, not stored async closures with a default value, which aborted debug builds of Swift 6.3 (UL-769, UL-797).
 
 **Lifecycle**
 
@@ -425,9 +426,9 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 - A green dot marks people known to be online: in the list of direct messages, in the title of one, among the participants of a group and the members of a channel. VoiceOver says "Online". A group's own row has none, as on the web.
 - Without a dot a person is offline, or it is not known; the app never says "offline". Nothing is known while the socket is down, until the snapshot has come, and after the server refused the workspace.
 - The snapshot (`GET /workspaces/:slug/presence`) is read once the catch-up after a CONNECT is through, since events wait for that one, and when another workspace opens. `presence:changed` is applied over it. An event during the read asks for one more; what comes during that one is applied over its answer, so a busy workspace is not read without end.
-- A failed read (503, 429, no answer) leaves it unknown until the next CONNECT. If the catch-up failed too, there is one more read when its retry is through, once for a connection, also when the retry was through before the read failed. A 403 or 404 of one list counts whatever the others answer, so a load of the lists ends only when all have answered. After a 403 or 404, of this read or of the lists, it is read again once the server has answered a list that was asked for later.
+- A failed read (503, 429, no answer) leaves it unknown until the next CONNECT. If the catch-up failed too, there is one more read when its retry is through, once for a connection, also when the retry was through before the read failed. A 403 or 404 of one list counts whatever the others answer, so a load of the lists waits for all of them; after a failure of another kind it ends 5 seconds later (`RestOfLists`) and has failed as a whole. The requests without an answer then go on to their own end, for a 403 or 404 only, of 4 loads at most; a further load cancels its own. After a 403 or 404, of this read or of the lists, it is read again once the server has answered a list that was asked for later.
 - The dots go as soon as the socket breaks (`RealtimeSocket.Hooks.lost`), or before it is closed when the network changes. Everything else, the banner too, learns of it after the pause before the next attempt, so that a short drop does not flash it for longer.
-- No event tells of somebody who left the workspace, so what was known of them is forgotten once a list calls them inactive, also from a snapshot asked for before that list. What was asked for or heard later than the list stays (`SavedOrder`).
+- No event tells of somebody who left the workspace, so what was known of them is forgotten once a list calls them inactive, whatever the other lists answer, also from a snapshot asked for before that list. What was asked for or heard later than the list stays (`SavedOrder`).
 - The app's own presence needs nothing: the socket closes in the background, and the server waits 10 s before it says "offline", as for a closed tab.
 
 **Who is typing** (UL-986, `ChannelTyping`, one for each feed)

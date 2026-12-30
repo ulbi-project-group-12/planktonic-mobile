@@ -591,7 +591,8 @@ struct StoredRepliesTests {
         await device.server.limit(body: "", header: nil)
         await device.server.failReplies(again ? [.limited, .limited] : [.limited])
         _ = device.app.reply("one")
-        #expect(await until { device.clock.waiting == 1 })
+        // The draft has a pause of its own since the text was typed; the second one is the limit's.
+        #expect(await until { device.clock.waiting == 2 })
         #expect(shown(device) == ["one sending"])
         _ = device.app.reply("two", to: World.otherRoot)
         _ = device.app.feed(World.random).send("elsewhere")
@@ -1102,6 +1103,7 @@ struct StoredRepliesTests {
 
     /// Another end of the session does not start its days over, and a clock set back does not make them longer.
     @Test(arguments: [(-20, -20), (365, 0)]) func theDaysCountFromTheFirstEnd(first: Int, counted: Int) async throws {
+        let began = Date.now
         let device = await Device.started()
         _ = try await failed("mine", on: device)
         var record = device.files[0]
@@ -1112,7 +1114,8 @@ struct StoredRepliesTests {
             await enter("ada", on: device)
         } else { await device.restart() }
         let keptSince = try #require(device.files.first?.keptSince)
-        #expect(abs(keptSince.timeIntervalSinceNow - Double(counted) * 24 * 60 * 60) < 60)
+        // However long the test took.
+        #expect((began...Date.now).contains(keptSince.addingTimeInterval(-Double(counted) * 24 * 60 * 60)))
     }
 
     /// Signed out of, then a start that cannot read who signed out: the record stays of

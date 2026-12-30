@@ -102,12 +102,12 @@ struct MissedEventsTests {
         return RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: {
+            clock: TestSocketClock(
+                wait: {
                     await clock.pause(until: clock.now + .seconds($0))
                     try Task.checkCancellation()
                 },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
             currentUserID: { ada }, token: { "a1" }, refreshToken: {})
     }
 

@@ -142,11 +142,16 @@ final class WorkspacePresence {
         refusedAt = askedAt
     }
 
-    /// The lists asked for at [askedAt] were read. The events about the people [gone] from the workspace no
-    /// longer come, so what is known of them would be out of date if they returned.
+    /// A list asked for at [askedAt] names [people] as gone from the workspace. The events about them no longer
+    /// come, so what is known of them would be out of date if they returned.
+    func peopleGone(_ people: [String], askedAt: Int) {
+        for id in people { learn(id, News(isOnline: false, at: askedAt, isEvent: false)) }
+    }
+
+    /// The lists asked for at [askedAt] were read, all of them.
     func listsLoaded(gone: [String], askedAt: Int, isLive: Bool) {
         admittedAt = max(admittedAt, askedAt)
-        for id in gone { learn(id, News(isOnline: false, at: askedAt, isEvent: false)) }
+        peopleGone(gone, askedAt: askedAt)
         guard let refusedAt, refusedAt < askedAt else { return }
         self.refusedAt = nil
         // A read that is out answers for itself.

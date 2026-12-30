@@ -48,16 +48,30 @@ enum AppModel {
         // is renewed by an authenticated request, whose 401 refreshes through the middleware.
         let realtime = RealtimeStore(
             apiBaseURL: configuration.apiBaseURL, directory: directory,
+            account: SessionAccount(session: session, directory: directory),
             currentUserID: { session.user?.id },
-            loadUser: { await session.refreshProfile() },
-            retryAttachments: { session.attachments?.reconnect() },
-            checkViewer: { [weak directory] in
-                await session.attachments?.checkViewer { directory?.noteRefused($0, askedAt: $1) } ?? true
-            },
             messageDeleted: { session.attachments?.messageDeleted($1, in: $0) },
             token: { tokens.tokens?.accessToken },
             refreshToken: { _ = try? await authenticated.current.authMe() })
         return .ready(configuration, gate, session, workspaces, directory, realtime)
+    }
+}
+
+/// What the live updates ask of the session.
+@MainActor
+private final class SessionAccount: RealtimeAccount {
+    private let session: SessionStore
+    private weak var directory: ChannelDirectory?
+
+    init(session: SessionStore, directory: ChannelDirectory) {
+        self.session = session
+        self.directory = directory
+    }
+
+    func loadUser() async { await session.refreshProfile() }
+    func retryAttachments() async { session.attachments?.reconnect() }
+    func checkViewer() async -> Bool {
+        await session.attachments?.checkViewer { [weak directory] in directory?.noteRefused($0, askedAt: $1) } ?? true
     }
 }
 

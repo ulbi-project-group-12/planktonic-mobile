@@ -273,6 +273,16 @@ private struct FileReadyEventPayload: Decodable {
     }
 }
 
+/// What the live updates ask of the signed-in account. A protocol for the same reason as `SocketClock`.
+@MainActor
+public protocol RealtimeAccount {
+    /// Asks for the profile again; used while it is not known whose account this is.
+    func loadUser() async
+    func retryAttachments() async
+    /// Whether the open viewer's message was deleted while the socket was down; false: not answered.
+    func checkViewer() async -> Bool
+}
+
 /// Live updates for the signed-in user (UL-506): one socket while the app is in the foreground,
 /// events applied to the open feeds and lists, a catch-up over REST after every connect.
 @MainActor
@@ -286,11 +296,7 @@ public final class RealtimeStore {
 
     private let directory: ChannelDirectory
     @ObservationIgnored private let currentUserID: () -> String?
-    /// Asks for the profile again; used while [currentUserID] is still nil.
-    @ObservationIgnored private let loadUser: () async -> Void
-    @ObservationIgnored private let retryAttachments: () async -> Void
-    /// Whether the open viewer's message was deleted while the socket was down; false: not answered.
-    @ObservationIgnored private let checkViewer: @MainActor @Sendable () async -> Bool
+    @ObservationIgnored private let account: (any RealtimeAccount)?
     /// Channel and message id of every live deletion, whether or not a feed has the message loaded.
     @ObservationIgnored private let messageDeleted: @MainActor (String, String) -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
@@ -307,7 +313,7 @@ public final class RealtimeStore {
     @ObservationIgnored private var viewerCheck: Task<Void, Never>?
     /// This connection's first catch-up has not reached the feeds yet.
     @ObservationIgnored private var feedsMissedEvents = false
-    @ObservationIgnored private let timing: RealtimeSocket.Timing
+    @ObservationIgnored private let clock: any SocketClock
     /// The socket's last status was `.connected`: only then may a catch-up end in `.connected`.
     @ObservationIgnored private var socketUp = false
     /// The number of the connection that is up; nil from the moment it breaks. `socketUp` and `state` follow
@@ -318,30 +324,27 @@ public final class RealtimeStore {
     @ObservationIgnored private var socketGeneration = 0
 
     /// [token] is the access token of the moment; [refreshToken] renews it (an authenticated
-    /// request that meets a 401 refreshes through the client's middleware).
+    /// request that meets a 401 refreshes through the client's middleware). Without an [account] there is no
+    /// profile, attachment or viewer to ask about.
     public init(
         apiBaseURL: URL, directory: ChannelDirectory, connector: any WebSocketConnector = URLSessionWebSocketConnector(),
-        timing: RealtimeSocket.Timing = .live,
-        currentUserID: @escaping () -> String? = { nil }, loadUser: @escaping () async -> Void = {},
-        retryAttachments: @escaping () async -> Void = {},
-        checkViewer: @escaping @MainActor @Sendable () async -> Bool = { true },
+        clock: any SocketClock = SystemSocketClock(), account: (any RealtimeAccount)? = nil,
+        currentUserID: @escaping () -> String? = { nil },
         messageDeleted: @escaping @MainActor (_ channelID: String, _ messageID: String) -> Void = { _, _ in },
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
         self.currentUserID = currentUserID
-        self.loadUser = loadUser
-        self.retryAttachments = retryAttachments
-        self.checkViewer = checkViewer
+        self.account = account
         self.messageDeleted = messageDeleted
-        self.timing = timing
+        self.clock = clock
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
             guard let url else { return nil }
             let hooks = RealtimeSocket.Hooks(
                 token: token, refreshToken: refreshToken, status: partial.status, lost: partial.lost, connected: partial.connected,
                 event: partial.event, arrived: partial.arrived)
-            return RealtimeSocket(url: url, connector: connector, hooks: hooks, timing: timing)
+            return RealtimeSocket(url: url, connector: connector, hooks: hooks, clock: clock)
         }
         // Events buffered for a removed channel can never be applied: keeping them would only hold the
         // flush task polling. Ones whose list is still loading stay buffered.
@@ -475,8 +478,8 @@ public final class RealtimeStore {
         cancelCatchUpTasks()
         // Started without a network: the first connection is also the first chance to learn whose
         // unsent messages wait here (UL-809).
-        if currentUserID() == nil {
-            Task { await loadUser() }
+        if currentUserID() == nil, let account {
+            Task { await account.loadUser() }
         }
         startViewerCheck()
         feedsMissedEvents = true
@@ -491,11 +494,12 @@ public final class RealtimeStore {
 
     /// Beside the catch-up: live events wait for that one, and one of them may close the viewer itself.
     private func startViewerCheck() {
-        viewerCheck = Task { [checkViewer, timing] in
+        guard let account else { return }
+        viewerCheck = Task { [clock] in
             for attempt in 1...Self.viewerChecks {
-                if await checkViewer() || Task.isCancelled { return }
-                let pause = RealtimeSocket.backoff(attempt: attempt, random: timing.random())
-                do { try await timing.sleep(pause) } catch { return }
+                if await account.checkViewer() || Task.isCancelled { return }
+                let pause = RealtimeSocket.backoff(attempt: attempt, random: clock.jitter())
+                do { try await clock.wait(pause) } catch { return }
             }
         }
     }
@@ -510,7 +514,7 @@ public final class RealtimeStore {
         state = .syncing
         var listed = true
         if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
-        await retryAttachments()
+        await account?.retryAttachments()
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
             feed.refetchLists()
@@ -550,10 +554,9 @@ public final class RealtimeStore {
 
     private func scheduleCatchUpRetry(attempt: Int) {
         guard running, catchUpRetry == nil else { return }
-        let timing = timing
-        let delay = RealtimeSocket.backoff(attempt: attempt, random: timing.random())
-        catchUpRetry = Task { [weak self] in
-            do { try await timing.sleep(delay) } catch { return }
+        let delay = RealtimeSocket.backoff(attempt: attempt, random: clock.jitter())
+        catchUpRetry = Task { [weak self, clock] in
+            do { try await clock.wait(delay) } catch { return }
             guard !Task.isCancelled, let self else { return }
             self.catchUpRetry = nil
             await self.catchUp(attempt: attempt + 1)

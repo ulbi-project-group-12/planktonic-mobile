@@ -850,9 +850,17 @@ struct DraftTests {
         device.app.feed().draft = "half"
         device.app.session.outbox?.saveDrafts()
         await device.server.close(World.general)
+        // The channel is open here, so it is asked about; the answer says nothing.
+        await device.server.answerReads((503, "{}"))
         await device.app.directory.load(workspace: "team")
+        #expect(await until { !device.app.directory.lostChannels.isAsking })
+        #expect(await device.server.reads == [World.general])
         #expect(device.drafts == ["half"])
+        // Now it would say that the channel is lost, and nobody asks.
+        await device.server.answerReads(nil)
         await device.restart()
+        #expect(await until { !device.app.directory.lostChannels.isAsking })
+        #expect(await device.server.reads == [World.general])
         #expect(device.drafts == ["half"])
         await device.server.open(World.general)
         await device.app.directory.load(workspace: "team")

@@ -547,14 +547,14 @@ struct ReadMarkRetryFeedTests {
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in
+            clock: TestSocketClock(
+                wait: { _ in
                     // A second between two tries of the catch-up, on the feed's clock.
                     await quiet(rounds: 4)
                     clock.advance(by: .seconds(1))
                     await quiet(rounds: 4)
                 },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }),
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0 }),
             currentUserID: { ada }, token: { "a1" }, refreshToken: {})
     }
 

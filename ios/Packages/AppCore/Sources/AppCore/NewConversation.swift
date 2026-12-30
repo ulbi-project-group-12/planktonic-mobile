@@ -2,6 +2,14 @@ import APIClient
 import Foundation
 import Observation
 
+/// Whoever can ask for the profile again. A protocol for the same reason as `SocketClock`.
+@MainActor
+public protocol ProfileSource {
+    func refreshProfile() async
+}
+
+extension SessionStore: ProfileSource {}
+
 /// The "New message" sheet of one workspace (UL-624): one person picked opens the direct message,
 /// several create a group conversation.
 ///
@@ -54,7 +62,7 @@ public final class NewConversation: Identifiable {
     /// The workspace chosen on screen: it changes before the lists do.
     private let currentSlug: () -> String?
     private let currentUserID: () -> String?
-    private let loadUser: () async -> Void
+    private let profile: (any ProfileSource)?
     private let clock: any PauseClock
     /// A group's POST is out: its answer is the only word on whether the group exists.
     public private(set) var creatingGroup = false
@@ -69,7 +77,7 @@ public final class NewConversation: Identifiable {
     /// Nil unless [directory] lists the workspace chosen on screen.
     public init?(
         directory: ChannelDirectory, currentSlug: @escaping () -> String?,
-        currentUserID: @escaping () -> String?, loadUser: @escaping () async -> Void = {},
+        currentUserID: @escaping () -> String?, profile: (any ProfileSource)? = nil,
         clock: any PauseClock = SystemPauseClock()
     ) {
         self.clock = clock
@@ -78,7 +86,7 @@ public final class NewConversation: Identifiable {
         self.ticket = ticket
         self.currentSlug = currentSlug
         self.currentUserID = currentUserID
-        self.loadUser = loadUser
+        self.profile = profile
         attempt = directory.groupAttempt(for: ticket)
         opening = attempt.open()
     }
@@ -167,7 +175,7 @@ public final class NewConversation: Identifiable {
         defer { loading = false }
         loadFailure = nil
         // The reader is left out of the list, so who that is has to be known first.
-        if currentUserID() == nil { await loadUser() }
+        if currentUserID() == nil { await profile?.refreshProfile() }
         guard isLive else { return }
         guard currentUserID() != nil else {
             loadFailure = .unavailable

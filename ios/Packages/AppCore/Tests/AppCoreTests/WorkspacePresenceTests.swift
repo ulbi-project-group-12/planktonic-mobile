@@ -19,7 +19,9 @@ private actor Server: ClientTransport {
     private(set) var asked: [String] = []
     private(set) var listsAsked = 0
     private var waiting: [Int: CheckedContinuation<Answer, Never>] = [:]
-    private var heldLists: [CheckedContinuation<Void, Never>] = []
+    private var heldLists: [(path: String, continuation: CheckedContinuation<Void, Never>)] = []
+    private var projects: [String] = []
+    var held: Int { heldLists.count }
     private var holdsLists = false
     private var refusesLists = false
     private var refusal = 404
@@ -31,10 +33,15 @@ private actor Server: ClientTransport {
     func hold() { (holdsLists, heldPath) = (true, nil) }
     func releaseLists() {
         holdsLists = false
-        for list in heldLists { list.resume() }
+        for list in heldLists { list.continuation.resume() }
         heldLists = []
     }
-    func releaseFirstList() { heldLists.removeFirst().resume() }
+    func releaseFirstList() { heldLists.removeFirst().continuation.resume() }
+    func releaseList(_ end: String) {
+        guard let index = heldLists.firstIndex(where: { $0.path.hasSuffix(end) }) else { return }
+        heldLists.remove(at: index).continuation.resume()
+    }
+    func setProjects(_ keys: [String]) { projects = keys }
     func refuseLists(_ refuses: Bool, status: Int = 404) { (refusesLists, refusal) = (refuses, status) }
     func fail(_ statuses: [String: Int]) { failures = statuses }
     /// Holds only the lists whose path ends so; `releaseLists` lets them go.
@@ -66,7 +73,7 @@ private actor Server: ClientTransport {
         }
         listsAsked += 1
         if holdsLists, heldPath.map(path.hasSuffix) ?? true {
-            await withCheckedContinuation { heldLists.append($0) }
+            await withCheckedContinuation { heldLists.append((path, $0)) }
             // As the network does.
             try Task.checkCancellation()
         }
@@ -79,6 +86,10 @@ private actor Server: ClientTransport {
         }
         if path.hasSuffix("/group-conversations") {
             return Self.json(200, #"[{"channelId":"\#(group)","participants":[\#(person)],\#(counts)}]"#)
+        }
+        if path.hasSuffix("/projects") {
+            let list = projects.map { #"{"id":"\#($0)","name":"\#($0)","key":"\#($0)","description":"","canCreateChannel":true}"# }
+            return Self.json(200, "[\(list.joined(separator: ","))]")
         }
         return Self.json(200, "[]")
     }
@@ -123,22 +134,34 @@ private actor Dialer: WebSocketConnector {
     }
 }
 
+/// The second retry of the attachments lasts until the test lets it go.
+@MainActor
+private final class SecondRetryHangs: TestAccount {
+    private let (attachments, mayFinish): (Flag, Flag)
+
+    init(attachments: Flag, mayFinish: Flag) { (self.attachments, self.mayFinish) = (attachments, mayFinish) }
+
+    override func retryAttachments() async {
+        if await attachments.raise() == 2 { await mayFinish.untilRaised() }
+    }
+}
+
 @MainActor
 private struct App {
     let server = Server()
     let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+    let time = ManualClock()
     let directory: ChannelDirectory
     let store: RealtimeStore
 
     init(
         workspace: String? = "team", connector: any WebSocketConnector = FakeConnector([]),
-        timing: RealtimeSocket.Timing = .live, retryAttachments: @escaping () async -> Void = {}
+        clock: any SocketClock = TestSocketClock.neverSilent, account: (any RealtimeAccount)? = nil
     ) async {
-        directory = ChannelDirectory(client: client(server, tokens), clock: ManualClock())
+        directory = ChannelDirectory(client: client(server, tokens), clock: time)
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
-            timing: timing,
-            currentUserID: { ada }, retryAttachments: retryAttachments, token: { "a1" }, refreshToken: {})
+            clock: clock, account: account, currentUserID: { ada }, token: { "a1" }, refreshToken: {})
         if let workspace { await directory.load(workspace: workspace) }
     }
 
@@ -405,9 +428,9 @@ struct WorkspacePresenceTests {
         let pause = Flag()
         let app = await App(
             connector: FakeConnector([socket]),
-            timing: .init(
-                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
-                random: { 0 }))
+            clock: TestSocketClock(
+                wait: { _ in await pause.untilRaised() }, silence: { _ in try await Task.sleep(for: .seconds(3600)) },
+                jitter: { 0 }))
         await app.store.start()
         await app.answer(0, .online([grace]))
         #expect(app.shown() == [grace])
@@ -424,9 +447,9 @@ struct WorkspacePresenceTests {
         let pause = Flag()
         let app = await App(
             connector: FakeConnector([socket]),
-            timing: .init(
-                sleep: { _ in await pause.raise(); try await Task.sleep(for: .seconds(3600)) },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }))
+            clock: TestSocketClock(
+                wait: { _ in await pause.raise(); try await Task.sleep(for: .seconds(3600)) },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0 }))
         await app.server.hold()
         let listed = await app.server.listsAsked
         await app.store.start()
@@ -463,9 +486,9 @@ struct WorkspacePresenceTests {
         let pause = Flag()
         let app = await App(
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
-                random: { 0 }))
+            clock: TestSocketClock(
+                wait: { _ in await pause.untilRaised() }, silence: { _ in try await Task.sleep(for: .seconds(3600)) },
+                jitter: { 0 }))
         await app.server.refuseLists(true, status: 503)
         await app.store.start()
         await app.answer(0, .status(503))
@@ -541,10 +564,10 @@ struct WorkspacePresenceTests {
         let (sleeps, attachments, mayFinish) = (Flag(), Flag(), Flag())
         let app = await App(
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in await (sleeps.raise() == 1 ? first : second).untilRaised() },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }),
-            retryAttachments: { if await attachments.raise() == 2 { await mayFinish.untilRaised() } })
+            clock: TestSocketClock(
+                wait: { _ in await (sleeps.raise() == 1 ? first : second).untilRaised() },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0 }),
+            account: SecondRetryHangs(attachments: attachments, mayFinish: mayFinish))
         await app.server.refuseLists(true, status: 503)
         await app.store.start()
         await app.answer(0, .status(503))
@@ -626,6 +649,105 @@ struct WorkspacePresenceTests {
         await app.answer(1, .status(503))
         await app.server.releaseFirstList()
         await loading.value
+        await release(app, switching)
+        // A refusal would be over with these lists, and the presence read again.
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
+    /// The direct messages take longer to answer than the load waits after the projects failed.
+    private func loadIsOver(_ app: App) async {
+        await app.server.fail(["/projects": 503, "/direct-messages": 404])
+        await app.server.hold(only: "/team/direct-messages")
+        let listed = await app.server.listsAsked
+        let ended = Flag()
+        Task {
+            await app.directory.load(workspace: "team")
+            await ended.raise()
+        }
+        #expect(await eventually { await app.server.listsAsked >= listed + 3 })
+        #expect(await eventually { app.time.waiting == 1 })
+        app.time.advance(by: .seconds(5))
+        #expect(await eventually { await ended.raised == 1 })
+        #expect(app.directory.loadFailure == .unavailable)
+        #expect(app.shown() == [grace])
+    }
+
+    @Test(arguments: [false, true]) func aRefusalThatComesAfterItsLoadCounts(newerIsOut: Bool) async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        let listed = await app.server.listsAsked
+        let newer = newerIsOut ? Task { _ = await app.directory.load(workspace: "team") } : nil
+        if newerIsOut { #expect(await eventually { await app.server.listsAsked >= listed + 3 }) }
+        await app.server.releaseFirstList()
+        #expect(await eventually { await app.shown() == [] })
+        #expect(app.directory.loadFailure == .unavailable)
+        await app.server.releaseLists()
+        await newer?.value
+        await app.server.fail([:])
+        await app.directory.load(workspace: "team")
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    /// The channel lists of two projects come late, one after the other: whatever the first says, a refusal counts.
+    @Test(arguments: [(200, 403), (404, 403), (503, 403), (403, 200)])
+    func aLateRefusalOfOneProjectCountsWhateverTheOtherSays(first: Int, second: Int) async {
+        let app = await App.connected(online: [grace])
+        await app.server.setProjects(["BE", "FE"])
+        let answers = ["/BE/channels": first, "/FE/channels": second].filter { $0.value != 200 }
+        await app.server.fail(answers.merging(["/direct-messages": 503]) { $1 })
+        await app.server.hold(only: "/channels")
+        let ended = Flag()
+        Task {
+            await app.directory.load(workspace: "team")
+            await ended.raise()
+        }
+        #expect(await eventually { await app.server.held == 2 })
+        #expect(await eventually { app.time.waiting == 1 })
+        app.time.advance(by: .seconds(5))
+        #expect(await eventually { await ended.raised == 1 })
+        #expect(app.shown() == [grace])
+        await app.server.releaseList("/BE/channels")
+        await quiet()
+        await app.server.releaseList("/FE/channels")
+        #expect(await eventually { await app.shown() == [] })
+    }
+
+    @Test func aLateRefusalChangesNothingAfterANewerAnswer() async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        await app.server.hold(only: "/none")
+        await app.server.fail([:])
+        #expect(await app.directory.load(workspace: "team"))
+        await app.server.fail(["/direct-messages": 404])
+        await app.server.releaseFirstList()
+        await quiet()
+        #expect(app.shown() == [grace])
+        #expect(app.directory.loadFailure == nil)
+        #expect(await app.server.asked.count == 1)
+    }
+
+    @Test func aLateFailureOfAnotherKindChangesNothing() async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        await app.server.fail(["/direct-messages": 503])
+        await app.server.releaseFirstList()
+        await quiet()
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aLateRefusalOfTheWorkspaceLeftBehindSaysNothingOfThisOne() async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        await app.server.fail(["/team/direct-messages": 404])
+        await app.server.hold(only: "/other/direct-messages")
+        let listed = await app.server.listsAsked
+        let switching = Task { _ = await app.directory.load(workspace: "other") }
+        #expect(await eventually { await app.server.listsAsked >= listed + 3 })
+        await app.answer(1, .status(503))
+        await app.server.releaseFirstList()
+        await quiet()
         await release(app, switching)
         // A refusal would be over with these lists, and the presence read again.
         await quiet()
@@ -768,6 +890,23 @@ struct WorkspacePresenceTests {
         await app.server.setPeer(active: true)
         await app.directory.load(workspace: "team")
         #expect(!app.directory.isPeerOnline(in: direct))
+    }
+
+    /// The direct messages or the groups say that somebody is gone, and another list fails.
+    @Test(arguments: ["/projects", "/direct-messages", "/group-conversations"])
+    func aListThatNamesSomebodyGoneCountsWhateverTheOthersSay(failing: String) async {
+        let app = await App.connected(online: [grace, linus])
+        await app.server.setPeer(active: false)
+        await app.server.fail([failing: 503])
+        await app.directory.load(workspace: "team")
+        #expect(app.directory.loadFailure != nil)
+        #expect(app.shown() == [linus])
+        #expect(!app.directory.isPeerOnline(in: direct))
+        // What was heard after that list was asked for stays, with a failure too.
+        let loading = await askLists(app)
+        await app.changed(grace, "online")
+        await release(app, loading)
+        #expect(app.shown() == [grace, linus])
     }
 
     @Test func anOlderListTakesNobodyFromANewerSnapshot() async {

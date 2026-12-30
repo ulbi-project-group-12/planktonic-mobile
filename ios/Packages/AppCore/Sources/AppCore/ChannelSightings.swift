@@ -6,7 +6,8 @@ import OpenAPIRuntime
 /// (UL-624). Every such answer is noted the moment it arrives, whoever asked, whenever they did, and
 /// whatever becomes of it later:
 /// - a success inside the channel, a leave's own question too: `ChannelSightingsMiddleware`;
-/// - a list that has it, also when the rest of the load fails: `ChannelDirectory.load`;
+/// - a list that has it, also when the rest of the load fails: `ChannelDirectory.load`, unless the load no longer
+///   waited for it (`RestOfLists`);
 /// - a conversation opened or made with it: `NewConversation`;
 /// - a found or a saved message of it: `MessageSearch`, `SavedMessagesList`;
 /// - an upload link for it: `AttachmentUploads`;
