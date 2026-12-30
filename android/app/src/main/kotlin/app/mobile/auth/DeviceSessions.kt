@@ -99,7 +99,7 @@ class DeviceSessions @Inject constructor(
     }
 
     /** The app is in front again: another device may have changed the list meanwhile. */
-    fun onReturned() = work { if (write { visible && !current.value.loading && current.value.ending == null }) load() }
+    fun onReturned() = work { if (write { !current.value.loading && current.value.ending == null }) load() }
 
     /** The user left the screen. The next visit reads the list anew and never shows this one's. */
     fun leave() = work {

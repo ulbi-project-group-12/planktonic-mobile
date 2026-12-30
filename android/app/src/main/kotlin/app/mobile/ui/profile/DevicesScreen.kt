@@ -107,7 +107,7 @@ internal fun DevicesScreen(devices: DeviceSessions, onBack: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val heading = remember { FocusRequester() }
     // Before the news: TalkBack reads the new focus first, and then what is said politely.
-    FocusAfter(state.ended.takeIf { state.sessions != null }, heading)
+    FocusAfter(state.ended, heading)
     News(
         snackbar,
         when (state.ended) {

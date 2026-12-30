@@ -20,6 +20,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -295,6 +296,25 @@ class DeviceSessionsTest {
         fresh.complete(Unit)
         assertEquals(listOf(THIS_PHONE.id, OTHER_TABLET.id), shown)
         assertFalse(state.loading || state.refreshing)
+    }
+
+    /** The next read comes a moment after the end's answer; an old one that waits in between must not be taken. */
+    @Test
+    fun anOldListThatWaitsRightBehindTheEndsAnswerIsNotTaken() = runTest {
+        devices.enter()
+        val (old, answer, lock) = List(3) { CompletableDeferred<Unit>() }
+        server.onList = { old.await() }
+        devices.reload()
+        server.onList = { throw IOException() }
+        server.afterEnd = { answer.await() }
+        end(OTHER_LAPTOP.id)
+        val holder = CoroutineScope(Dispatchers.Unconfined).launch { store.signIns.change { lock.await() } }
+        answer.complete(Unit)
+        old.complete(Unit)
+        lock.complete(Unit)
+        holder.join()
+
+        assertEquals(listOf(THIS_PHONE.id, OTHER_TABLET.id), shown)
     }
 
     @Test

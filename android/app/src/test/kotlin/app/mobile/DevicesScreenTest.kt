@@ -176,6 +176,8 @@ class DevicesScreenTest {
 
     @Test
     fun nothingMovesWhileTheRequestRuns() {
+        // Here the text, not the smallest height, makes the button's size.
+        RuntimeEnvironment.setFontScale(2f)
         show()
         val label = compose.onNodeWithContentDescription(END_LAPTOP)
         label.performScrollTo()
