@@ -2,6 +2,7 @@ import APIClient
 import Foundation
 import Observation
 import OpenAPIRuntime
+import Synchronization
 
 public struct ChannelSummary: Equatable, Identifiable, Sendable {
     public enum Access: Equatable, Sendable {
@@ -317,23 +318,26 @@ public final class ChannelDirectory {
             // first failure would cancel the list that brings it.
             // With the moment each came: what it says was read before that. The channels of a project are asked for
             // after the projects, so they also bring the moment of asking.
-            async let projectList = outcome(of: started, askedAt) {
+            // One that brings no answer at all is not waited for that long: see `RestOfLists`.
+            let rest = RestOfLists(clock: clock)
+            defer { rest.ended() }
+            async let projectList = outcome(of: started, askedAt, rest) {
                 let list = try await client.projectList(path: .init(slug: slug)).ok.body.json
                 return (list, await self.noteAnswer())
             }
-            async let directMessages = outcome(of: started, askedAt) {
+            async let directMessages = outcome(of: started, askedAt, rest) {
                 let list = try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
                 return (list, await self.noteAnswer())
             }
-            async let groups = outcome(of: started, askedAt) {
+            async let groups = outcome(of: started, askedAt, rest) {
                 let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
                 return (list, await self.noteAnswer())
             }
 
             let projectsOutcome = await projectList
-            let channelsOutcome = await outcome(of: started, askedAt) { try await withThrowingTaskGroup(
+            let channelsOutcome = await outcome(of: started, askedAt, rest) { try await withThrowingTaskGroup(
                 of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int, isRead: Bool).self
             ) { group in
                 for (index, project) in try projectsOutcome.get().0.enumerated() {
@@ -362,6 +366,10 @@ public final class ChannelDirectory {
                 return byIndex
             } }
             let (directOutcome, groupsOutcome) = await (directMessages, groups)
+            let failures = [projectsOutcome.failure, channelsOutcome.failure, directOutcome.failure, groupsOutcome.failure]
+                .compactMap(\.self)
+            // Of a list that was given up the failure is another one's.
+            if let failure = failures.first(where: { !Self.isCancellation($0) }) ?? failures.first { throw failure }
             let (listed, projectsAnsweredAt) = try projectsOutcome.get()
             let channels = try channelsOutcome.get()
             let loadedProjects = listed.enumerated().map { index, project in
@@ -528,14 +536,17 @@ public final class ChannelDirectory {
 
     /// What became of a request of the list load number [load]. A refusal is told at once.
     private func outcome<Answer: Sendable>(
-        of load: Int, _ askedAt: Int, _ request: @Sendable () async throws -> Answer
+        of load: Int, _ askedAt: Int, _ rest: RestOfLists, _ request: @escaping @Sendable () async throws -> Answer
     ) async -> Result<Answer, any Error> {
-        do {
-            return .success(try await request())
-        } catch {
-            if load == generation, Self.isRefusal(error) { presence?.listsRefused(askedAt: askedAt) }
-            return .failure(error)
+        let result = await rest.result(of: request)
+        if let error = result.failure {
+            if Self.isRefusal(error) {
+                if load == generation { presence?.listsRefused(askedAt: askedAt) }
+            } else if !Self.isCancellation(error) {
+                rest.oneFailed()
+            }
         }
+        return result
     }
 
     private func noteAnswer() -> Int {
@@ -1569,4 +1580,62 @@ public final class ChannelDirectory {
     }
 
 
+}
+
+/// The requests of one load of the lists. Once one of them has failed the load has too, and the others are only
+/// waited for because a refusal among them counts. A dead network brings none for a minute, so they are given up a
+/// few seconds later. A refusal itself starts no such time.
+private final class RestOfLists: Sendable {
+    static let limit: Duration = .seconds(5)
+
+    private struct State {
+        var cancels: [@Sendable () -> Void] = []
+        var isGivenUp = false
+        var timer: Task<Void, Never>?
+    }
+
+    private let clock: any PauseClock
+    private let state = Mutex(State())
+
+    init(clock: any PauseClock) { self.clock = clock }
+
+    /// Not on the main actor: a load takes no more turns there than its requests need.
+    func result<Answer: Sendable>(
+        of request: @escaping @Sendable () async throws -> Answer
+    ) async -> Result<Answer, any Error> {
+        let task = Task { try await request() }
+        let isLate = state.withLock {
+            $0.cancels.append { task.cancel() }
+            return $0.isGivenUp
+        }
+        if isLate { task.cancel() }
+        return await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+    }
+
+    func oneFailed() {
+        let end = clock.now + Self.limit
+        state.withLock { state in
+            guard state.timer == nil else { return }
+            state.timer = Task { [clock] in
+                await clock.pause(until: end)
+                if !Task.isCancelled { giveUp() }
+            }
+        }
+    }
+
+    private func giveUp() {
+        let cancels = state.withLock {
+            $0.isGivenUp = true
+            return $0.cancels
+        }
+        for cancel in cancels { cancel() }
+    }
+
+    func ended() { state.withLock { $0.timer }?.cancel() }
+}
+
+private extension Result {
+    var failure: Failure? {
+        if case .failure(let failure) = self { failure } else { nil }
+    }
 }
