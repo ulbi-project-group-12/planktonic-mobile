@@ -2006,6 +2006,27 @@ class LostChannelsTest {
         assertTrue(app.removals.notes.isEmpty())
     }
 
+    /** Room refuses what that answer deletes, and the user asks to leave, without a 204: the note of the check names nothing newer, so the leave takes nothing newer. */
+    @Test
+    fun aLeaveOverTheCheckOfARemovedChannelTakesNothingWrittenSince() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        app.removedByEvent()
+        app.messages.send(lost, "after it")
+        messageDao.deleteChannelFailure = IOException("disk full")
+        app.messages.noteRefused(lost, ChannelAsk.Press)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(emptySet<String>(), app.removals.of(lost)?.only)
+        messageDao.deleteChannelFailure = null
+        channelsApi.leave = { throw refusal(404, "channel.not_found") }
+
+        assertEquals(LeaveResult.OUT, app.membership.leave("team", lost))
+
+        assertEquals(listOf("after it"), stored().map { it.body })
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
     /** Back in the channel since the removal: what is there is part of the next loss again. */
     @Test
     fun aLossAfterAReturnTakesWhatIsThere() = runLostTest {

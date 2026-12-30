@@ -139,6 +139,7 @@ class ClosedChannelRandomTest {
             val at = ++clock
             val signIn = tokens.signIns.current
             val app = process
+            val removal = app.access.lastRemoval()
             val failure = trouble?.invoke() ?: if (channelId in readable) null else noChannel()
             val isRefusal = trouble == null && failure != null
             val result = if (failure == null) block() else null
@@ -154,8 +155,11 @@ class ClosedChannelRandomTest {
                     lostAt.merge(channelId, at, ::maxOf)
                     emptiedAt[channelId] = ++clock
                     goneAt[channelId] = clock
-                    leftBehind -= channelId
+                    // Removed before and not seen since: what is there is newer than that loss, and stays (UL-1083).
+                    if (app.conversations.isRemoved("$channelId") && rows(channelId).any { it.id == null }) leftBehind += channelId else leftBehind -= channelId
                 }
+                // As `NoteChannelAccess` does.
+                if (failure == null && isRead) app.access.noteRead("$channelId", removal)
                 if (failure == null && isRead && at > (refusedAt[channelId] ?: 0)) readAt.merge(channelId, at, ::maxOf)
             }
             if (failure != null) throw failure
@@ -409,7 +413,9 @@ class ClosedChannelRandomTest {
                         world.breakDeletion(id)
                         send(id, "text $step")
                         world.later(random.nextLong(9_000, 12_000))
-                        val isNoted = world.process.removals.of("$id")?.only != null
+                        // Not when the channel was removed before that text, and not seen since: the note does not name it.
+                        val name = world.rows(id).firstOrNull { it.body == "text $step" }?.clientMsgId
+                        val isNoted = name != null && world.process.removals.of("$id")?.only?.contains(name) == true
                         send(id, "later text $step")
                         world.mendDeletion()
                         suspend fun has(text: String) = world.rows(id).any { it.body == text }
