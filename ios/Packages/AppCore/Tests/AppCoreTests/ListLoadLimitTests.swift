@@ -68,8 +68,11 @@ struct ListLoadLimitTests {
         await directory.load(workspace: "team")
     }
 
-    /// Loads the lists again, and returns once only the hanging ones are out.
-    private func load(failing: [String: Int], hanging: String) async -> (task: Task<Bool, Never>, ended: Flag) {
+    /// Loads the lists again, and returns once only the hanging ones are out and the 5 seconds, if the failure
+    /// starts them ([isLimited]), run.
+    private func load(
+        failing: [String: Int], hanging: String, isLimited: Bool
+    ) async -> (task: Task<Bool, Never>, ended: Flag) {
         await lists.set(failures: failing, hanging: [hanging])
         let ended = Flag()
         let task = Task {
@@ -78,7 +81,12 @@ struct ListLoadLimitTests {
             return answer
         }
         #expect(await eventually { await lists.out == [hanging] })
-        await quiet(rounds: 10)
+        if isLimited {
+            #expect(await eventually { clock.waiting == 1 })
+        } else {
+            await quiet(rounds: 10)
+            #expect(clock.waiting == 0)
+        }
         return (task, ended)
     }
 
@@ -102,8 +110,11 @@ struct ListLoadLimitTests {
         ("/direct-messages", "/channels"), ("/group-conversations", "/projects"),
     ])
     func aFailureEndsTheLoadAFewSecondsLater(hanging: String, failing: String) async {
-        let load = await load(failing: [failing: 503], hanging: hanging)
-        await pass(.milliseconds(4_900))
+        let load = await load(failing: [failing: 503], hanging: hanging, isLimited: true)
+        clock.advance(by: .milliseconds(4_900))
+        // What is due leaves the clock at once.
+        #expect(clock.waiting == 1)
+        await quiet(rounds: 10)
         #expect(await load.ended.raised == 0)
         #expect(await lists.out == [hanging])
         await pass(.milliseconds(100))
@@ -127,15 +138,17 @@ struct ListLoadLimitTests {
     @Test func aLoadThatEndedInTimeLeavesNothingWaiting() async {
         await lists.set(failures: ["/direct-messages": 503], hanging: [])
         #expect(await directory.load(workspace: "team") == false)
+        // Only the reload that is owed, also a little later.
+        #expect(directory.wantsReload)
+        #expect(await eventually { clock.waiting == 1 })
         await quiet(rounds: 10)
-        // Only the reload that is owed.
-        #expect(directory.wantsReload && clock.waiting == 1)
+        #expect(clock.waiting == 1)
     }
 
     /// The projects answer at the very moment the rest is given up: their channels are not waited for.
     @Test func whatIsAskedForAfterTheLimitIsGivenUpAtOnce() async {
         await lists.answerWhenCancelled("/projects")
-        let load = await load(failing: ["/direct-messages": 503], hanging: "/projects")
+        let load = await load(failing: ["/direct-messages": 503], hanging: "/projects", isLimited: true)
         await lists.set(failures: [:], hanging: ["/projects", "/channels"])
         await pass(.seconds(5))
         #expect(await eventually { await load.ended.raised == 1 })
@@ -146,8 +159,9 @@ struct ListLoadLimitTests {
 
     /// A refusal is of the whole workspace: what the others say is waited for.
     @Test(arguments: [403, 404]) func aRefusalAloneCancelsNothing(status: Int) async {
-        let load = await load(failing: ["/direct-messages": status], hanging: "/projects")
+        let load = await load(failing: ["/direct-messages": status], hanging: "/projects", isLimited: false)
         await pass(.seconds(30))
+        #expect(clock.waiting == 0)
         #expect(await load.ended.raised == 0)
         #expect(await lists.out == ["/projects"])
         await lists.answerAll()
@@ -156,8 +170,9 @@ struct ListLoadLimitTests {
     }
 
     @Test func aSlowLoadWithoutAFailureIsNotGivenUp() async {
-        let load = await load(failing: [:], hanging: "/projects")
+        let load = await load(failing: [:], hanging: "/projects", isLimited: false)
         await pass(.seconds(30))
+        #expect(clock.waiting == 0)
         #expect(await load.ended.raised == 0)
         await lists.answerAll()
         #expect(await load.task.value)
@@ -166,7 +181,7 @@ struct ListLoadLimitTests {
 
     /// A pull to refresh that was let go takes its requests with it, and shows no failure.
     @Test func aCancelledLoadCancelsItsRequests() async {
-        let load = await load(failing: [:], hanging: "/direct-messages")
+        let load = await load(failing: [:], hanging: "/direct-messages", isLimited: false)
         load.task.cancel()
         #expect(await eventually { await load.ended.raised == 1 })
         #expect(await lists.out.isEmpty)

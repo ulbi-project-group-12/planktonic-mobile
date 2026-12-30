@@ -837,6 +837,8 @@ struct RealtimeStoreTests {
         #expect(account.checks.value == 1 && failures.value == 1)
         // The first pause is half a second with this jitter.
         time.advance(by: .milliseconds(499))
+        // What is due leaves the clock at once.
+        #expect(time.waiting == 3)
         await quiet(rounds: 10)
         #expect(account.checks.value == 1 && failures.value == 1)
         time.advance(by: .milliseconds(1))
