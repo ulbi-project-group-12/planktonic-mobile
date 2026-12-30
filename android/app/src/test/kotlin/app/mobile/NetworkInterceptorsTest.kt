@@ -45,6 +45,19 @@ class NetworkInterceptorsTest {
         assertEquals("1.4.0", seen?.header("X-App-Version"))
     }
 
+    /** The api's `parseUserAgent` reads `Android (\\d+)`; without a number it must not find the word Linux either. */
+    @Test
+    fun theUserAgentNamesTheSystemAndNothingElseOfTheDevice() {
+        for ((release, expected) in listOf("16" to "app/1.4.0 (Android 16)", "8.1.0" to "app/1.4.0 (Android 8)", "Б" to "app/1.4.0 (Android)", null to "app/1.4.0 (Android)")) {
+            val client = OkHttpClient.Builder()
+                .addInterceptor(ClientHeadersInterceptor(AppVersion(1, 4, 0), release))
+                .addInterceptor(server(200, "{}"))
+                .build()
+            call(client).close()
+            assertEquals(expected, seen?.header("User-Agent"))
+        }
+    }
+
     @Test
     fun a426IsRecordedAndStillReachesTheCaller() {
         val recorded = mutableListOf<MobileConfig>()

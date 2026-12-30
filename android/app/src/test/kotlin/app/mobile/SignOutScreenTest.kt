@@ -58,7 +58,7 @@ class SignOutScreenTest {
         runBlocking { repository.beginSession(Tokens("a1", "r1")) }
         val viewModel = authViewModel(repository, store)
         compose.setContent {
-            AppTheme { ProfileMainScreen(null, "en", viewModel, onSignOut = viewModel::signOut, onEdit = {}, onSettings = {}, onLinkedAccounts = {}) }
+            AppTheme { ProfileMainScreen(null, "en", viewModel, onSignOut = viewModel::signOut, onEdit = {}, onSettings = {}, onLinkedAccounts = {}, onDevices = {}) }
         }
 
         compose.onNodeWithText("Sign out").performScrollTo().assert(polite).assertIsEnabled().performClick()

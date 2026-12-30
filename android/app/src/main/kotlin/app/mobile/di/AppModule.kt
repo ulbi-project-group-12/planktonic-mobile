@@ -14,10 +14,12 @@ import app.mobile.api.apis.MobileConfigApi
 import app.mobile.api.apis.PasswordResetApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.apis.RegisterApi
+import app.mobile.api.apis.SessionsApi
 import app.mobile.api.apis.TwoFactorApi
 import app.mobile.api.apis.UsersApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.auth.AppleAndroidApi
+import app.mobile.auth.DeviceSessions
 import app.mobile.auth.EmailLinkSignInApi
 import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.EncryptedTokenStore
@@ -309,6 +311,9 @@ object AppModule {
     fun linkedAccountsApi(retrofit: SessionRetrofit): SessionApi<LinkedAccountsApi> = retrofit.create(LinkedAccountsApi::class.java)
 
     @Provides
+    fun sessionsApi(retrofit: SessionRetrofit): SessionApi<SessionsApi> = retrofit.create(SessionsApi::class.java)
+
+    @Provides
     @Singleton
     @GitHubLinkFlowStore
     fun githubLinkFlowStore(@ApplicationContext context: Context): PendingGitHubStore =
@@ -333,4 +338,8 @@ interface RepositoryModule {
     @Binds
     @IntoSet
     fun linkedAccountsSignOut(accounts: LinkedAccounts): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun deviceSessionsSignOut(devices: DeviceSessions): SignOutHook
 }

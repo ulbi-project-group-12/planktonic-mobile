@@ -361,7 +361,7 @@ class TwoFactorRecoveryScreenTest {
             CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
                 AppTheme {
                     SessionRoot(viewModel, reset) { _, _ ->
-                        ProfileMainScreen(user, "en", viewModel, onSignOut = {}, onEdit = {}, onSettings = {}, onLinkedAccounts = {})
+                        ProfileMainScreen(user, "en", viewModel, onSignOut = {}, onEdit = {}, onSettings = {}, onLinkedAccounts = {}, onDevices = {})
                     }
                 }
             }

@@ -89,7 +89,7 @@ import java.time.ZoneId
 import java.util.TimeZone
 
 /** Which of the profile tab's screens is up; saved, so rotation keeps the open editor. */
-private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS, NOTIFICATIONS, SAVED }
+private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS, DEVICES, NOTIFICATIONS, SAVED }
 
 /**
  * The profile tab (UL-713): the account with its edit action, the email confirmation and passkey
@@ -116,6 +116,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
             },
             onSettings = { screen = ProfileScreen.SETTINGS },
             onLinkedAccounts = { screen = ProfileScreen.LINKED_ACCOUNTS },
+            onDevices = { screen = ProfileScreen.DEVICES },
             notifications = { NotificationsRow(quietTime, user?.timeZone, onClick = { screen = ProfileScreen.NOTIFICATIONS }) },
             onSaved = saved?.let { { screen = ProfileScreen.SAVED } },
         )
@@ -123,6 +124,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
         ProfileScreen.EDIT -> user?.let { key(it.id) { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) } }
         ProfileScreen.SETTINGS -> SettingsScreen(profileViewModel, onBack = { screen = ProfileScreen.MAIN })
         ProfileScreen.LINKED_ACCOUNTS -> LinkedAccountsScreen(viewModel<LinkedAccountsViewModel>().accounts, onBack = { screen = ProfileScreen.MAIN })
+        ProfileScreen.DEVICES -> DevicesScreen(viewModel<DevicesViewModel>().devices, onBack = { screen = ProfileScreen.MAIN })
         ProfileScreen.SAVED -> saved?.invoke { screen = ProfileScreen.MAIN }
         ProfileScreen.NOTIFICATIONS -> NotificationSettingsScreen(quietTime, user?.timeZone, onBack = { screen = ProfileScreen.MAIN })
     }
@@ -138,6 +140,7 @@ internal fun ProfileMainScreen(
     onEdit: () -> Unit,
     onSettings: () -> Unit,
     onLinkedAccounts: () -> Unit,
+    onDevices: () -> Unit,
     /** The row that opens the notification settings ([NotificationsRow]). */
     notifications: @Composable () -> Unit = {},
     onSaved: (() -> Unit)? = null,
@@ -168,6 +171,7 @@ internal fun ProfileMainScreen(
                 if (user != null) OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.profile_edit)) }
                 OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_title)) }
                 OutlinedButton(onClick = onLinkedAccounts, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.linked_accounts_title)) }
+                OutlinedButton(onClick = onDevices, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.devices_title)) }
                 notifications()
                 val notice by authViewModel.notice.collectAsStateWithLifecycle()
                 when (notice) {

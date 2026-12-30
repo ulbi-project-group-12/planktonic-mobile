@@ -115,8 +115,9 @@ internal fun NotificationSettingsScreen(quietTime: QuietTime, profileZone: Strin
     }
 }
 
+/** Says [message] over the page. */
 @Composable
-private fun News(snackbar: SnackbarHostState, @StringRes message: Int?) {
+internal fun News(snackbar: SnackbarHostState, @StringRes message: Int?) {
     val text = message?.let { stringResource(it) }
     // The news stays in the state: what was shown to its end is not said again after a rotation.
     var shown by rememberSaveable { mutableStateOf<Int?>(null) }
