@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import retrofit2.HttpException
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -120,11 +121,13 @@ class ClosedChannels(private val file: SecretFile? = null) {
     /** Channels of which a page was refused since they were last open. */
     private val pagesRefused = mutableSetOf<String>()
     /** By channel, the number of its newest refusal, of all that were heard. */
-    private val refusalNumbers = mutableMapOf<String, Long>()
+    private val refusalNumbers = ConcurrentHashMap<String, Long>()
     private var refusalsHeard = 0L
 
-    /** Another number than before: the channel was refused meanwhile, also when it is open again and nobody saw it closed. 0: never. */
-    @Synchronized
+    /**
+     * Another number than before: the channel was refused meanwhile, also when it is open again and nobody saw it closed. 0: never.
+     * Waits for no lock: some are held while the disk is written, and this is asked at a press of a key.
+     */
     fun lastRefusal(channelId: String): Long = refusalNumbers[channelId.lowercase()] ?: 0
 
     /** [at]: when it was heard, a moment of the [ReactionLedger]. [tasksAt]: the same of the `TaskPlaques`, which count for themselves. */

@@ -1,5 +1,6 @@
 package app.mobile
 
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import app.mobile.chats.ChannelAsk
 import app.mobile.chats.Typist
@@ -408,6 +409,48 @@ class TypingTest {
         later(1_500)
         assertEquals("Bob", line)
         thread.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aThreadThatClosesIsHeardNoMore() = typingTest {
+        val thread = thread()
+        thread.noteShown(base.channel, threads.rootId)
+        feed.noteHidden()
+        later(2_000)
+        hears(ADA)
+        assertEquals("the thread has the channel", 1, typing.typists.value.size)
+        thread.noteHidden(keeps = false)
+        later(1_000)
+        hears(BOB)
+        assertTrue(typing.typists.value.isEmpty())
+        thread.viewModelScope.cancel()
+    }
+
+    /** The screen is gone for good and never said that it is hidden. */
+    @Test
+    fun aFeedThatIsClearedIsHeardNoMore() = typingTest {
+        val store = ViewModelStore().apply { put("feed", model().also { it.noteShown() }) }
+        feed.noteHidden()
+        later(2_000)
+        hears(ADA)
+        assertEquals(1, typing.typists.value.size)
+        store.clear()
+        later(1_000)
+        hears(BOB)
+        assertTrue(typing.typists.value.isEmpty())
+    }
+
+    /** The removal is known, and its row is still in Room. */
+    @Test
+    fun aLostChannelWhoseRowStaysIsNotHeard() = typingTest {
+        assertTrue(base.conversations.removeChannels(listOf(base.channel), deleteRows = {}))
+        now()
+        assertTrue(base.conversationDao.rows.value.isNotEmpty())
+        assertTrue(base.channel !in base.messages.closedChannels)
+        hears(ADA)
+        feed.noteTyped()
+        assertEquals("", line)
+        assertEquals(emptyList<String>(), emitted)
     }
 
     @Test

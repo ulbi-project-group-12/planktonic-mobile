@@ -43,8 +43,9 @@ class TypingRepository @Inject constructor(
     private data class Opening(val refusal: Long, val opening: Long?, val removals: Int, val listings: Int)
 
     /** A channel that a screen has: its feed, or a thread of it. */
-    private class Room(val watch: Job) {
+    private class Room {
         var screens = 0
+        var watch: Job? = null
 
         /** Ends it soon after the last screen went, if none came meanwhile. */
         var leaving: Job? = null
@@ -88,7 +89,9 @@ class TypingRepository @Inject constructor(
     /** A screen shows the channel or a thread of it; [close] when it goes. */
     fun open(channelId: String): Unit = synchronized(lock) {
         val id = channelId.lowercase()
-        rooms.getOrPut(id) { Room(watch(id, channelId)) }.screens += 1
+        val room = rooms.getOrPut(id, ::Room)
+        room.screens += 1
+        if (room.watch == null) room.watch = watch(room, id, channelId)
     }
 
     /** A rotation, or a thread that opens over the feed, has the next screen in a moment: only then is it left. */
@@ -102,20 +105,21 @@ class TypingRepository @Inject constructor(
             synchronized(lock) {
                 if (room.screens > 0 || rooms[id] !== room) return@launch
                 rooms -= id
-                room.watch.cancel()
+                room.watch?.cancel()
                 publish()
             }
         }
     }
 
-    private fun watch(id: String, channelId: String): Job = scope.launch {
+    private fun watch(room: Room, id: String, channelId: String): Job = scope.launch {
         conversations.observeListed(channelId).retryWhen { failure, _ ->
             // Room failed: its last word stays.
             if (failure !is CancellationException) delay(ROOM_PAUSE_MS)
             failure !is CancellationException
         }.collect { listed ->
             synchronized(lock) {
-                val room = rooms[id] ?: return@collect
+                // It may have waited here while the channel was left and opened again: what it read is of the past.
+                if (rooms[id] !== room) return@collect
                 room.listed = listed
                 if (!room.isHeard(id)) room.until.clear()
                 publish()
