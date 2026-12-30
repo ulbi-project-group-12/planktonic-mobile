@@ -666,12 +666,13 @@ struct SessionEndTests {
 
     /// Thirty days after the end, whoever is signed in then.
     @Test(arguments: [nil, "ada", "grace"]) func theyAreDeletedAfterThirtyDays(next: String?) async throws {
+        let began = Date.now
         for (days, there) in [(29.9, true), (30.1, false)] {
             let device = await Device.started()
             _ = try await unsent(on: device)
             await device.app.forceOut()
             for var record in device.files {
-                #expect(abs(try #require(record.endedAt).timeIntervalSinceNow) < 60)
+                #expect((began...Date.now).contains(try #require(record.endedAt)))
                 record.endedAt = Date.now.addingTimeInterval(-days * 24 * 60 * 60)
                 try device.app.storage.save(record)
             }
@@ -700,6 +701,7 @@ struct SessionEndTests {
 
     /// The phone's clock went back after the end: the thirty days count from now.
     @Test func aClockSetBackDoesNotKeepThemLonger() async throws {
+        let began = Date.now
         let device = await Device.started()
         _ = try await unsent(on: device)
         await device.app.forceOut()
@@ -708,11 +710,12 @@ struct SessionEndTests {
             try device.app.storage.save(record)
         }
         await device.restart()
-        #expect(device.files.allSatisfy { abs($0.endedAt?.timeIntervalSinceNow ?? 1e9) < 60 })
+        #expect(device.files.allSatisfy { $0.endedAt.map((began...Date.now).contains) == true })
     }
 
     /// Another end starts another thirty days.
     @Test func theThirtyDaysStartAgainWithTheNextEnd() async throws {
+        let began = Date.now
         let device = await Device.started()
         _ = try await unsent(on: device)
         await device.app.forceOut()
@@ -723,7 +726,7 @@ struct SessionEndTests {
         await signIn("ada", on: device)
         #expect(device.files.map(\.endedAt) == [nil, nil])
         await device.app.forceOut()
-        #expect(device.files.allSatisfy { abs($0.endedAt?.timeIntervalSinceNow ?? 1e9) < 60 })
+        #expect(device.files.allSatisfy { $0.endedAt.map((began...Date.now).contains) == true })
     }
 
     // MARK: the files

@@ -1630,11 +1630,15 @@ struct ClosedChannelScreensTests {
         }
         await world.open()
         await world.server.fail("/BE/channels", .unavailable)
+        let question = await world.server.hold("/messages?afterSeq=", evenCancelled: true)
         await close(world)
         #expect(await eventually { await changed.raised == 1 })
         #expect(world.directory.isClosed(channel.uppercased()) && world.directory.hidesName(channel.uppercased()))
-        // The feed that ends sends its last read mark, which is refused too: heard in the other workspace, it counts.
+        // The closed feed has asked once more. That is refused too: heard in the other workspace, it counts.
+        #expect(await until { await question.reached.raised == 1 })
         await world.directory.load(workspace: "other")
+        #expect(!world.directory.isClosed(channel))
+        await question.release.raise()
         #expect(await until { world.directory.isClosed(channel) })
         await world.server.heal()
         await world.server.set(readable: true)
@@ -3462,11 +3466,12 @@ struct RefusedAskerTests {
     fileprivate func aLateRefusalClosesTheNextFeed(asker: Asker) async {
         let world = await RecoveryWorld()
         let release = await ask(asker, world)
-        let old = ObjectIdentifier(world.feed)
+        // Not by its address, which the next one may get.
+        let isOld = { [weak old = world.feed] in $0 === old }
         await world.removed()
         await world.directory.load(workspace: "team")
         let feed = await world.open()
-        #expect(ObjectIdentifier(feed) != old)
+        #expect(!isOld(feed))
         await world.pass(seconds: 3)
         #expect(!feed.isClosed && feed.closings == 0)
         await world.server.fail("/messages", .unavailable)

@@ -2020,6 +2020,8 @@ private final class PinChaos {
             pins = ChannelPins(
                 client: client(server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
                 channelID: channel, clock: clock)
+            // One that went may have had the same address.
+            over.removeAll { $0 == ObjectIdentifier(pins) }
             settle()
             events = []
             await enter()

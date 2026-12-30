@@ -2,6 +2,7 @@ import APIClient
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
+import Synchronization
 import Testing
 
 @testable import AppCore
@@ -13,7 +14,8 @@ private let direct = "0190f5c4-0000-7000-8000-0000000000d1"
 private actor Lists: ClientTransport {
     private var failures: [String: Int] = [:]
     private var hanging: Set<String> = []
-    private(set) var out: Set<String> = []
+    /// The requests of [hanging] without an answer, one entry each.
+    private(set) var out: [String] = []
     private(set) var asked = 0
     /// How often one of [hanging] was asked for, and cancelled.
     private(set) var (hung, cancelled) = (0, 0)
@@ -28,9 +30,9 @@ private actor Lists: ClientTransport {
         let path = request.path ?? ""
         asked += 1
         if let end = hanging.first(where: path.hasSuffix) {
-            out.insert(end)
+            out.append(end)
             hung += 1
-            defer { out.remove(end) }
+            defer { out.remove(at: out.firstIndex(of: end)!) }
             while hanging.contains(end) {
                 do { try await Task.sleep(for: .milliseconds(2)) } catch {
                     cancelled += 1
@@ -55,12 +57,31 @@ private actor Lists: ClientTransport {
     }
 }
 
+/// Counts the loads that are over with every request they left behind. Each task a load starts holds the task-local
+/// value until its own end, so also until after `RestOfLists` has freed its place and used the late answer, if it does.
+private final class WholeLoads: Sendable {
+    private final class Load: Sendable {
+        @TaskLocal static var current: Load?
+        let loads: WholeLoads
+        init(_ loads: WholeLoads) { self.loads = loads }
+        deinit { loads.count.withLock { $0 += 1 } }
+    }
+
+    private let count = Mutex(0)
+    var over: Int { count.withLock { $0 } }
+
+    @MainActor func run<Answer: Sendable>(_ load: @MainActor () async -> Answer) async -> Answer {
+        await Load.$current.withValue(Load(self), operation: load)
+    }
+}
+
 /// One list fails and another gets no answer (UL-797): the load does not wait for the network to give up. What a late
 /// refusal does is in `WorkspacePresenceTests`.
 @MainActor
 struct ListLoadLimitTests {
     private let lists = Lists()
     private let clock = ManualClock()
+    private let loads = WholeLoads()
     private let api: SessionClient
     private let directory: ChannelDirectory
 
@@ -78,7 +99,7 @@ struct ListLoadLimitTests {
         await lists.set(failures: failing, hanging: [hanging])
         let ended = Flag()
         let task = Task {
-            let answer = await directory.load(workspace: "team")
+            let answer = await loads.run { await directory.load(workspace: "team") }
             await ended.raise()
             return answer
         }
@@ -90,6 +111,13 @@ struct ListLoadLimitTests {
             #expect(clock.waiting == 0)
         }
         return (task, ended)
+    }
+
+    /// Until [number] loads are over with all they left behind. The timer of the reload that the last one is owed
+    /// began in that load, so it is made anew first; its time stays.
+    private func allOver(_ number: Int) async -> Bool {
+        directory.noteProjectsChanged()
+        return await eventually { loads.over == number }
     }
 
     private func pass(_ time: Duration) async {
@@ -131,9 +159,9 @@ struct ListLoadLimitTests {
         // It answers after all, for a load that is over.
         let (answers, seen) = (directory.listAnswers, [general, direct].map(api.sightings.count))
         #expect(await lists.cancelled == 0)
+        #expect(loads.over == 0)
         await lists.answerAll()
-        #expect(await eventually { await lists.out.isEmpty })
-        await quiet(rounds: 10)
+        #expect(await allOver(1))
         #expect(directory.listAnswers == answers && [general, direct].map(api.sightings.count) == seen)
         #expect(directory.loadFailure == .unavailable)
         expectNothingLost()
@@ -164,7 +192,16 @@ struct ListLoadLimitTests {
         clock.advance(by: .seconds(5))
         let givenUp = await waited
         #expect(throws: CancellationError.self) { try givenUp.get() }
-        let next = await rest.result(of: { await second.raise() }, late: { _ in })
+        let over = Flag()
+        let asking = Task {
+            let next = await rest.result(of: { await second.raise() }, late: { _ in })
+            await over.raise()
+            return next
+        }
+        #expect(await eventually { await over.raised == 1 })
+        // Ends it also when nothing else does.
+        asking.cancel()
+        let next = await asking.value
         #expect(throws: CancellationError.self) { try next.get() }
         await quiet(rounds: 5)
         #expect(await second.raised == 0)
@@ -177,7 +214,7 @@ struct ListLoadLimitTests {
         func fail(_ number: Int, waiting: Int) async {
             let ended = Flag()
             Task {
-                await directory.load(workspace: "team")
+                _ = await loads.run { await directory.load(workspace: "team") }
                 await ended.raise()
             }
             #expect(await eventually { await lists.hung == number })
@@ -191,14 +228,18 @@ struct ListLoadLimitTests {
         #expect(await lists.cancelled == 0)
         await fail(5, waiting: 2)
         #expect(await eventually { await lists.cancelled == 1 })
-        // The earlier ones have ended: there is room again.
+        // The one beyond the most is over, the others go on.
+        #expect(await allOver(1))
+        #expect(await lists.out.count == RestOfLists.LeftBehind.most)
+        // Once they have ended there is room again.
         await lists.answerAll()
-        await quiet(rounds: 10)
+        #expect(await allOver(5))
         await lists.set(failures: ["/direct-messages": 503], hanging: ["/projects"])
         await fail(6, waiting: 2)
-        await quiet(rounds: 10)
-        #expect(await lists.cancelled == 1)
+        #expect(await lists.out.count == 1)
         await lists.answerAll()
+        #expect(await allOver(6))
+        #expect(await lists.cancelled == 1)
     }
 
     /// A refusal is of the whole workspace: what the others say is waited for.

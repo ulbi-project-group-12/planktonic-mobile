@@ -659,6 +659,8 @@ struct ThreadComposerTests {
         #expect(await eventually { await world.server.isHolding })
         await world.server.next(.refused(404, "channel.not_found"))
         await world.server.refuseReads(404, "channel.not_found")
+        // The pages too, or the channel is open again after the next one.
+        await world.server.lose()
         world.send("mine")
         #expect(await world.settles { world.thread.failure == .notAvailable })
         await world.server.release()
@@ -1271,6 +1273,8 @@ struct ThreadComposerTests {
         if !deleting { world.edit(3, to: "edited") }
         await world.server.next(.refused(404, "channel.not_found"))
         await world.server.refuseReads(404, "channel.not_found")
+        // The pages too, or the channel is open again after the next one.
+        await world.server.lose()
         if deleting {
             #expect(await !world.composer.changes.delete(world.thread.replies[2].message))
         } else {

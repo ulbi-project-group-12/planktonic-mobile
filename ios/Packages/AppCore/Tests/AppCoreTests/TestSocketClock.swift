@@ -19,6 +19,13 @@ final class TestSocketClock: SocketClock {
     func wait(_ seconds: Double) async throws { try await waiting(seconds) }
     func silence(_ seconds: Double) async throws { try await listening(seconds) }
     func jitter() -> Double { random() }
+
+    /// A connection is never found dead: a fake server sends no pings, and a slow test can outlast the 45 seconds.
+    static var neverSilent: TestSocketClock {
+        TestSocketClock(
+            wait: { try await Task.sleep(for: .seconds($0)) }, silence: { _ in try await Task.sleep(for: .seconds(3600)) },
+            jitter: { 0.5 })
+    }
 }
 
 /// The socket's time moved by hand.

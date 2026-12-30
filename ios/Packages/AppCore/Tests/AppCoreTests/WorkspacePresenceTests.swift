@@ -156,7 +156,7 @@ private struct App {
 
     init(
         workspace: String? = "team", connector: any WebSocketConnector = FakeConnector([]),
-        clock: any SocketClock = SystemSocketClock(), account: (any RealtimeAccount)? = nil
+        clock: any SocketClock = TestSocketClock.neverSilent, account: (any RealtimeAccount)? = nil
     ) async {
         directory = ChannelDirectory(client: client(server, tokens), clock: time)
         store = RealtimeStore(

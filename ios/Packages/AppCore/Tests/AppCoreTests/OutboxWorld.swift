@@ -803,11 +803,32 @@ final class Device {
         await app.directory.load(workspace: workspace)
     }
 
-    /// The process dies, and the app starts again over the same files and Keychain.
+    /// The process dies, and the app starts again over the same files and Keychain. No time passes for the stored
+    /// waits, however slow the machine is.
     func restart(workspace: String = "team", stepsLeft: Int? = nil, online: Bool = true) async {
         app.life.end()
+        keepStoredWaits()
         app = Run(self, stepsLeft: stepsLeft)
         if online { await open(workspace) }
+    }
+
+    /// They are in the phone's time, which `clock` does not move. As if written an hour later: a start waits no
+    /// longer than was left at `savedAt`. Half a second is gone, so that a wait is never a little longer than the
+    /// server said: the two times of a record are taken one after the other.
+    private func keepStoredWaits() {
+        func later(_ date: Date) -> Date { date.addingTimeInterval(3_600) }
+        let files = OutboxFiles(directory: directory)
+        for var record in files.scan().records where record.savedAt != nil {
+            record.retryAt = record.retryAt.map(later)
+            record.serverUntil = record.serverUntil.map(later)
+            record.savedAt = record.savedAt.map { later($0.addingTimeInterval(0.5)) }
+            try? files.save(record)
+        }
+        guard let limit = files.loadLimit(), let savedAt = limit.savedAt else { return }
+        try? files.saveLimit(
+            SendLimit(
+                signIn: limit.signIn, until: later(limit.until), channels: limit.channels?.mapValues(later),
+                savedAt: later(savedAt.addingTimeInterval(0.5))))
     }
 
     var files: [StoredMessage] {

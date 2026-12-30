@@ -355,7 +355,7 @@ struct RealtimeStoreTests {
         let connector = FakeConnector([acceptingSocket(), acceptingSocket()])
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
-            token: { "a1" }, refreshToken: {})
+            clock: TestSocketClock.neverSilent, token: { "a1" }, refreshToken: {})
         #expect(store.state == .connecting)
         await store.start()
         #expect(await eventually { await store.state == .connected })
