@@ -1553,7 +1553,7 @@ class MessageRepository @Inject constructor(
         pass(channelId, last = false) { sendLimit.left(clock.elapsedRealtime()) == 0L && pendingRemovals.of(channelId) == null }
     }
 
-    /** [maySend] is asked before each message. */
+    /** [maySend] is asked before each message, and once more as its request goes out. */
     private suspend fun pass(channelId: String, last: Boolean, maySend: () -> Boolean): DrainResult = signIns.boundOr(DrainResult.Done) {
         // What the last attempt gives up is under it too, or it would take the messages of a pass that is sending them.
         passes.computeIfAbsent(channelId.lowercase()) { Mutex() }.withLock {
@@ -1578,11 +1578,11 @@ class MessageRepository @Inject constructor(
 
     /**
      * The only way out for a message, asked directly before each attempt to send it: it is still here and waits to be
-     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment. [onClosed]: only its channel holds it back.
+     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment. [onHeld]: only its channel or [maySend] holds it back.
      */
-    private suspend fun mayLeave(message: MessageEntity, onClosed: () -> Unit): Boolean {
+    private suspend fun mayLeave(message: MessageEntity, maySend: () -> Boolean, onHeld: () -> Unit): Boolean {
         val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
-        if (message.channelId in closedChannels) return false.also { onClosed() }
+        if (message.channelId in closedChannels || !maySend()) return false.also { onHeld() }
         return signIns.mayLeave(row.authorId, row.signInId)
     }
 
@@ -1596,10 +1596,10 @@ class MessageRepository @Inject constructor(
             }
             var isFirst = false
             // Asked on another thread.
-            val wasClosed = AtomicBoolean()
+            val wasHeld = AtomicBoolean()
             try {
                 val askedAt = verified.now
-                val saved = leaving({ mayLeave(message) { wasClosed.set(true) } }) {
+                val saved = leaving({ mayLeave(message, maySend) { wasHeld.set(true) } }) {
                     isFirst = neverSent.remove(message.clientMsgId)
                     messagesApi {
                         messagesCreate(
@@ -1625,8 +1625,9 @@ class MessageRepository @Inject constructor(
             } catch (_: NotSentException) {
                 // Nothing of it went out: the next attempt is the first one again.
                 if (isFirst) neverSent += message.clientMsgId
-                // Also when the channel is open again by now: the later ones wait for this one, and the worker comes again for all.
-                if (wasClosed.get()) return DrainResult.Retry
+                // Also when the channel is open again by now: the later ones wait for this one, and the worker comes again for all. The
+                // row may have the mark of a first request by then: that only says from where to look for it, see [settleKept].
+                if (wasHeld.get()) return DrainResult.Retry
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.

@@ -188,7 +188,12 @@ class RefusalHeardTest {
         val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
         val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
         val conversationDao = FakeConversationDao()
-        val dao = FakeMessageDao(conversationDao)
+
+        /** After a message was looked up by its key, as each pass does before it sends it. */
+        var afterLookUp: suspend () -> Unit = {}
+        val dao: FakeMessageDao = object : FakeMessageDao(conversationDao) {
+            override suspend fun find(authorId: String, clientMsgId: String) = super.find(authorId, clientMsgId).also { afterLookUp() }
+        }
         val scheduler = FakeSendScheduler()
         val removals = PendingRemovals()
         val messages = MessageRepository(dao, SessionApi(messagesWire), SessionApi(workspaceApi), users, scheduler, clock(test), tokens.signIns, pendingRemovals = removals)
@@ -1096,6 +1101,102 @@ class RefusalHeardTest {
         later(60_000)
         assertEquals("the worker's", DrainResult.Done, messages.drain(channel))
         assertEquals(listOf("one"), mine)
+    }
+
+    /** Where a pass can wait after it has begun with a message: Room looks the message up, or the client is about to write the request. */
+    private fun World.waitIn(isLast: Boolean) = CompletableDeferred<Unit>().also { gate ->
+        if (isLast) {
+            beforeSend = {
+                beforeSend = {}
+                gate.await()
+                askedNow().ensureMayLeave()
+            }
+        } else {
+            afterLookUp = {
+                afterLookUp = {}
+                gate.await()
+            }
+        }
+    }
+
+    @Test
+    fun aLeaveThatBeginsWhileAnOpeningWaitsStopsIt() {
+        for (isLast in listOf(false, true)) world {
+            messages.send(channel, "one")
+            messages.send(channel, "two")
+            val waiting = waitIn(isLast)
+            flap()
+            fails["leave"] = { httpError(503) }
+            val leave = hold("leave")
+            begin { membership.leave("team", channel) }
+            release(waiting)
+            assertEquals("$isLast", 0, count("send"))
+            assertEquals(mapOf("one" to MessageStatus.PENDING, "two" to MessageStatus.PENDING), stored())
+            release(leave)
+            later(60_000)
+            assertEquals("the worker's", DrainResult.Done, messages.drain(channel))
+            assertEquals(listOf("one", "two"), mine)
+        }
+    }
+
+    /** A reply hears of the limit meanwhile. What did not go out is told as not sent when the channel is lost then. */
+    @Test
+    fun aLimitThatIsHeardWhileAnOpeningWaitsStopsIt() {
+        for (isLast in listOf(false, true)) for (isLost in listOf(false, true)) world {
+            messages.send(channel, "one")
+            messages.send(channel, "two")
+            val waiting = waitIn(isLast)
+            flap()
+            messages.sendLimit.note(60_000, test.testScheduler.currentTime)
+            release(waiting)
+            assertEquals("$isLast", 0, count("send"))
+            assertEquals(mapOf("one" to MessageStatus.PENDING, "two" to MessageStatus.PENDING), stored())
+            if (isLost) {
+                remove()
+                assertEquals("$isLast", listOf("one" to false, "two" to false), messages.lostTexts.all.value.map { it.text to it.mayBeSent })
+            } else {
+                assertEquals("the worker's", DrainResult.Done, messages.drain(channel))
+                assertEquals(listOf("one", "two"), mine)
+            }
+        }
+    }
+
+    /** The limit is over again when that is heard: the later messages wait all the same, or they would overtake the first. */
+    @Test
+    fun aMessageHeldBackByALimitHoldsTheLaterOnes() = world {
+        messages.send(channel, "one")
+        messages.send(channel, "two")
+        beforeSend = {
+            beforeSend = {}
+            messages.sendLimit.note(60_000, test.testScheduler.currentTime)
+            try {
+                askedNow().ensureMayLeave()
+            } finally {
+                messages.sendLimit.clear()
+            }
+        }
+        flap()
+        assertEquals(0, count("send"))
+        assertEquals(DrainResult.Done, messages.drain(channel))
+        assertEquals(listOf("one", "two"), mine)
+    }
+
+    /** Neither stops the worker, whose attempts and pauses are its own. */
+    @Test
+    fun theWorkerGoesOnWithBoth() {
+        for (isLast in listOf(false, true)) for (isLeave in listOf(false, true)) world {
+            messages.send(channel, "one")
+            val waiting = waitIn(isLast)
+            begin { messages.drain(channel) }
+            if (isLeave) {
+                hold("leave")
+                begin { membership.leave("team", channel) }
+            } else {
+                messages.sendLimit.note(60_000, test.testScheduler.currentTime)
+            }
+            release(waiting)
+            assertEquals("$isLast $isLeave", listOf("one"), mine)
+        }
     }
 
     private suspend fun World.remove() = sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(channel)))) })
