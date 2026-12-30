@@ -343,7 +343,7 @@ public final class ChannelDirectory {
 
             let projectsOutcome = await projectList
             let channelsOutcome = await outcome(of: started, askedAt, rest, ticket) { try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int, isRead: Bool).self
+                of: ProjectList.self
             ) { group in
                 for (index, project) in try projectsOutcome.get().0.enumerated() {
                     group.addTask {
@@ -361,7 +361,11 @@ public final class ChannelDirectory {
                                 askedAt: askedAt, answeredAt: answeredAt, isRead: true)
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [], filter: [], states: [], askedAt: askedAt, answeredAt: await self.noteAnswer(), isRead: false)
+                            return Self.skipped(index, askedAt, rest.isGivenUp ? askedAt : await self.noteAnswer())
+                        } catch let error where rest.isGivenUp && !Self.isRefusal(error) {
+                            // Thrown, it would cancel the other projects' lists, and a refusal among them is all that
+                            // is still waited for. A refusal itself may: one is enough.
+                            return Self.skipped(index, askedAt, askedAt)
                         }
                     }
                 }
@@ -542,6 +546,17 @@ public final class ChannelDirectory {
             loadFailure = WorkspaceFailure(error)
             return false
         }
+    }
+
+    /// The channels of one project, in one load.
+    private typealias ProjectList = (
+        index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary],
+        states: [(String, ChannelUnread)], askedAt: Int, answeredAt: Int, isRead: Bool
+    )
+
+    /// The server had no list, or none that is still used.
+    private nonisolated static func skipped(_ index: Int, _ askedAt: Int, _ answeredAt: Int) -> ProjectList {
+        (index, [], [], [], [], askedAt, answeredAt, false)
     }
 
     /// What became of a request of the list load number [load]. A refusal is told at once.
@@ -1679,9 +1694,11 @@ final class RestOfLists: Sendable {
         }
     }
 
+    var isGivenUp: Bool { state.withLock { $0.isGivenUp } }
+
     /// Nothing of a late list is used.
     func checkInTime() throws {
-        if state.withLock({ $0.isGivenUp }) { throw CancellationError() }
+        if isGivenUp { throw CancellationError() }
     }
 
     /// Whether the load still waited for it.

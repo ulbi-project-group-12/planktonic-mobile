@@ -19,7 +19,9 @@ private actor Server: ClientTransport {
     private(set) var asked: [String] = []
     private(set) var listsAsked = 0
     private var waiting: [Int: CheckedContinuation<Answer, Never>] = [:]
-    private var heldLists: [CheckedContinuation<Void, Never>] = []
+    private var heldLists: [(path: String, continuation: CheckedContinuation<Void, Never>)] = []
+    private var projects: [String] = []
+    var held: Int { heldLists.count }
     private var holdsLists = false
     private var refusesLists = false
     private var refusal = 404
@@ -31,10 +33,15 @@ private actor Server: ClientTransport {
     func hold() { (holdsLists, heldPath) = (true, nil) }
     func releaseLists() {
         holdsLists = false
-        for list in heldLists { list.resume() }
+        for list in heldLists { list.continuation.resume() }
         heldLists = []
     }
-    func releaseFirstList() { heldLists.removeFirst().resume() }
+    func releaseFirstList() { heldLists.removeFirst().continuation.resume() }
+    func releaseList(_ end: String) {
+        guard let index = heldLists.firstIndex(where: { $0.path.hasSuffix(end) }) else { return }
+        heldLists.remove(at: index).continuation.resume()
+    }
+    func setProjects(_ keys: [String]) { projects = keys }
     func refuseLists(_ refuses: Bool, status: Int = 404) { (refusesLists, refusal) = (refuses, status) }
     func fail(_ statuses: [String: Int]) { failures = statuses }
     /// Holds only the lists whose path ends so; `releaseLists` lets them go.
@@ -66,7 +73,7 @@ private actor Server: ClientTransport {
         }
         listsAsked += 1
         if holdsLists, heldPath.map(path.hasSuffix) ?? true {
-            await withCheckedContinuation { heldLists.append($0) }
+            await withCheckedContinuation { heldLists.append((path, $0)) }
             // As the network does.
             try Task.checkCancellation()
         }
@@ -79,6 +86,10 @@ private actor Server: ClientTransport {
         }
         if path.hasSuffix("/group-conversations") {
             return Self.json(200, #"[{"channelId":"\#(group)","participants":[\#(person)],\#(counts)}]"#)
+        }
+        if path.hasSuffix("/projects") {
+            let list = projects.map { #"{"id":"\#($0)","name":"\#($0)","key":"\#($0)","description":"","canCreateChannel":true}"# }
+            return Self.json(200, "[\(list.joined(separator: ","))]")
         }
         return Self.json(200, "[]")
     }
@@ -677,6 +688,30 @@ struct WorkspacePresenceTests {
         await app.directory.load(workspace: "team")
         await app.answer(1, .online([grace]))
         #expect(app.shown() == [grace])
+    }
+
+    /// The channel lists of two projects come late, one after the other: whatever the first says, a refusal counts.
+    @Test(arguments: [(200, 403), (404, 403), (503, 403), (403, 200)])
+    func aLateRefusalOfOneProjectCountsWhateverTheOtherSays(first: Int, second: Int) async {
+        let app = await App.connected(online: [grace])
+        await app.server.setProjects(["BE", "FE"])
+        let answers = ["/BE/channels": first, "/FE/channels": second].filter { $0.value != 200 }
+        await app.server.fail(answers.merging(["/direct-messages": 503]) { $1 })
+        await app.server.hold(only: "/channels")
+        let ended = Flag()
+        Task {
+            await app.directory.load(workspace: "team")
+            await ended.raise()
+        }
+        #expect(await eventually { await app.server.held == 2 })
+        #expect(await eventually { app.time.waiting == 1 })
+        app.time.advance(by: .seconds(5))
+        #expect(await eventually { await ended.raised == 1 })
+        #expect(app.shown() == [grace])
+        await app.server.releaseList("/BE/channels")
+        await quiet()
+        await app.server.releaseList("/FE/channels")
+        #expect(await eventually { await app.shown() == [] })
     }
 
     @Test func aLateRefusalChangesNothingAfterANewerAnswer() async {
