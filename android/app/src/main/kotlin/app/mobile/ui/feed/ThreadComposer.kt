@@ -360,10 +360,7 @@ class ThreadComposer internal constructor(
     private suspend fun create(reply: UnsentReply): ThreadReply? {
         var isAgain = false
         while (true) {
-            // Lost, archived or closed after the press; or a copy came during the pause.
-            if (isLimited() || !takesReplies() || !isUnsent(reply)) return null
-            // Another thread or a message met one during that look.
-            if (limitLeft() > 0) continue
+            if (!mayGo(reply)) return null
             try {
                 return threads.create(channelId, rootId, reply.clientMsgId, reply.body)
             } catch (error: HttpException) {
@@ -373,6 +370,16 @@ class ThreadComposer internal constructor(
                 isAgain = true
             }
         }
+    }
+
+    /** Not lost, archived or closed after the press, no copy came during a pause, and no limit runs now. */
+    private suspend fun mayGo(reply: UnsentReply): Boolean {
+        repeat(2) {
+            if (isLimited() || !takesReplies() || !isUnsent(reply)) return false
+            if (limitLeft() == 0L) return true
+            // Another thread or a message met it during that look: once more.
+        }
+        return false
     }
 
     private fun limitLeft() = messages.sendLimit.left(clock.elapsedRealtime())
@@ -739,7 +746,6 @@ class ThreadComposers @Inject constructor(
                 unsent.groupBy { it.channelId to it.slot }.forEach { (thread, rows) -> of(thread.first, thread.second)?.restore(rows) }
                 heard.clear()
                 composers.values.filter { it.isHeld && it.channelId in overdue && !isOpen(it.channelId) }.forEach { it.giveUpHeld() }
-                overdue.clear()
                 restoredFor.value = restored.signIn
             }
         }

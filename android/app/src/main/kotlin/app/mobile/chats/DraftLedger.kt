@@ -199,7 +199,7 @@ class DraftLedger @Inject constructor() {
             if (write.replyId in unconfirmed) stored += write.replyId
             val next = replies[write.replyId]
             // It has taken the field's place: one that was asked for meanwhile must not do so again.
-            if (next === write) replies -= write.replyId else if (next?.row != null) replies[write.replyId] = DraftWrite(next.authorId, next.signInId, next.key, next.row, replyId = next.replyId, ofField = false)
+            if (next === write) replies -= write.replyId else if (next != null) replies[write.replyId] = DraftWrite(next.authorId, next.signInId, next.key, next.row, replyId = next.replyId, ofField = false)
             return
         }
         val slot = slots[write.key]?.takeIf { owner?.id == write.signInId } ?: return

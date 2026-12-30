@@ -241,6 +241,8 @@ fun reactionWorld(count: Int = 3, before: FakeReactionsApi.() -> Unit = {}, test
                 world.test()
             } finally {
                 world.feed.viewModelScope.cancel()
+                // Also when the test failed: a read or a write that is still refused would be repeated for ever.
+                world.dao.draftFailure = null
             }
         }
     } finally {

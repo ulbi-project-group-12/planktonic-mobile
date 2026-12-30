@@ -89,12 +89,7 @@ class StoredRepliesTest {
         isListed = true
         base.workspaceApi.projects = { listOf(project("CORE")) }
         base.channelsApi.channels = { if (isListed) listOf(channel("general", archivedAt = archivedAt).copy(id = CHANNEL)) else emptyList() }
-        try {
-            test()
-        } finally {
-            // Also when it failed: a write that is still refused would be repeated for ever.
-            base.dao.draftFailure = null
-        }
+        test()
     }
 
     private fun ThreadWorld.rows() = base.dao.drafts.value
@@ -620,6 +615,16 @@ class StoredRepliesTest {
             settle()
             assertTrue(end, rows().isEmpty() && api.created.isEmpty())
         }
+    }
+
+    /** What the lists of one session named says nothing in the next. */
+    @Test
+    fun theEndOfASessionForgetsWhatItsListsNamed() = world {
+        val process = Process(this)
+        process.list()
+        assertTrue(process.conversations.isNamed(base.channel))
+        process.conversations.onSignOut()
+        assertTrue(!process.conversations.isNamed(base.channel))
     }
 
     // The disk.

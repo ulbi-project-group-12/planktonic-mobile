@@ -532,9 +532,13 @@ class DraftsTest {
                 dao.draftFailure = null
                 first.drafts.writeNow()
                 assertNull(first.drafts.restoredReplies.value)
+            } else {
+                dao.onDraftWrite = { if (first.drafts.restoredReplies.value == null) throw IOException("full") }
             }
             dao.draftFailure = null
-            later(5_000)
+            later(2_000)
+            assertEquals("at once, written $isWritten", listOf("stored", "one", "two"), dao.drafts.value.filter { it.sentAt != null }.sortedBy { it.sentAt }.map { it.text })
+            assertEquals("written $isWritten", if (isWritten) listOf("stored", "one", "two") else listOf("stored"), first.drafts.restoredReplies.value!!.rows.map { it.text })
             first.drafts.replyAsNew(tokens.signIns.last!!, channel, root, "three", "three")
             later(5_000)
             first.end()
@@ -542,7 +546,43 @@ class DraftsTest {
             assertEquals("written $isWritten", listOf("stored", "one", "two", "three"), next.drafts.restoredReplies.value!!.rows.map { it.text })
             assertEquals("written $isWritten", "next", next.reply.draft.text)
             next.end()
+            dao.onDraftWrite = {}
         }
+    }
+
+    /** With one write the reply takes the place of what the disk had of its field, also when its failure is known by then. */
+    @Test
+    fun aReplyWrittenLateWithItsMarkLeavesNoOlderDraft() = drafts {
+        process().apply { reply.set(ComposerText("old")) }
+        later()
+        processes.single().end()
+        val next = process()
+        next.reply.set(ComposerText("new"))
+        dao.draftFailure = IOException("full")
+        val id = next.sendReply("new")
+        next.drafts.noteReplies(mapOf(id to ReplyFailure.REFUSED))
+        runCurrent()
+        dao.draftFailure = null
+        // The disk is full again right after it, and the process ends.
+        dao.onDraftWrite = { if (dao.drafts.value.any { it.sentAt != null }) dao.draftFailure = IOException("full") }
+        later(60_000)
+        assertEquals(mapOf("new" to ReplyFailure.REFUSED), dao.drafts.value.associate { it.text to it.failure })
+        next.end()
+        dao.onDraftWrite = {}
+        dao.draftFailure = null
+        assertEquals("", process().reply.draft.text)
+    }
+
+    /** An edit sent as a new reply has its own key: what was just taken from the field keeps the one the disk knows. */
+    @Test
+    fun aReplyFromElsewhereLeavesTheKeyOfTheField() = drafts {
+        val process = process()
+        process.reply.set(ComposerText("one"))
+        later()
+        val key = dao.drafts.value.single().id
+        process.reply.take()
+        process.drafts.replyAsNew(tokens.signIns.last!!, channel, root, "edit", "edit")
+        assertEquals(key, process.drafts.reply(tokens.signIns.last!!, channel, root, "one"))
     }
 
     /** A failure that is told late brings nothing back: the reply is over, or went with its channel. */
