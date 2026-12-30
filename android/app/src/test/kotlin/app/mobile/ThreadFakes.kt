@@ -64,7 +64,10 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
         messages.server[index] = messages.server[index].copy(thread = summaryOf(list.last().threadSeq, reply.authorId))
     }
 
+    private val requests = RequestLimit()
+
     override suspend fun threadsList(channelId: UUID, messageId: UUID, afterThreadSeq: String?, limit: String?): ThreadsList200Response {
+        requests.count("thread")
         val after = afterThreadSeq?.toInt() ?: 0
         val size = limit?.toInt() ?: 50
         asked += after to size

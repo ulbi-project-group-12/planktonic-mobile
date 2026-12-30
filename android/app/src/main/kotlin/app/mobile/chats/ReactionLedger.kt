@@ -88,10 +88,10 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     }
 
     /**
-     * [at]: when the newest refusal was heard. [isOfPages]: one of them, since the channel closed, was of a page or the read mark.
+     * [at]: when the newest refusal was heard. [pagesAt]: the newest one of a page or the read mark since the channel closed, 0 without one.
      * [isRemoval]: the channel left the device, and nothing of it is on it.
      */
-    private class Refusal(var at: Long, var isOfPages: Boolean = true, var isRemoval: Boolean = false) {
+    private class Refusal(var at: Long, var pagesAt: Long = at, var isRemoval: Boolean = false) {
         val since = at
 
         /** A read asked for later was answered. */
@@ -144,7 +144,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private fun <T> change(block: () -> T): T = synchronized(lock) {
         block().also {
             val closed = refusals.filterValues { !it.over }
-            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.mapValues { Closing(it.value.at, it.value.isOfPages, it.value.since) }, stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys)
+            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.mapValues { Closing(it.value.at, it.value.pagesAt, it.value.since) }, stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys)
             changesState.value += 1
         }
     }
@@ -376,13 +376,13 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         val known = refusals[channelId]?.takeIf { !it.over }
         if (known != null) {
             known.at = ++moment
-            known.isOfPages = isOfPages || known.isOfPages && !known.isRemoval
+            if (isOfPages) known.pagesAt = known.at else if (known.isRemoval) known.pagesAt = 0
             // A page asked for between the removal and this may still bring rows: the next process has to know.
             known.isRemoval = false
             return@change false
         }
         forgetChannel(channelId)
-        refusals[channelId] = Refusal(++moment, isOfPages)
+        refusals[channelId] = Refusal(++moment, pagesAt = if (isOfPages) moment else 0)
         true
     }
 

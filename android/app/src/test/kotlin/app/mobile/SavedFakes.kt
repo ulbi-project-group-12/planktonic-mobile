@@ -123,7 +123,10 @@ class FakeSavedApi(val messages: MutableList<MessagesList200ResponseMessagesInne
         return answer(if (cursor == null) "list" else "list older", failures.removeFirstOrNull(), SavedMessageList200Response(items, next))
     }
 
+    private val limit = RequestLimit()
+
     override suspend fun savedMessageListInChannel(channelId: UUID): SavedMessageListInChannel200Response {
+        limit.count("saved")
         val failure = failures.removeFirstOrNull() ?: if (channelId in readable) null else noChannel()
         return answer("ids ${if (channelId == CHANNEL) "general" else "bob"}", failure, SavedMessageListInChannel200Response(all(channelId).map { row(it).id }))
     }

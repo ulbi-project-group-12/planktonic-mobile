@@ -57,8 +57,8 @@ sealed interface ChannelAsk {
     }
 }
 
-/** The newest refusal of a closed channel: when it was heard, whether a page or the read mark was refused then or since it closed, and since when that is. */
-data class Closing(val at: Long, val isOfPages: Boolean, val since: Long = at)
+/** A closed channel: when its newest refusal was heard, when the newest one of a page or the read mark was (0: none since it closed), and since when it is closed. */
+data class Closing(val at: Long, val pagesAt: Long, val since: Long = at)
 
 /**
  * The channels of which nothing shows (UL-1055), by id in lower case: the server refused the reader, or they were removed. Each opens
@@ -77,7 +77,7 @@ class ClosedChannels(private val file: SecretFile? = null) {
     private val idsState = MutableStateFlow(written)
     val ids: StateFlow<Set<String>> = idsState.asStateFlow()
 
-    private val closingsState = MutableStateFlow(written.associateWith { Closing(at = 0, isOfPages = true) })
+    private val closingsState = MutableStateFlow(written.associateWith { Closing(at = 0, pagesAt = 0) })
 
     /** Those of [ids] that the server refused: they are asked about, and again when a refusal is heard meanwhile. */
     val closings: StateFlow<Map<String, Closing>> = closingsState.asStateFlow()

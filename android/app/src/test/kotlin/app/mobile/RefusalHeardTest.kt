@@ -36,6 +36,7 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
+import app.mobile.realtime.LostChannels
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -75,6 +76,7 @@ class RefusalHeardTest {
         /** Holds the next answer of a kind, which the server has given already. */
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         val asked = mutableListOf<String>()
+        private val limit = RequestLimit()
 
         /** How long each answer is on its way. */
         var latency: () -> Long = { 0 }
@@ -88,6 +90,7 @@ class RefusalHeardTest {
 
         private suspend fun <T> serve(name: String, answer: suspend () -> T): T {
             asked += name
+            limit.count(name)
             val token = onAsk(name)
             val failure = fails[name]?.invoke()
             val result = if (failure == null) runCatching { answer() } else Result.failure(failure)
@@ -605,6 +608,98 @@ class RefusalHeardTest {
         }
     }
 
+    /** Whatever wants one, and whoever presses. */
+    @Test
+    fun noPartIsAskedForWhileTheChannelIsClosed() = world {
+        fails["question"] = { httpError(503) }
+        messages.noteRefused(channel, ChannelAsk.Press)
+        now()
+        asked.clear()
+        pins.reload(channel)
+        saved.connected()
+        threads.noteMissed(root)
+        thread!!.reload()
+        begin { conversations.mentionable("team", channel) }
+        begin { conversations.moderates("team", channel) }
+        later(9_000)
+        assertEquals(emptyList<String>(), asked - "question")
+    }
+
+    /** An answer from before the refusal is no sign that the part can be read. */
+    @Test
+    fun anOlderSuccessGivesNoNewTries() = world {
+        repeat(5) {
+            val good = hold("members")
+            begin { conversations.mentionable("team", channel) }
+            fails["members"] = ::noChannel
+            val question = hold("question")
+            begin { conversations.mentionable("team", channel) }
+            release(good)
+            release(question)
+            later(1_000)
+            fails.clear()
+        }
+        val asks = count("members")
+        begin { conversations.mentionable("team", channel) }
+        assertEquals("given up", asks, count("members"))
+    }
+
+    /** The part was given up, and then the whole channel is lost and comes back: that may have been the part's reason. */
+    @Test
+    fun aPageThatIsLetInAgainGivesNewTries() = world {
+        fails["pins"] = ::noChannel
+        repeat(5) { begin { pins.reload(channel) }; later(1_000); if (it < 3) reconnect() }
+        closedSeconds(60, every = 5)
+        val asks = count("pins")
+        closedSeconds(60, every = 5)
+        assertEquals("given up", asks, count("pins"))
+        fails.clear()
+        fails["page"] = ::noChannel
+        begin { messages.refreshLatest(channel) }
+        fails.clear()
+        // The channel was asked about a while ago.
+        later(LostChannels.FIRST_PAUSE_MS + 1_000)
+        assertShown("asked for again")
+    }
+
+    /** Pages were refused before, so their pause has grown: a part heard during the question waits for none of it and adds nothing to it. */
+    @Test
+    fun aPartThatIsRefusedHasNoPartInThePause() {
+        val waits = listOf(false, true).map { isPartRefused ->
+            var seconds = 0
+            world {
+                suspend fun refusePage() {
+                    fails["page"] = ::noChannel
+                    begin { messages.refreshLatest(channel) }
+                    fails.clear()
+                }
+                repeat(3) {
+                    refusePage()
+                    // Until the question of the pause is out.
+                    val question = if (it == 2) hold("question") else null
+                    val asks = count("question")
+                    repeat(100) { if (isClosed && (question == null || count("question") == asks)) later(1_000) }
+                    if (question != null) {
+                        assertTrue("the pause has grown", isClosed)
+                        if (isPartRefused) messages.noteRefused(channel, ChannelAsk.PINS)
+                        now()
+                        release(question)
+                        later(1_000)
+                    }
+                    assertFalse("round $it, a part: $isPartRefused", isClosed)
+                }
+                refusePage()
+                while (isClosed && seconds < 1_000) {
+                    later(1_000)
+                    seconds++
+                }
+            }
+            seconds
+        }
+        assertEquals(waits[0], waits[1])
+        assertTrue("$waits", waits[0] >= 20)
+    }
+
     /** A right to manage is no refusal of the channel. */
     @Test
     fun invitationsThatMayNotBeReadCloseNothing() = world {
@@ -631,7 +726,13 @@ class RefusalHeardTest {
     fun aRealLossUsesNoTriesUp() = world {
         repeat(5) {
             for (kind in listOf("page", "question", "pins", "saved", "thread")) fails[kind] = { httpError(403) }
+            // All of them are out when the first refusal is heard.
+            val late = listOf("page", "pins", "saved", "thread").map(::hold)
+            begin { pins.reload(channel) }
+            begin { saved.connected() }
+            begin { threads.noteMissed(root) }
             begin { messages.refreshLatest(channel) }
+            for (gate in late) release(gate)
             reconnect()
             assertHidden("loss $it")
             fails.clear()

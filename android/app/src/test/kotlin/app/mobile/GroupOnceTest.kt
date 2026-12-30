@@ -970,7 +970,7 @@ class GroupOnceTest {
         val id = server.made.single()
         listFails = false
         conversations.refresh("team")
-        closed.set(setOf(id), mapOf(id to Closing(1, isOfPages = true)), setOf(id))
+        closed.set(setOf(id), mapOf(id to Closing(1, pagesAt = 1)), setOf(id))
         val gate = CompletableDeferred<Unit>()
         api.byId = {
             gate.await()
@@ -1143,7 +1143,7 @@ class GroupOnceTest {
         window.pressLater()
         scope.advanceUntilIdle()
         val id = server.made.single()
-        closed.set(setOf(id), mapOf(id to Closing(1, isOfPages = true)), setOf(id))
+        closed.set(setOf(id), mapOf(id to Closing(1, pagesAt = 1)), setOf(id))
         val retried = mutableListOf<String>()
         val presses = scope.launch(UnconfinedTestDispatcher(scope.testScheduler)) { closed.presses.collect { retried += it } }
         window.openEarlier()

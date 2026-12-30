@@ -135,7 +135,7 @@ internal class LostChannels(
         synchronized(pauses) {
             for ((id, closing) in closings) {
                 val pause = pauses[id]?.takeIf { it.couldBeRead && !it.over && id != asking && closing.at > it.refusedAt } ?: continue
-                if (closing.isOfPages) start(id, Pause(longer(if (pause.readable) pause.refusals else pause.length), pause.listings, readable = false)) else pause.over = true
+                if (closing.pagesAt > pause.refusedAt) start(id, Pause(longer(if (pause.readable) pause.refusals else pause.length), pause.listings, readable = false)) else pause.over = true
             }
             // Those that wait were not let in: the refusal is the answer to the question itself, or says the same. The one that is
             // asked about now is dealt with there.
@@ -197,6 +197,7 @@ internal class LostChannels(
                     turns[candidate.id.lowercase()] = ++questions
                     asking = candidate.id.lowercase()
                 }
+                val askedAt = messages.reactions.nextMoment()
                 val answer = messages.askAccess(candidate.id)
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
                 // A leave, a removal or a read that took the note away since, whatever has become of it: the answer is older.
@@ -222,7 +223,7 @@ internal class LostChannels(
                 }
                 // Refused again while it was asked: that is newer than this answer.
                 val closing = messages.closedChannels.closings.value[candidate.id.lowercase()]?.takeIf { answer == ChannelAnswer.Readable }
-                if (closing != null) askAgain(candidate.id, asked.listings, closing)
+                if (closing != null) askAgain(candidate.id, asked.listings, closing, isOfPages = closing.pagesAt > askedAt)
                 else pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id !in messages.closedChannels, refusedAt = if (answer == ChannelAnswer.Readable) 0 else null)
                 synchronized(pauses) { asking = null }
                 // One heard since that look was left to this question.
@@ -319,13 +320,13 @@ internal class LostChannels(
         }
     }
 
-    /** The channel could be read, but a refusal was heard meanwhile: once more, at once unless pages are refused again and again. */
-    private suspend fun SignedIn.askAgain(channelId: String, listings: Int, closing: Closing) = write {
+    /** The channel could be read, but a refusal was heard meanwhile, also of a page if [isOfPages]: once more, at once unless pages are refused again and again. */
+    private suspend fun SignedIn.askAgain(channelId: String, listings: Int, closing: Closing, isOfPages: Boolean) = write {
         val key = channelId.lowercase()
         val isAtOnce = synchronized(pauses) {
             val refusals = pauses[key]?.let { if (it.readable) it.refusals else it.length } ?: 0
-            val isAtOnce = !closing.isOfPages || refusals == 0L
-            val next = if (closing.isOfPages) Pause(longer(refusals), listings, readable = false) else Pause(LONGEST_PAUSE_MS, listings, readable = true, refusals)
+            val isAtOnce = !isOfPages || refusals == 0L
+            val next = if (isOfPages) Pause(longer(refusals), listings, readable = false) else Pause(LONGEST_PAUSE_MS, listings, readable = true, refusals)
             start(key, next.also { it.over = isAtOnce }, closing.at)
             isAtOnce
         }

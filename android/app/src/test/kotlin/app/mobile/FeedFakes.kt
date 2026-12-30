@@ -66,6 +66,15 @@ fun serverMessage(
         attachments = attachments,
     )
 
+/** Requests without a pause between them never end in virtual time: a test then fails here. */
+class RequestLimit(private val most: Int = 20_000) {
+    private var asked = 0
+
+    fun count(name: String) {
+        if (++asked > most) throw AssertionError("requests for $name without end")
+    }
+}
+
 /**
  * The server's message list for one channel, with its paging (oldest first, newest page without a
  * cursor) and its idempotent create on (author, clientMsgId). [createFailure] runs before the

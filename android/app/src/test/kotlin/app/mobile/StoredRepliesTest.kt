@@ -262,7 +262,7 @@ class StoredRepliesTest {
     fun aClosedChannelHoldsItsRepliesUntilItOpens() = world {
         base.dao.drafts.value = listOf(row("one", 1))
         val next = Process(this)
-        next.messages.closedChannels.set(setOf(base.channel), mapOf(base.channel to Closing(1, isOfPages = true)), emptySet())
+        next.messages.closedChannels.set(setOf(base.channel), mapOf(base.channel to Closing(1, pagesAt = 1)), emptySet())
         next.list()
         assertEquals(DrainResult.Retry, next.pass())
         assertTrue(api.created.isEmpty())
@@ -273,7 +273,7 @@ class StoredRepliesTest {
         val gate = CompletableDeferred<Unit>()
         api.heldWrite = gate
         next.send("two", "three")
-        next.messages.closedChannels.set(setOf(base.channel), mapOf(base.channel to Closing(1, isOfPages = true)), emptySet())
+        next.messages.closedChannels.set(setOf(base.channel), mapOf(base.channel to Closing(1, pagesAt = 1)), emptySet())
         gate.complete(Unit)
         now()
         assertEquals(listOf("one", "two"), api.created.map { it.first })

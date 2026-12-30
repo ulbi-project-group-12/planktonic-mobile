@@ -81,8 +81,12 @@ class FakePinsApi(private val messages: FakeMessagesApi) : PinsApi {
         return answer
     }
 
-    override suspend fun pinsList(channelId: UUID): PinsList200Response =
-        answer("list", failures.removeFirstOrNull() ?: failure?.invoke(), channelId, PinsList200Response(if (channelId == CHANNEL) list() else emptyList()))
+    private val limit = RequestLimit()
+
+    override suspend fun pinsList(channelId: UUID): PinsList200Response {
+        limit.count("pins")
+        return answer("list", failures.removeFirstOrNull() ?: failure?.invoke(), channelId, PinsList200Response(if (channelId == CHANNEL) list() else emptyList()))
+    }
 
     private suspend fun write(name: String, channelId: UUID, messageId: UUID, on: Boolean): PinsList200ResponsePinsInner? {
         val row = messages.server.firstOrNull { it.id == messageId && it.deletedAt == null }
