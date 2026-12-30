@@ -13,13 +13,17 @@ import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -190,11 +194,16 @@ class PushRegistrar(
         if (!source.available) return
         val sent = lastSent
         if (sent != null && sent.signIn == signIns.current && clock() - sent.at < RESEND_MS) return
-        scope.launch { register() }
+        registerInBackground()
     }
 
-    fun onNewToken(token: String) {
-        scope.launch { register(token) }
+    fun onNewToken(token: String) = registerInBackground(token)
+
+    /** For the sign-in of this moment only: a call without an answer ends with it, and holds up no registration of the next. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun registerInBackground(known: String? = null) {
+        val signIn = signIns.current ?: return
+        scope.launch { signIns.changes.mapLatest { if (it == signIn) signIns.boundOr(false, signIn) { register(known) } }.first() }
     }
 
     /** True when the server has the token. A failure waits for the next launch, sign-in or token. */
@@ -223,11 +232,17 @@ class PushRegistrar(
 
     override suspend fun onSignOut() {
         if (!source.available || !state.registered) return
+        // FCM goes on deleting whether it is waited for or not, so the deletion keeps [lock] to its end: the next
+        // sign-in reads its token only after it, never the one that is about to go (UL-1017). In line for [lock] at
+        // once, so before the next sign-in, whose session is not saved yet.
+        val deletion = scope.launch(start = CoroutineStart.UNDISPATCHED) { deleteToken() }
         // Also runs before a new session is saved: never hold a sign-in up for long.
-        withTimeoutOrNull(DELETE_TIMEOUT_MS) { deleteToken() }
+        withTimeoutOrNull(DELETE_TIMEOUT_MS) { deletion.join() }
     }
 
     private suspend fun deleteToken() = lock.withLock {
+        // An earlier deletion that was slow has done it.
+        if (!state.registered) return@withLock
         try {
             source.delete()
             state.registered = false

@@ -28,11 +28,13 @@ import app.mobile.profile.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
@@ -244,6 +246,8 @@ class AuthRepository @Inject constructor(
     // Loads in the order they were asked: one that answers after a later one was stored is dropped.
     private val loadsAsked = AtomicLong(0)
     private var lastLoadStored = 0L
+    // The sign-ins that are being signed out of.
+    private val signingOutOf = MutableStateFlow(emptySet<Int?>())
     // The sign-in the last sign-out ended; read and written in [SignIns.change].
     private var signedOut: Int? = null
 
@@ -418,6 +422,12 @@ class AuthRepository @Inject constructor(
     /** [signIn] as it changes; a token refresh keeps it. */
     val signIns: Flow<Int?> = signInWork.changes
 
+    /** The current sign-in is being signed out of. Here and not in a screen: a new one must see it too (UL-1017). */
+    val isSigningOut: Boolean get() = signIn.let { it != null && it in signingOutOf.value }
+
+    /** [isSigningOut] as it changes. */
+    val signingOut: Flow<Boolean> = combine(signingOutOf, signInWork.changes) { _, _ -> isSigningOut }.distinctUntilChanged()
+
     /** Grows when a password reset has ended the sign-ins that waited for their second factor. */
     val unfinishedEnded: StateFlow<Int> = signInWork.unfinishedEnded
 
@@ -544,12 +554,22 @@ class AuthRepository @Inject constructor(
      * locally. Offline or without an answer for 10 seconds, the local session still ends: the server one expires with its refresh token.
      * False when another sign-in started meanwhile: that session and its data are left alone; also when
      * another call has ended this one. Once started it runs to its end: a caller that is cancelled during
-     * the request (a closed screen) must not leave the user signed in.
+     * the request (a closed screen) must not leave the user signed in. Throws when the data could not be erased:
+     * the session is over all the same, and [AccountCleanup] erases it at once and at the next start.
      */
     suspend fun signOut(): Boolean = withContext(NonCancellable) {
         // Before anything that waits: the 401 of the request, or the end of the process, looks like a session the
         // server ended, and then the unsent messages would be kept.
         val asked = store.noteSignOut()
+        signingOutOf.update { it + asked?.signIn }
+        try {
+            endSession(asked)
+        } finally {
+            signingOutOf.update { it - asked?.signIn }
+        }
+    }
+
+    private suspend fun endSession(asked: LastSignIn?): Boolean {
         // Also before the request: if the note does not reach the disk, nothing else tells the next process.
         signOutHooks.forEach {
             try {
@@ -563,9 +583,11 @@ class AuthRepository @Inject constructor(
         val ending = store.session.value?.takeIf { it.signIn == asked?.signIn }
         if (ending != null) {
             try {
-                withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
+                val answered = withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
                     signInWork.bound(ending.signIn) { logoutApi { authLogout(AuthLogoutRequest(ending.tokens.refreshToken)) } }
+                    true
                 }
+                if (answered == null && BuildConfig.DEBUG) Log.w("AuthRepository", "logout: no answer in ${LOGOUT_TIMEOUT_MS / 1_000} s")
             } catch (_: IOException) {
                 // Offline, or the sign-in is over.
             } catch (error: Exception) {
@@ -573,7 +595,7 @@ class AuthRepository @Inject constructor(
                 if (BuildConfig.DEBUG) Log.w("AuthRepository", "logout: ${error::class.simpleName}: ${error.message}")
             }
         }
-        signInWork.change {
+        return signInWork.change {
             // No session is no proof that it is this one's end: another may have begun and ended meanwhile.
             if (store.last?.signIn != asked?.signIn) return@change false
             if (asked != null && asked.signIn == signedOut) return@change false

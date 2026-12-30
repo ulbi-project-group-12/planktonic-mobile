@@ -31,6 +31,7 @@ import app.mobile.workspace.PendingInvite
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -142,7 +143,20 @@ class AuthViewModel @Inject constructor(
     private var completing = false
     private var formJob: Job? = null
 
+    /** A sign-out runs: it may wait for the server for up to 10 seconds. */
+    val signingOut: StateFlow<Boolean> = repository.signingOut.stateIn(viewModelScope, SharingStarted.Eagerly, repository.isSigningOut)
+
     init {
+        // First of all: what follows may already have something to say to this sign-in.
+        viewModelScope.launch {
+            repository.signIns.collect {
+                confirmationLink = ""
+                // What was done in one sign-in is no news to the next, whoever ended it.
+                noticeState.value = null
+            }
+        }
+        // Apart: it waits while an account is being cleared, and the next sign-in may begin meanwhile.
+        viewModelScope.launch { repository.signIns.collect { if (it == null) linkedAccounts.forgetEndedSession() } }
         // Keep the stored profile current (email confirmed on the web, a new name); offline it stays.
         viewModelScope.launch { repository.refreshProfile() }
         // A sign-in link that opened the app (UL-513): spent once, after any form in flight.
@@ -171,12 +185,6 @@ class AuthViewModel @Inject constructor(
             github.forgetStale()
             apple.forgetStale()
             linkedAccounts.forgetStale()
-        }
-        viewModelScope.launch {
-            repository.signIns.collect {
-                confirmationLink = ""
-                if (it == null) linkedAccounts.forgetEndedSession()
-            }
         }
         viewModelScope.launch { pendingChannelInvite.follow() }
         // A finished password reset: the ticket and its recovery are over, also while a code is on its way.
@@ -488,6 +496,7 @@ class AuthViewModel @Inject constructor(
     fun resendConfirmation() = submit(Notice.CONFIRMATION_SENT) { repository.resendConfirmation() }
 
     fun signOut() {
+        if (repository.isSigningOut) return
         // Nothing of this session must go on into the signed-out screen.
         formJob?.cancel()
         formState.value = FormState()
@@ -496,11 +505,19 @@ class AuthViewModel @Inject constructor(
         googleJob?.cancel()
         googleState.value = null
         addPasskeyState.value = FormState()
+        noticeState.value = null
         // Started at once: a screen closed right after the tap must not drop the sign-out.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (!repository.signOut()) return@launch
+            val isOver = try {
+                repository.signOut()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Room failed. The session is over all the same, and the erase is repeated without this screen.
+                true
+            }
+            if (!isOver) return@launch
             formState.value = FormState()
-            noticeState.value = null
             destinationState.value = null
         }
     }
@@ -514,10 +531,12 @@ class AuthViewModel @Inject constructor(
         if (formState.value.busy) return
         formState.value = FormState(busy = true)
         noticeState.value = null
+        val signIn = repository.signIn
         formJob = viewModelScope.launch {
             val result = action()
             formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })
-            if (result == AuthResult.Success) noticeState.value = onSuccess
+            // Only to the one who asked: the address may be the last account's by now.
+            if (result == AuthResult.Success && repository.signIn == signIn) noticeState.value = onSuccess
         }
     }
 

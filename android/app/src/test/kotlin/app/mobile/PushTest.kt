@@ -11,9 +11,14 @@ import app.mobile.push.PushState
 import app.mobile.push.PushTarget
 import app.mobile.push.PushTokenSource
 import app.mobile.push.RegisterPushDeviceRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runCurrent
@@ -245,6 +250,118 @@ class PushTest {
         store.save(Tokens("a2", "r2"))
         runCurrent()
         assertEquals(listOf("fcm-1", "fcm-2"), api.registered.map { it.token })
+    }
+
+    @Test
+    fun aNewTokenWithoutAnAnswerDoesNotHoldTheNextSignInsRegistration() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val hanging = object : PushDevicesApi {
+            override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
+                api.register(body)
+                if (body.token == "fcm-new") awaitCancellation()
+                return api.answer()
+            }
+        }
+        val registrar = PushRegistrar(source, SessionApi(hanging), store.signIns, state, "1.2.3", backgroundScope)
+        registrar.start()
+        runCurrent()
+        registrar.onNewToken("fcm-new")
+        // Waits behind it, and goes with it.
+        registrar.onForeground()
+        registrar.onNewToken("fcm-old")
+        runCurrent()
+        store.signIns.change {
+            registrar.onSignOut()
+            store.save(Tokens("a2", "r2"))
+        }
+        runCurrent()
+
+        assertEquals(0, testScheduler.currentTime)
+        assertEquals(listOf("fcm-1", "fcm-new", "fcm-2"), api.registered.map { it.token })
+    }
+
+    /** As FCM: it deletes to the end, also when nobody waits, and gives out the old token until then. */
+    private class SlowPushTokenSource(private val scope: CoroutineScope, private val millis: Long) : PushTokenSource {
+        override val available = true
+        var current = "fcm-1"
+        var deletions = 0
+
+        override fun prepare() = Unit
+
+        override suspend fun token(): String = current
+
+        override suspend fun delete() {
+            deletions++
+            scope.async {
+                delay(millis)
+                current = "fcm-2"
+            }.await()
+        }
+    }
+
+    @Test
+    fun aDeletionSlowerThanFiveSecondsEndsBeforeTheNextTokenIsRead() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val slow = SlowPushTokenSource(backgroundScope, 20_000)
+        val registrar = registrar(store, slow)
+        registrar.start()
+        runCurrent()
+        store.signIns.change {
+            store.save(null)
+            registrar.onSignOut()
+        }
+        assertEquals("the sign-out waits no longer", 5_000, testScheduler.currentTime)
+        store.signIns.change { store.save(Tokens("b", "s")) }
+        advanceTimeBy(14_999)
+        assertEquals("the token that is about to go is not sent", listOf("fcm-1"), api.registered.map { it.token })
+        advanceTimeBy(2)
+
+        assertEquals(listOf("fcm-1", "fcm-2"), api.registered.map { it.token })
+        assertTrue(state.registered)
+    }
+
+    @Test
+    fun aSecondSignOutHookDeletesNothingTwice() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val slow = SlowPushTokenSource(backgroundScope, 7_000)
+        val registrar = registrar(store, slow)
+        registrar.start()
+        runCurrent()
+        store.signIns.change {
+            store.save(null)
+            registrar.onSignOut()
+        }
+        // As [AuthRepository.beginSession] does right after it.
+        store.signIns.change {
+            registrar.onSignOut()
+            store.save(Tokens("b", "s"))
+        }
+        advanceTimeBy(60_000)
+
+        assertEquals(1, slow.deletions)
+        assertEquals("fcm-2", api.registered.last().token)
+        assertTrue(state.registered)
+    }
+
+    /** UL-783: the mark would have the next launch delete a token that no session has. */
+    @Test
+    fun aTokenReadAfterTheEndLeavesNoMark() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val read = CompletableDeferred<Unit>()
+        val waiting = object : PushTokenSource by source {
+            override suspend fun token(): String {
+                read.await()
+                return "fcm-1"
+            }
+        }
+        val registration = async { registrar(store, waiting).register() }
+        runCurrent()
+        store.save(null)
+        read.complete(Unit)
+
+        assertFalse(registration.await())
+        assertFalse(state.registered)
+        assertTrue(api.registered.isEmpty())
     }
 
     /** UL-619, from the gate of #109: whoever waits for a replaced opening is told at once. */

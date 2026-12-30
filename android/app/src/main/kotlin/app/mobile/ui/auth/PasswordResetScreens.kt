@@ -235,20 +235,32 @@ fun ResetLinkInBrowser(appLinks: AppLinks) {
         }
         onPauseOrDispose {}
     }
-    if (choice.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            stringResource(R.string.reset_in_browser),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        choice.forEach { browser ->
-            OutlinedButton(onClick = { if (!open(browser)) choice = choice - browser }) {
-                Text(stringResource(R.string.reset_open_in, browser.label))
+    if (link == null) return
+    // There before its content: TalkBack reads what changes in a live region, not a new one.
+    Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        if (busy) {
+            BrowserNote(R.string.reset_waiting)
+        } else if (choice.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                BrowserNote(R.string.reset_in_browser)
+                choice.forEach { browser ->
+                    OutlinedButton(onClick = { if (!open(browser)) choice = choice - browser }) {
+                        Text(stringResource(R.string.reset_open_in, browser.label))
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun BrowserNote(@StringRes text: Int) {
+    Text(
+        stringResource(text),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
 }
 
 private data class Browser(val packageName: String, val label: String, val preinstalled: Boolean)
