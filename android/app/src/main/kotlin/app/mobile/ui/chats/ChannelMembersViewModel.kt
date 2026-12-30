@@ -144,7 +144,7 @@ class ChannelMembersViewModel @Inject constructor(
         this.slug = slug
         this.channelId = channelId
         val visit = channelId to visits
-        if (renewed != visit) closedChannels.renew(channelId, ChannelAsk.MEMBERS)
+        if (renewed != visit) members.renew(channelId)
         renewed = visit
         read()
         watchJob?.cancel()
@@ -175,7 +175,7 @@ class ChannelMembersViewModel @Inject constructor(
 
     /** "Try again". */
     fun load() {
-        closedChannels.renew(channelId, ChannelAsk.MEMBERS)
+        members.renew(channelId)
         read()
     }
 

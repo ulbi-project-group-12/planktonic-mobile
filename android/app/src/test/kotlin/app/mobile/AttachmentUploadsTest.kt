@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ClosedChannels
 import app.mobile.auth.Tokens
 import app.mobile.data.Clock
 import app.mobile.files.AttachmentUploads
@@ -67,6 +68,7 @@ class AttachmentUploadsTest {
     private val api = FakeFilesApi(now = { 0L })
     private val storage = FakeUploadStorage()
     private val access = ChannelAccess()
+    private val closed = ClosedChannels()
     private lateinit var picker: PickedFilesProvider
 
     @Before
@@ -83,7 +85,7 @@ class AttachmentUploadsTest {
             override fun elapsedRealtime() = testScheduler.currentTime
         }
         val files = if (toJpeg == null) UploadFiles(context, io ?: dispatcher) else UploadFiles(context, io ?: dispatcher, toJpeg)
-        block(AttachmentUploads(SessionApi(api), tokens.signIns, files, storage, clock, scope, access = access))
+        block(AttachmentUploads(SessionApi(api), tokens.signIns, files, storage, clock, scope, access = access, closed = closed))
         scope.cancel()
         runCurrent()
     }
@@ -143,6 +145,24 @@ class AttachmentUploadsTest {
         uploads.attach(channel, listOf(text()))
         runCurrent()
         assertEquals(0, access.observeLosses(channel).first())
+    }
+
+    /** UL-1077: also once its chip is gone; the right to upload is another matter. */
+    @Test
+    fun onlyNoSuchChannelClosesTheChannel() = test { uploads ->
+        val refused = mutableListOf<String>()
+        closed.onRefused = { id, _, _, _ -> refused += id }
+        for (code in listOf("channel.forbidden", "file.forbidden")) {
+            api.createAnswer = { throw httpError(403, """{"code":"$code"}""") }
+            uploads.attach(channel, listOf(text()))
+            runCurrent()
+        }
+        assertEquals(emptyList<String>(), refused)
+
+        api.createAnswer = { throw httpError(404, """{"code":"channel.not_found"}""") }
+        uploads.attach(channel, listOf(text()))
+        runCurrent()
+        assertEquals(listOf(channel), refused)
     }
 
     @Test

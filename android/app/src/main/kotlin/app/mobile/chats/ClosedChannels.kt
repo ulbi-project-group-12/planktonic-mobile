@@ -50,6 +50,7 @@ sealed interface ChannelAsk {
         val NAMES = Part("names")
         val RIGHTS = Part("rights")
         val MEMBERS = Part("members")
+        val INVITATIONS = Part("invitations")
         val PARTICIPANTS = Part("participants")
 
         fun thread(rootId: String) = Part("thread ${rootId.lowercase()}")
@@ -109,15 +110,17 @@ class ClosedChannels(private val file: SecretFile? = null) {
      */
     suspend fun refuse(channelId: String, ask: ChannelAsk, signIn: Int, onlyIfHere: Boolean = false) = onRefused(channelId, ask, signIn, onlyIfHere)
 
-    /** [request] for [ask] of the channel: a refusal of the channel is told, and thrown on. */
-    internal suspend fun <T> SignedIn.telling(channelId: String, ask: ChannelAsk, isRefusal: (HttpException) -> Boolean = HttpException::isChannelRefusal, request: suspend () -> T): T {
+    /** [request] for [ask] of the channel: a refusal of the channel is told, and thrown on. [isWhole]: with its answer all of the part is there. */
+    internal suspend fun <T> SignedIn.telling(
+        channelId: String, ask: ChannelAsk, isWhole: Boolean = true, isRefusal: (HttpException) -> Boolean = HttpException::isChannelRefusal, request: suspend () -> T,
+    ): T {
         val answer = try {
             request()
         } catch (error: HttpException) {
             if (isRefusal(error)) refuse(channelId, ask, signIn)
             throw error
         }
-        if (ask is ChannelAsk.Part) noteAnswered(channelId, ask)
+        if (isWhole && ask is ChannelAsk.Part) noteAnswered(channelId, ask)
         return answer
     }
 

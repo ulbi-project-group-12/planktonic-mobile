@@ -122,6 +122,28 @@ class PinsFeedTest {
         assertEquals(emptyList<String>(), world.server.writeNames())
     }
 
+    /** UL-1077: the refusal of a press closes the channel for one read, which takes the word on it from nobody. */
+    @Test
+    fun whatWentWrongIsStillSaidWhenTheChannelIsBackSoon() = feedTest {
+        val server = world.api
+        for (isLong in listOf(false, true)) {
+            if (isLong) server.accessAnswer = { httpError(503) }
+            world.server.writes += noChannel() to false
+            model.setPinned(item(2), on = true)
+            settle()
+            assertEquals(isLong, world.channel in world.messages.closedChannels)
+            if (isLong) {
+                world.later(20_000)
+                server.accessAnswer = { null }
+                world.later(60_000)
+            } else {
+                assertNotNull(model.notice.value)
+            }
+            assertFalse(world.channel in world.messages.closedChannels)
+            if (isLong) assertNull("of what is long past", model.notice.value)
+        }
+    }
+
     @Test
     fun whatWentWrongIsTold() = feedTest(pinned = listOf(1)) {
         val cases = listOf(

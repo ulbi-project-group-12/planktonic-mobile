@@ -312,7 +312,8 @@ class OpenThread internal constructor(
     /** Nobody shows the thread any more: late answers and events change nothing. [forgets]: nor does anything stay of it. */
     fun close(forgets: Boolean = false) = synchronized(lock) {
         closed = true
-        runner?.cancel()
+        // Else a read that is out ends by itself: a refusal of the channel counts all the same.
+        if (forgets) runner?.cancel()
         retry?.cancel()
         heldReplies.clear()
         heldRoot = null

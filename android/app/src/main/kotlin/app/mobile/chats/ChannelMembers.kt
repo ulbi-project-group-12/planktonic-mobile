@@ -76,6 +76,9 @@ class ChannelMembers @Inject constructor(
     /** The api and the web share it. */
     private val origin = (configuration as? AppConfiguration.Ready)?.apiBaseUrl.orEmpty()
 
+    /** The reader asks for them, or comes to them: see [ClosedChannels.renew]. */
+    fun renew(channelId: String) = listOf(ChannelAsk.MEMBERS, ChannelAsk.INVITATIONS).forEach { closed.renew(channelId, it) }
+
     fun link(slug: String, channelId: String, inviteId: String): String = ChannelInviteLink(slug, channelId, inviteId).url(origin)
 
     /** The invitations are asked for only when the roster allows it. */
@@ -93,8 +96,9 @@ class ChannelMembers @Inject constructor(
             return@boundOr failure(error)
         }
         if (!roster.canInvite) return@boundOr MembersRead.Loaded(roster, emptyList())
+        if (!closed.mayAsk(channelId, ChannelAsk.INVITATIONS)) return@boundOr MembersRead.Loaded(roster, null)
         try {
-            val invitations = with(closed) { telling(channelId, ChannelAsk.Press, HttpException::saysNoChannel) { channelsApi { channelListInvites(slug, id) } } }.map {
+            val invitations = with(closed) { telling(channelId, ChannelAsk.INVITATIONS, isRefusal = HttpException::saysNoChannel) { channelsApi { channelListInvites(slug, id) } } }.map {
                 val inviteId = it.id.toString()
                 PendingInvitation(inviteId, it.recipientId.toString(), it.recipientName, it.expiresAt.toInstant(), link(slug, channelId, inviteId))
             }
@@ -125,7 +129,7 @@ class ChannelMembers @Inject constructor(
 
     private suspend fun change(channelId: String, send: suspend SignedIn.() -> MemberChange): MemberChange = signIns.boundOr(MemberChange.SignInEnded) {
         try {
-            with(closed) { telling(channelId, ChannelAsk.Press, HttpException::saysNoChannel) { send() } }
+            with(closed) { telling(channelId, ChannelAsk.Press, isRefusal = HttpException::saysNoChannel) { send() } }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {

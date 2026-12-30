@@ -576,8 +576,9 @@ class ConversationRepository @Inject constructor(
         val id = UUID.fromString(channelId)
         try {
             // Opened before the list said what it is: the channel itself tells.
-            val details = if (row?.kind == ConversationKind.CHANNEL) null else with(closed) { telling(channelId, ChannelAsk.NAMES) { channelsApi { channelGetById(place, id) } } }
+            val details = if (row?.kind == ConversationKind.CHANNEL) null else with(closed) { telling(channelId, ChannelAsk.NAMES, isWhole = false) { channelsApi { channelGetById(place, id) } } }
             if (details != null && details.type in CONVERSATION_TYPES) {
+                closed.noteAnswered(channelId, ChannelAsk.NAMES)
                 val people = listOfNotNull(details.directMessagePeer) + details.groupParticipants.orEmpty()
                 MentionPeople(
                     people.filter { it.active }.map { MentionCandidate(it.userId.toString(), it.name) },
