@@ -213,6 +213,8 @@ public final class TaskStore {
     /// The saves that run or failed, and what is typed (`TaskEditing.swift`). It was there before this
     /// store and stays after it.
     let unsaved: UnsavedTasks
+    /// "My work" (UL-660), made and retired with this store.
+    public let myWork: MyWorkStore
 
     @ObservationIgnored private weak var directory: ChannelDirectory?
     @ObservationIgnored private let ticket: ChannelDirectory.RequestTicket
@@ -237,12 +239,14 @@ public final class TaskStore {
         self.ticket = ticket
         self.unsaved = unsaved
         workspaceSlug = ticket.slug
+        myWork = MyWorkStore(directory: directory, ticket: ticket)
         unsaved.store = self
     }
 
     /// Signed out, or another workspace. What is not saved is the directory's to keep or to drop.
     func retire() {
         retired = true
+        myWork.retire()
         unsaved.leave(self)
         lists = [:]
         cards = [:]
@@ -292,6 +296,7 @@ public final class TaskStore {
     /// The reader lost these channels (lowercased ids), by an event or by a list that lacks them.
     func channelsLost(_ channels: Set<String>) {
         guard !channels.isEmpty else { return }
+        myWork.channelsLost(channels)
         lossCount += 1
         for channel in channels { channelLosses[channel] = lossCount }
         for (key, card) in cards where card.source?.channelID.map({ channels.contains($0.lowercased()) }) == true {
@@ -310,6 +315,7 @@ public final class TaskStore {
         // Kept from an earlier visit to the workspace, and not read since.
         for key in edits.keys { held.insert(String(key.prefix { $0 != "-" })) }
         held.formUnion(unsaved.ledger.shownProjects)
+        held.formUnion(myWork.projectKeys)
         for read in reading.keys {
             switch read {
             case .list(let project): held.insert(project)
@@ -387,6 +393,7 @@ public final class TaskStore {
 
     /// After a reconnect: what was missed is unknown.
     func refresh() {
+        myWork.refreshIfOpened()
         for key in lists.keys { readList(key) }
         for route in shownRoutes { readCard(route) }
     }
@@ -425,6 +432,7 @@ public final class TaskStore {
             }
             if lists[task.projectKey] != nil { readList(task.projectKey) }
             for route in shownRoutes where route.taskKey == task.key { readCard(route) }
+            myWork.changed()
         case "project:added", "project:removed":
             guard let changed = try? event.argument(Membership.self), changed.workspaceSlug == workspaceSlug else { return }
             let project = changed.projectKey
@@ -433,6 +441,7 @@ public final class TaskStore {
             returns[project, default: 0] += 1
             unsaved.ledger.regained()
             read(project)
+            myWork.refreshIfOpened()
         default:
             break
         }
@@ -590,6 +599,7 @@ public final class TaskStore {
         guard loss == .taskGone else { return drop(route.projectKey, failure: loss) }
         lossCount += 1
         taskLosses[route.taskKey] = lossCount
+        myWork.taskLost(route.taskKey)
         unsaved.ledger.lose(route.taskKey)
         refuseEdits { loss.takes($0, with: route) }
         lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
@@ -638,6 +648,7 @@ public final class TaskStore {
     /// Everything kept of a project goes; [failure] says why, nil while it is asked again.
     private func drop(_ projectKey: String, failure: TaskFailure?) {
         epochs[projectKey, default: 0] += 1
+        myWork.projectLost(projectKey)
         unsaved.ledger.lose(projectKey)
         refuseEdits { $0.hasPrefix("\(projectKey)-") }
         columns[projectKey] = nil
