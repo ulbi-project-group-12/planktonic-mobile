@@ -66,6 +66,10 @@ public final class ThreadStore {
         case notLoaded
     }
 
+    /// Refused with the channel again and again while its pages were let in: nothing asks by itself, the reader can.
+    /// Not when the message itself has gone.
+    public var gaveUp: Bool { root == nil && failure == .notAvailable && tries.isUsedUp }
+
     /// What VoiceOver is told when it changes. The closed channel is news of its own, also when the thread
     /// was refused before.
     public var notice: Notice? {

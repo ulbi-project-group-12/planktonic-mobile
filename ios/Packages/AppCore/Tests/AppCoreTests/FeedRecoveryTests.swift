@@ -3756,6 +3756,40 @@ struct RefusedAskerTests {
         #expect(await world.pass(upTo: 10) { feed.pins.pins != nil })
     }
 
+    /// The button of a thread that was given up: there once nothing asks by itself, and gone while a read is out, in a
+    /// closed channel and for a message that has gone.
+    @Test func aThreadThatWasGivenUpOffersAnotherTry() async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail(Asker.thread.part, .missing)
+        Asker.thread.ask(world, feed)
+        let thread = try #require(feed.threads[messageID(1)])
+        #expect(!thread.gaveUp)
+        _ = await closedSeconds(world, of: 10)
+        #expect(thread.gaveUp && !feed.isClosed)
+        await world.server.fail("/messages", .unavailable)
+        feed.noteRefused()
+        #expect(feed.isClosed)
+        await world.server.heal()
+        #expect(await world.pass(upTo: 61) { !feed.isClosed })
+        #expect(thread.gaveUp)
+
+        await world.server.fail(Asker.thread.part, Fault(status: 404, code: "message.not_found"))
+        let asked = await world.server.asked.count { $0.contains("/replies") }
+        let read = await world.server.hold("/replies")
+        thread.reload()
+        #expect(!thread.gaveUp && thread.loading)
+        #expect(await until { await read.reached.raised == 1 })
+        #expect(await world.server.asked.count { $0.contains("/replies") } == asked + 1)
+        await read.release.raise()
+        #expect(await until { thread.failure == .notAvailable })
+        #expect(!thread.gaveUp && !feed.isClosed)
+        await world.server.heal()
+        thread.reload()
+        #expect(await until { thread.root != nil })
+    }
+
     /// An event about a thread that was given up asks for it again.
     @Test func aReplyAsksForAThreadThatWasGivenUp() async {
         let world = await RecoveryWorld()
