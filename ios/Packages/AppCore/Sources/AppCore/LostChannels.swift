@@ -85,6 +85,12 @@ final class LostChannels {
         for id in ids { pauses[id] = nil }
     }
 
+    /// The server has just said what there was to ask: that the channel can be read, or once more that it is lost, also
+    /// to a leave.
+    func noteKnown(_ id: String) {
+        pauses[id] = Pause(until: clock.now + Self.longestPause, length: .zero, retries: false)
+    }
+
     /// A leave has just ended without a clear answer.
     func askLater(about id: String) {
         postpone(id)
@@ -116,8 +122,7 @@ final class LostChannels {
                 guard !Task.isCancelled else { return }
                 switch answer {
                 case .settled: pauses[id] = nil
-                case .readable, .known:
-                    pauses[id] = Pause(until: clock.now + Self.longestPause, length: .zero, retries: false)
+                case .readable, .known: noteKnown(id)
                 case .unclear: postpone(id)
                 case .none, .limited:
                     postpone(id)

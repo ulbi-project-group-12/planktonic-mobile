@@ -191,6 +191,27 @@ struct LateCheckTests {
         #expect(device.app.directory.isClosed(group))
     }
 
+    /// The server has just said it to the leave: the lists after it do not ask once more, and after 10 minutes they do.
+    @Test func aLeaveThatFoundTheRemovalAsksNothingAgainAtOnce() async throws {
+        let device = await removed()
+        await device.server.answerReads((503, "{}"))
+        try await switchAndBack(device) { try await write(on: device) }
+        await device.server.answerReads(nil)
+        let reads = await device.server.reads.count
+        await device.server.leave(.notFound)
+        // Without the pause of the unclear answer: a question would go out at once.
+        device.app.directory.lostChannels.noteMissing([group])
+        let leave = try leave(device)
+        await leave.leave(closing: AppNavigation())
+        await idle(device)
+        await load(device)
+        #expect(leave.left)
+        #expect(await device.server.reads.count == reads)
+        await check(device)
+        #expect(await device.server.reads.count == reads + 1)
+        #expect(written(device) == Kind.allCases)
+    }
+
     /// The leave of another window is out during the check, and decides by its own answer.
     @Test(arguments: [OutboxServer.Leave.accepted, .notFound])
     func theLeaveOfAnotherWindow(answer: OutboxServer.Leave) async throws {
@@ -215,7 +236,7 @@ struct LateCheckTests {
 
     // MARK: back in the channel
 
-    enum Return: CaseIterable { case list, failedLoad, page, question, leave, opened }
+    enum Return: CaseIterable { case list, failedLoad, page, question, leave, opened, about, members, thread, pins }
 
     /// A list or a read has had the channel since, and the next event is missed: that loss takes all, as ever.
     @Test(arguments: Return.allCases) func aLossAfterAReturnTakesWhatIsThere(by way: Return) async throws {
@@ -244,6 +265,13 @@ struct LateCheckTests {
             await device.server.failLists(false)
         case .opened:
             directory.noteOpened(Conversation(id: group, people: ["Grace"], isGroup: true, active: true), members: [])
+        // Every other read inside the channel, whichever screen asks: here only the request counts.
+        case .about: _ = try await device.app.client.channelGetById(path: .init(slug: "team", channelId: group)).ok
+        case .members:
+            _ = try await device.app.client.channelListMembers(path: .init(slug: "team", channelId: group)).ok
+        case .thread:
+            _ = try await device.app.client.threadsList(path: .init(channelId: group, messageId: World.root)).ok
+        case .pins: _ = try? await device.app.client.pinsList(path: .init(channelId: group)).ok
         }
         #expect(!directory.hasOnlyNewer(group))
         #expect(written(device) == Kind.allCases)
@@ -283,6 +311,49 @@ struct LateCheckTests {
         #expect(written(device) == Kind.allCases)
         // The row of those lists goes without another reason to load.
         #expect(await until { directory.conversation(for: self.group) == nil })
+    }
+
+    /// The lists of before the removal have brought the row back, and "About channel" reads the group.
+    @Test func theDetailsAfterAnOlderListAreAReturn() async throws {
+        let device = await Device.started()
+        await device.server.makeGroup()
+        await load(device)
+        let directory = device.app.directory
+        let lists = await device.server.gate("team/group-conversations")
+        let loading = Task { await directory.load(workspace: "team") }
+        await lists.arrived.untilRaised()
+        directory.forget(channels: [group])
+        await lists.release.raise()
+        await loading.value
+        await idle(device)
+        try await write(on: device)
+        #expect(directory.hasOnlyNewer(group))
+        let about = try #require(GroupAbout(directory: directory, channelID: group))
+        await about.load()
+        #expect(!about.loadFailed && !about.isUnavailable && !directory.hasOnlyNewer(group))
+        await device.server.close(group)
+        await check(device)
+        #expect(written(device).isEmpty)
+    }
+
+    /// A read from before the removal, answered after it, and a write that the server took: neither ends it.
+    @Test func anOlderReadAndAWriteAreNoReturn() async throws {
+        let device = await Device.started()
+        await device.server.makeGroup()
+        await load(device)
+        let directory = device.app.directory
+        let details = await device.server.gate("channels/\(group)")
+        let about = try #require(GroupAbout(directory: directory, channelID: group))
+        let reading = Task { await about.load() }
+        await details.arrived.untilRaised()
+        directory.forget(channels: [group])
+        await details.release.raise()
+        await reading.value
+        #expect(!about.loadFailed && directory.hasOnlyNewer(group))
+        _ = try await device.app.client.messagesCreate(
+            path: .init(channelId: group), body: .json(.init(body: "sent", clientMsgId: ClientMessageID.make()))
+        ).created
+        #expect(directory.hasOnlyNewer(group))
     }
 
     /// Whichever list names the channel.
@@ -365,7 +436,7 @@ struct LateCheckTests {
     }()
 
     enum Step: CaseIterable {
-        case write, removal, missedLoss, letIn, list, refusedOnceMore, check, read, leaveNotFound, leaveUnclear, leave, restart
+        case write, removal, missedLoss, letIn, list, refusedOnceMore, check, read, details, leaveNotFound, leaveUnclear, leave, restart
     }
 
     /// The model: what is there, whether the server lets the user in, and whether a removal is known that nothing has
@@ -427,6 +498,8 @@ struct LateCheckTests {
                 mustGo = !isIn && !isNewer && !there.isDisjoint(with: [.message, .reply])
             case .read:
                 if await device.app.feed(group).loadLatest() { had() }
+            case .details:
+                if (try? await device.app.client.channelGetById(path: .init(slug: "team", channelId: group)).ok) != nil { had() }
             case .leaveNotFound, .leaveUnclear, .leave:
                 await device.server.leave(step == .leave ? .accepted : step == .leaveUnclear ? .neverArrived : .notFound)
                 await device.server.failDetail(step == .leaveUnclear)

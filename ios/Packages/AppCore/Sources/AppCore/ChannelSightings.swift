@@ -23,6 +23,8 @@ final class ChannelSightings {
     private var everywhere = 0
     private var changes: [String: Int] = [:]
     private var projectsJoined = 0
+    /// Of `SavedOrder`: when the newest list or read that had each channel was asked for.
+    private var reads: [String: Int] = [:]
 
     nonisolated init() {}
 
@@ -31,6 +33,15 @@ final class ChannelSightings {
     func note(_ channelIDs: [String]) {
         for id in channelIDs { counts[id.lowercased(), default: 0] += 1 }
     }
+
+    /// Lists, and every successful GET inside a channel, asked for at [moment]. Not a write or an event: only a read tells
+    /// that a removal heard before it is over (UL-1084).
+    func noteRead(_ channelIDs: [String], askedAt moment: Int) {
+        for id in channelIDs.map({ $0.lowercased() }) { reads[id] = max(reads[id] ?? 0, moment) }
+    }
+
+    /// 0: there is none.
+    func lastRead(of channelID: String) -> Int { reads[channelID.lowercased()] ?? 0 }
 
     func noteEverywhere() { everywhere += 1 }
 
@@ -54,9 +65,12 @@ struct ChannelSightingsMiddleware: ClientMiddleware {
         operationID: String,
         next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
+        // Before it goes out: the server may answer from any moment after this one. Only a read needs it.
+        let askedAt = request.method == .get ? await SavedOrder.next() : nil
         let answer = try await next(request, body, baseURL)
         if (200..<300).contains(answer.0.status.code), let id = Self.channelID(in: request.path) {
             await sightings.note([id])
+            if let askedAt { await sightings.noteRead([id], askedAt: askedAt) }
         }
         return answer
     }

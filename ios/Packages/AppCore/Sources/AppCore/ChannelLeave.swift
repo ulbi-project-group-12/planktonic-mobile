@@ -131,6 +131,7 @@ public final class ChannelLeave {
         left = true
         if !post.accepted, directory.hasOnlyNewer(channelID), !unsent().isEmpty {
             queue?.foundRemoval(channelID)
+            directory.lostChannels.noteKnown(channelID.lowercased())
             // After a workspace switch nothing else has closed the channel.
             if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             return await directory.reload()
@@ -171,10 +172,7 @@ public final class ChannelLeave {
         do {
             _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
             // One that another request heard since is not taken back.
-            if directory.isSameSignIn(ticket) {
-                directory.dropHeldRefusal(of: channelID, before: askedAt)
-                directory.noteHad([channelID], askedAt: askedAt)
-            }
+            if directory.isSameSignIn(ticket) { directory.dropHeldRefusal(of: channelID, before: askedAt) }
             return true
         } catch {
             guard MessageFeed.saysChannelNotFound(error) else { return nil }

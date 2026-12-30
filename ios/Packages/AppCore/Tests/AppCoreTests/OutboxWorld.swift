@@ -481,6 +481,10 @@ actor OutboxServer {
             threadReads += 1
             if closed.contains(parts[2]) { return Self.missing }
             return (200, threadPage(parts[2], parts[4], path))
+        // The pins, the saved ones, the people: every other read inside a closed channel is refused as well.
+        case "channels" where method == "GET" && parts.count > 3 && closed.contains(parts[2]): return Self.missing
+        case "workspaces" where method == "GET" && parts.count > 5 && parts[3] == "channels" && closed.contains(parts[4]):
+            return Self.missing
         case "workspaces" where parts.last == "leave": return try leaveGroup(parts[4])
         case "workspaces" where parts.count == 5 && parts[3] == "channels":
             if detailFails { return Self.unavailable }
