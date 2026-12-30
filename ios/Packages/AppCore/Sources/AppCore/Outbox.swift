@@ -75,6 +75,9 @@ public final class Outbox {
     let pinsPause = ListsPause()
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
+    /// The server refused a channel to a message, a reply or a search of this sign-in, asked for at that moment. Most of
+    /// them need no feed, so the directory hears it (`ChannelDirectory.noteRefused`), which knows whether there is one.
+    @ObservationIgnored var onRefused: (@MainActor (_ channelID: String, _ askedAt: Int) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
     /// restored is sent without the user.
@@ -785,6 +788,7 @@ public final class Outbox {
                 }
                 continue
             }
+            let askedAt = SavedOrder.next()
             do {
                 let files = entry.message.attachments.map(\.fileId)
                 let stored = try await client.messagesCreate(
@@ -812,6 +816,7 @@ public final class Outbox {
                 }
             } catch {
                 guard !retired else { return }
+                noteRefusal(error, askedAt: askedAt, in: channelID)
                 let status = error.apiError?.status
                 let refused = status.map(Self.refusals.contains) ?? false
                 // The server's own wait, whatever became of this message meanwhile, as long as the sign-in
@@ -894,6 +899,7 @@ public final class Outbox {
             let open = entries.filter { $0.channelID == channelID && Self.sought($0) }
             guard let from = open.compactMap(\.afterSeq).min(), let until = open.compactMap(\.searchUntil).max()
             else { return true }
+            let askedAt = SavedOrder.next()
             do {
                 let page = try await client.messagesList(
                     path: .init(channelId: channelID),
@@ -914,11 +920,19 @@ public final class Outbox {
                 }
                 if over { return true }
             } catch {
+                noteRefusal(error, askedAt: askedAt, in: channelID)
                 // A refusal or a server error in this channel says nothing about the others.
                 return !retired && error.apiError?.status != nil
             }
         }
         return true
+    }
+
+    /// The answer to a request about the channel that was asked for at [moment], also of a thread's.
+    func noteRefusal(_ error: any Error, askedAt moment: Int, in channelID: String) {
+        guard MessageFeed.closesChannel(error) else { return }
+        // Without a directory (tests, previews) there is one feed.
+        if let onRefused { onRefused(channelID, moment) } else { feeds[channelID]?.feed?.noteRefused(askedAt: moment) }
     }
 
     /// How long to wait before attempt [attempt] + 1: the backoff, or what the server asked for if

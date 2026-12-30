@@ -159,7 +159,7 @@ private struct ForwardWorld {
         let server = server
         transport = ScriptedTransport { path, _, body in await server.handle(path, body) }
         directory = ChannelDirectory(
-            client: client(FaultyForwardTransport(base: transport), tokens), clock: ManualClock())
+            client: client(FaultyForwardTransport(base: transport), tokens), clock: clock)
     }
 
     func feed(_ channelID: String = general) async throws -> MessageFeed {
@@ -589,8 +589,8 @@ struct ForwardRequestTests {
         #expect(model.hidden == .unconfirmed && model.preview == nil)
     }
 
-    /// A read that succeeded meanwhile is newer than this refusal.
-    @Test func anOldRefusalOfTheSourceDoesNotCloseTheOpenFeed() async throws {
+    /// A read that succeeded meanwhile may have been answered before the access was lost.
+    @Test func anOldRefusalOfTheSourceHidesIt() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
         let feed = try #require(world.directory.keptFeed(general))
@@ -602,8 +602,10 @@ struct ForwardRequestTests {
         await feed.loadLatest()
         await gate.release.raise()
         await press.value
-        #expect(!feed.accessRefused)
-        #expect(model.hidden == .unconfirmed && model.failure == .failed)
+        #expect(feed.accessRefused && model.hidden == .channelUnavailable && model.preview == nil)
+        feed.noteGranted(askedAt: SavedOrder.next())
+        // The message itself still has to be found.
+        #expect(model.hidden == .unconfirmed && model.preview == nil)
     }
 
     /// The sheet is gone by then, the feed is not.
@@ -620,6 +622,46 @@ struct ForwardRequestTests {
         await gate.release.raise()
         await press.value
         #expect(feed.accessRefused)
+    }
+
+    /// The target of a copy was refused, and the sheet or its workspace has gone by then.
+    @Test(arguments: [false, true], [false, true])
+    func aRefusalOfTheTargetCountsWithoutTheSheet(duringTheRead: Bool, byWorkspace: Bool) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold(duringTheRead ? "aroundMessageId" : "/forward")
+        let press = Task { await model.submit() }
+        await gate.arrived.untilRaised()
+        if byWorkspace {
+            await world.directory.load(workspace: "other")
+            await world.directory.load(workspace: "team")
+        } else {
+            model.close()
+        }
+        let feed = try #require(world.directory.feed(for: random, authorID: me))
+        #expect(feed.closings == 0)
+        await gate.release.raise()
+        await press.value
+        #expect(feed.closings == 1)
+        #expect(model.failure == nil && model.copy == nil)
+    }
+
+    /// Another person's feeds hear nothing of it.
+    @Test func aRefusalOfTheTargetOfAnEarlierSignInCountsForNothing() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold("/forward")
+        let press = Task { await model.submit() }
+        await gate.arrived.untilRaised()
+        world.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "b2"))
+        world.directory.reset()
+        await world.directory.load(workspace: "team")
+        let feed = try #require(world.directory.feed(for: random, authorID: me))
+        await gate.release.raise()
+        await press.value
+        #expect(feed.closings == 0)
     }
 
     /// Nothing is told to a sheet that is gone.
@@ -811,10 +853,13 @@ struct ForwardRequestTests {
     @Test func aChannelNotFoundWithAReadableSourceWasTheTarget() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
+        let source = try #require(world.directory.feed(for: general, authorID: me))
+        let target = try #require(world.directory.feed(for: random, authorID: me))
         await world.server.set(channels: [channel(general, "general")], of: "BE")
         await world.server.answer(forwards: refusal(404, "channel.not_found"))
         await model.submit()
         #expect(model.failure == .targetGone)
+        #expect(target.closings == 1 && source.closings == 0)
         #expect(model.preview == "original text")
         #expect(!model.targets.map(\.id).contains(random))
         #expect(!model.canSubmit)
@@ -1084,9 +1129,10 @@ struct ForwardedMessageTests {
         #expect(world.navigation.takeMessageTarget(for: random) == 7)
     }
 
-    /// Another read let the reader in after this request went out, or the feed is another one by now.
+    /// Another read let the reader in after this request went out: the open feed closes until the next one. Not when the
+    /// feed is another one by now.
     @Test(arguments: [true, false])
-    func anOldRefusalOfAnOriginalDoesNotCloseTheOpenFeed(replaced: Bool) async throws {
+    func anOldRefusalOfAnOriginal(replaced: Bool) async throws {
         let world = ForwardWorld()
         _ = try await forwardedRow(world)
         let asked = try #require(world.directory.feed(for: random, authorID: me))
@@ -1104,7 +1150,13 @@ struct ForwardedMessageTests {
         #expect((open === asked) == !replaced)
         await gate.release.raise()
         await press.value
-        #expect(!open.accessRefused)
+        if !replaced { #expect(open.accessRefused) }
+        // No screen shows it: the lists that the refusal asks for lead to a read.
+        #expect(
+            await eventually {
+                await MainActor.run { world.clock.advance(by: .seconds(1)) }
+                return await !open.accessRefused
+            })
         #expect(world.navigation.originalOutcome == .unavailable && world.navigation.showsOriginalOutcome)
     }
 

@@ -617,6 +617,12 @@ struct OutboxRetryTests {
     }
 }
 
+/// For a fake server. An app that asks without end ends the whole run here: no answer and no time limit would stop it, as
+/// its tasks are not the test's.
+func stopAtCap(_ asked: Int, limit: Int = 5_000) {
+    if asked > limit { fatalError("\(Test.current?.name ?? "A test"): more than \(limit) requests") }
+}
+
 /// Polls [condition] on the main actor until it holds, for up to ten seconds: CI is slow and runs
 /// suites side by side.
 @MainActor func until(_ condition: @MainActor () async -> Bool) async -> Bool {

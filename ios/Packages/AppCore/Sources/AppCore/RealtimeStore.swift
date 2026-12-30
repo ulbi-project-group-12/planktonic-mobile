@@ -513,8 +513,7 @@ public final class RealtimeStore {
         await retryAttachments()
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
-            feed.pins.refetch()
-            feed.saved.refetch()
+            feed.refetchLists()
         }
         // Not awaited either: socket events, such as a lost channel, wait for this function. Its
         // failure shows on the Saved screen with its own retry.
@@ -741,7 +740,10 @@ public final class RealtimeStore {
             directory.forget(channels: removed.channelIds)
             await reloadLists()
         case "direct-messages:changed", "channel:updated", "channel:changed":
-            if let channelID { directory.noteChanged(channelID) }
+            if let channelID {
+                directory.noteChanged(channelID)
+                directory.keptFeed(channelID)?.noteMembershipChanged()
+            }
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()

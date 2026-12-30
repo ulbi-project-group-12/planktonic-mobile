@@ -282,6 +282,7 @@ public final class NewConversation: Identifiable {
             let moves = navigation.moves
             let removals = directory.removalCount
             let seen = directory.sightings.count(in: id)
+            let askedAt = SavedOrder.next()
             do {
                 let group = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: id)).ok.body.json
                 // A feed that was refused opens only by a read of its own.
@@ -293,6 +294,9 @@ public final class NewConversation: Identifiable {
                     Conversation(id: id, people: people.map(\.name), isGroup: true, active: people.contains(where: \.active)),
                     members: people.filter(\.active).map { MentionCandidate(userId: $0.userId, name: $0.name) })
             } catch {
+                if MessageFeed.closesChannel(error), directory.isSameSignIn(ticket) {
+                    directory.noteRefused(id, askedAt: askedAt)
+                }
                 guard isLive, earlier?.id == id else { return }
                 if directory.isRemoved(id, after: removals) { return attempt.earlierIsGone() }
                 guard MessageFeed.closesChannel(error) else {

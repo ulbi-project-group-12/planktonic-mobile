@@ -554,6 +554,24 @@ struct ChannelAboutTests {
         #expect(about.loadFailed)
     }
 
+    /// "Channel not found" to any request of the screen closes the channel's feed, until its own read. The right to a change
+    /// alone does not.
+    @Test(arguments: ["GET \(invitesPath)", "POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"], [true, false])
+    func aRefusalClosesTheFeed(key: String, isLoss: Bool) async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        let about = try await world.about()
+        let feed = try world.feed()
+        await world.server.set(key, isLoss ? channelGone : refusal(403, "channel.invite_forbidden"))
+        switch key {
+        case "GET \(invitesPath)": await about.load()
+        case "POST \(invitesPath)": await about.invite(linus)
+        case "DELETE \(invitePath)": await about.revoke(inviteID)
+        default: await about.remove(grace)
+        }
+        #expect(feed.closings == (isLoss ? 1 : 0))
+    }
+
     @Test(arguments: ["POST \(invitesPath)", "DELETE \(invitePath)", "DELETE \(removePath)"])
     func aChangeInAChannelThatIsGoneShowsNothingMore(key: String) async throws {
         let world = ChannelWorld()
@@ -967,6 +985,93 @@ struct ChannelAboutTests {
         #expect(await world.server.count("POST \(leavePath)") == 0)
     }
 
+    /// The leave is what the members are refused for, and it says so itself.
+    @Test func aRefusalDuringALeaveIsTheLeaves() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await about.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", (204, ""))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        #expect(feed.closings == 0)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.left)
+    }
+
+    /// The leave fails, and nothing else tells the feed that the channel was refused.
+    @Test func aRefusalDuringALeaveThatFailsCloses() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await about.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", refusal(403, "channel.leave_forbidden"))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        #expect(feed.closings == 0)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.leaveFailed && feed.closings == 1)
+    }
+
+    /// The answer to the leave is lost, and the reader is in the channel, as the server said before the refusal was heard.
+    @Test(arguments: [false, true]) func aRefusalHeardDuringTheQuestionOfALeaveCounts(heardFirst: Bool) async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await about.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", refusal(500))
+        await world.server.set("GET \(base)", (200, #"{\#(theChannel),"canManageChannel":false}"#))
+        let gate = await world.server.hold(heardFirst ? "POST \(leavePath)" : "GET \(base)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.leaveFailed && feed.closings == (heardFirst ? 0 : 1))
+    }
+
+    /// The leave is another window's: this one's read is refused, and the leave fails.
+    @Test func aRefusalDuringTheLeaveOfAnotherWindowWaitsForItsEnd() async throws {
+        let world = ChannelWorld()
+        let (about, other) = (try await world.about(), try await world.about())
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await other.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", refusal(403))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        #expect(!other.isUnavailable && other.members != nil && other.loadFailed)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.leaveFailed && other.isUnavailable)
+    }
+
     @Test func nothingIsReadWhileALeaveIsOut() async throws {
         let world = ChannelWorld()
         let about = try await world.about()
@@ -1253,6 +1358,17 @@ struct ChannelInvitationTests {
     private let sideAccept = "POST /api/workspaces/side/channels/\(secret)/invites/\(inviteID)/accept"
 
     private let sideBase = "GET /api/workspaces/side/channels/\(secret)"
+
+    /// The invitation is refused, and so is the channel, which is open in a window.
+    @Test func aRefusedInvitationClosesTheFeed() async throws {
+        let world = ChannelWorld()
+        let model = try await world.invited()
+        let feed = try world.feed()
+        await world.server.set("POST \(acceptPath)", refusal(404, "invite.not_found"))
+        await world.server.set("GET \(base)", channelGone)
+        await model.accept(opening: world.navigation)
+        #expect(model.failure == .unavailable && feed.closings == 1)
+    }
 
     /// Removed between the two presses, whether the device has heard of it or not.
     @Test(arguments: [false, true], [channelGone, refusal(500), (offline, "")])

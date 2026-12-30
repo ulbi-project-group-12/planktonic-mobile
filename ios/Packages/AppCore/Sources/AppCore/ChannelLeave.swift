@@ -98,6 +98,7 @@ public final class ChannelLeave {
         leaveFailed = false
         unsentSince = nil
         let queue = directory.leaveBegan(channelID, ticket)
+        let hold = directory.holdRefusals(of: channelID, ticket)
         var asked = directory.membership(of: channelID)
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup
@@ -116,10 +117,12 @@ public final class ChannelLeave {
             isPlainLeave = isPlainLeave && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         }
         queue?.leaveEnded(channelID, readableAt: inGroup == true ? readAt : nil)
+        let refusedAt = directory.endHold(hold, of: channelID)
         guard directory.isSameSignIn(ticket) else { return }
         // From the last answer to the deletion nothing is awaited.
         let isOut = inGroup == false && directory.membership(of: channelID) == asked
         guard isOut || (inGroup != true && isPlainLeave) else {
+            if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             leaveFailed = true
             directory.lostChannels.askLater(about: channelID.lowercased())
             return
@@ -136,13 +139,22 @@ public final class ChannelLeave {
         await directory.reload()
     }
 
+    /// Kept by the directory until the end of the leave.
+    private func keepRefusal(askedAt moment: Int) {
+        if directory.isSameSignIn(ticket) { directory.noteRefused(channelID, askedAt: moment) }
+    }
+
     /// Sends the leave; `inGroup` is nil without a clear answer, `accepted` says that it was a 204.
     private func isInGroupAfterLeave() async -> (accepted: Bool, inGroup: Bool?) {
+        let askedAt = SavedOrder.next()
         do {
             _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
             return (true, false)
         } catch {
-            if Self.isChannelNotFound(error) { return (false, false) }
+            if MessageFeed.saysChannelNotFound(error) {
+                keepRefusal(askedAt: askedAt)
+                return (false, false)
+            }
             // 408 is a proxy giving up on the answer, not a refusal.
             guard let status = error.apiError?.status, (400..<500).contains(status), ![404, 408].contains(status)
             else { return (false, nil) }
@@ -152,16 +164,16 @@ public final class ChannelLeave {
 
     /// What the server says of the group itself; nil without a clear answer.
     private func isInGroup() async -> Bool? {
+        let askedAt = SavedOrder.next()
         do {
             _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            // One that another request heard since is not taken back.
+            if directory.isSameSignIn(ticket) { directory.dropHeldRefusal(of: channelID, before: askedAt) }
             return true
         } catch {
-            return Self.isChannelNotFound(error) ? false : nil
+            guard MessageFeed.saysChannelNotFound(error) else { return nil }
+            keepRefusal(askedAt: askedAt)
+            return false
         }
-    }
-
-    private static func isChannelNotFound(_ error: any Error) -> Bool {
-        let api = error.apiError
-        return api?.status == 404 && api?.code == "channel.not_found"
     }
 }

@@ -218,10 +218,14 @@ struct ChannelDirectoryTests {
 
     @Test func aFailedMessageOfAnArchivedChannelKeepsRetryAndDiscard() async throws {
         let list = ChannelListAnswer(channelJSON("old", archived: false))
-        let directory = ChannelDirectory(client: client(listServer(list), signedIn()), clock: ManualClock())
+        let base = listServer(list)
+        let transport = ScriptedTransport { path, authorization, body in
+            if path.hasSuffix("/messages") { return (403, #"{"code":"message.send_forbidden"}"#) }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
         await directory.load(workspace: "team")
         let feed = try #require(directory.feed(for: archived, authorID: "00000000-0000-4000-8000-000000000001"))
-        // This server has no message route: the send is refused with a 404.
         let id = try #require(feed.enqueue("hello"))
         await feed.deliver(id)
         #expect(feed.outbox.map(\.delivery) == [.failed])
@@ -526,6 +530,8 @@ struct ChannelDirectoryTests {
                 let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
                 return (200, #"{"channelId":"\#(general)","lastReadSeq":"\#(seq)","unreadCount":0,"mentionCount":0}"#)
             }
+            // The names, which are asked for beside the page.
+            if path.hasSuffix("/members") { return (503, "") }
             return await base.answer(path, authorization, body)
         }
         let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())

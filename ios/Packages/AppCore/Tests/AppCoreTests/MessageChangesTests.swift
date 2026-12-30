@@ -93,7 +93,8 @@ private actor Server {
         if path.hasSuffix("/members") {
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[{"userId":"\#(grace)","name":"Grace","role":"MEMBER","canRemove":false}]}"#)
         }
-        return (404, #"{"statusCode":404,"message":"Not found"}"#)
+        // The saved marks: a 404 would be the channel's.
+        return (503, "")
     }
 }
 
@@ -620,7 +621,7 @@ struct MessageChangesTests {
         await server.answerChange {
             await started.raise()
             await release.untilRaised()
-            return refusal(status, "message.refused")
+            return refusal(status, status == 404 ? "message.not_found" : "message.refused")
         }
         feed.changes.beginEdit(id(1))
         feed.type("mine")
@@ -674,7 +675,7 @@ struct MessageChangesTests {
         await server.answerChange {
             await started.raise()
             await release.untilRaised()
-            return refusal(status, "message.refused")
+            return refusal(status, status == 404 ? "message.not_found" : "message.refused")
         }
         // The read after a 404 fails too: only the page knows.
         await server.answerRead { refusal(503, "server.internal") }

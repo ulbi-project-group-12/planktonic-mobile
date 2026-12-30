@@ -334,6 +334,8 @@ private struct ThreadContent: View {
                 if feed.isClosed {
                     // The feed's own button is under this screen on a phone.
                     Button("Try again") { Task { await directory.retryClosed(feed) } }
+                } else if thread.gaveUp {
+                    Button("Try again") { thread.reload() }
                 }
             }
             .padding()

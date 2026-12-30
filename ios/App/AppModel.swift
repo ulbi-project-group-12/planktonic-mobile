@@ -51,7 +51,9 @@ enum AppModel {
             currentUserID: { session.user?.id },
             loadUser: { await session.refreshProfile() },
             retryAttachments: { session.attachments?.reconnect() },
-            checkViewer: { await session.attachments?.checkViewer() ?? true },
+            checkViewer: { [weak directory] in
+                await session.attachments?.checkViewer { directory?.noteRefused($0, askedAt: $1) } ?? true
+            },
             messageDeleted: { session.attachments?.messageDeleted($1, in: $0) },
             token: { tokens.tokens?.accessToken },
             refreshToken: { _ = try? await authenticated.current.authMe() })

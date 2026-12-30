@@ -418,6 +418,25 @@ struct LostChannelsTests {
         #expect(await reads(device, general) <= 1)
     }
 
+    /// Something showed the channel while the question was out: nothing goes, but the refusal was heard.
+    @Test func aLossOvertakenByAReturnOnlyClosesTheChannel() async throws {
+        let device = try await world()
+        try await write("kept", in: general, on: device)
+        let feed = device.app.feed(general)
+        await device.server.close(general)
+        let read = await device.server.gate("?limit=1")
+        await device.app.directory.load(workspace: "team")
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.server.open(general)
+        device.app.directory.noteSeen([general])
+        #expect(feed.closings == 0)
+        await read.release.raise()
+        await idle(device)
+        #expect(bodies(device, general) == ["kept"])
+        #expect(feed.closings == 1)
+    }
+
     /// Only a draft is there.
     @Test func aDraftGoesWithALostChannel() async throws {
         let device = try await world()
@@ -1120,6 +1139,54 @@ struct LostChannelsTests {
         await idle(device)
         #expect(bodies(device, general) == (isBack ? ["old"] : []))
         #expect(bodies(device, group) == ["unsent"])
+    }
+
+    /// The question went out before the reader pressed "Leave" once more, and is answered while that is out.
+    @Test(arguments: [true, false]) func aLostAnswerDuringALeaveWaitsForItsEnd(works: Bool) async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        await device.server.close(group)
+        let feed = device.app.feed(group)
+        let read = await device.server.gate("?limit=1")
+        device.clock.advance(by: LostChannels.firstPause)
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.server.leave(works ? .accepted : .refused)
+        let post = await device.server.gate("/leave")
+        let about = try about(device)
+        let leave = Task { await about.leave(closing: AppNavigation()) }
+        await post.arrived.untilRaised()
+        await read.release.raise()
+        await idle(device)
+        #expect(feed.closings == 0)
+        await post.release.raise()
+        await leave.value
+        #expect(about.left == works && feed.closings == (works ? 0 : 1))
+    }
+
+    /// The answer that the channel is lost comes while lists that still name it are on their way: they bring no name back.
+    /// Lists that are asked for later do.
+    @Test func anOlderListBringsNoLostChannelBack() async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        let directory = device.app.directory
+        let list = await device.server.gate("/group-conversations")
+        let loading = Task { await load(device) }
+        await list.arrived.untilRaised()
+        await device.server.close(group)
+        #expect(await directory.askWhetherLost(group) == .settled)
+        await device.server.failLists(true)
+        await device.server.failConversations(true)
+        await list.release.raise()
+        await loading.value
+        await quiet()
+        #expect(directory.conversation(for: group) != nil, "the older list named it")
+        #expect(directory.title(for: group) == nil && !directory.reaches(group) && directory.isClosed(group))
+        await device.server.failLists(false)
+        await device.server.failConversations(false)
+        await device.server.open(group)
+        await load(device)
+        #expect(directory.title(for: group) != nil && directory.reaches(group) && !directory.isClosed(group))
     }
 
     // MARK: two windows

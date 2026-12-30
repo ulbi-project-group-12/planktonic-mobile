@@ -80,6 +80,8 @@ public final class ChannelSavedMessages {
     @ObservationIgnored private var isWanted = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var triesAfterRefusal = 0
+    /// Those that were refused with the channel.
+    @ObservationIgnored private var tries = RefusedTries()
     private static let triesLimit = 3
     /// For tests: requests that are out, and whether the end of a pause is waited for.
     @ObservationIgnored private(set) var out = 0
@@ -88,11 +90,14 @@ public final class ChannelSavedMessages {
     @ObservationIgnored private let onWriteSettled: @MainActor (String) -> Void
     /// The channel was refused (false), or can be read again.
     @ObservationIgnored private let onAccess: @MainActor (Bool) -> Void
+    /// The server refused the channel while it has no feed here: the directory hears it, and tells this store.
+    @ObservationIgnored private let onRefused: (@MainActor (_ askedAt: Int) -> Void)?
 
     init(
         client: Client, channelID: String, clock: any PauseClock = SystemPauseClock(), pause: ListsPause = ListsPause(),
         onWriteSettled: @escaping @MainActor (String) -> Void = { _ in },
-        onAccess: @escaping @MainActor (Bool) -> Void = { _ in }
+        onAccess: @escaping @MainActor (Bool) -> Void = { _ in },
+        onRefused: (@MainActor (_ askedAt: Int) -> Void)? = nil
     ) {
         self.client = client
         self.channelID = channelID
@@ -100,6 +105,7 @@ public final class ChannelSavedMessages {
         self.pause = pause
         self.onWriteSettled = onWriteSettled
         self.onAccess = onAccess
+        self.onRefused = onRefused
     }
 
     /// The feed that shows these marks: a refusal of either counts for both.
@@ -149,7 +155,7 @@ public final class ChannelSavedMessages {
     /// Joins a read that is out, and returns when nothing is being read.
     func load() async {
         if reading == nil {
-            triesAfterRefusal = 0
+            renewTries()
             want()
         }
         await idle()
@@ -157,6 +163,7 @@ public final class ChannelSavedMessages {
 
     /// The channel opens, or the socket or the channel is back: an answer asked for before may be out of date.
     public func refetch() {
+        guard !gaveUp else { return }
         triesAfterRefusal = 0
         // During a pause nothing could take its place now.
         if pauseEnd == nil { reading = nil }
@@ -166,6 +173,17 @@ public final class ChannelSavedMessages {
     /// The feed is on screen again after something only covered it.
     func noteShown() {
         if isWanted, reading == nil { want() }
+    }
+
+    /// Refused with the channel again and again while the pages were let in: nothing is asked for until `renewTries`.
+    var gaveUp: Bool { tries.isUsedUp }
+
+    func renewTries() { (triesAfterRefusal, tries) = (0, RefusedTries()) }
+
+    /// Given up: no read comes that somebody still waited for.
+    private func forgetWish() {
+        isWanted = false
+        endLost()
     }
 
     private func idle() async {
@@ -179,6 +197,7 @@ public final class ChannelSavedMessages {
 
     private func want() {
         guard !retired else { return }
+        guard !gaveUp else { return forgetWish() }
         guard reading == nil else { return isWanted = true }
         guard pauseEnd == nil else {
             isWanted = true
@@ -203,11 +222,9 @@ public final class ChannelSavedMessages {
 
     private func read() {
         isWanted = false
-        // One place in the order for both.
-        let access = feed?.accessMoment
-        let askedAt = access?.first ?? SavedOrder.next()
+        let askedAt = SavedOrder.next()
         out += 1
-        reading = (askedAt, Task {
+        reading = (askedAt, Task { [feed] in
             defer { out -= 1 }
             // Replaced before it left.
             guard reading?.askedAt == askedAt else { return }
@@ -220,7 +237,7 @@ public final class ChannelSavedMessages {
                 let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
                 land(Set(answer.messageIds), askedAt: askedAt)
             } catch {
-                fail(error, askedAt: askedAt, access: access)
+                fail(error, askedAt: askedAt, toldTo: feed)
             }
         })
     }
@@ -230,33 +247,35 @@ public final class ChannelSavedMessages {
         reading = nil
         // The channel was refused while this was out.
         guard isOpen(since: askedAt) else { return want() }
-        (confirmed, loadFailure, triesAfterRefusal) = ((ids, askedAt), nil, 0)
+        (confirmed, loadFailure) = ((ids, askedAt), nil)
+        renewTries()
         words = words.filter { $0.value.at > askedAt }
         onAccess(true)
         endLost(before: askedAt) { id, wish in ids.contains(id) == wish ? nil : .failed }
         if isWanted { want() }
     }
 
-    private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
+    private func fail(_ error: any Error, askedAt: Int, toldTo asker: MessageFeed?) {
         // Also of a read that another one has replaced.
         let isLimited = pause.hold(after: error, on: clock)
-        guard !retired else { return }
+        guard !retired else { return noteRefusal(error, askedAt: askedAt, toldTo: asker) }
         if reading?.askedAt == askedAt {
             (reading, loadFailure) = (nil, WorkspaceFailure(error))
             endLost(before: askedAt)
         }
-        noteRefusal(error, askedAt: askedAt, access: access)
+        if MessageFeed.closesChannel(error) { tries.noteRefused() }
+        noteRefusal(error, askedAt: askedAt, toldTo: asker)
         if isWanted || isLimited { want() }
     }
 
     // MARK: refusals
 
-    private func noteRefusal(_ error: any Error, askedAt: Int, access: [Int]?) {
-        feed?.noteStillRefused(error, askedAt: access ?? [])
+    /// The whole channel closes, also when no more ids are asked for. [asker]: the feed when the request went out. It is
+    /// kept until the answer, since both it and this store may be over by then while the channel has others.
+    private func noteRefusal(_ error: any Error, askedAt: Int, toldTo asker: MessageFeed?) {
         guard MessageFeed.closesChannel(error) else { return }
-        noteChannelRefused(askedAt: askedAt)
-        // The feed's own read tells whether the channel is closed; it hears of it once.
-        if triesAfterRefusal == 0, feed?.noteRefusedList(askedAt: access ?? []) == false { readAfterRefusal() }
+        if let feed = feed ?? asker { return feed.noteRefused(askedAt: askedAt) }
+        if let onRefused { onRefused(askedAt) } else { noteChannelRefused(askedAt: askedAt) }
     }
 
     /// All that is known goes. A read that is out goes on: its refusal counts, its success only asks for another one.
@@ -264,12 +283,11 @@ public final class ChannelSavedMessages {
         (bar, confirmed, words) = (SavedOrder.next(), nil, [:])
     }
 
-    /// The server refused the channel to a request that was asked for at [moment]. [isDoubtful]: the feed was let in by a
-    /// later one.
-    func noteChannelRefused(askedAt moment: Int, isDoubtful: Bool = false) {
+    /// The server refused the channel to a request that was asked for at [moment].
+    func noteChannelRefused(askedAt moment: Int) {
         guard !retired else { return }
         // A later one was let in, before the access was lost or after it came back: one more read tells.
-        let isDoubtful = isDoubtful || confirmed?.at ?? 0 > moment || words.values.contains { $0.at > moment }
+        let isDoubtful = confirmed?.at ?? 0 > moment || words.values.contains { $0.at > moment }
         close()
         onAccess(false)
         if isDoubtful { wantIfNeeded() }
@@ -277,6 +295,8 @@ public final class ChannelSavedMessages {
 
     /// The channel could be read by a request asked for at [moment].
     func noteChannelGranted(askedAt moment: Int) {
+        tries.noteLetIn()
+        if gaveUp { forgetWish() }
         guard !retired, bar > confirmed?.at ?? 0 else { return }
         // An older one may have been answered before the access was lost. The ids asked for now tell.
         if isOpen(since: moment) { onAccess(true) }
@@ -314,6 +334,7 @@ public final class ChannelSavedMessages {
     /// reader; a press that a later one has overtaken ends without a word.
     public func setSaved(_ saved: Bool, messageID: String) async throws {
         guard !retired else { throw CancellationError() }
+        tries.allowOne()
         try await withCheckedThrowingContinuation { end in
             let press = Press(wish: saved, at: SavedOrder.next(), end: end)
             let before = writes[messageID]
@@ -330,11 +351,12 @@ public final class ChannelSavedMessages {
 
     private func send(_ messageID: String) {
         guard var write = writes[messageID] else { return }
-        let (saved, access) = (write.wish, feed?.accessMoment)
-        (write.at, write.sent, write.lostAt) = (access?.first ?? SavedOrder.next(), saved, nil)
+        let saved = write.wish
+        (write.at, write.sent, write.lostAt) = (SavedOrder.next(), saved, nil)
         writes[messageID] = write
+        let askedAt = write.at
         out += 1
-        Task {
+        Task { [feed] in
             defer { out -= 1 }
             // Checked right before it goes out: by then the client may sign for another account.
             guard !retired else { return }
@@ -344,15 +366,20 @@ public final class ChannelSavedMessages {
                 } else {
                     _ = try await client.savedMessageRemove(path: .init(channelId: channelID, messageId: messageID)).noContent
                 }
-                settle(messageID, nil, access: access)
+                settle(messageID, nil)
             } catch {
-                settle(messageID, error, access: access)
+                settle(messageID, error, askedAt: askedAt, toldTo: feed)
             }
         }
     }
 
-    private func settle(_ messageID: String, _ error: (any Error)?, access: [Int]?) {
-        if let error { pause.hold(after: error, on: clock) }
+    private func settle(
+        _ messageID: String, _ error: (any Error)?, askedAt: Int = 0, toldTo asker: MessageFeed? = nil
+    ) {
+        if let error {
+            pause.hold(after: error, on: clock)
+            noteRefusal(error, askedAt: askedAt, toldTo: asker)
+        }
         guard let write = writes[messageID] else { return }
         let api = error?.apiError
         let isGone = api?.status == 404 && api?.code == "message.not_found"
@@ -364,7 +391,6 @@ public final class ChannelSavedMessages {
         if isDone || isLost, isOpen(since: write.at) {
             words[messageID] = Word(at: SavedOrder.next(), saved: isLost || isDoubtful ? nil : write.sent, hidesRow: isDoubtful && !write.sent)
         }
-        if let error { noteRefusal(error, askedAt: write.at, access: access) }
         guard write.wish == write.sent else { return send(messageID) }
         if isLost {
             writes[messageID]?.lostAt = SavedOrder.next()

@@ -236,6 +236,7 @@ public final class ThreadComposer: ComposerDraft {
                 failAll()
                 continue
             }
+            let askedAt = SavedOrder.next()
             do {
                 let answer = try await client.threadsCreate(
                     path: .init(channelId: channelID, messageId: rootID),
@@ -248,17 +249,26 @@ public final class ThreadComposer: ComposerDraft {
                 if outbox?.noteReplyFailure(error, in: channelID) == true, limited != reply.id {
                     limited = reply.id
                 } else {
-                    fail(reply.id, error)
+                    fail(reply.id, error, askedAt: askedAt)
                 }
             }
         }
         sender = nil
     }
 
-    private func fail(_ id: String, _ error: any Error) {
+    /// The whole channel closes with a refusal of it, whether it has a feed now or not. Any other is about the thread.
+    private func noteRefusal(_ error: any Error, askedAt: Int, ofReply: Bool) {
+        if MessageFeed.closesChannel(error) {
+            noteRefusal(error, askedAt: askedAt)
+        } else if !retired {
+            thread?.noteRefusedWrite(error, ofReply: ofReply)
+        }
+    }
+
+    private func fail(_ id: String, _ error: any Error, askedAt: Int) {
         let status = error.apiError?.status
         let isRefusal = status.map(Outbox.refusals.contains) ?? false
-        if !retired { thread?.noteRefusedWrite(error, ofReply: false) }
+        noteRefusal(error, askedAt: askedAt, ofReply: false)
         // Confirmed meanwhile, by the live event or a read: the answer says nothing about the others.
         guard let index = unsent.firstIndex(where: { $0.id == id }) else { return }
         if status.map({ $0 >= 500 }) ?? true { maybeStored.insert(id) }
@@ -391,11 +401,14 @@ extension ThreadComposer: ChangeTarget {
     }
 
     private func noting<Answer>(_ request: () async throws -> Answer) async throws -> Answer {
+        let askedAt = SavedOrder.next()
         do { return try await request() } catch {
-            if !retired { thread?.noteRefusedWrite(error, ofReply: true) }
+            noteRefusal(error, askedAt: askedAt, ofReply: true)
             throw error
         }
     }
+
+    func noteRefusal(_ error: any Error, askedAt moment: Int) { outbox?.noteRefusal(error, askedAt: moment, in: channelID) }
 }
 
 /// The fields every answer with a reply has: the generator makes a type for each operation.

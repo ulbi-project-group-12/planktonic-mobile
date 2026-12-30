@@ -408,7 +408,11 @@ actor OutboxServer {
     private static let missing = (404, #"{"statusCode":404,"code":"channel.not_found","message":"Not found"}"#)
     private static let unavailable = (503, #"{"statusCode":503,"message":"Unavailable"}"#)
 
+    private var asked = 0
+
     func send(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
+        asked += 1
+        stopAtCap(asked, limit: 20_000)
         guard let index = gates.firstIndex(where: { path.contains($0.part) }) else {
             return try await answer(method, path, token, body)
         }
@@ -572,7 +576,7 @@ actor OutboxServer {
         case .limited?: return limited
         case .answerLost?, .cancelledAfter?, nil: break
         }
-        if closed.contains(channel) { return Self.missing }
+        if closed.contains(channel) || sealed.contains(channel) { return Self.missing }
         if rows.contains(where: { $0.key == request.clientMsgId && $0.author == author }) {
             return (409, #"{"statusCode":409,"code":"message.client_msg_id_reused","message":"no"}"#)
         }
@@ -624,7 +628,7 @@ actor OutboxServer {
             return limited
         case .answerLost?, .cancelledAfter?, nil: break
         }
-        if closed.contains(channel) { return Self.missing }
+        if closed.contains(channel) || sealed.contains(channel) { return Self.missing }
         let known = rows.first { $0.key == request.clientMsgId && $0.author == author }
         if known == nil {
             guard allowance > 0 else { return limited }

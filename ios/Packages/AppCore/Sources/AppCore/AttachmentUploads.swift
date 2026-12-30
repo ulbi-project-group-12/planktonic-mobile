@@ -121,6 +121,8 @@ public final class AttachmentUploads {
         var puts = 0
         /// The channel's returns when it was last asked for.
         var returnsAtStart = 0
+        /// Times the channel was refused to it: each closes the channel, whose return tries the file again.
+        var refusals = 0
 
         init(source: UploadSource, root: URL) {
             self.source = source
@@ -137,6 +139,9 @@ public final class AttachmentUploads {
     /// does not name the channel. `complete` proves nothing: a file that is done is answered to anybody who
     /// uploaded it, also once they are out.
     @ObservationIgnored var onAccess: (@MainActor () -> Void)?
+    /// The server refused the channel to a request that was asked for at the given moment.
+    @ObservationIgnored var onRefused: (@MainActor (Int) -> Void)?
+    private static let refusalsLimit = 3
 
     private let client: Client
     private let channelID: String
@@ -216,11 +221,21 @@ public final class AttachmentUploads {
     }
 
     /// The channel was closed for a moment: a file picked before or meanwhile was refused with it, and the
-    /// reader could not try it again. Once for each return.
+    /// reader could not try it again. Once for each return, unless the server refuses it again and again.
     func noteChannelBack() {
         returns += 1
         for item in items where item.state.failure?.reason == .forbidden {
-            if let entry = entries[item.id] { startAgain(entry) }
+            if let entry = entries[item.id], entry.refusals < Self.refusalsLimit { startAgain(entry) }
+        }
+    }
+
+    /// A file that was given up after its refusals is tried again, in a closed channel once it is let in. The reader has
+    /// no "Retry" for it.
+    func renewTries(isOpen: Bool) {
+        for item in items {
+            guard let entry = entries[item.id], entry.refusals >= Self.refusalsLimit else { continue }
+            entry.refusals = 0
+            if isOpen, item.state.failure?.reason == .forbidden { startAgain(entry) }
         }
     }
 
@@ -295,7 +310,9 @@ public final class AttachmentUploads {
         // Deleted already, but a copy that was being written then may have come after.
         guard isKnown(entry) else { return UploadFiles.remove(entry.folder) }
         // Asked for before the channel came back, which could not know of it.
-        if state.failure?.reason == .forbidden, entry.returnsAtStart != returns { return startAgain(entry) }
+        if state.failure?.reason == .forbidden, entry.returnsAtStart != returns, entry.refusals < Self.refusalsLimit {
+            return startAgain(entry)
+        }
         update(entry) { $0.state = state }
     }
 
@@ -342,9 +359,20 @@ public final class AttachmentUploads {
             entry.puts += 1
             let put = entry.puts
             update(entry) { $0.state = .uploading(percent: 0) }
-            let issued = try await client.filesCreateUploadUrl(
-                body: .json(.init(channelId: channelID, mime: file.mime, name: file.name, size: file.size))
-            ).created.body.json
+            let askedAt = SavedOrder.next()
+            let issued: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload
+            do {
+                issued = try await client.filesCreateUploadUrl(
+                    body: .json(.init(channelId: channelID, mime: file.mime, name: file.name, size: file.size))
+                ).created.body.json
+            } catch {
+                if MessageFeed.saysChannelNotFound(error) {
+                    entry.refusals += 1
+                    onRefused?(askedAt)
+                }
+                throw error
+            }
+            entry.refusals = 0
             onAccess?()
             try Task.checkCancellation()
             guard let url = URL(string: issued.uploadUrl) else { throw UploadFailure(.failed) }

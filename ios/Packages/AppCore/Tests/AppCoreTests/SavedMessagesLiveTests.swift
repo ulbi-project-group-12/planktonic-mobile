@@ -136,7 +136,8 @@ private func workspaceServer(
                 break
             }
         }
-        return (404, #"{"statusCode":404,"message":"Not found"}"#)
+        // The names and the right to moderate: a 404 would be the channel's.
+        return (503, "")
     }
 }
 

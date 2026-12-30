@@ -101,6 +101,30 @@ struct StoredRepliesTests {
         #expect(device.app.session.outbox?.channels.isEmpty == true)
     }
 
+    /// What an earlier run left goes out before anybody opens the channel. Its refusal closes the channel all the same,
+    /// for a message as for a reply.
+    @Test(arguments: [false, true]) func aRefusalAfterARestartClosesTheChannel(isReply: Bool) async throws {
+        let device = await Device.started()
+        device.app.life.end(after: 100)
+        _ = try #require(isReply ? device.app.reply("mine").id : device.app.feed().send("mine").id)
+        device.app.life.end()
+        await device.server.refuseMessages(true, of: general)
+        let post = await device.server.gate(isReply ? "/replies" : "/channels/\(general)/messages")
+        await device.restart()
+        #expect(await until { await post.arrived.raised == 1 })
+        let directory = device.app.directory
+        #expect(directory.title(for: general) == "general" && !directory.isClosed(general))
+        await device.server.failLists(true)
+        await post.release.raise()
+        #expect(await until { directory.isClosed(general) })
+        #expect(directory.title(for: general) == nil && !directory.reaches(general))
+        await device.server.failLists(false)
+        #expect(await until {
+            device.clock.advance(by: .seconds(1))
+            return directory.title(for: general) != nil
+        })
+    }
+
     /// The question before a leave names it too.
     @Test func aReplyCountsThoughItsThreadWasNotOpened() async throws {
         let device = await Device.started()

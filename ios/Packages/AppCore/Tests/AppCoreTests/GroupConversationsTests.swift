@@ -120,7 +120,8 @@ private actor GroupServer {
                     201,
                     #"{"id":"0190f5c4-0000-7000-9000-000000000002","seq":"2","channelId":"\#(oldGroup)","authorId":"\#(me)","clientMsgId":"\#(key)","body":"stored","createdAt":"2026-12-10T10:00:01.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
                 ) : refusal(404)
-        default: answer = refusal(404)
+        // The saved marks and the pins: a 404 would be the channel's.
+        default: answer = refusal(503)
         }
         if let gate = held.removeValue(forKey: key) {
             await gate.arrived.raise()
@@ -922,8 +923,8 @@ struct GroupAboutTests {
         #expect(GroupAbout(directory: world.directory, channelID: oldGroup) == nil)
     }
 
-    /// The answer is from before a change of the workspace and back: the channel has another feed by then.
-    @Test func aRefusalCountsOnlyForTheFeedItWasAskedFor() async throws {
+    /// The answer is from before a removal and a return: the feed that the channel has by then hears it.
+    @Test func aRefusalCountsAlsoForALaterFeed() async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let old = try #require(world.directory.feed(for: oldGroup, authorID: me))
@@ -937,9 +938,92 @@ struct GroupAboutTests {
         #expect(new !== old)
         await gate.release.raise()
         await load.value
-        #expect(!new.isClosed && !world.directory.isClosed(oldGroup))
-        await about.load()
-        #expect(new.isClosed)
+        #expect(new.isClosed && world.directory.isClosed(oldGroup))
+    }
+
+    /// The sheet's own read is refused while its leave is out: the leave decides, with a feed and without.
+    @Test(arguments: [true, false], [true, false])
+    func aRefusalDuringALeaveWaitsForItsEnd(works: Bool, hasFeed: Bool) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = hasFeed ? world.directory.feed(for: oldGroup, authorID: me) : nil
+        await world.server.update { $0.detail = notFound }
+        let read = await world.server.hold(detailPath)
+        let load = Task { await about.load() }
+        await read.arrived.untilRaised()
+        if !works { await world.server.update { $0.leave = refusal(403) } }
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await load.value
+        #expect(!about.isUnavailable && about.loadFailed && feed?.isClosed != true)
+        #expect(!world.directory.isClosed(oldGroup))
+        await gate.release.raise()
+        await leave.value
+        #expect(about.left == works && about.leaveFailed == !works)
+        #expect(feed?.closings ?? 0 == (works || !hasFeed ? 0 : 1))
+        guard !works else { return }
+        #expect(world.directory.isClosed(oldGroup) && about.isUnavailable)
+        // "Try again" reads the feed, or the lists without one.
+        await world.server.update { $0.detail = (200, GroupServer.present) }
+        await about.retry()
+        #expect(!about.isUnavailable && about.participants?.count == 2)
+    }
+
+    /// Two windows leave the group at once, and it is refused meanwhile: the last leave to end tells, unless it heard since
+    /// that the reader is in the group. The other window's own sheet waits for that end too.
+    @Test(arguments: [true, false], [true, false])
+    func aRefusalDuringTwoLeavesWaitsForTheLastEnd(isIn: Bool, hasFeed: Bool) async throws {
+        let world = GroupWorld()
+        let (first, second) = (try await world.about(), try await world.about())
+        let feed = hasFeed ? world.directory.feed(for: oldGroup, authorID: me) : nil
+        await world.server.update { $0.leave = refusal(403) }
+        let one = await world.server.hold("leave")
+        let leaving = Task { await first.leave(closing: world.navigation) }
+        await one.arrived.untilRaised()
+        await world.server.update { $0.detail = notFound }
+        await second.load()
+        #expect(!second.isUnavailable && second.loadFailed)
+        if isIn { await world.server.update { $0.leave = refusal(503) } }
+        let two = await world.server.hold("leave")
+        let leavingToo = Task { await second.leave(closing: world.navigation) }
+        await two.arrived.untilRaised()
+        await world.server.update { $0.detail = (200, GroupServer.present) }
+        let question = await world.server.hold(detailPath)
+        if isIn {
+            await two.release.raise()
+            await question.arrived.untilRaised()
+        }
+        await one.release.raise()
+        await leaving.value
+        #expect(first.leaveFailed && !world.directory.isClosed(oldGroup) && feed?.isClosed != true)
+        await two.release.raise()
+        await question.release.raise()
+        await leavingToo.value
+        #expect(second.leaveFailed && world.directory.isClosed(oldGroup) == !isIn)
+        #expect(second.isUnavailable == !isIn && feed?.closings ?? 0 == (isIn || !hasFeed ? 0 : 1))
+    }
+
+    /// One of the two leaves works, and the reader is added again before the other ends: what was refused before is over.
+    @Test func aLeaveThatWorksEndsWhatWasRefusedDuringBoth() async throws {
+        let world = GroupWorld()
+        let (first, second) = (try await world.about(), try await world.about())
+        await world.server.update { $0.leave = refusal(403) }
+        let one = await world.server.hold("leave")
+        let leaving = Task { await first.leave(closing: world.navigation) }
+        await one.arrived.untilRaised()
+        world.directory.noteRefused(oldGroup, askedAt: SavedOrder.next())
+        await world.server.update { $0.leave = (204, "") }
+        await second.leave(closing: world.navigation)
+        #expect(second.left)
+        await world.load()
+        #expect(world.rows.contains(oldGroup) && !world.directory.isClosed(oldGroup))
+        // Nobody says whether the reader is in the group.
+        await world.server.update { $0.detail = refusal(503) }
+        await one.release.raise()
+        await leaving.value
+        #expect(first.leaveFailed && !world.directory.isClosed(oldGroup))
     }
 
     @Test func participantsThatFailCanBeReadAgain() async throws {
@@ -1226,6 +1310,8 @@ struct GroupAboutTests {
         await gate.release.raise()
         await leave.value
         expectKept(world, about, feed)
+        // The refusal was heard, and no answer about the group itself.
+        #expect(feed.closings == (status == 404 && unclear ? 1 : 0))
     }
 
     /// The same while the group is asked for: it is asked for once more, and no third time.
@@ -1254,6 +1340,7 @@ struct GroupAboutTests {
         }
         await leave.value
         expectKept(world, about, feed)
+        #expect(feed.closings == (twice ? 1 : 0))
         #expect(await world.transport.count(detailPath) == 2)
     }
 
@@ -1486,14 +1573,14 @@ struct GroupAboutTests {
         #expect(about.loadFailed)
         await world.server.update { $0.detail = refusal(404) }
         await about.load()
-        #expect(about.isUnavailable && about.participants == nil && !about.loadFailed && feed.isClosed)
+        #expect(about.isUnavailable && about.participants == nil && feed.isClosed)
         await world.server.update { $0.detail = (200, GroupServer.present) }
         await about.retry()
         #expect(!about.isUnavailable && about.participants?.count == 2)
     }
 
-    /// A page asked for after it was let in: that is the newer news, and the names stay.
-    @Test func anOldRefusalOfTheAboutScreenHidesNobody() async throws {
+    /// Also when a page asked for after it was let in. Once the channel is open again the screen offers to try again.
+    @Test func anOldRefusalOfTheAboutScreenHidesUntilTheNextRead() async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
@@ -1503,12 +1590,12 @@ struct GroupAboutTests {
         let gate = await world.server.hold(detailPath)
         let load = Task { await about.load() }
         await gate.arrived.untilRaised()
-        feed.noteGranted(askedAt: feed.accessMoment)
+        feed.noteGranted(askedAt: SavedOrder.next())
         await gate.release.raise()
         await load.value
-        #expect(!about.isUnavailable && about.participants?.count == 2 && about.loadFailed && !feed.isClosed)
-        await about.load()
         #expect(about.isUnavailable && about.participants == nil && feed.isClosed)
+        feed.noteGranted(askedAt: SavedOrder.next())
+        #expect(!about.isUnavailable && about.loadFailed)
     }
 
     /// The same without a feed that could be told.

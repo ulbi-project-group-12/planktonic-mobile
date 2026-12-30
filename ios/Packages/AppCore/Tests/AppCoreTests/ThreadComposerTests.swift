@@ -625,16 +625,18 @@ struct ThreadComposerTests {
         #expect(await world.settles { world.thread.failure == .notAvailable })
         #expect(world.thread.root == nil)
         #expect(world.thread.replies.isEmpty)
-        #expect(await eventually { await world.server.reads.count == 2 })
+        #expect(await eventually { await world.server.reads.count >= 2 })
         // An event is no read.
         await world.handle(newReply(Row(3)))
         await quiet()
         #expect(world.thread.root == nil)
-        // Only a refusal of the channel itself accuses it.
-        #expect(world.feed.accessRefused == (code != "message.not_found"))
+        // Only a refusal of the channel itself accuses it. The pages are let in, so it does not stay closed.
+        #expect((world.feed.closings > 0) == (code != "message.not_found") && !world.feed.accessRefused)
 
         await world.server.allowReads()
         await world.server.put(Row(3))
+        // The tries of the thread are used up, until something is heard of it.
+        await world.handle(newReply(Row(3)))
         world.directory.noteReconnected()
         // As `RealtimeStore` after a reconnect: the channel is asked first, and tells the thread.
         await world.feed.catchUp()

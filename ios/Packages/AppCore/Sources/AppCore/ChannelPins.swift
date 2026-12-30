@@ -131,13 +131,15 @@ public final class ChannelPins {
     @ObservationIgnored private var isRefused = false
     /// Reads made because the rest of the channel can be read after a refusal.
     @ObservationIgnored private var triesAfterRefusal = 0
+    /// Those that were refused with the channel.
+    @ObservationIgnored private var tries = RefusedTries()
     @ObservationIgnored private(set) var heard: [String: Heard] = [:]
     /// The newest copy of every message that came here, whatever brought it: an older one must not take its place.
     @ObservationIgnored private(set) var copies: [String: (message: FeedMessage, order: Int)] = [:]
     @ObservationIgnored private var copyCount = 0
     @ObservationIgnored private(set) var deleted: [String: Int] = [:]
-    /// When something was last forgotten to keep the three above small: an answer asked for before that may be older
-    /// than what was known.
+    /// When something was last forgotten to keep the three above small, or a refusal was heard: an answer asked for
+    /// before that may be older than what was known.
     @ObservationIgnored private var forgotAt = 0
     /// In the order they were made.
     @ObservationIgnored private var presses: [Press] = []
@@ -179,7 +181,7 @@ public final class ChannelPins {
     /// being read. It goes on when the panel closes.
     public func load() async {
         if reading == nil {
-            triesAfterRefusal = 0
+            renewTries()
             want()
         }
         await idle()
@@ -188,6 +190,7 @@ public final class ChannelPins {
     /// Events may have been missed (a visit begins, the socket or the channel is back): an answer asked for before
     /// may lack them.
     public func refetch() {
+        guard !gaveUp else { return }
         triesAfterRefusal = 0
         // During a pause nothing could take its place now.
         if pauseEnd == nil { drop() }
@@ -199,6 +202,17 @@ public final class ChannelPins {
         if isWanted, reading == nil { want() }
     }
 
+    /// Refused with the channel again and again while the pages were let in: nothing is asked for until `renewTries`.
+    var gaveUp: Bool { tries.isUsedUp }
+
+    func renewTries() { (triesAfterRefusal, tries) = (0, RefusedTries()) }
+
+    /// Given up: no list comes that somebody still waited for.
+    private func forgetWish() {
+        isWanted = false
+        tellLost()
+    }
+
     /// Until no read is out.
     func idle() async {
         while let reading { await reading.task.value }
@@ -208,7 +222,10 @@ public final class ChannelPins {
 
     private func want() {
         guard !retired else { return }
+        guard !gaveUp else { return forgetWish() }
         guard reading == nil else { return isWanted = true }
+        // It would be refused too, and close the channel for longer: `noteChannelGranted` asks.
+        guard feed?.accessRefused != true else { return isWanted = true }
         guard pauseEnd == nil else {
             isWanted = true
             // Nothing is on its way that would end a spinner.
@@ -221,10 +238,10 @@ public final class ChannelPins {
 
     private func read() {
         isWanted = false
-        let (askedAt, access) = (SavedOrder.next(), feed?.accessMoment)
+        let askedAt = SavedOrder.next()
         // Its own task: the panel that asked may close.
         traffic.asked += 1
-        let task = Task {
+        let task = Task { [feed] in
             // Replaced before it left: the later one tells more, and is not this one's to end.
             guard reading?.askedAt == askedAt else { return traffic.asked -= 1 }
             // Another channel or a press may have met the limit since this was queued.
@@ -238,7 +255,7 @@ public final class ChannelPins {
                 let answer = try await client.pinsList(path: .init(channelId: channelID)).ok.body.json
                 land(answer.pins.compactMap(Self.pin), askedAt: askedAt)
             } catch {
-                fail(error, askedAt: askedAt, access: access)
+                fail(error, askedAt: askedAt, toldTo: feed)
             }
         }
         reading = Reading(askedAt: askedAt, task: task)
@@ -266,7 +283,8 @@ public final class ChannelPins {
         }
         pins = shown
         loadFailure = nil
-        (isRefused, triesAfterRefusal) = (false, 0)
+        isRefused = false
+        renewTries()
         trim()
         // By the server's rows alone: an event over them may be somebody else's.
         let pinned = Set(list.map(\.messageID))
@@ -279,25 +297,26 @@ public final class ChannelPins {
         if isWanted { want() }
     }
 
-    private func fail(_ error: any Error, askedAt: Int, access: [Int]?) {
+    /// [feed]: the one it was asked for. It may be over by now, and is kept until the answer.
+    private func fail(_ error: any Error, askedAt: Int, toldTo feed: MessageFeed?) {
         // Also of a read that another one has replaced.
         hold(after: error)
-        feed?.noteStillRefused(error, askedAt: access ?? [])
+        if MessageFeed.closesChannel(error) {
+            tries.noteRefused()
+            return loseChannel(askedAt: askedAt, toldTo: feed)
+        }
         let isRefusal = ChannelDirectory.isRefusal(error)
         guard reading?.askedAt == askedAt else {
-            // The later one may fail, so the list goes now. It goes on, and brings the list back if it can.
-            if isRefusal, answeredAt < askedAt, pins != nil {
-                hide(WorkspaceFailure(error))
-                // An old answer changes nothing in the feed, so no page of its brings the list back.
-                if feed?.noteRefusedList(askedAt: access ?? []) == false { readAfterRefusal() }
-            }
+            // The later one may have been answered before the access was lost, so the list goes now. One that is out goes
+            // on: its success asks for another one.
+            if isRefusal { refuse(WorkspaceFailure(error), askedAt: askedAt) }
             // The pause is this channel's news too, also when the later one has ended already.
             if error.apiError?.status == 429 { want() }
             return
         }
         drop()
         if isRefusal {
-            refuse(WorkspaceFailure(error), access: access)
+            refuse(WorkspaceFailure(error), askedAt: askedAt)
         } else {
             loadFailure = WorkspaceFailure(error)
         }
@@ -330,37 +349,43 @@ public final class ChannelPins {
     /// Nothing shows until a read asked for from now on succeeds.
     private func hide(_ failure: WorkspaceFailure) {
         isRefused = true
+        forgotAt = SavedOrder.next()
         pins = nil
         loadFailure = failure
     }
 
-    /// The pins, or a press on them, were refused: the rest of the channel hears it once, and its own read decides.
-    private func refuse(_ failure: WorkspaceFailure, access: [Int]?) {
-        let wasReading = reading != nil
-        drop()
+    /// The list was refused, but not the channel. When the feed can still read, the pins try again. One read more at once
+    /// when a list asked for later had come: the refusal may be the older news.
+    private func refuse(_ failure: WorkspaceFailure, askedAt: Int) {
         hide(failure)
         tellLost()
-        let isOld = triesAfterRefusal == 0 && feed?.noteRefusedList(askedAt: access ?? []) == false
-        if wasReading || isOld { readAfterRefusal() }
+        guard triesAfterRefusal < Self.triesLimit else { return }
+        feed?.rereadAccess()
+        if answeredAt > askedAt { readAfterRefusal() }
     }
 
-    /// The server refused the channel to its feed, a mark, a reaction or a thread. Nobody knows here when that was
-    /// asked for: a list that is out or shown may be newer, so one more read decides.
+    /// A list or a press was refused with the channel: the whole of it closes, also when no more lists are asked for.
+    private func loseChannel(askedAt: Int, toldTo feed: MessageFeed?) {
+        if let feed { feed.noteRefused(askedAt: askedAt) } else { noteChannelRefused() }
+    }
+
+    /// The server refused the channel to any request. A list that is out may be older than that. None is asked for until
+    /// the channel is let in: those of a closed channel would be refused too, and each refusal closes it anew.
     func noteChannelRefused() {
-        let mayBeNewer = reading != nil || pins != nil
         drop()
         hide(.workspaceNotFound)
         tellLost()
-        if mayBeNewer { want() }
     }
 
     /// The channel can be read.
     func noteChannelGranted() {
-        if isRefused { readAfterRefusal() }
+        tries.noteLetIn()
+        if gaveUp { forgetWish() } else if isRefused { readAfterRefusal() }
     }
 
     private func readAfterRefusal() {
-        guard reading == nil, triesAfterRefusal < Self.triesLimit else { return }
+        // News that came during a refused read is a reason of its own.
+        guard reading == nil, isWanted || triesAfterRefusal < Self.triesLimit else { return }
         triesAfterRefusal += 1
         want()
     }
@@ -405,6 +430,7 @@ public final class ChannelPins {
 
     private func press(_ press: Press) async {
         guard !retired else { return }
+        tries.allowOne()
         let earlier = presses.filter { $0.messageID == press.messageID }
         // Only the newest press, still out and with no news since, can answer for this one too.
         if let out = earlier.last, out.on == press.on, out.overtakenAt == nil, out.lostAt == nil, !out.isDone {
@@ -412,15 +438,14 @@ public final class ChannelPins {
         }
         for out in earlier where out.overtakenAt == nil { out.overtakenAt = press.at }
         presses.append(press)
-        let access = feed?.accessMoment
         // Its own task: it goes on when the screen is left.
         traffic.asked += 1
-        await Task {
+        await Task { [feed] in
             defer { traffic.answered += 1 }
             do {
                 done(press, try await send(press))
             } catch {
-                fail(press, error, access: access)
+                fail(press, error, toldTo: feed)
             }
         }.value
         await idle()
@@ -449,10 +474,14 @@ public final class ChannelPins {
         want()
     }
 
-    private func fail(_ press: Press, _ error: any Error, access: [Int]?) {
+    private func fail(_ press: Press, _ error: any Error, toldTo feed: MessageFeed?) {
         hold(after: error)
+        if MessageFeed.closesChannel(error) {
+            end(press)
+            if !retired { tell(press, press.failure) }
+            return loseChannel(askedAt: press.at, toldTo: feed)
+        }
         guard !retired else { return }
-        feed?.noteStillRefused(error, askedAt: access ?? [])
         let (status, code) = (error.apiError?.status, error.apiError?.code ?? "")
         if !error.neverLeft, status.map({ $0 >= 500 || $0 == 408 }) ?? true {
             // The server may have done it all the same.
@@ -463,12 +492,6 @@ public final class ChannelPins {
         switch status {
         case 403? where code.hasPrefix("pin."): tell(press, .forbidden)
         case 404? where code == "message.not_found": tell(press, .messageNotFound)
-        case 403?, 404?:
-            tell(press, press.failure)
-            // Not a refusal of the account: that says nothing of the channel.
-            if answeredAt < press.at, MessageFeed.closesChannel(error) {
-                return refuse(WorkspaceFailure(error), access: access)
-            }
         default:
             tell(press, press.failure)
             // Without a connection nothing would come.
@@ -513,6 +536,7 @@ public final class ChannelPins {
     private func applyEvent(_ messageID: String, _ pin: ChannelPin?) {
         for press in presses where press.messageID == messageID { press.isDone = true }
         hear(messageID, pin)
+        renewTries()
         want()
     }
 
