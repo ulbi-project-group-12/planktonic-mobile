@@ -804,10 +804,13 @@ final class Device {
     }
 
     /// The process dies, and the app starts again over the same files and Keychain. No time passes for the stored
-    /// waits, however slow the machine is.
-    func restart(workspace: String = "team", stepsLeft: Int? = nil, online: Bool = true) async {
+    /// waits, however slow the machine is. Without [keepsWaits] they are left as they are on the device, for a test
+    /// about the time while the app is closed.
+    func restart(
+        workspace: String = "team", stepsLeft: Int? = nil, online: Bool = true, keepsWaits: Bool = true
+    ) async {
         app.life.end()
-        keepStoredWaits()
+        if keepsWaits { keepStoredWaits() }
         app = Run(self, stepsLeft: stepsLeft)
         if online { await open(workspace) }
     }

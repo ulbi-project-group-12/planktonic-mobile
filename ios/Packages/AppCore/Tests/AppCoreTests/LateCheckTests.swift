@@ -144,12 +144,10 @@ struct LateCheckTests {
         #expect(leave.leaveFailed)
         #expect(device.app.session.outbox?.notes.channels == [group])
 
-        await device.server.answerReads(status == 404 ? Self.lost : Self.forbidden)
-        device.clock.advance(by: .seconds(601))
-        await idle(device)
-        await device.server.answerReads((503, "{}"))
+        // Nobody asks yet: the time stands still, and the question waits its first 10 seconds.
         try await switchAndBack(device) { try await write([kind], on: device) }
         #expect(written(device) == [kind])
+        #expect(await device.server.reads.isEmpty)
         await device.server.answerReads(status == 404 ? Self.lost : Self.forbidden)
         await check(device)
         #expect(written(device) == [kind])
