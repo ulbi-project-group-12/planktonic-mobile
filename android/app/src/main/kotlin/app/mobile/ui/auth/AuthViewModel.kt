@@ -143,8 +143,23 @@ class AuthViewModel @Inject constructor(
     private var completing = false
     private var formJob: Job? = null
 
+    /** The sign-in in which [form] was last sent; null on the signed-out screens. */
+    private var formOf: Int? = null
+
     /** A sign-out runs: it may wait for the server for up to 10 seconds. */
     val signingOut: StateFlow<Boolean> = repository.signingOut.stateIn(viewModelScope, SharingStarted.Eagerly, repository.isSigningOut)
+
+    private val passkeyState = MutableStateFlow<PasskeyPrompt?>(null)
+
+    /** A passkey prompt for the screen to show with its activity (UL-533), once. */
+    val passkeyPrompt: StateFlow<PasskeyPrompt?> = passkeyState.asStateFlow()
+
+    private val addPasskeyState = MutableStateFlow(FormState())
+
+    /** Adding a passkey on the signed-in home, apart from the email confirmation's [form]. */
+    val addPasskeyForm: StateFlow<FormState> = addPasskeyState.asStateFlow()
+
+    private var passkeyJob: Job? = null
 
     init {
         // First of all: what follows may already have something to say to this sign-in.
@@ -153,7 +168,20 @@ class AuthViewModel @Inject constructor(
                 confirmationLink = ""
                 // What was done in one sign-in is no news to the next, whoever ended it.
                 noticeState.value = null
-                if (it == null) linkedAccounts.forgetEndedSession()
+                // Nor is a form of it, busy or answered. One already sent by the next person is theirs.
+                if (formOf != null && formOf != it) {
+                    formOf = null
+                    formJob?.cancel()
+                    formState.value = FormState()
+                }
+                if (it == null) {
+                    // Only somebody signed in adds a passkey: this one is over with them.
+                    passkeyJob?.cancel()
+                    passkeyState.value = null
+                    addPasskeyState.value = FormState()
+                    destinationState.value = null
+                    linkedAccounts.forgetEndedSession()
+                }
             }
         }
         // Keep the stored profile current (email confirmed on the web, a new name); offline it stays.
@@ -197,18 +225,6 @@ class AuthViewModel @Inject constructor(
         // The browser flows' redirect, also when it restarted the process.
         viewModelScope.launch { redirects.pending.filterNotNull().collect { completeRedirect() } }
     }
-
-    private val passkeyState = MutableStateFlow<PasskeyPrompt?>(null)
-
-    /** A passkey prompt for the screen to show with its activity (UL-533), once. */
-    val passkeyPrompt: StateFlow<PasskeyPrompt?> = passkeyState.asStateFlow()
-
-    private val addPasskeyState = MutableStateFlow(FormState())
-
-    /** Adding a passkey on the signed-in home, apart from the email confirmation's [form]. */
-    val addPasskeyForm: StateFlow<FormState> = addPasskeyState.asStateFlow()
-
-    private var passkeyJob: Job? = null
 
     fun signInWithPasskey() = startPasskey(formState) { passkeys.signInOptions() }
 
@@ -507,17 +523,14 @@ class AuthViewModel @Inject constructor(
         noticeState.value = null
         // Started at once: a screen closed right after the tap must not drop the sign-out.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val isOver = try {
+            try {
                 repository.signOut()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // Room failed. The session is over all the same, and the erase is repeated without this screen.
-                true
             }
-            if (!isOver) return@launch
-            formState.value = FormState()
-            destinationState.value = null
+            // Nothing is reset here: the next person may be signing in already. The end of the sign-in did it.
         }
     }
 
@@ -531,6 +544,7 @@ class AuthViewModel @Inject constructor(
         formState.value = FormState(busy = true)
         noticeState.value = null
         val signIn = repository.signIn
+        formOf = signIn
         formJob = viewModelScope.launch {
             val result = action()
             formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })

@@ -170,7 +170,7 @@ class FakeMeApi(var answer: suspend () -> AuthMe200Response) : MeApi {
 
 class FakeEmailVerificationApi : EmailVerificationApi {
     val confirmed = mutableListOf<String>()
-    var confirmAnswer: () -> Unit = {}
+    var confirmAnswer: suspend () -> Unit = {}
 
     override suspend fun authConfirmEmailVerification(authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): EmailVerificationConfirmResponse {
         confirmAnswer()

@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import app.mobile.auth.AccountCleanup
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.SessionApi
+import app.mobile.auth.SessionNotStoredException
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.Tokens
 import app.mobile.push.PushDeviceResponse
@@ -64,6 +65,9 @@ class SignOutRandomTest {
         private var tokens = 0
         var deletionFailed = false
 
+        /** FCM is asked for the token and has not said it. */
+        var reading = 0
+
         fun newToken() {
             token = "fcm-${++tokens}"
         }
@@ -73,7 +77,14 @@ class SignOutRandomTest {
 
             override fun prepare() = Unit
 
-            override suspend fun token(): String = token.also { hold() }
+            override suspend fun token(): String {
+                reading++
+                try {
+                    return token.also { hold() }
+                } finally {
+                    reading--
+                }
+            }
 
             override suspend fun delete() {
                 val fails = mayFail && random.nextInt(4) == 0
@@ -86,11 +97,24 @@ class SignOutRandomTest {
             }
         }
 
-        /** Whom the server sends the pushes of each token: the last who registered it. */
-        val owners = mutableMapOf<String, Int?>()
+        /**
+         * Whom the server sends the pushes of each token: the last who registered it, one token for each. It is told
+         * of no sign-out here, the worst case.
+         */
+        val owners = mutableMapOf<String, Int>()
+
+        /** The sign-ins of which a registration did not reach the server: until the next one there may be no better. */
+        val unheard = mutableSetOf<Int>()
         private val devices = object : PushDevicesApi {
             override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
-                owners[body.token] = store.signIns.current
+                val signIn = checkNotNull(store.signIns.current)
+                if (mayFail && !lets && random.nextInt(4) == 0) {
+                    unheard += signIn
+                    throw IOException("offline")
+                }
+                unheard -= signIn
+                owners.values.remove(signIn)
+                owners[body.token] = signIn
                 hold()
                 return PushDeviceResponse("id")
             }
@@ -107,7 +131,7 @@ class SignOutRandomTest {
                 try {
                     if (random.nextBoolean()) hold()
                     // Not while a session is replaced: that one would go on, and its push token is deleted already.
-                    if (mayFail && store.signIns.current == null && random.nextInt(4) == 0) throw IllegalStateException("disk")
+                    if (mayFail && !lets && store.signIns.current == null && random.nextInt(4) == 0) throw IllegalStateException("disk")
                     kept = null
                 } finally {
                     cleaning--
@@ -134,7 +158,7 @@ class SignOutRandomTest {
         fun signIn() = scope.launch {
             try {
                 repository.beginSession(Tokens("a${++pairs}", "r$pairs"))
-            } catch (_: IllegalStateException) {
+            } catch (_: SessionNotStoredException) {
             }
         }
 
@@ -183,6 +207,8 @@ class SignOutRandomTest {
                 val now = phone.store.signIns.current
                 if (phone.screen.notice.value != null) assertEquals("$at: a notice of another sign-in", confirmedIn, now)
                 if (now != null && phone.kept != null) assertEquals("$at: kept of another sign-in", now, phone.kept)
+                val owner = phone.owners[phone.token]
+                if (now != null && phone.reading == 0 && now !in phone.unheard && owner != null) assertEquals("$at: pushes of another sign-in", now, owner)
                 assertEquals(at, phone.repository.isSigningOut, phone.screen.signingOut.value)
             }
             phone.letAllGo()
@@ -191,7 +217,9 @@ class SignOutRandomTest {
             val at = "seed $seed at the end"
             assertFalse(at, phone.screen.signingOut.value)
             val last = phone.store.signIns.current
-            if (last != null) {
+            if (last != null && last in phone.unheard) {
+                // Its last registration failed: the next launch, front or token sends it again.
+            } else if (last != null) {
                 assertEquals("$at: the pushes reach who is signed in", last, phone.owners[phone.token])
                 assertTrue(at, phone.pushState.registered)
             } else if (!phone.deletionFailed) {

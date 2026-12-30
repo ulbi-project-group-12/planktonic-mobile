@@ -1,14 +1,20 @@
 package app.mobile
 
+import app.mobile.api.apis.LoginApi
+import app.mobile.api.models.AuthLoginRequest
 import app.mobile.auth.AuthRepository
+import app.mobile.auth.AuthResult
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.auth.alone
 import app.mobile.auth.contextOfOwnWork
 import app.mobile.data.local.CurrentUserDao
+import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.Notice
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,8 +49,14 @@ class SignOutTest {
         // Room throws what is no IOException.
         override suspend fun clear() = if (clearFails) throw IllegalStateException("disk") else users.clear()
     }
+    private val profile = FakeMeApi { me() }
+    private val verification = FakeEmailVerificationApi()
+    private var login: suspend () -> TokenResponse = { TokenResponse(accessToken = "b1", refreshToken = "s1") }
+    private val loginApi = object : LoginApi {
+        override suspend fun authLogin(authLoginRequest: AuthLoginRequest) = login()
+    }
     private val repository = AuthRepository(
-        store, dao, FakeLoginApi { error("not used") }, FakeRegisterApi(), SessionApi(FakeMeApi { me() }), FakeEmailVerificationApi(),
+        store, dao, loginApi, FakeRegisterApi(), SessionApi(profile), verification,
         SessionApi(FakeEmailVerificationApi()), SessionApi(logout), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
         SessionApi(FakeUsersApi()), FakeAppLanguage(), setOf(SignOutHook { hook() }), store.signIns,
     )
@@ -122,6 +134,88 @@ class SignOutTest {
             end()
             runCurrent()
             assertNull(name, viewModel.notice.value)
+        }
+    }
+
+    @Test
+    fun aSignInThatCannotBeStoredIsToldAndCanBeSentAgain() = onMain {
+        val viewModel = authViewModel(repository, store)
+        clearFails = true
+        // An exception that nobody catches fails the test at its end.
+        viewModel.signIn("b@example.com", "password")
+        runCurrent()
+        assertEquals(FormState(result = AuthResult.Unavailable), viewModel.form.value)
+        assertNull(store.session.value)
+
+        clearFails = false
+        viewModel.signIn("b@example.com", "password")
+        runCurrent()
+        assertEquals("b1", store.current.tokens.accessToken)
+    }
+
+    @Test
+    fun aCancellationIsNoFailureToStore() = runTest {
+        hook = { throw CancellationException("ended") }
+        val failure = runCatching { repository.beginSession(Tokens("b1", "s1")) }.exceptionOrNull()
+        assertTrue("$failure", failure is CancellationException)
+    }
+
+    /** The sign-in screen shows while the erase still runs: what is sent there is the next person's. */
+    @Test
+    fun aSignInSentWhileTheEraseRunsStaysBusy() = onMain {
+        repository.beginSession(Tokens("a1", "r1"))
+        val viewModel = authViewModel(repository, store)
+        val erase = CompletableDeferred<Unit>()
+        hook = { erase.await() }
+        val answer = CompletableDeferred<Unit>()
+        login = { answer.await(); throw IOException("offline") }
+        viewModel.signOut()
+        runCurrent()
+        assertNull(store.session.value)
+        viewModel.signIn("b@example.com", "password")
+        erase.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.form.value.busy)
+        answer.complete(Unit)
+        runCurrent()
+        assertEquals(AuthResult.Offline, viewModel.form.value.result)
+    }
+
+    /** Its session is there before its form is done: the profile is still loading. */
+    @Test
+    fun theFormOfASignInIsNotCutByItsOwnSuccess() = onMain {
+        val viewModel = authViewModel(repository, store)
+        val loaded = CompletableDeferred<Unit>()
+        profile.answer = { loaded.await(); me() }
+        viewModel.signIn("b@example.com", "password")
+        runCurrent()
+        assertEquals("b1", store.current.tokens.accessToken)
+        assertTrue(viewModel.form.value.busy)
+        loaded.complete(Unit)
+        runCurrent()
+        assertEquals(FormState(), viewModel.form.value)
+    }
+
+    @Test
+    fun aFormOfTheLastAccountIsNotLeftToTheNext() = onMain {
+        val out = CompletableDeferred<Unit>()
+        val forms = listOf<Pair<String, suspend () -> Unit>>("busy" to { out.await() }, "answered" to {})
+        for ((name, wait) in forms) {
+            repository.beginSession(Tokens("a1", "r1"))
+            verification.confirmAnswer = {
+                wait()
+                throw httpError(410, "{}")
+            }
+            val viewModel = authViewModel(repository, store)
+            viewModel.confirmEmail("token")
+            runCurrent()
+            assertTrue(name, viewModel.form.value != FormState())
+            store.rotate("r1", null)
+            runCurrent()
+            assertEquals(name, FormState(), viewModel.form.value)
+            out.complete(Unit)
+            runCurrent()
+            assertEquals("$name, a late answer", FormState(), viewModel.form.value)
         }
     }
 

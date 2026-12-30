@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
@@ -91,6 +90,12 @@ data class User(
     /** IANA time zone id (`Europe/Berlin`). */
     val timeZone: String,
 )
+
+/**
+ * The server started a session, and the phone could not make room for it (UL-1017). Every way in already turns a
+ * [SerializationException] into [AuthResult.Unavailable], so this one is told the same and crashes none of them.
+ */
+class SessionNotStoredException(cause: Exception) : SerializationException("the session could not be stored", cause)
 
 /** One field problem of an api validation answer (`issues[]` in packages/contracts/src/errors.ts). */
 data class ApiIssue(
@@ -246,8 +251,8 @@ class AuthRepository @Inject constructor(
     // Loads in the order they were asked: one that answers after a later one was stored is dropped.
     private val loadsAsked = AtomicLong(0)
     private var lastLoadStored = 0L
-    // The sign-ins that are being signed out of.
-    private val signingOutOf = MutableStateFlow(emptySet<Int?>())
+    // The sign-in last asked to end. It never comes back, so nothing has to be taken off here afterwards.
+    private val signingOutOf = MutableStateFlow<Int?>(null)
     // The sign-in the last sign-out ended; read and written in [SignIns.change].
     private var signedOut: Int? = null
 
@@ -344,14 +349,22 @@ class AuthRepository @Inject constructor(
 
     /**
      * Saves a new session from any way in (the password, a letter, GitHub, Google, Apple, a passkey).
-     * What the previous account left cached (the profile, workspaces, a pending push) goes first.
+     * What the previous account left cached (the profile, workspaces, a pending push) goes first. If that fails
+     * (Room), nobody is signed in: [SessionNotStoredException].
      */
     suspend fun beginSession(tokens: Tokens) {
         signInWork.change {
-            // The profile first, as in [signOut]: a message being written must not find it after the hooks.
-            users.clear()
-            signOutHooks.forEach { it.onSignOut() }
-            store.save(tokens)
+            try {
+                // The profile first, as in [signOut]: a message being written must not find it after the hooks.
+                users.clear()
+                signOutHooks.forEach { it.onSignOut() }
+                store.save(tokens)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (BuildConfig.DEBUG) Log.w("AuthRepository", "sign-in: ${error::class.simpleName}")
+                throw SessionNotStoredException(error)
+            }
         }
         refreshProfile()
     }
@@ -423,7 +436,7 @@ class AuthRepository @Inject constructor(
     val signIns: Flow<Int?> = signInWork.changes
 
     /** The current sign-in is being signed out of. Here and not in a screen: a new one must see it too (UL-1017). */
-    val isSigningOut: Boolean get() = signIn.let { it != null && it in signingOutOf.value }
+    val isSigningOut: Boolean get() = signIn.let { it != null && it == signingOutOf.value }
 
     /** [isSigningOut] as it changes. */
     val signingOut: Flow<Boolean> = combine(signingOutOf, signInWork.changes) { _, _ -> isSigningOut }.distinctUntilChanged()
@@ -561,12 +574,8 @@ class AuthRepository @Inject constructor(
         // Before anything that waits: the 401 of the request, or the end of the process, looks like a session the
         // server ended, and then the unsent messages would be kept.
         val asked = store.noteSignOut()
-        signingOutOf.update { it + asked?.signIn }
-        try {
-            endSession(asked)
-        } finally {
-            signingOutOf.update { it - asked?.signIn }
-        }
+        signingOutOf.value = asked?.signIn
+        endSession(asked)
     }
 
     private suspend fun endSession(asked: LastSignIn?): Boolean {
