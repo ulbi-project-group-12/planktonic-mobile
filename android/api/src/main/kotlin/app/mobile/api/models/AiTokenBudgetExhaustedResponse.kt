@@ -27,6 +27,10 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * The daily token budget of the caller or of the workspace is spent until `resetAt`.
@@ -43,7 +47,7 @@ import kotlinx.serialization.Contextual
 data class AiTokenBudgetExhaustedResponse (
 
     @SerialName(value = "code")
-    val code: kotlin.String,
+    val code: AiTokenBudgetExhaustedResponse.Code,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -62,6 +66,14 @@ data class AiTokenBudgetExhaustedResponse (
 
 ) {
 
+    /**
+     * Values: AI_PERIOD_TOKEN_BUDGET_EXHAUSTED,AI_PERIOD_WORKSPACE_TOKEN_BUDGET_EXHAUSTED
+     */
+    @Serializable
+    enum class Code(val value: kotlin.String) {
+        @SerialName(value = "ai.token_budget_exhausted") AI_PERIOD_TOKEN_BUDGET_EXHAUSTED("ai.token_budget_exhausted"),
+        @SerialName(value = "ai.workspace_token_budget_exhausted") AI_PERIOD_WORKSPACE_TOKEN_BUDGET_EXHAUSTED("ai.workspace_token_budget_exhausted");
+    }
 
 }
 

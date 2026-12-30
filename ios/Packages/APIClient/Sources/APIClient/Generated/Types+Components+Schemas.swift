@@ -234,7 +234,12 @@ extension Components {
         /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse`.
         public struct AiDailyRequestsExhaustedResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/code`.
-            public var code: Swift.String
+            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case ai_dailyRequestsExhausted = "ai.daily_requests_exhausted"
+                case ai_workspaceDailyRequestsExhausted = "ai.workspace_daily_requests_exhausted"
+            }
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/code`.
+            public var code: Components.Schemas.AiDailyRequestsExhaustedResponse.CodePayload
             /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/error`.
             public var error: Swift.String
             /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/message`.
@@ -255,7 +260,7 @@ extension Components {
             ///   - retryAfterMs:
             ///   - statusCode:
             public init(
-                code: Swift.String,
+                code: Components.Schemas.AiDailyRequestsExhaustedResponse.CodePayload,
                 error: Swift.String,
                 message: Swift.String,
                 resetAt: Foundation.Date,
@@ -763,7 +768,12 @@ extension Components {
         /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse`.
         public struct AiTokenBudgetExhaustedResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/code`.
-            public var code: Swift.String
+            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case ai_tokenBudgetExhausted = "ai.token_budget_exhausted"
+                case ai_workspaceTokenBudgetExhausted = "ai.workspace_token_budget_exhausted"
+            }
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/code`.
+            public var code: Components.Schemas.AiTokenBudgetExhaustedResponse.CodePayload
             /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/error`.
             public var error: Swift.String
             /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/message`.
@@ -784,7 +794,7 @@ extension Components {
             ///   - retryAfterMs:
             ///   - statusCode:
             public init(
-                code: Swift.String,
+                code: Components.Schemas.AiTokenBudgetExhaustedResponse.CodePayload,
                 error: Swift.String,
                 message: Swift.String,
                 resetAt: Foundation.Date,

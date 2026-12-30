@@ -194,6 +194,33 @@ describe('normalizeSpec', () => {
     it('are opened once: a second run changes nothing', () => {
       assert.equal(JSON.stringify(normalizeSpec(out)), JSON.stringify(out));
     });
+
+    it('of several values stay where only they tell two variants apart', () => {
+      const limit = (/** @type {string[]} */ code, /** @type {string[]} */ required = ['code']) => ({
+        type: 'object',
+        properties: { code: { type: 'string', enum: code }, scope: { type: 'string', enum: ['u', 'w'] } },
+        required: [...required, 'scope'],
+      });
+      const answers = (/** @type {any[]} */ ...anyOf) =>
+        /** @type {any} */ (
+          normalizeSpec({ paths: { '/a': { get: { responses: { 429: json({ anyOf }) } } } } })
+        ).paths['/a'].get.responses[429].content['application/json'].schema.anyOf;
+      const codes = (/** @type {any[]} */ variants) => variants.map((v) => v.properties.code.enum);
+
+      const [tokens, requests] = [['t.own', 't.all'], ['r.own', 'r.all']];
+      const two = answers(limit(tokens), limit(requests));
+      assert.deepEqual(codes(two), [tokens, requests]);
+      // The same values in both tell nothing apart.
+      assert.deepEqual(two[0].properties.scope, { type: 'string' });
+      // A single value in the earlier variant already does.
+      assert.deepEqual(codes(answers(limit(['r']), limit(tokens))), [['r'], undefined]);
+      // Neither do shared codes, and required fields of their own already do.
+      assert.deepEqual(codes(answers(limit(tokens), limit(['t.all', 'r.all']))), [undefined, undefined]);
+      assert.deepEqual(
+        codes(answers(limit(tokens, ['code', 'resetAt']), limit(requests, ['code', 'retryAfterMs']))),
+        [undefined, undefined],
+      );
+    });
   });
 
   it('sorts object keys, keeps array order, is idempotent and does not mutate its input', () => {

@@ -27,6 +27,10 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * The caller or the workspace has asked as many AI requests as a day allows, until `resetAt`.
@@ -43,7 +47,7 @@ import kotlinx.serialization.Contextual
 data class AiDailyRequestsExhaustedResponse (
 
     @SerialName(value = "code")
-    val code: kotlin.String,
+    val code: AiDailyRequestsExhaustedResponse.Code,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -62,6 +66,14 @@ data class AiDailyRequestsExhaustedResponse (
 
 ) {
 
+    /**
+     * Values: AI_PERIOD_DAILY_REQUESTS_EXHAUSTED,AI_PERIOD_WORKSPACE_DAILY_REQUESTS_EXHAUSTED
+     */
+    @Serializable
+    enum class Code(val value: kotlin.String) {
+        @SerialName(value = "ai.daily_requests_exhausted") AI_PERIOD_DAILY_REQUESTS_EXHAUSTED("ai.daily_requests_exhausted"),
+        @SerialName(value = "ai.workspace_daily_requests_exhausted") AI_PERIOD_WORKSPACE_DAILY_REQUESTS_EXHAUSTED("ai.workspace_daily_requests_exhausted");
+    }
 
 }
 
