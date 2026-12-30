@@ -693,8 +693,11 @@ class RealtimeSync @Inject constructor(
             signInId
         }
 
-    /** See [PendingRemovals.release]. */
-    fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) = removals.release(note, open)
+    /** See [PendingRemovals.release]. Nobody asked about the channel while the leave was out: if it was refused meanwhile, that is owed. */
+    fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) {
+        removals.release(note, open)
+        if (note.channelId.lowercase() in messages.closedChannels.refused) lostChannels.ask()
+    }
 
     /** The channel was removed from the device, all of it, and nothing has had it since: what is there came later. */
     fun isDone(channelId: String): Boolean = conversations.isRemoved(channelId) && removals.of(channelId) == null

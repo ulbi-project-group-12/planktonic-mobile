@@ -45,6 +45,7 @@ import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -91,9 +92,6 @@ class RefusalHeardTest {
 
         /** As the client is about to write the request. */
         var beforeSend: suspend () -> Unit = {}
-
-        /** Who asks for the channel by its id now. */
-        var byIdFor = "rights"
 
         private suspend fun <T> serve(name: String, answer: suspend () -> T): T {
             asked += name
@@ -149,7 +147,7 @@ class RefusalHeardTest {
             override suspend fun reactionsAdd(channelId: UUID, messageId: UUID, emoji: String) = serve("reaction") { reactionsApi.reactionsAdd(channelId, messageId, emoji) }
         }
         val channelsWire = object : ChannelsApi by channelsApi {
-            override suspend fun channelGetById(slug: String, channelId: UUID) = serve(byIdFor) { channelsApi.channelGetById(slug, channelId) }
+            override suspend fun channelGetById(slug: String, channelId: UUID) = serve("rights") { channelsApi.channelGetById(slug, channelId) }
 
             override suspend fun channelListMembers(slug: String, channelId: UUID) = serve("members") { channelsApi.channelListMembers(slug, channelId) }
 
@@ -157,6 +155,11 @@ class RefusalHeardTest {
 
             override suspend fun channelCreateInvite(slug: String, channelId: UUID, channelCreateInviteRequest: ChannelCreateInviteRequest) =
                 serve("invite") { channelsApi.channelCreateInvite(slug, channelId, channelCreateInviteRequest) }
+        }
+
+        /** That of "About" and of a leave. */
+        val aboutWire = object : ChannelsApi by channelsWire {
+            override suspend fun channelGetById(slug: String, channelId: UUID) = serve("participants") { channelsApi.channelGetById(slug, channelId) }
         }
         val readWire = object : ReadStateApi by readApi {
             override suspend fun channelMarkRead(channelId: UUID, channelMarkReadRequest: ChannelMarkReadRequest) = serve("mark") { readApi.channelMarkRead(channelId, channelMarkReadRequest) }
@@ -178,7 +181,7 @@ class RefusalHeardTest {
         val reactions = ReactionRepository(messages, conversations, SessionApi(reactionsWire), tokens.signIns, scope)
         val members = ChannelMembers(SessionApi(channelsWire), tokens.signIns, AppConfiguration.Ready(AppEnvironment.PROD, "https://app.example.com"), closed)
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, pins = pins, saved = saved, threads = threads)
-        val membership = GroupMembership(SessionApi(channelsWire), SessionApi(channelsWire), sync, messages, tokens.signIns, StandardTestDispatcher(test.testScheduler))
+        val membership = GroupMembership(SessionApi(aboutWire), SessionApi(aboutWire), sync, messages, tokens.signIns, StandardTestDispatcher(test.testScheduler))
         val groups = NewGroups(SessionApi(channelsWire), tokens.signIns, closed = closed)
         var thread: OpenThread? = null
 
@@ -258,7 +261,7 @@ class RefusalHeardTest {
         Asker("rights") { conversations.moderates("team", channel) },
         Asker("names", "members") { conversations.mentionable("team", channel) },
         Asker("members") { members.read("team", channel) },
-        Asker("participants", "rights") { membership.participants("team", channel) },
+        Asker("participants") { membership.participants("team", channel) },
         Asker("thread") { threads.noteMissed(root) },
         Asker("pin") { pins.pin(channel, "${idOf("message:2")}") },
         Asker("save") { saved.set(channel, "${idOf("message:3")}", on = true, fromList = false) },
@@ -481,7 +484,6 @@ class RefusalHeardTest {
     @Test
     fun aRefusalDuringALeaveIsToldIfTheUserStays() {
         for (isLeft in listOf(true, false)) world {
-            byIdFor = "participants"
             fails["participants"] = ::noChannel
             val late = hold("participants")
             begin { membership.participants("team", channel) }
@@ -506,7 +508,6 @@ class RefusalHeardTest {
     /** The way back from the disk's thread throws in a leave that was cancelled: all of its end runs all the same. */
     @Test
     fun aCancelledLeaveTellsItsRefusalAndIsOver() = world {
-        byIdFor = "participants"
         fails["participants"] = ::noChannel
         val leave = hold("leave")
         val job = scope.launch { membership.leave("team", channel) }
@@ -526,11 +527,31 @@ class RefusalHeardTest {
         release(leave)
     }
 
+    /** Heard while the leave is out, when nobody may ask about the channel: its end does, however it ends. */
+    @Test
+    fun aChannelRefusedDuringALeaveThatFailsIsAskedAbout() {
+        for (isCancelled in listOf(false, true)) each { asker ->
+            fails[asker.kind] = ::noChannel
+            val late = hold(asker.kind)
+            begin { asker.run(this) }
+            fails.clear()
+            fails["leave"] = { httpError(403, """{"code":"channel.leave_forbidden"}""") }
+            val answer = hold("leave")
+            val leave = scope.launch { membership.leave("team", channel) }
+            now()
+            release(late)
+            later(5_000)
+            if (isCancelled) leave.cancel()
+            release(answer)
+            later(1_000)
+            assertShown("cancelled: $isCancelled")
+        }
+    }
+
     /** The leave has no clear answer, and the look for the user finds the channel refused: it does not say that they are out. */
     @Test
     fun aRefusedLookDuringALeaveIsTold() {
         for (code in listOf("channel.forbidden", null)) world {
-            byIdFor = "participants"
             fails["leave"] = { httpError(503) }
             fails["participants"] = { httpError(403, code?.let { """{"code":"$it"}""" }.orEmpty()) }
             hold("question")
@@ -874,7 +895,7 @@ class RefusalHeardTest {
     /** The same when a page has opened the channel in between. */
     @Test
     fun anOlderSuccessGivesNoNewTriesAfterAReopening() = world {
-        for (part in listOf("names" to "members", "participants" to "rights")) {
+        for (part in listOf("names" to "members", "participants" to "participants")) {
             val (name, kind) = part
             suspend fun ask() { if (name == "names") conversations.mentionable("team", channel) else membership.participants("team", channel) }
             repeat(3) {
@@ -1034,6 +1055,83 @@ class RefusalHeardTest {
             assertTrue(where, dao.messages.value.any { it.body == "waits" })
         }
         assertTrue("$closings", closings > 1_000)
+    }
+
+    /**
+     * The same with leaves that are refused, lost, taken or cancelled. A refusal of the participants during one is told at its end, so the
+     * model knows only when the channel has to be closed; and that it is not closed for ever, with nobody's help.
+     */
+    @Test
+    fun inAnyOrderWithLeavesNothingShowsTooEarlyAndNothingStaysClosed() {
+        var leaves = 0
+        var held = 0
+        for (seed in 1..(System.getenv("REFUSAL_SEEDS")?.toInt() ?: 200)) world {
+            val random = Random(seed)
+            val log = mutableListOf<String>()
+            var clock = 0
+            var refusedAt = 0
+            var heldAt = 0
+            var readAt = 1
+            var out: Job? = null
+            var isTaken = false
+            latency = { random.nextLong(0, 3_000) }
+            onAsk = { ++clock }
+            onAnswer = { name, token, error ->
+                val isRefusal = error is HttpException && error.code() in listOf(403, 404)
+                when {
+                    name == "leave" -> if (error == null) isTaken = true
+                    isRefusal && name == "participants" && out?.isActive == true -> { heldAt = ++clock; held++ }
+                    isRefusal -> refusedAt = ++clock
+                }
+                if (error == null && name in listOf("page", "question")) readAt = maxOf(readAt, token as Int)
+            }
+            val kinds = askers.map { it.kind }.toSet() + "question" + "leave"
+            fun server(answer: (() -> Throwable)?) = kinds.forEach { if (answer == null) fails -= it else fails[it] = answer }
+            messages.send(channel, "waits")
+            repeat(60) { step ->
+                when (random.nextInt(14)) {
+                    0 -> { log += "out"; server { httpError(403) } }
+                    1, 2 -> { log += "in"; server(null) }
+                    3 -> { log += "trouble"; server { IOException("offline") } }
+                    4 -> { log += "connect"; scope.launch { reconnect0() } }
+                    5, 6 -> if (out?.isActive != true) {
+                        log += "leave"
+                        leaves++
+                        // Seldom taken: there is less to see after it.
+                        when (random.nextInt(8)) {
+                            0 -> fails -= "leave"
+                            in 1..4 -> fails["leave"] = { httpError(403, """{"code":"channel.leave_forbidden"}""") }
+                            else -> fails["leave"] = { httpError(503) }
+                        }
+                        out = scope.launch { membership.leave("team", channel) }
+                    }
+                    7 -> { log += "leave cancelled"; out?.cancel() }
+                    else -> askers.filterNot { it.isWrite }.random(random).let { asker -> log += asker.name; scope.launch { runCatching { asker.run(this@world) } } }
+                }
+                later(random.nextLong(0, 2_000))
+                val where = "seed $seed step $step\n${log.joinToString("\n")}"
+                if (refusedAt > readAt || heldAt > readAt && out?.isActive != true) assertHidden(where)
+            }
+            server(null)
+            later(1_300_000)
+            val where = "seed $seed at the end, taken: $isTaken\n${log.joinToString("\n")}"
+            if (isTaken) assertFalse(where, channel in closed.refused) else assertFalse(where, isClosed)
+            if (!isTaken) assertTrue(where, dao.messages.value.any { it.body == "waits" })
+            reconnect0()
+            messages.refreshLatest(channel)
+            thread!!.reload()
+            pins.reload(channel)
+            closed.renew(channel)
+            later(10_000)
+            assertShown(where)
+            // No leave is left behind that would swallow this one.
+            fails["participants"] = ::noChannel
+            fails["question"] = { httpError(503) }
+            begin { membership.participants("team", channel) }
+            later(5_000)
+            assertHidden(where)
+        }
+        assertTrue("$leaves $held", leaves > 1_000 && held > 100)
     }
 }
 
