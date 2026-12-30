@@ -91,7 +91,7 @@ internal class LostChannels(
         /** Read by somebody else since the question. */
         var wasOpened = false
 
-        /** The question had no clear answer, and the channel was open by then: this pause is of the server's trouble, not of refused pages. */
+        /** The question had no clear answer, and the channel was open by then. */
         var isOpen = false
 
         /** Could be read when it was last asked for, whoever asked. */
@@ -140,9 +140,9 @@ internal class LostChannels(
                 val pause = pauses[id]?.takeIf { it.couldBeRead && !it.over && id != asking && closing.at > it.refusedAt } ?: continue
                 when {
                     closing.pagesAt <= pause.refusedAt -> pause.over = true
-                    // Its end is soon enough.
-                    pause.isOpen && !pause.wasOpened -> Unit
-                    else -> start(id, Pause(longer(if (pause.readable) pause.refusals else pause.length), pause.listings, readable = false))
+                    // Its end is soon enough, and the next one is longer.
+                    !pause.readable -> Unit
+                    else -> start(id, Pause(longer(pause.refusals), pause.listings, readable = false), closings)
                 }
             }
             // Those that wait were not let in: the refusal is the answer to the question itself, or says the same. After the end of
@@ -154,7 +154,7 @@ internal class LostChannels(
 
     /** Somebody else's read has opened them, though they may be closed again by now. */
     fun noteOpened(ids: Set<String>) = synchronized(pauses) {
-        val closings = messages.closedChannels.closings.value
+        val closings = closings()
         for (id in ids) {
             val pause = pauses[id]?.takeIf { id != asking } ?: continue
             if (closings[id].let { it == null || it.at > pause.refusedAt }) pause.wasOpened = true
@@ -183,6 +183,8 @@ internal class LostChannels(
             removals.retryWrite()
             messages.closedChannels.write()
             signIns.boundOr(Unit) { askAll() }
+            // The sign-in ended during a question. What the next one has heard since was left to that.
+            if (synchronized(pauses) { asking.also { asking = null } } != null) ask()
         }
     }
 
@@ -221,7 +223,7 @@ internal class LostChannels(
                 }
                 if (result != RemovalResult.NOTHING_DELETED) {
                     removed = true
-                    pause(candidate.id, asked.listings, readable = false, removal = true)
+                    pause(candidate.id, asked.listings, removal = true)
                     continue
                 }
                 if (answer == ChannelAnswer.Readable && note != null) {
@@ -229,14 +231,7 @@ internal class LostChannels(
                     messages.lostTexts.noteBack(candidate.id)
                     messages.doubt(candidate.id)
                 }
-                // Refused again while it was asked: that is newer than this answer.
-                val closed = messages.closedChannels.snapshot()
-                val closing = closed.closings[candidate.id.lowercase()]?.takeIf { answer == ChannelAnswer.Readable }
-                if (closing != null) askAgain(candidate.id, asked.listings, closing, isOfPages = closing.pagesAt > askedAt)
-                else pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id.lowercase() !in closed.ids, refusedAt = if (answer == ChannelAnswer.Readable) 0 else null, isOpen = candidate.id.lowercase() !in closed.ids)
-                synchronized(pauses) { asking = null }
-                // One heard since that look was left to this question.
-                messages.closedChannels.closings.value[candidate.id.lowercase()]?.takeIf { it != closing }?.let { noteClosed(mapOf(candidate.id.lowercase() to it)) }
+                land(candidate.id, asked.listings, isReadable = answer == ChannelAnswer.Readable, askedAt)
                 if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs)
                 // The next channel would hear the same.
                 if (cause == null && answer != ChannelAnswer.Readable) break
@@ -246,10 +241,9 @@ internal class LostChannels(
                 throw ended
             } catch (_: Exception) {
                 // Room failed: the channel is noted if its deletion had begun. The next occasion tries again, the end of a pause at the latest.
-                pause(candidate.id, asked.listings, readable = false, isOver = true)
+                pause(candidate.id, asked.listings, isOver = true)
             }
         }
-        synchronized(pauses) { asking = null }
         // Once for all of them. A list read before may still be on its way and bring a channel back.
         if (removed) askForList()
     }
@@ -293,7 +287,7 @@ internal class LostChannels(
             throw cancelled
         } catch (_: Exception) {
             // Room failed: the notes are not in it. The end of the pause tries again.
-            pause(ROOM, listings = 0, readable = false)
+            pause(ROOM, listings = 0)
             emptyList()
         }
         val candidates = noted.map { Candidate(it, changes = null, conversations.listings(it)) } +
@@ -320,34 +314,53 @@ internal class LostChannels(
         return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
-    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean, removal: Boolean = false, isOver: Boolean = false, refusedAt: Long? = null, isOpen: Boolean = false) = write {
-        val key = channelId.lowercase()
+    /** What comes after a question that deleted nothing or was not asked to its end. [removal]: the channel is gone. [isOver]: Room failed. */
+    private suspend fun SignedIn.pause(channelId: String, listings: Int, removal: Boolean = false, isOver: Boolean = false) = write {
         synchronized(pauses) {
-            val last = pauses[key]
-            val refusals = last?.let { if (it.readable) it.refusals else it.length } ?: 0
-            val isFirm = !readable && last != null && !last.readable && (last.isFirm || !last.over && (last.removal || last.listings != listings))
-            start(key, Pause(if (readable) LONGEST_PAUSE_MS else longer(refusals), listings, readable, refusals, removal, isFirm).also { it.over = isOver; it.isOpen = isOpen }, refusedAt)
+            asking = null
+            start(channelId.lowercase(), next(channelId.lowercase(), listings, removal).also { it.over = isOver }, closings())
         }
     }
 
-    /** The channel could be read, but a refusal was heard meanwhile, also of a page if [isOfPages]: once more, at once unless pages are refused again and again. */
-    private suspend fun SignedIn.askAgain(channelId: String, listings: Int, closing: Closing, isOfPages: Boolean) = write {
+    /**
+     * The answer to the question about the channel, asked for at [askedAt], that deleted nothing. The look at the channel, the pause
+     * and the end of the question are one step under the lock of [pauses]: what is heard before it is in that look, and what is heard
+     * after it meets the pause.
+     */
+    private suspend fun SignedIn.land(channelId: String, listings: Int, isReadable: Boolean, askedAt: Long) = write {
         val key = channelId.lowercase()
         val isAtOnce = synchronized(pauses) {
+            val closed = messages.closedChannels.snapshot()
+            val closing = closed.closings[key]
             val refusals = pauses[key]?.let { if (it.readable) it.refusals else it.length } ?: 0
-            val isAtOnce = !isOfPages || refusals == 0L
-            val next = if (isOfPages) Pause(longer(refusals), listings, readable = false) else Pause(LONGEST_PAUSE_MS, listings, readable = true, refusals)
-            start(key, next.also { it.over = isAtOnce }, closing.at)
-            isAtOnce
+            asking = null
+            when {
+                !isReadable -> start(key, next(key, listings).also { it.isOpen = key !in closed.ids }, closed.closings)
+                closing == null -> start(key, if (key in closed.ids) next(key, listings) else Pause(LONGEST_PAUSE_MS, listings, readable = true, refusals), closed.closings)
+                // Refused again while it was asked, which is newer than this answer: once more, at once unless pages are refused again and again.
+                closing.pagesAt > askedAt -> start(key, Pause(longer(refusals), listings, readable = false).also { it.over = refusals == 0L }, closed.closings)
+                else -> start(key, Pause(LONGEST_PAUSE_MS, listings, readable = true, refusals).also { it.over = true }, closed.closings)
+            }
+            isReadable && closing != null && pauses[key]?.over == true
         }
         if (isAtOnce) ask()
     }
 
+    /** Under the lock of [pauses]: the pause after an answer that is not clear, or a [removal]. */
+    private fun next(key: String, listings: Int, removal: Boolean = false): Pause {
+        val last = pauses[key]
+        val refusals = last?.let { if (it.readable) it.refusals else it.length } ?: 0
+        val isFirm = last != null && !last.readable && (last.isFirm || !last.over && (last.removal || last.listings != listings))
+        return Pause(longer(refusals), listings, readable = false, refusals, removal, isFirm)
+    }
+
+    private fun closings() = messages.closedChannels.closings.value
+
     private fun longer(length: Long) = (length * 2).coerceIn(FIRST_PAUSE_MS, LONGEST_PAUSE_MS)
 
-    /** Under the lock of [pauses]. [refusedAt]: see [Pause.refusedAt], by default the newest refusal of all. */
-    private fun start(key: String, next: Pause, refusedAt: Long? = null) {
-        next.refusedAt = refusedAt ?: messages.closedChannels.closings.value[key]?.at ?: 0
+    /** Under the lock of [pauses]. [closings]: as [next] was made from them, for [Pause.refusedAt]. */
+    private fun start(key: String, next: Pause, closings: Map<String, Closing>) {
+        next.refusedAt = closings[key]?.at ?: 0
         pauses.put(key, next)?.end?.cancel()
         next.end = scope.launch {
             delay(next.length)

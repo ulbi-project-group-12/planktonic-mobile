@@ -112,8 +112,16 @@ class ClosedChannels(private val file: SecretFile? = null) {
     private val refusalNumbers = mutableMapOf<String, Long>()
     private var refusalsHeard = 0L
 
+    private class Unlisted(val at: Long, val ask: ChannelAsk)
+
     /** Refused channels of which nothing is here, by when that was heard: a list that was asked for before may still name them. */
-    private val unlisted = mutableMapOf<String, Pair<Long, ChannelAsk>>()
+    private val unlisted = mutableMapOf<String, Unlisted>()
+
+    /** The moments of the [ReactionLedger] that this belongs to. */
+    internal var nextMoment: () -> Long = { 0 }
+
+    /** [refuse] without a look at what is here, for whoever is in a write of the sign-in already. */
+    internal var onRefusedInWrite: (channelId: String, ask: ChannelAsk) -> Unit = { _, _ -> }
     private val renewalsState = MutableStateFlow(0L)
 
     /** Grows when a part that was given up may be asked for again. */
@@ -224,24 +232,29 @@ class ClosedChannels(private val file: SecretFile? = null) {
         } else {
             tries -= channelIds.toSet()
             pagesRefused -= channelIds.toSet()
+            unlisted -= channelIds.toSet()
         }
     }
 
-    /** When a list goes out, for [takeUnlisted]. */
+    /** The channel was refused at the moment [at], and nothing of it is on the device. Under the lock of the ledger. */
     @Synchronized
-    internal fun listAsked(): Long = refusalsHeard
-
-    /** The channel was refused, and nothing of it is on the device. */
-    @Synchronized
-    internal fun noteUnlisted(channelId: String, ask: ChannelAsk) {
-        unlisted[channelId.lowercase()] = ++refusalsHeard to ask
+    internal fun noteUnlisted(channelId: String, ask: ChannelAsk, at: Long) {
+        unlisted[channelId] = Unlisted(at, ask)
     }
 
-    /** Those of the listed [channelIds] that were refused after the list was [asked] for: it is older. A later one is news of its own. */
+    /** A page asked for at [askedAt] was let in: a refusal from before that is over. Under the lock of the ledger. */
     @Synchronized
-    internal fun takeUnlisted(channelIds: List<String>, asked: Long): Map<String, ChannelAsk> {
-        if (unlisted.isEmpty()) return emptyMap()
-        return channelIds.mapNotNull { id -> unlisted.remove(id.lowercase())?.takeIf { it.first > asked }?.let { id to it.second } }.toMap()
+    internal fun forgetUnlisted(channelId: String, askedAt: Long) {
+        if ((unlisted[channelId] ?: return).at < askedAt) unlisted -= channelId
+    }
+
+    /**
+     * A list that was asked for at [askedAt] is stored now, in the same write of the sign-in: those of its [channelIds] that were refused
+     * since close before they show. One that was asked for later is news of its own.
+     */
+    internal fun noteListed(channelIds: List<String>, askedAt: Long) {
+        val refused = synchronized(this) { channelIds.mapNotNull { id -> unlisted.remove(id.lowercase())?.takeIf { it.at > askedAt }?.let { id to it.ask } } }
+        for ((id, ask) in refused) onRefusedInWrite(id, ask)
     }
 
     private val pressesFlow = MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)

@@ -112,6 +112,10 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private val lock = Any()
     private var moment = 0L
 
+    init {
+        closing.nextMoment = ::nextMoment
+    }
+
     /** A page asked for before the last sign-in ended tells nothing. */
     private var floor = 0L
 
@@ -128,7 +132,9 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     /** By channel, in the order tapped. */
     private val queues = mutableMapOf<String, MutableList<ReactionToggle>>()
     private val refusals = closing.ids.value.associateWithTo(mutableMapOf()) { Refusal(++moment) }
-    private val readsOut = mutableListOf<Long>()
+
+    /** The channel of each read of a history that is out, by when it was asked for. */
+    private val readsOut = mutableMapOf<Long, String>()
 
     /** By channel, the messages that a page or a screen has had: there may be a copy that only this keeps right. */
     private val loaded = mutableMapOf<String, MutableSet<String>>()
@@ -262,7 +268,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     // What the server tells.
 
     /** The moment a request for history goes out; [answered] follows. */
-    fun asking(): Long = synchronized(lock) { (++moment).also(readsOut::add) }
+    fun asking(channelId: String): Long = synchronized(lock) { (++moment).also { readsOut[it] = channelId } }
 
     fun answered(askedAt: Long): Unit = synchronized(lock) { readsOut -= askedAt }
 
@@ -297,6 +303,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         loaded.getOrPut(channelId) { mutableSetOf() } += rows.mapNotNull { it.id }
         val refusal = refusals[channelId]
         if (askedAt <= floor || askedAt <= (refusal?.at ?: 0)) return@change
+        closing.forgetUnlisted(channelId, askedAt)
         if (refusal?.over == false) {
             refusal.over = true
             closing.noteLetIn(channelId)
@@ -329,7 +336,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
             if (refusal != null || id !in pageOnly) unsaved[id] = ++moment
             if (pageOnly.remove(id)) pageOnly += id
         }
-        val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
+        val oldestRead = readsOut.keys.minOrNull() ?: Long.MAX_VALUE
         while (pageOnly.size > limit) {
             val oldest = pageOnly.first()
             if (oldest in unsaved || known.getValue(oldest).at > oldestRead) break
@@ -386,6 +393,16 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         true
     }
 
+    /**
+     * The server refused [ask] because of the channel, of which Room has nothing: that waits for a list, see [ClosedChannels.noteListed].
+     * False when a page of it is out or has come since it was last forgotten: it may be on its way to a screen or to Room, so [refuse] it.
+     */
+    fun noteUnlisted(channelId: String, ask: ChannelAsk): Boolean = synchronized(lock) {
+        if (channelId in loaded || channelId in readsOut.values) return false
+        closing.noteUnlisted(channelId, ask, ++moment)
+        true
+    }
+
     /** Refused channels whose chips Room may still have, with the moment for [cleared]. */
     fun uncleared(): Map<String, Long> = synchronized(lock) { refusals.filterValues { !it.isCleared }.mapValues { it.value.at } }
 
@@ -438,7 +455,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         val unloaded = known.filter { (id, entry) -> loaded[entry.channelId]?.contains(id) != true }
         if (unloaded.size <= limit) return
         val needed = queues.values.flatten().mapTo(mutableSetOf()) { it.messageId } + doubts.keys + unsaved.keys
-        val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
+        val oldestRead = readsOut.keys.minOrNull() ?: Long.MAX_VALUE
         unloaded.entries.filter { (id, entry) -> id !in needed && entry.at < oldestRead }
             .take(unloaded.size - limit * 9 / 10)
             .forEach { known -= it.key }

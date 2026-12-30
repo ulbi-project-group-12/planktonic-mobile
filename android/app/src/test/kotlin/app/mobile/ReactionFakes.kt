@@ -249,3 +249,6 @@ fun reactionWorld(count: Int = 3, before: FakeReactionsApi.() -> Unit = {}, test
         Dispatchers.resetMain()
     }
 }
+
+/** A page of [CHANNEL] goes out. */
+fun app.mobile.chats.ReactionLedger.asking() = asking("$CHANNEL")

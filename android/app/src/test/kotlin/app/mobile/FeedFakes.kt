@@ -437,7 +437,10 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
 
     override suspend fun findByIds(ids: List<String>): List<MessageEntity> = messages.value.filter { it.id in ids }
 
-    override suspend fun workspaceOf(channelId: String): String? = conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug
+    /** Test hook when the workspace of a channel is looked up. */
+    var beforeWorkspaceOf: suspend () -> Unit = {}
+
+    override suspend fun workspaceOf(channelId: String): String? = beforeWorkspaceOf().let { conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug }
 
     override fun observeById(id: String): Flow<MessageEntity?> = messages.map { rows -> rows.firstOrNull { it.id == id } }
 

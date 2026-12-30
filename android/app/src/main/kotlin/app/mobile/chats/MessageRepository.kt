@@ -338,14 +338,8 @@ class MessageRepository @Inject constructor(
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
-        closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere ->
-            // It is heard, whatever becomes of the caller during the look into Room.
-            withContext(NonCancellable) {
-                signIns.boundOr(Unit, signIn) {
-                    if (!onlyIfHere || isHere(channelId)) noteRefused(channelId, ask) else write { closedChannels.noteUnlisted(channelId, ask) }
-                }
-            }
-        }
+        closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> noteRefused(channelId, ask, signIn, onlyIfHere) }
+        closedChannels.onRefusedInWrite = ::refuseInWrite
     }
 
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
@@ -797,7 +791,7 @@ class MessageRepository @Inject constructor(
 
     /** The only way to read a channel's messages: [reactions] and [plaques] hear when it was asked for, and what came of it. */
     private suspend fun SignedIn.history(channelId: String, isSingle: Boolean = false, request: suspend MessagesApi.() -> MessagesList200Response): History {
-        val askedAt = reactions.asking()
+        val askedAt = reactions.asking(channelId.lowercase())
         val tasksAskedAt = plaques.asking(isPage = true)
         try {
             val page = try {
@@ -836,17 +830,22 @@ class MessageRepository @Inject constructor(
      * The server refused [ask] because of the channel, see [ReactionLedger.refuse]: the one way in for everybody who asks. It counts for
      * [signIn], the one of the caller's work by default, and for no other, or the next user would find the channel closed. A caller that
      * is cancelled now has heard it all the same. `LostChannels` reads the channel then, and nobody else has to.
+     *
+     * [onlyIfHere]: see [ClosedChannels.refuse]. The look for the channel and what is noted then are one write, as the storing of a list
+     * is: the list comes before both, and the channel is found, or after both, and [ClosedChannels.noteListed] tells the refusal.
      */
-    suspend fun noteRefused(channelId: String, ask: ChannelAsk, signIn: Int? = null): Unit = withContext(NonCancellable) {
+    suspend fun noteRefused(channelId: String, ask: ChannelAsk, signIn: Int? = null, onlyIfHere: Boolean = false): Unit = withContext(NonCancellable) {
         signIns.boundOr(Unit, signIn) {
-            write {
-                val isNews = reactions.refuse(channelId.lowercase(), ask)
-                plaques.refuse(listOf(channelId))
-                if (isNews) doubt(channelId)
-            }
+            write { if (!onlyIfHere || isHere(channelId) || !reactions.noteUnlisted(channelId.lowercase(), ask)) refuseInWrite(channelId, ask) }
             // While Room fails they are hidden all the same, and this or the next write tries again.
             saveReactions()
         }
+    }
+
+    private fun refuseInWrite(channelId: String, ask: ChannelAsk) {
+        val isNews = reactions.refuse(channelId.lowercase(), ask)
+        plaques.refuse(listOf(channelId))
+        if (isNews) doubt(channelId)
     }
 
     /** The same of a write, whose refusal may also be about the right to write: only "no such channel" counts. */
@@ -854,13 +853,13 @@ class MessageRepository @Inject constructor(
         if (error.saysNoChannel()) noteRefused(channelId, ChannelAsk.Press)
     }
 
-    /** Something of the channel is on the device, or it is closed. When Room fails nobody knows, and that is no. */
+    /** Something of the channel is on the device, or it is closed. When Room fails nobody knows, and that is yes: closed for one read is better than open. */
     private suspend fun isHere(channelId: String): Boolean = channelId in closedChannels || try {
         dao.workspaceOf(channelId) != null || hasStored(channelId)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        false
+        true
     }
 
     /** `reaction:changed` (UL-602). Whose reaction it is, is known from the session: no event waits for the profile. */
@@ -1681,8 +1680,9 @@ class MessageRepository @Inject constructor(
         val removals = removals(channelId)
         val request: suspend MessagesApi.() -> MessagesList200Response =
             { messagesList(UUID.fromString(channelId), aroundMessageId = UUID.fromString(messageId), limit = "1") }
+        val askedAt = reactions.nextMoment()
         val rows = if (isListed) readPage(channelId, isSingle = true, request).rows else try {
-            messagesApi(request).messages.map(::entityFromWire)
+            messagesApi(request).messages.map(::entityFromWire).also { closedChannels.forgetUnlisted(channelId.lowercase(), askedAt) }
         } catch (error: HttpException) {
             if (error.isChannelRefusal()) closedChannels.refuse(channelId, ChannelAsk.Page, signIn, onlyIfHere = true)
             throw error

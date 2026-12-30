@@ -279,7 +279,7 @@ class ConversationRepository @Inject constructor(
     }
 
     private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
-        val refusalsHeard = closed.listAsked()
+        val refusalsAsked = closed.nextMoment()
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
@@ -354,14 +354,13 @@ class ConversationRepository @Inject constructor(
             }
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
-        // Refused since this list was asked for, when nothing of them was here: they close before they show.
-        suspend fun closeRefused() = closed.takeUnlisted(rows.map { it.id }, refusalsHeard).forEach { (id, ask) -> closed.refuse(id, ask, signIn) }
-        closeRefused()
         write {
             presence?.listAnswered(slug, asked)
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
+                // Whoever hears a refusal looks for the channel in a write too: before this one it is told here, after it the channel is found.
+                closed.noteListed(rows.map { it.id }, refusalsAsked)
                 // The list and what is known of it change together or, when Room fails, not at all.
                 store(slug, rows, request, requestedAt)
                 readProjectsState.update { it + (slug to projectKeys) }
@@ -369,8 +368,6 @@ class ConversationRepository @Inject constructor(
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
-        // And one that was heard while it was stored.
-        closeRefused()
     }
 
     /** The workspace's projects, stored at once for the Tasks tab (UL-635): the chats read after them may still fail. */
