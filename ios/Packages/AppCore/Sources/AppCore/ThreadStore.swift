@@ -427,7 +427,9 @@ public final class ThreadStore {
         } catch {
             guard !retired, refusalsAtRequest == refusals else {
                 // Nothing of the thread is left to hide, but the channel may be closed for longer than was known.
-                if MessageFeed.closesChannel(error) { asker?.noteRefused(askedAt: askedAt) }
+                guard MessageFeed.closesChannel(error) else { return }
+                if !retired { tries.noteRefused() }
+                asker?.noteRefused(askedAt: askedAt)
                 return
             }
             fail(error, of: read, missed: missesAtRequest != misses, askedAt: askedAt, toldTo: asker)

@@ -18,10 +18,15 @@ private func event(_ name: String, _ argument: String) -> SocketEvent {
 /// A channel of three messages. Every request about it is answered twice over: what the answer says is fixed at one moment
 /// (`serve`), and it comes back at another (`send back`), both in any order.
 private actor RefusalServer: ClientTransport {
-    enum Kind { case page, mark, thread, pins, pin, reaction, marks, save, members, right, send, reply, list }
+    enum Kind { case page, mark, thread, pins, pin, reaction, marks, save, members, right, send, reply, list, leave, lookup }
+    /// The leave that asks, by its number. What it starts has the number too, so only its own requests count, until its end.
+    @TaskLocal static var leave: Int?
+    private var overLeaves: Set<Int> = []
+    func end(leave: Int) { overLeaves.insert(leave) }
     struct Request {
         let kind: Kind
         let line: String
+        var leave: Int?
         var answer: (status: Int, text: String)?
         var isOut = true
         var isLetIn: Bool { answer.map { (200..<300).contains($0.status) } ?? false }
@@ -108,6 +113,10 @@ private actor RefusalServer: ClientTransport {
         // The outbox tries again by itself, whatever feeds there are.
         case .send, .reply: return (503, "")
         case .list: return (200, other(line))
+        // In trouble, so that the leave asks for the channel itself, or a plain refusal.
+        case .leave: return request.leave!.isMultiple(of: 2) ? (503, "") : (403, #"{"code":"channel.leave_forbidden"}"#)
+        case .lookup:
+            return (200, #"{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"canManageChannel":false}"#)
         case .mark:
             return (200, #"{"channelId":"\#(channel)","lastReadSeq":"3","unreadCount":0,"mentionCount":0}"#)
         case .thread:
@@ -146,7 +155,8 @@ private actor RefusalServer: ClientTransport {
         if path.hasSuffix("/channels/\(channel)/saved-messages") { return .marks }
         if path.hasSuffix("/saved") { return .save }
         if path.hasSuffix("/channels/\(channel)/members") { return .members }
-        if path.hasSuffix("/channels/\(channel)") { return .right }
+        if path.hasSuffix("/channels/\(channel)/leave") { return .leave }
+        if path.hasSuffix("/channels/\(channel)") { return Self.leave.map(overLeaves.contains) ?? true ? .right : .lookup }
         if path.contains("/replies") { return .thread }
         if path.hasSuffix("/pins") { return .pins }
         if path.contains("/pins/") { return .pin }
@@ -161,8 +171,8 @@ private actor RefusalServer: ClientTransport {
         var answer = (status: 200, text: "")
         if let kind = kind(path, isPost: request.method == .post) {
             let index = asked.count
-            asked.append(Request(kind: kind, line: "\(request.method.rawValue) \(path)"))
-            await stopAtCap(asked.count, limit: 2_000)
+            asked.append(Request(kind: kind, line: "\(request.method.rawValue) \(path)", leave: [.leave, .lookup].contains(kind) ? Self.leave : nil))
+            stopAtCap(asked.count, limit: 2_000)
             // The names are asked for once, unless they are refused: that answer is out from the start.
             if isHolding || kind == .members { await withCheckedContinuation { gates[index] = $0 } } else { sendBack(index) }
             answer = asked[index].answer!
@@ -415,6 +425,10 @@ private final class AccessChaos {
     /// No feed was there when a later list named the channel, or another workspace came: the refusal is forgotten, with all
     /// that was known.
     private var isFresh = false
+    private var (leaves, leavesMade) = ([Int: ChannelLeave](), 0)
+    /// What waits for the leaves that are out: the number of the next request when it was heard. Not sure: a closed channel
+    /// does not show whether its feed heard it, which waits for nothing.
+    private var held: (from: Int, isSure: Bool)?
 
     init(seed: UInt64) {
         self.seed = seed
@@ -486,12 +500,22 @@ private final class AccessChaos {
 
     private func answer(_ index: Int) async {
         let next = await server.asked.count
+        let wasClosed = directory.isClosed(channel)
         await server.sendBack(index)
         let request = await server.asked[index]
         log.append("\(index) \(request.kind) \(request.answer!.status)")
+        if let leave = request.leave { return await ended(leave, request, index: index, next: next, wasClosed: wasClosed) }
         if request.isRefused {
-            refused(next)
-            #expect(await until { self.directory.isClosed(channel) }, "a refusal was not heard: \(text)")
+            await quiet(rounds: 2)
+            if leaves.isEmpty || [.send, .reply].contains(request.kind) {
+                await heard(next)
+            } else if wasClosed {
+                held = (next, false)
+            } else if directory.isClosed(channel) {
+                refused(next)
+            } else {
+                held = (next, true)
+            }
         } else if request.isLetIn, index >= from ?? 0 {
             if [.page, .mark].contains(request.kind) { (isRefused, isUnnamed) = (false, false) }
             if request.kind == .list {
@@ -501,6 +525,40 @@ private final class AccessChaos {
             }
         }
         await quiet(rounds: 2)
+    }
+
+    private func heard(_ next: Int) async {
+        // The leaves decide first, and the channel stays as it is.
+        guard leaves.isEmpty else { return held = (next, true) }
+        refused(next)
+        #expect(await until { self.directory.isClosed(channel) }, "a refusal was not heard: \(text)")
+    }
+
+    /// An answer to a leave: it asks again, or it is over.
+    private func ended(_ number: Int, _ request: RefusalServer.Request, index: Int, next: Int, wasClosed: Bool) async {
+        guard let leave = leaves[number] else { return }
+        if request.isRefused { held = (next, true) }
+        if request.kind == .lookup, request.isLetIn, let held, index >= held.from { self.held = nil }
+        var asksAgain = false
+        #expect(await until {
+            asksAgain = await self.server.asked.dropFirst(next).contains { $0.leave == number }
+            return asksAgain || leave.left || leave.leaveFailed
+        }, "leave \(number) hangs: \(text)")
+        guard !asksAgain else { return }
+        leaves[number] = nil
+        await server.end(leave: number)
+        log.append("leave \(number) \(leave.left ? "works" : "fails")")
+        if leave.left {
+            // The channel is gone from the device, until a list names it again.
+            (held, isRefused, isUnnamed, isFresh) = (nil, false, false, true)
+        } else if held == nil || !leaves.isEmpty {
+            #expect(directory.isClosed(channel) == wasClosed, "closed by what is over or still waits: \(text)")
+        } else if let held {
+            self.held = nil
+            guard held.isSure else { return }
+            refused(next)
+            #expect(directory.isClosed(channel), "a refusal was lost with the leaves: \(text)")
+        }
     }
 
     private func refused(_ next: Int) { (from, isRefused, isUnnamed, isFresh) = (next, true, true, false) }
@@ -523,7 +581,7 @@ private final class AccessChaos {
     private func step() async {
         // The channel may have been found lost, and its feed gone with the visit.
         if feed == nil { isHere = false }
-        switch pick(24) {
+        switch pick(28) {
         case 0...6:
             if let index = await server.out.randomElement(using: &random) { await answer(index) }
         case 7, 8:
@@ -580,8 +638,17 @@ private final class AccessChaos {
             Task { _ = await feed.retryOpen() }
         case 22:
             log.append("a screen is refused")
+            let next = await server.asked.count
             directory.noteRefused(channel, askedAt: SavedOrder.next())
-            refused(await server.asked.count)
+            await heard(next)
+        case 23...25:
+            guard leaves.count < 2, let ticket = directory.requestTicket() else { return }
+            leavesMade += 1
+            let (number, leave) = (leavesMade, ChannelLeave(directory: directory, ticket: ticket, channelID: channel))
+            log.append("leave \(number)")
+            leaves[number] = leave
+            Task { await RefusalServer.$leave.withValue(number) { await leave.leave(closing: AppNavigation()) } }
+            #expect(await until { await self.server.asked.contains { $0.leave == number } }, text)
         default:
             let seconds = [1, 5, 70][pick(3)]
             log.append("\(seconds) s")

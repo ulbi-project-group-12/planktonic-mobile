@@ -272,6 +272,8 @@ public final class ChannelAbout: Identifiable {
     /// The channel is not the reader's. What is unsent there stays until the server has said so of the
     /// channel itself: the lists are read, and `LostChannels` asks about one that is gone from them.
     private func refuse() {
+        // The leave of another window decides first.
+        guard !directory.isLeaving(channelID) else { return loadFailed = true }
         let isNews = !isRefused
         dropRights()
         (members, isRefused, loadFailed) = (nil, true, false)

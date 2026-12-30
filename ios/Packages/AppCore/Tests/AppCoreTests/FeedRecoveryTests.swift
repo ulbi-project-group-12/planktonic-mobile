@@ -218,7 +218,7 @@ private actor Server: ClientTransport {
         out += 1
         defer { out -= 1 }
         let number = asked.count
-        await stopAtCap(number)
+        stopAtCap(number)
         var (status, answer) = (0, "")
         var headers: [HTTPField.Name: String] = [:]
         let index = faults.firstIndex {
@@ -3916,6 +3916,36 @@ struct RefusedAskerTests {
         if asker == .right { #expect(await world.server.asked.count { $0.hasSuffix("/team/channels/\(channel)") } == before + 3) }
     }
 
+    /// The third refusal of a thread comes after the channel closed for another reason, and came back or not.
+    @Test(arguments: [false, true]) func aThreadRefusedAfterAReturnKeepsToItsTries(isBack: Bool) async {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail(Asker.thread.part, .missing)
+        var read = await world.server.hold(Asker.thread.part)
+        Asker.thread.ask(world, feed)
+        for _ in 1...2 {
+            #expect(await until { await read.reached.raised == 1 })
+            let release = read.release
+            read = await world.server.hold(Asker.thread.part)
+            await release.raise()
+        }
+        #expect(await until { await read.reached.raised == 1 })
+        let page = await world.server.hold("/messages?")
+        feed.noteRefused()
+        #expect(await until { await page.reached.raised == 1 })
+        if isBack {
+            await page.release.raise()
+            #expect(await until { !feed.isClosed })
+        }
+        await read.release.raise()
+        await quiet()
+        await page.release.raise()
+        _ = await closedSeconds(world, of: 100)
+        #expect(!feed.isClosed)
+        #expect(await world.server.asked.count { $0.contains("/replies") } == 3)
+    }
+
     /// The third refusal of a file comes after the channel closed for another reason and came back.
     @Test func aFileRefusedAfterAReturnKeepsToItsTries() async {
         let world = await RecoveryWorld()
@@ -4157,6 +4187,55 @@ struct RefusedAskerTests {
                 #expect(await until { !feed.isClosed }, "after \(seconds) s")
             }
         }
+    }
+
+    /// The deciding read is out as another one opens the channel, and it fails. What is refused later is asked about at once.
+    @Test(arguments: [0, 5, 11, 60], [Fault.unavailable, .offline])
+    fileprivate func aDecidingReadThatFailsAfterTheOpeningHoldsUpNothing(seconds: Int, fault: Fault) async throws {
+        for (byMark, failures) in [(false, 0), (true, 0), (true, 5)] {
+            let world = await RecoveryWorld()
+            let feed = await world.open()
+            await world.pass(seconds: 3)
+            await world.server.fail("afterSeq=0", fault, times: failures + 1)
+            if failures == 0 {
+                let read = await world.server.hold("afterSeq=0")
+                feed.noteRefused()
+                #expect(await until { await read.reached.raised == 1 })
+                if byMark { try await feed.postReadMark(3) } else { _ = await feed.retryOpen() }
+                #expect(await until { !feed.isClosed })
+                await read.release.raise()
+            } else {
+                feed.noteRefused()
+                func reads() async -> Int { await world.server.asked.count { $0.contains("afterSeq=0") } }
+                let before = await reads()
+                #expect(await world.pass(upTo: 100) { await reads() == before + failures })
+                await quiet()
+                let read = await world.server.hold("afterSeq=0")
+                #expect(await world.pass(upTo: 100) { await read.reached.raised == 1 })
+                try await feed.postReadMark(3)
+                #expect(await until { !feed.isClosed })
+                await read.release.raise()
+            }
+            await quiet()
+            #expect(await closedSeconds(world, of: seconds) == 0)
+            feed.noteRefused()
+            #expect(feed.isClosed)
+            #expect(await until { !feed.isClosed }, "by mark \(byMark), after \(failures) failures")
+        }
+    }
+
+    /// The rows that come back are read again at once too: they may have changed while the channel was closed.
+    @Test func theOpeningReadsTheRowsAgainAtOnce() async throws {
+        let world = await RecoveryWorld()
+        let feed = await world.open()
+        await world.pass(seconds: 3)
+        await world.server.fail("/messages", .unavailable)
+        feed.noteRefused()
+        #expect(await closedSeconds(world, of: 70) == 70)
+        await world.server.edit(1)
+        await world.server.heal()
+        try await feed.postReadMark(3)
+        #expect(await until { !feed.isClosed && feed.messages.first?.version == 2 })
     }
 
     /// Refused pages that go on contradicting the marks wait longer each time, though each mark ends the pause there is.

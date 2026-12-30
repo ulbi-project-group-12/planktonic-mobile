@@ -971,6 +971,61 @@ struct GroupAboutTests {
         #expect(!about.isUnavailable && about.participants?.count == 2)
     }
 
+    /// Two windows leave the group at once, and it is refused meanwhile: the last leave to end tells, unless it heard since
+    /// that the reader is in the group. The other window's own sheet waits for that end too.
+    @Test(arguments: [true, false], [true, false])
+    func aRefusalDuringTwoLeavesWaitsForTheLastEnd(isIn: Bool, hasFeed: Bool) async throws {
+        let world = GroupWorld()
+        let (first, second) = (try await world.about(), try await world.about())
+        let feed = hasFeed ? world.directory.feed(for: oldGroup, authorID: me) : nil
+        await world.server.update { $0.leave = refusal(403) }
+        let one = await world.server.hold("leave")
+        let leaving = Task { await first.leave(closing: world.navigation) }
+        await one.arrived.untilRaised()
+        await world.server.update { $0.detail = notFound }
+        await second.load()
+        #expect(!second.isUnavailable && second.loadFailed)
+        if isIn { await world.server.update { $0.leave = refusal(503) } }
+        let two = await world.server.hold("leave")
+        let leavingToo = Task { await second.leave(closing: world.navigation) }
+        await two.arrived.untilRaised()
+        await world.server.update { $0.detail = (200, GroupServer.present) }
+        let question = await world.server.hold(detailPath)
+        if isIn {
+            await two.release.raise()
+            await question.arrived.untilRaised()
+        }
+        await one.release.raise()
+        await leaving.value
+        #expect(first.leaveFailed && !world.directory.isClosed(oldGroup) && feed?.isClosed != true)
+        await two.release.raise()
+        await question.release.raise()
+        await leavingToo.value
+        #expect(second.leaveFailed && world.directory.isClosed(oldGroup) == !isIn)
+        #expect(second.isUnavailable == !isIn && feed?.closings ?? 0 == (isIn || !hasFeed ? 0 : 1))
+    }
+
+    /// One of the two leaves works, and the reader is added again before the other ends: what was refused before is over.
+    @Test func aLeaveThatWorksEndsWhatWasRefusedDuringBoth() async throws {
+        let world = GroupWorld()
+        let (first, second) = (try await world.about(), try await world.about())
+        await world.server.update { $0.leave = refusal(403) }
+        let one = await world.server.hold("leave")
+        let leaving = Task { await first.leave(closing: world.navigation) }
+        await one.arrived.untilRaised()
+        world.directory.noteRefused(oldGroup, askedAt: SavedOrder.next())
+        await world.server.update { $0.leave = (204, "") }
+        await second.leave(closing: world.navigation)
+        #expect(second.left)
+        await world.load()
+        #expect(world.rows.contains(oldGroup) && !world.directory.isClosed(oldGroup))
+        // Nobody says whether the reader is in the group.
+        await world.server.update { $0.detail = refusal(503) }
+        await one.release.raise()
+        await leaving.value
+        #expect(first.leaveFailed && !world.directory.isClosed(oldGroup))
+    }
+
     @Test func participantsThatFailCanBeReadAgain() async throws {
         let world = GroupWorld()
         let about = try await world.about()

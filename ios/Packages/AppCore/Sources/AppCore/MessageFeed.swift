@@ -2168,6 +2168,8 @@ public final class MessageFeed: ComposerDraft {
         uncountedEnd = nil
         // The lists may end that.
         onDoubt(nil)
+        // What a check of the rows waits for is no reason to keep the channel closed.
+        if isCheckAsleep { cancelVerification() }
         verifyRows()
     }
 

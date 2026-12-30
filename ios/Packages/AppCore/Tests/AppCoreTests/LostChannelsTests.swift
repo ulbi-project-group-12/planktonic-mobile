@@ -1164,6 +1164,31 @@ struct LostChannelsTests {
         #expect(about.left == works && feed.closings == (works ? 0 : 1))
     }
 
+    /// The answer that the channel is lost comes while lists that still name it are on their way: they bring no name back.
+    /// Lists that are asked for later do.
+    @Test func anOlderListBringsNoLostChannelBack() async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        let directory = device.app.directory
+        let list = await device.server.gate("/group-conversations")
+        let loading = Task { await load(device) }
+        await list.arrived.untilRaised()
+        await device.server.close(group)
+        #expect(await directory.askWhetherLost(group) == .settled)
+        await device.server.failLists(true)
+        await device.server.failConversations(true)
+        await list.release.raise()
+        await loading.value
+        await quiet()
+        #expect(directory.conversation(for: group) != nil, "the older list named it")
+        #expect(directory.title(for: group) == nil && !directory.reaches(group) && directory.isClosed(group))
+        await device.server.failLists(false)
+        await device.server.failConversations(false)
+        await device.server.open(group)
+        await load(device)
+        #expect(directory.title(for: group) != nil && directory.reaches(group) && !directory.isClosed(group))
+    }
+
     // MARK: two windows
 
     /// While one window's leave is out, the server may not have come to it: the other's end settles nothing.

@@ -1051,6 +1051,27 @@ struct ChannelAboutTests {
         #expect(exit.leaveFailed && feed.closings == (heardFirst ? 0 : 1))
     }
 
+    /// The leave is another window's: this one's read is refused, and the leave fails.
+    @Test func aRefusalDuringTheLeaveOfAnotherWindowWaitsForItsEnd() async throws {
+        let world = ChannelWorld()
+        let (about, other) = (try await world.about(), try await world.about())
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await other.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", refusal(403))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        #expect(!other.isUnavailable && other.members != nil && other.loadFailed)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.leaveFailed && other.isUnavailable)
+    }
+
     @Test func nothingIsReadWhileALeaveIsOut() async throws {
         let world = ChannelWorld()
         let about = try await world.about()

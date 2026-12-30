@@ -58,7 +58,8 @@ public final class GroupAbout: Identifiable {
             guard MessageFeed.closesChannel(error) else { return loadFailed = true }
             directory.noteRefused(channelID, askedAt: askedAt)
             // A leave that is out decides first, else the next read of the channel's feed or of the lists.
-            if exit.leaving || directory.isClosed(channelID) { loadFailed = true } else { isRefused = true }
+            loadFailed = directory.isLeaving(channelID) || directory.isClosed(channelID)
+            isRefused = !loadFailed
         }
     }
 

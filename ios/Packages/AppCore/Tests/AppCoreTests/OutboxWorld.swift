@@ -412,7 +412,7 @@ actor OutboxServer {
 
     func send(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
         asked += 1
-        await stopAtCap(asked, limit: 20_000)
+        stopAtCap(asked, limit: 20_000)
         guard let index = gates.firstIndex(where: { path.contains($0.part) }) else {
             return try await answer(method, path, token, body)
         }

@@ -767,12 +767,17 @@ public final class ChannelDirectory {
         return number
     }
 
-    /// When the refusal heard during the leave was asked for; nil: there was none.
+    /// A leave of the channel is out, of any window.
+    func isLeaving(_ channelID: String) -> Bool { leavesOut[channelID.lowercased()] != nil }
+
+    /// The last leave that was out tells when the refusal heard meanwhile was asked for; nil: there is none to tell.
     func endHold(_ number: Int, of channelID: String) -> Int? {
         let id = channelID.lowercased()
         // Of a sign-in that is over.
         guard leavesOut[id]?.remove(number) != nil else { return nil }
-        if leavesOut[id]?.isEmpty == true { leavesOut[id] = nil }
+        // Another one that is still out can hear that the reader is in the channel.
+        guard leavesOut[id]?.isEmpty == true else { return nil }
+        leavesOut[id] = nil
         return heldRefusals.removeValue(forKey: id)?.asked
     }
 
@@ -1107,7 +1112,7 @@ public final class ChannelDirectory {
             unavailable.insert(id)
             let feed = feeds.removeValue(forKey: id)
             savedStores[id]?.noteRemoved()
-            (refused[id], namedAt[id]) = (nil, nil)
+            heldRefusals[id] = nil
             // Suspended first: a channel the reader lost gets no last read mark.
             feed?.suspend()
             feed?.retire()
