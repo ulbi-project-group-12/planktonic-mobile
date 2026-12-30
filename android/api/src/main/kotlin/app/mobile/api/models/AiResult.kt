@@ -23,6 +23,7 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.AiCatchup
 import app.mobile.api.models.AiCitation
 import app.mobile.api.models.AiTaskDraft
 
@@ -34,6 +35,7 @@ import kotlinx.serialization.Contextual
  * @param citations
  * @param sufficient
  * @param text
+ * @param catchup
  * @param taskDrafts
  */
 @Serializable
@@ -48,6 +50,9 @@ data class AiResult (
 
     @SerialName(value = "text")
     val text: kotlin.String,
+
+    @SerialName(value = "catchup")
+    val catchup: AiCatchup? = null,
 
     @SerialName(value = "taskDrafts")
     val taskDrafts: kotlin.collections.List<AiTaskDraft>? = null

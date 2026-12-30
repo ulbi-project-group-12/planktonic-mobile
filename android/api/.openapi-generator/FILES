@@ -110,10 +110,12 @@ src/main/kotlin/app/mobile/api/models/AdminWorkspace200Response.kt
 src/main/kotlin/app/mobile/api/models/AdminWorkspace200ResponseOwnersInner.kt
 src/main/kotlin/app/mobile/api/models/AdminWorkspaces200Response.kt
 src/main/kotlin/app/mobile/api/models/AdminWorkspaces200ResponseItemsInner.kt
+src/main/kotlin/app/mobile/api/models/AiCatchup.kt
 src/main/kotlin/app/mobile/api/models/AiCitation.kt
 src/main/kotlin/app/mobile/api/models/AiCitationOneOf.kt
 src/main/kotlin/app/mobile/api/models/AiCitationOneOf1.kt
 src/main/kotlin/app/mobile/api/models/AiCitationOneOf2.kt
+src/main/kotlin/app/mobile/api/models/AiDailyRequestsExhaustedResponse.kt
 src/main/kotlin/app/mobile/api/models/AiQuotaExhaustedResponse.kt
 src/main/kotlin/app/mobile/api/models/AiRequest.kt
 src/main/kotlin/app/mobile/api/models/AiRequestCreate429Response.kt
@@ -126,6 +128,7 @@ src/main/kotlin/app/mobile/api/models/AiScopeOneOf1.kt
 src/main/kotlin/app/mobile/api/models/AiScopeOneOf2.kt
 src/main/kotlin/app/mobile/api/models/AiScopeOneOf3.kt
 src/main/kotlin/app/mobile/api/models/AiTaskDraft.kt
+src/main/kotlin/app/mobile/api/models/AiTokenBudgetExhaustedResponse.kt
 src/main/kotlin/app/mobile/api/models/AppUpdateRequiredResponse.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleAndroidCompleteRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleAndroidStart200Response.kt

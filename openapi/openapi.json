@@ -28959,6 +28959,12 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 300
+                  },
+                  "clientRequestId": {
+                    "nullable": true,
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   }
                 },
                 "required": [
@@ -29005,7 +29011,7 @@
             }
           },
           "400": {
-            "description": "Invalid item text or route params",
+            "description": "Invalid item text, clientRequestId or route params",
             "content": {
               "application/json": {
                 "schema": {
@@ -29178,7 +29184,7 @@
             }
           },
           "409": {
-            "description": "The checklist has reached its item limit",
+            "description": "The checklist has reached its item limit, or clientRequestId was already used for another text",
             "content": {
               "application/json": {
                 "schema": {
@@ -47429,6 +47435,12 @@
                     "minLength": 1,
                     "maxLength": 2000
                   },
+                  "afterSeq": {
+                    "nullable": true,
+                    "type": "string",
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
                   "clientRequestId": {
                     "type": "string",
                     "format": "uuid",
@@ -47456,7 +47468,7 @@
             }
           },
           "400": {
-            "description": "Invalid kind, scope or question, or a scope this kind does not take",
+            "description": "Invalid kind, scope, question or afterSeq, or a scope this kind does not take",
             "content": {
               "application/json": {
                 "schema": {
@@ -47629,7 +47641,7 @@
             }
           },
           "429": {
-            "description": "Over the per-user limit (`request.rate_limited`) or the shared daily quota (`ai.quota_exhausted`); `Retry-After` and `retryAfterMs` say when to retry",
+            "description": "Over the per-user limit (`request.rate_limited`), the shared daily quota (`ai.quota_exhausted`), the daily token budget of the caller (`ai.token_budget_exhausted`) or of the workspace (`ai.workspace_token_budget_exhausted`), or the daily number of requests of the caller (`ai.daily_requests_exhausted`) or of the workspace (`ai.workspace_daily_requests_exhausted`); `Retry-After` and `retryAfterMs` say when to retry",
             "content": {
               "application/json": {
                 "schema": {
@@ -47639,6 +47651,12 @@
                     },
                     {
                       "$ref": "#/components/schemas/AiQuotaExhaustedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AiTokenBudgetExhaustedResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AiDailyRequestsExhaustedResponse"
                     }
                   ]
                 }
@@ -54379,6 +54397,7 @@
           "task.source_message_forbidden",
           "task.checklist_item_not_found",
           "task.checklist_full",
+          "task.checklist_client_request_id_reused",
           "task.column_not_in_project",
           "task.assignee_not_member",
           "task.link_message_forbidden",
@@ -54473,6 +54492,10 @@
           "ai.request_not_found",
           "ai.request_already_finished",
           "ai.quota_exhausted",
+          "ai.token_budget_exhausted",
+          "ai.workspace_token_budget_exhausted",
+          "ai.daily_requests_exhausted",
+          "ai.workspace_daily_requests_exhausted",
           "ai.disabled",
           "ai.queue_timeout",
           "ai.generation_failed",
@@ -55702,6 +55725,10 @@
             "nullable": true,
             "type": "string"
           },
+          "afterSeq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -55787,6 +55814,13 @@
             "items": {
               "$ref": "#/components/schemas/AiTaskDraft"
             }
+          },
+          "catchup": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AiCatchup"
+              }
+            ]
           }
         },
         "required": [
@@ -55878,7 +55912,6 @@
             "required": [
               "n",
               "sourceType",
-              "sourceId",
               "state"
             ],
             "additionalProperties": false
@@ -55916,7 +55949,6 @@
             "required": [
               "n",
               "sourceType",
-              "sourceId",
               "state"
             ],
             "additionalProperties": false
@@ -55946,6 +55978,36 @@
           "title",
           "description",
           "assigneeId"
+        ],
+        "additionalProperties": false
+      },
+      "AiCatchup": {
+        "type": "object",
+        "properties": {
+          "afterSeq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "toSeq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "missed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "covered": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "afterSeq",
+          "toSeq",
+          "missed",
+          "covered"
         ],
         "additionalProperties": false
       },
@@ -56017,6 +56079,96 @@
         ],
         "additionalProperties": false,
         "description": "The shared daily AI quota is spent; it resets at `resetAt`."
+      },
+      "AiTokenBudgetExhaustedResponse": {
+        "type": "object",
+        "properties": {
+          "statusCode": {
+            "type": "number",
+            "enum": [
+              429
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "ai.token_budget_exhausted",
+              "ai.workspace_token_budget_exhausted"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "retryAfterMs": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 9007199254740991
+          },
+          "resetAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          }
+        },
+        "required": [
+          "statusCode",
+          "code",
+          "message",
+          "error",
+          "retryAfterMs",
+          "resetAt"
+        ],
+        "additionalProperties": false,
+        "description": "The daily token budget of the caller or of the workspace is spent until `resetAt`."
+      },
+      "AiDailyRequestsExhaustedResponse": {
+        "type": "object",
+        "properties": {
+          "statusCode": {
+            "type": "number",
+            "enum": [
+              429
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "ai.daily_requests_exhausted",
+              "ai.workspace_daily_requests_exhausted"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "retryAfterMs": {
+            "type": "integer",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "maximum": 9007199254740991
+          },
+          "resetAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          }
+        },
+        "required": [
+          "statusCode",
+          "code",
+          "message",
+          "error",
+          "retryAfterMs",
+          "resetAt"
+        ],
+        "additionalProperties": false,
+        "description": "The caller or the workspace has asked as many AI requests as a day allows, until `resetAt`."
       },
       "AppUpdateRequiredResponse": {
         "type": "object",

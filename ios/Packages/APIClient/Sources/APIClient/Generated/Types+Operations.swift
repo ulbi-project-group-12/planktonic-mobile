@@ -9107,6 +9107,8 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json/afterSeq`.
+                    public var afterSeq: Nullable<Swift.String>?
                     /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json/clientRequestId`.
                     public var clientRequestId: Swift.String
                     /// - Remark: Generated from `#/paths/api/ai/requests/POST/requestBody/json/kind`.
@@ -9128,22 +9130,26 @@ public enum Operations {
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - afterSeq:
                     ///   - clientRequestId:
                     ///   - kind:
                     ///   - question:
                     ///   - scope:
                     public init(
+                        afterSeq: Nullable<Swift.String>? = nil,
                         clientRequestId: Swift.String,
                         kind: Operations.AiRequestCreate.Input.Body.JsonPayload.KindPayload,
                         question: Nullable<Swift.String>? = nil,
                         scope: Components.Schemas.AiScope
                     ) {
+                        self.afterSeq = afterSeq
                         self.clientRequestId = clientRequestId
                         self.kind = kind
                         self.question = question
                         self.scope = scope
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case afterSeq
                         case clientRequestId
                         case kind
                         case question
@@ -9337,7 +9343,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// Invalid kind, scope or question, or a scope this kind does not take
+            /// Invalid kind, scope, question or afterSeq, or a scope this kind does not take
             ///
             /// - Remark: Generated from `#/paths//api/ai/requests/post(AiRequest_create)/responses/400`.
             ///
@@ -9669,17 +9675,27 @@ public enum Operations {
                         public var value1: Components.Schemas.RateLimitedResponse?
                         /// - Remark: Generated from `#/paths/api/ai/requests/POST/responses/429/content/json/value2`.
                         public var value2: Components.Schemas.AiQuotaExhaustedResponse?
+                        /// - Remark: Generated from `#/paths/api/ai/requests/POST/responses/429/content/json/value3`.
+                        public var value3: Components.Schemas.AiTokenBudgetExhaustedResponse?
+                        /// - Remark: Generated from `#/paths/api/ai/requests/POST/responses/429/content/json/value4`.
+                        public var value4: Components.Schemas.AiDailyRequestsExhaustedResponse?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - value1:
                         ///   - value2:
+                        ///   - value3:
+                        ///   - value4:
                         public init(
                             value1: Components.Schemas.RateLimitedResponse? = nil,
-                            value2: Components.Schemas.AiQuotaExhaustedResponse? = nil
+                            value2: Components.Schemas.AiQuotaExhaustedResponse? = nil,
+                            value3: Components.Schemas.AiTokenBudgetExhaustedResponse? = nil,
+                            value4: Components.Schemas.AiDailyRequestsExhaustedResponse? = nil
                         ) {
                             self.value1 = value1
                             self.value2 = value2
+                            self.value3 = value3
+                            self.value4 = value4
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             var errors: [any Swift.Error] = []
@@ -9693,10 +9709,22 @@ public enum Operations {
                             } catch {
                                 errors.append(error)
                             }
+                            do {
+                                self.value3 = try .init(from: decoder)
+                            } catch {
+                                errors.append(error)
+                            }
+                            do {
+                                self.value4 = try .init(from: decoder)
+                            } catch {
+                                errors.append(error)
+                            }
                             try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
                                 [
                                     self.value1,
-                                    self.value2
+                                    self.value2,
+                                    self.value3,
+                                    self.value4
                                 ],
                                 type: Self.self,
                                 codingPath: decoder.codingPath,
@@ -9706,6 +9734,8 @@ public enum Operations {
                         public func encode(to encoder: any Swift.Encoder) throws {
                             try self.value1?.encode(to: encoder)
                             try self.value2?.encode(to: encoder)
+                            try self.value3?.encode(to: encoder)
+                            try self.value4?.encode(to: encoder)
                         }
                     }
                     /// - Remark: Generated from `#/paths/api/ai/requests/POST/responses/429/content/application\/json`.
@@ -9733,7 +9763,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// Over the per-user limit (`request.rate_limited`) or the shared daily quota (`ai.quota_exhausted`); `Retry-After` and `retryAfterMs` say when to retry
+            /// Over the per-user limit (`request.rate_limited`), the shared daily quota (`ai.quota_exhausted`), the daily token budget of the caller (`ai.token_budget_exhausted`) or of the workspace (`ai.workspace_token_budget_exhausted`), or the daily number of requests of the caller (`ai.daily_requests_exhausted`) or of the workspace (`ai.workspace_daily_requests_exhausted`); `Retry-After` and `retryAfterMs` say when to retry
             ///
             /// - Remark: Generated from `#/paths//api/ai/requests/post(AiRequest_create)/responses/429`.
             ///
@@ -112617,16 +112647,24 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/POST/requestBody/json/clientRequestId`.
+                    public var clientRequestId: Nullable<Swift.String>?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/POST/requestBody/json/text`.
                     public var text: Swift.String
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - clientRequestId:
                     ///   - text:
-                    public init(text: Swift.String) {
+                    public init(
+                        clientRequestId: Nullable<Swift.String>? = nil,
+                        text: Swift.String
+                    ) {
+                        self.clientRequestId = clientRequestId
                         self.text = text
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case clientRequestId
                         case text
                     }
                 }
@@ -112855,7 +112893,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// Invalid item text or route params
+            /// Invalid item text, clientRequestId or route params
             ///
             /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/post(TaskChecklist_add)/responses/400`.
             ///
@@ -113265,7 +113303,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// The checklist has reached its item limit
+            /// The checklist has reached its item limit, or clientRequestId was already used for another text
             ///
             /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/post(TaskChecklist_add)/responses/409`.
             ///

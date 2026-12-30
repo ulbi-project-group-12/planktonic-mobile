@@ -10,6 +10,41 @@ public import Foundation
 extension Components {
     /// Types generated from the `#/components/schemas` section of the OpenAPI document.
     public enum Schemas {
+        /// - Remark: Generated from `#/components/schemas/AiCatchup`.
+        public struct AiCatchup: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiCatchup/afterSeq`.
+            public var afterSeq: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiCatchup/covered`.
+            public var covered: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/AiCatchup/missed`.
+            public var missed: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/AiCatchup/toSeq`.
+            public var toSeq: Swift.String
+            /// Creates a new `AiCatchup`.
+            ///
+            /// - Parameters:
+            ///   - afterSeq:
+            ///   - covered:
+            ///   - missed:
+            ///   - toSeq:
+            public init(
+                afterSeq: Swift.String,
+                covered: Swift.Int,
+                missed: Swift.Int,
+                toSeq: Swift.String
+            ) {
+                self.afterSeq = afterSeq
+                self.covered = covered
+                self.missed = missed
+                self.toSeq = toSeq
+            }
+            public enum CodingKeys: String, CodingKey {
+                case afterSeq
+                case covered
+                case missed
+                case toSeq
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/AiCitation`.
         @frozen public enum AiCitation: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AiCitation/case1`.
@@ -70,7 +105,7 @@ extension Components {
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/n`.
                 public var n: Swift.Int
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceId`.
-                public var sourceId: Swift.String
+                public var sourceId: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceType`.
                 public var sourceType: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/state`.
@@ -88,7 +123,7 @@ extension Components {
                 ///   - state:
                 public init(
                     n: Swift.Int,
-                    sourceId: Swift.String,
+                    sourceId: Swift.String? = nil,
                     sourceType: Swift.String,
                     state: Components.Schemas.AiCitation.Case2Payload.StatePayload
                 ) {
@@ -111,7 +146,7 @@ extension Components {
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/n`.
                 public var n: Swift.Int
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceId`.
-                public var sourceId: Swift.String
+                public var sourceId: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceType`.
                 public var sourceType: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/state`.
@@ -129,7 +164,7 @@ extension Components {
                 ///   - state:
                 public init(
                     n: Swift.Int,
-                    sourceId: Swift.String,
+                    sourceId: Swift.String? = nil,
                     sourceType: Swift.String,
                     state: Components.Schemas.AiCitation.Case3Payload.StatePayload
                 ) {
@@ -194,6 +229,55 @@ extension Components {
                 }
             }
         }
+        /// The caller or the workspace has asked as many AI requests as a day allows, until `resetAt`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse`.
+        public struct AiDailyRequestsExhaustedResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/code`.
+            public var code: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/error`.
+            public var error: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/message`.
+            public var message: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/resetAt`.
+            public var resetAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/retryAfterMs`.
+            public var retryAfterMs: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/AiDailyRequestsExhaustedResponse/statusCode`.
+            public var statusCode: Swift.Int
+            /// Creates a new `AiDailyRequestsExhaustedResponse`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - error:
+            ///   - message:
+            ///   - resetAt:
+            ///   - retryAfterMs:
+            ///   - statusCode:
+            public init(
+                code: Swift.String,
+                error: Swift.String,
+                message: Swift.String,
+                resetAt: Foundation.Date,
+                retryAfterMs: Swift.Int,
+                statusCode: Swift.Int
+            ) {
+                self.code = code
+                self.error = error
+                self.message = message
+                self.resetAt = resetAt
+                self.retryAfterMs = retryAfterMs
+                self.statusCode = statusCode
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case error
+                case message
+                case resetAt
+                case retryAfterMs
+                case statusCode
+            }
+        }
         /// The shared daily AI quota is spent; it resets at `resetAt`.
         ///
         /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse`.
@@ -249,6 +333,8 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/AiRequest`.
         public struct AiRequest: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiRequest/afterSeq`.
+            public var afterSeq: Swift.String?
             /// - Remark: Generated from `#/components/schemas/AiRequest/createdAt`.
             public var createdAt: Foundation.Date
             /// - Remark: Generated from `#/components/schemas/AiRequest/error`.
@@ -310,6 +396,7 @@ extension Components {
             /// Creates a new `AiRequest`.
             ///
             /// - Parameters:
+            ///   - afterSeq:
             ///   - createdAt:
             ///   - error:
             ///   - etaMs:
@@ -322,6 +409,7 @@ extension Components {
             ///   - scope:
             ///   - status:
             public init(
+                afterSeq: Swift.String? = nil,
                 createdAt: Foundation.Date,
                 error: Components.Schemas.AiRequest._ErrorPayload? = nil,
                 etaMs: Swift.Int? = nil,
@@ -334,6 +422,7 @@ extension Components {
                 scope: Components.Schemas.AiScope,
                 status: Swift.String
             ) {
+                self.afterSeq = afterSeq
                 self.createdAt = createdAt
                 self.error = error
                 self.etaMs = etaMs
@@ -347,6 +436,7 @@ extension Components {
                 self.status = status
             }
             public enum CodingKeys: String, CodingKey {
+                case afterSeq
                 case createdAt
                 case error
                 case etaMs
@@ -385,6 +475,26 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/AiResult`.
         public struct AiResult: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiResult/catchup`.
+            public struct CatchupPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiResult/catchup/value1`.
+                public var value1: Components.Schemas.AiCatchup
+                /// Creates a new `CatchupPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.AiCatchup) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiResult/catchup`.
+            public var catchup: Components.Schemas.AiResult.CatchupPayload?
             /// - Remark: Generated from `#/components/schemas/AiResult/citations`.
             public var citations: [Components.Schemas.AiCitation]
             /// - Remark: Generated from `#/components/schemas/AiResult/sufficient`.
@@ -396,22 +506,26 @@ extension Components {
             /// Creates a new `AiResult`.
             ///
             /// - Parameters:
+            ///   - catchup:
             ///   - citations:
             ///   - sufficient:
             ///   - taskDrafts:
             ///   - text:
             public init(
+                catchup: Components.Schemas.AiResult.CatchupPayload? = nil,
                 citations: [Components.Schemas.AiCitation],
                 sufficient: Swift.Bool,
                 taskDrafts: [Components.Schemas.AiTaskDraft]? = nil,
                 text: Swift.String
             ) {
+                self.catchup = catchup
                 self.citations = citations
                 self.sufficient = sufficient
                 self.taskDrafts = taskDrafts
                 self.text = text
             }
             public enum CodingKeys: String, CodingKey {
+                case catchup
                 case citations
                 case sufficient
                 case taskDrafts
@@ -642,6 +756,55 @@ extension Components {
                 case assigneeId
                 case description
                 case title
+            }
+        }
+        /// The daily token budget of the caller or of the workspace is spent until `resetAt`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse`.
+        public struct AiTokenBudgetExhaustedResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/code`.
+            public var code: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/error`.
+            public var error: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/message`.
+            public var message: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/resetAt`.
+            public var resetAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/retryAfterMs`.
+            public var retryAfterMs: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/AiTokenBudgetExhaustedResponse/statusCode`.
+            public var statusCode: Swift.Int
+            /// Creates a new `AiTokenBudgetExhaustedResponse`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - error:
+            ///   - message:
+            ///   - resetAt:
+            ///   - retryAfterMs:
+            ///   - statusCode:
+            public init(
+                code: Swift.String,
+                error: Swift.String,
+                message: Swift.String,
+                resetAt: Foundation.Date,
+                retryAfterMs: Swift.Int,
+                statusCode: Swift.Int
+            ) {
+                self.code = code
+                self.error = error
+                self.message = message
+                self.resetAt = resetAt
+                self.retryAfterMs = retryAfterMs
+                self.statusCode = statusCode
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case error
+                case message
+                case resetAt
+                case retryAfterMs
+                case statusCode
             }
         }
         /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse`.
@@ -896,6 +1059,7 @@ extension Components {
             case task_sourceMessageForbidden = "task.source_message_forbidden"
             case task_checklistItemNotFound = "task.checklist_item_not_found"
             case task_checklistFull = "task.checklist_full"
+            case task_checklistClientRequestIdReused = "task.checklist_client_request_id_reused"
             case task_columnNotInProject = "task.column_not_in_project"
             case task_assigneeNotMember = "task.assignee_not_member"
             case task_linkMessageForbidden = "task.link_message_forbidden"
@@ -990,6 +1154,10 @@ extension Components {
             case ai_requestNotFound = "ai.request_not_found"
             case ai_requestAlreadyFinished = "ai.request_already_finished"
             case ai_quotaExhausted = "ai.quota_exhausted"
+            case ai_tokenBudgetExhausted = "ai.token_budget_exhausted"
+            case ai_workspaceTokenBudgetExhausted = "ai.workspace_token_budget_exhausted"
+            case ai_dailyRequestsExhausted = "ai.daily_requests_exhausted"
+            case ai_workspaceDailyRequestsExhausted = "ai.workspace_daily_requests_exhausted"
             case ai_disabled = "ai.disabled"
             case ai_queueTimeout = "ai.queue_timeout"
             case ai_generationFailed = "ai.generation_failed"
