@@ -676,7 +676,9 @@ class RefusalHeardTest {
 
     /** Nobody knows then whether something of the channel is here. */
     @Test
-    fun aRefusalClosesWhenRoomCannotTell() = world {
+    fun aRefusalClosesWhenRoomCannotTell() = world(isShown = false) {
+        workspaces.refresh()
+        conversations.refresh("team")
         fails["rights"] = ::noChannel
         hold("question")
         dao.beforeWorkspaceOf = { throw IOException("disk") }
@@ -1119,7 +1121,7 @@ class RefusalHeardTest {
                 val asked = count("question")
                 val next = hold("question")
                 release(last)
-                while (count("question") == asked) later(1_000)
+                repeat(700) { if (count("question") == asked) later(1_000) }
                 last = next
             }
             if (isDuring) begin { messages.refreshLatest(channel) }
@@ -1344,7 +1346,11 @@ class RefusalHeardTest {
             var newerAt = 0
             var storing = 0
             workspaces.refresh()
+            // A connect reads the list too.
+            fails["list"] = { httpError(503) }
             connect()
+            fails -= "list"
+            assertTrue(conversationDao.rows.value.isEmpty())
             latency = { random.nextLong(0, 1_500) }
             conversationDao.beforeReplace = {
                 storing++
