@@ -459,6 +459,35 @@ class StoredRepliesTest {
         }
     }
 
+    /** The channel is closed or left during that look, also the one after a pause, and also for a held reply. */
+    @Test
+    fun aChannelThatClosesDuringTheLookGetsNoRequest() {
+        for (what in listOf("closed", "left", "after a pause", "held")) world {
+            if (what == "held") base.dao.drafts.value = listOf(row("one", 1))
+            val process = Process(this)
+            var gate = CompletableDeferred<Unit>()
+            base.conversationDao.beforeObserveChannel = { gate.await() }
+            if (what == "held") process.list() else process.send("one")
+            if (what == "after a pause") {
+                process.messages.sendLimit.note(4_000, base.testTime)
+                val first = gate
+                gate = CompletableDeferred()
+                first.complete(Unit)
+                base.testAdvance(4_000)
+            }
+            assertEquals(what, listOf("one…"), process.lines())
+            // A leave that names nothing: the reply is still there.
+            if (what == "left") process.messages.leaveChannel(base.channel) { _, delete -> delete(emptySet()).let { true } } else process.messages.noteRefused(base.channel, process.messages.reactions.nextMoment())
+            gate.complete(Unit)
+            now()
+            assertTrue(what, api.created.isEmpty())
+            assertEquals(what, listOf("one!"), process.lines())
+            settle()
+            assertTrue(what, api.created.isEmpty())
+            assertEquals(what, mapOf("one" to ReplyFailure.STOPPED), failures())
+        }
+    }
+
     /** Room may refuse the end of a session: the limit is the person's all the same, and so is what is known of the channels. */
     @Test
     fun aSessionThatRoomCannotEndTakesItsLimitAlong() = world {
