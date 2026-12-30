@@ -671,11 +671,13 @@ public final class Outbox {
         notes.leaveBegan(id, unsent: threadWork(in: id).unsent.union(messages(in: id).map(\.clientMsgId)))
     }
 
-    /// A leave or a check only found what a removal has already emptied: nothing is left to ask about. What was written
-    /// in this run is newer and stays (`retryNotes`); any other noted message is one that the removal could not read.
+    /// A leave or a check only found what a removal has already emptied: nothing is left to ask about. What is here is
+    /// newer and stays; it is never owed, not even until the next write, since the app may end in between. A noted message
+    /// that is not here is one that the removal could not read.
     func foundRemoval(_ channelID: String) {
         let id = channelID.lowercased()
-        notes.lose([id], owing: notes.messages(of: id))
+        let newer = threadWork(in: id).unsent.union(messages(in: id).map(\.clientMsgId))
+        notes.lose([id], owing: notes.messages(of: id).subtracting(newer))
         retryNotes()
     }
 

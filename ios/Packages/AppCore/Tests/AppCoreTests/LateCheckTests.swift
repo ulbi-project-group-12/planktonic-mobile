@@ -330,6 +330,33 @@ struct LateCheckTests {
         #expect(!device.files.contains { $0.clientMsgId == old })
     }
 
+    enum Finder: CaseIterable { case check, leave }
+
+    /// The app ends after any write of the check or the leave that found the old removal, and the user is let back in
+    /// before the next start: what was written since is still there, though a leave had noted it.
+    @Test(arguments: Finder.allCases, 1...6) func theAppEndsBetweenTwoWrites(finder: Finder, writes: Int) async throws {
+        let device = await removed()
+        await device.server.answerReads((503, "{}"))
+        try await switchAndBack(device) { try await write([.message, .reply], on: device) }
+        device.app.session.outbox?.leaveBegan(group)
+        device.app.session.outbox?.leaveEnded(group, readableAt: nil)
+        #expect(device.app.session.outbox?.notes.messages(of: group).count == 2)
+        await device.server.answerReads(nil)
+        device.app.life.end(after: writes)
+        switch finder {
+        case .check: _ = await device.app.directory.askWhetherLost(group)
+        case .leave:
+            await device.server.leave(.notFound)
+            await (try leave(device)).leave(closing: AppNavigation())
+        }
+        #expect(try device.app.storage.files.loadLeaveNotes()?.owed == nil)
+        await device.server.open(group)
+        await device.restart()
+        await idle(device)
+        #expect(Set(written(device)) == [.message, .reply])
+        #expect(device.files.map(\.body) == ["later", "later"])
+    }
+
     // MARK: any order
 
     /// More with `LATE_CHECK_SEEDS=1000 swift test --filter LateCheck`, from `LATE_CHECK_FROM`.
