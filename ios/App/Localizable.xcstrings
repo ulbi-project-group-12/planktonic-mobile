@@ -7872,6 +7872,186 @@
           }
         }
       }
+    },
+    "My work": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Моя работа"
+          }
+        }
+      }
+    },
+    "Projects": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проекты"
+          }
+        }
+      }
+    },
+    "Tasks view": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Раздел задач"
+          }
+        }
+      }
+    },
+    "Mentions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Упоминания"
+          }
+        }
+      }
+    },
+    "Show older mentions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать более ранние"
+          }
+        }
+      }
+    },
+    "Mentioned everyone in the channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Упоминание всех в канале"
+          }
+        }
+      }
+    },
+    "In a thread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В ветке"
+          }
+        }
+      }
+    },
+    "No open tasks assigned to you in this workspace yet.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этом пространстве вам пока не назначено открытых задач."
+          }
+        }
+      }
+    },
+    "Nobody has mentioned you in this workspace yet.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этом пространстве вас пока никто не упоминал."
+          }
+        }
+      }
+    },
+    "Couldn’t load your tasks.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить ваши задачи."
+          }
+        }
+      }
+    },
+    "Couldn’t refresh your tasks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось обновить ваши задачи"
+          }
+        }
+      }
+    },
+    "Couldn’t load your mentions.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить ваши упоминания."
+          }
+        }
+      }
+    },
+    "Couldn’t refresh your mentions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось обновить ваши упоминания"
+          }
+        }
+      }
+    },
+    "Couldn’t load older mentions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить более ранние упоминания"
+          }
+        }
+      }
+    },
+    "Workspace not found": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пространство не найдено"
+          }
+        }
+      }
+    },
+    "The workspace was deleted, or you no longer have access to it.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пространство удалено, или у вас больше нет к нему доступа."
+          }
+        }
+      }
+    },
+    "Loading your tasks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем ваши задачи"
+          }
+        }
+      }
+    },
+    "Loading your mentions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем ваши упоминания"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

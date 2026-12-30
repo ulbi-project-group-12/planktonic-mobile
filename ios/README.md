@@ -265,6 +265,16 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
 - **The Tasks tab** (UL-634): a project picked in the title (`toolbarTitleMenu`, projects without
   channels too) and its tasks by number: key, title, status, assignee, due date. The choice is kept per
   workspace for the sign-in, in memory. iPhone pushes the card, iPad shows it in the third column.
+- **My work** (UL-660, the web's UL-310 and UL-311): the first of the two parts of the section, beside "Projects", and
+  the one a sign-in starts on; the choice is kept in `AppNavigation.tasksSegment`, in memory. Open tasks of the reader
+  grouped by project, then the messages that mention them, newest first, with "Show older mentions". `MyWorkStore`
+  (`MyWork.swift`) is owned by `TaskStore`, so it ends with the sign-in and the workspace, and hears from it of lost
+  channels, projects and tasks, of task events and reconnects. A 403 or 404 of either read is one of the workspace:
+  both halves go until a read asked later succeeds. A mention of a channel that is lost or closed is not shown, and a
+  lost project takes all mentions (they do not name their project) and reads them again. A read holds its half for 30
+  seconds; a refusal that comes later still counts. A half that failed has its own "Try again". Mentions are not live,
+  as on the web: they are read on each appearance, pull and reconnect, with as many pages as were loaded. A reply opens
+  its thread (not scrolled to the reply), a channel message its channel around it. Review requests: UL-1002.
 - **One way to a task:** `AppNavigation.open(task:)`. Plaques, mentions and links are to call it. A link from
   outside the app does not open a task yet (UL-992).
 - **`TaskStore`** (AppCore) belongs to one sign-in and workspace and keeps everything in memory: tasks are

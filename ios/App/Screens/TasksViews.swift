@@ -1,8 +1,8 @@
 import AppCore
 import SwiftUI
 
-/// The Tasks section (UL-634): a project picked in the title and its tasks. A row opens the card:
-/// pushed on iPhone, in the detail column on iPad.
+/// The Tasks section: "My work" (UL-660), or a project picked in the title and its tasks (UL-634). A row
+/// opens the card: pushed on iPhone, in the detail column on iPad.
 struct TasksRootView: View {
     let workspaces: WorkspaceStore
     let directory: ChannelDirectory
@@ -10,10 +10,21 @@ struct TasksRootView: View {
     /// Onto the iPhone stack; otherwise a row is a selection of the list.
     let pushes: Bool
     let onNewTask: (String) -> Void
+    var userID: String?
 
     var body: some View {
+        @Bindable var navigation = navigation
         Group {
-            if let slug = workspaces.currentSlug, let store = directory.tasks, store.workspaceSlug == slug,
+            if navigation.tasksSegment == .myWork, let slug = workspaces.currentSlug, let store = directory.tasks,
+                store.workspaceSlug == slug
+            {
+                MyWorkView(
+                    store: store.myWork, directory: directory, navigation: navigation, pushes: pushes,
+                    userID: userID, reloadWorkspace: reload
+                )
+                .id(slug)
+                .navigationTitle("My work")
+            } else if navigation.tasksSegment == .projects, let slug = workspaces.currentSlug, let store = directory.tasks, store.workspaceSlug == slug,
                 directory.loadedSlug == slug
             {
                 if let key = navigation.taskProject(in: slug, of: directory.projects.map(\.key)) {
@@ -64,6 +75,16 @@ struct TasksRootView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Picker("Tasks view", selection: $navigation.tasksSegment) {
+                Text("My work").tag(TasksSegment.myWork)
+                Text("Projects").tag(TasksSegment.projects)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
         // A task opened from elsewhere brings its project along, so "back" shows its list.
         .onChange(of: navigation.tasksPath.last?.projectKey, initial: true) { _, project in
             if let project, let slug = workspaces.currentSlug { navigation.taskProjects[slug] = project }
@@ -211,15 +232,15 @@ extension TaskStatusChip {
     init(task: TaskItem) { self.init(label: task.column.label, kind: task.statusKind) }
 }
 
-private struct TaskPriorityChip: View {
-    let task: TaskItem
+struct TaskPriorityChip: View {
+    let priority: String
 
     var body: some View {
-        TaskChip(text: Text(verbatim: TaskPriorityKind.label(task.priority)), color: color)
+        TaskChip(text: Text(verbatim: TaskPriorityKind.label(priority)), color: color)
     }
 
     private var color: Color {
-        switch task.priorityKind {
+        switch TaskPriorityKind(priority) {
         case .low, .medium, .unknown: .gray
         case .high: .orange
         case .urgent: .red
@@ -228,13 +249,14 @@ private struct TaskPriorityChip: View {
 }
 
 /// A deadline in the device's time zone, marked once it has passed.
-private struct TaskDue: View {
-    let task: TaskItem
+struct TaskDue: View {
+    let dueAt: Date?
+    let isOverdue: (Date) -> Bool
 
     var body: some View {
-        if let dueAt = task.dueAt {
+        if let dueAt {
             TimelineView(.everyMinute) { context in
-                let overdue = task.isOverdue(now: context.date)
+                let overdue = isOverdue(context.date)
                 HStack(spacing: 4) {
                     Text(verbatim: dueAt.formatted(date: .abbreviated, time: .shortened))
                     if overdue { Text("Overdue").fontWeight(.semibold) }
@@ -248,6 +270,10 @@ private struct TaskDue: View {
             }
         }
     }
+}
+
+extension TaskDue {
+    init(task: TaskItem) { self.init(dueAt: task.dueAt, isOverdue: task.isOverdue) }
 }
 
 /// Why there is nothing to show of a list or a card, in the web's words.
@@ -415,7 +441,7 @@ struct TaskCardView: View {
                 options: ["LOW", "MEDIUM", "HIGH", "URGENT"].map { ($0, TaskPriorityKind.label($0), .priority($0)) },
                 selected: task.priority, value: TaskPriorityKind.label(task.priority)
             ) {
-                TaskPriorityChip(task: task)
+                TaskPriorityChip(priority: task.priority)
             }
             due(editor)
             LabeledContent("Author") { Text(verbatim: task.authorName) }
