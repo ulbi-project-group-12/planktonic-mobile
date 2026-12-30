@@ -28,6 +28,7 @@ import app.mobile.chats.LeaveResult
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenThread
+import app.mobile.chats.PendingRemovals
 import app.mobile.chats.PinRepository
 import app.mobile.chats.ReactionRepository
 import app.mobile.chats.SavedRepository
@@ -48,6 +49,7 @@ import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -87,6 +89,9 @@ class RefusalHeardTest {
         /** Holds the next answer of a kind, which the server has given already. */
         val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
         val asked = mutableListOf<String>()
+
+        /** The `clientMsgId` of each request to send. */
+        val sentKeys = mutableListOf<String>()
         private val limit = RequestLimit()
 
         /** How long each answer is on its way. */
@@ -128,7 +133,10 @@ class RefusalHeardTest {
             override suspend fun messagesList(channelId: UUID, afterSeq: String?, beforeSeq: String?, aroundSeq: String?, aroundMessageId: UUID?, limit: String?) =
                 serve(if (limit == "1" && aroundMessageId == null) "question" else "page") { api.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
 
-            override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest) = beforeSend().let { serve("send") { api.messagesCreate(channelId, messagesCreateRequest) } }
+            override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest) = beforeSend().let {
+                sentKeys += "${messagesCreateRequest.clientMsgId}"
+                serve("send") { api.messagesCreate(channelId, messagesCreateRequest) }
+            }
 
             override suspend fun messagesUpdate(channelId: UUID, messageId: UUID, messagesUpdateRequest: MessagesUpdateRequest) =
                 serve("edit") { api.messagesUpdate(channelId, messageId, messagesUpdateRequest) }
@@ -181,7 +189,9 @@ class RefusalHeardTest {
         val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
         val conversationDao = FakeConversationDao()
         val dao = FakeMessageDao(conversationDao)
-        val messages = MessageRepository(dao, SessionApi(messagesWire), SessionApi(workspaceApi), users, FakeSendScheduler(), clock(test), tokens.signIns)
+        val scheduler = FakeSendScheduler()
+        val removals = PendingRemovals()
+        val messages = MessageRepository(dao, SessionApi(messagesWire), SessionApi(workspaceApi), users, scheduler, clock(test), tokens.signIns, pendingRemovals = removals)
         val closed = messages.closedChannels
         val conversations = ConversationRepository(conversationDao, SessionApi(channelsWire), SessionApi(workspaceApi), users, SessionApi(readWire), tokens.signIns, closed = closed)
         val pins = PinRepository(messages, conversations, SessionApi(pinsWire), tokens.signIns, scope)
@@ -189,7 +199,7 @@ class RefusalHeardTest {
         val threads = ThreadRepository(messages, conversations, SessionApi(threadsWire), tokens.signIns, scope)
         val reactions = ReactionRepository(messages, conversations, SessionApi(reactionsWire), tokens.signIns, scope)
         val members = ChannelMembers(SessionApi(channelsWire), tokens.signIns, AppConfiguration.Ready(AppEnvironment.PROD, "https://app.example.com"), closed)
-        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(seed), pins = pins, saved = saved, threads = threads)
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(seed), removals = removals, pins = pins, saved = saved, threads = threads)
         val membership = GroupMembership(SessionApi(aboutWire), SessionApi(aboutWire), sync, messages, tokens.signIns, StandardTestDispatcher(test.testScheduler))
         val groups = NewGroups(SessionApi(channelsWire), tokens.signIns, closed = closed)
         var thread: OpenThread? = null
@@ -341,8 +351,6 @@ class RefusalHeardTest {
             fails["question"] = trouble
             begin { asker.run(this) }
             fails -= asker.kind
-            // A send meets the message that waits first, and has it refused: that is its answer.
-            val waiting = dao.messages.value.count { it.status == MessageStatus.PENDING }
             asked.clear()
             later(9_000)
             assertHidden("nobody knows yet")
@@ -350,7 +358,8 @@ class RefusalHeardTest {
             fails.clear()
             later(40_000)
             assertShown("the server answers again")
-            assertEquals(waiting, dao.messages.value.count { it.status == MessageStatus.PENDING })
+            // UL-1079. A send met the message that waits first, and had it refused: that is its answer.
+            assertEquals("nothing waits in an open channel", 0, dao.messages.value.count { it.status == MessageStatus.PENDING })
             assertTrue(dao.messages.value.any { it.body == "waits" })
         }
     }
@@ -891,6 +900,412 @@ class RefusalHeardTest {
         assertEquals(0, count("send"))
     }
 
+    // What waited goes out when the channel opens (UL-1079).
+
+    private fun World.stored() = dao.messages.value.filter { (it.seq ?: 6) > 5 }.associate { it.body to it.status }
+    private val World.mine get() = api.server.drop(5).map { it.body }
+
+    /** One read for the refusal of a part, held. */
+    private suspend fun World.close(): CompletableDeferred<Unit> {
+        val question = hold("question")
+        messages.noteRefused(channel, ChannelAsk.Press)
+        now()
+        assertTrue(isClosed)
+        return question
+    }
+
+    private suspend fun World.flap() = release(close())
+
+    @Test
+    fun whatWaitedGoesWhenTheChannelOpens() = world {
+        val question = close()
+        messages.send(channel, "one")
+        messages.send(channel, "two")
+        assertEquals(DrainResult.Retry, messages.drain(channel))
+        later(9_000)
+        assertEquals("not before a read is let in", 0, count("send"))
+        release(question)
+        assertEquals("at once, in the order written", listOf("one", "two"), mine)
+        assertEquals(mapOf("one" to MessageStatus.SENT, "two" to MessageStatus.SENT), stored())
+        assertEquals("the worker finds nothing", DrainResult.Done, messages.drain(channel, last = true))
+        assertEquals(2, count("send"))
+    }
+
+    /** Written while the channel was closed, or left by a worker that waits for something else: no pass has met the closure. */
+    @Test
+    fun aMessageThatNoPassHasTriedGoesToo() = world {
+        fails["send"] = { httpError(503) }
+        messages.send(channel, "one")
+        assertEquals(DrainResult.Retry, messages.drain(channel))
+        fails.clear()
+        val question = close()
+        messages.send(channel, "two")
+        release(question)
+        assertEquals(listOf("one", "two"), mine)
+    }
+
+    /** Closed and open again before anybody has looked: the message met the closure all the same. */
+    @Test
+    fun anOpeningThatNobodySawCounts() = world {
+        messages.send(channel, "one")
+        messages.noteRefused(channel, ChannelAsk.Press)
+        assertEquals(DrainResult.Retry, messages.drain(channel))
+        messages.reactions.take(channel, emptyList(), messages.reactions.nextMoment())
+        assertEquals(0, count("send"))
+        now()
+        assertEquals(listOf("one"), mine)
+    }
+
+    @Test
+    fun aPageFromBeforeTheRefusalSendsNothing() = world {
+        messages.send(channel, "one")
+        val page = hold("page")
+        begin { messages.refreshLatest(channel) }
+        fails["question"] = { httpError(503) }
+        messages.noteRefused(channel, ChannelAsk.Page)
+        release(page)
+        later(9_000)
+        assertTrue(isClosed)
+        assertEquals(0, count("send"))
+        fails.clear()
+        later(10_000)
+        assertEquals("the read asked for after it", listOf("one"), mine)
+    }
+
+    /** The two meet in the same channel, whichever comes first. */
+    @Test
+    fun twoPassesOfAChannelAreNeverOutTogether() {
+        for (isWorkerFirst in listOf(true, false)) world {
+            messages.send(channel, "one")
+            messages.send(channel, "two")
+            val sending = hold("send")
+            if (isWorkerFirst) begin { messages.drain(channel) }
+            flap()
+            if (!isWorkerFirst) begin { messages.drain(channel) }
+            assertEquals("$isWorkerFirst", 1, count("send"))
+            release(sending)
+            assertEquals(listOf("one", "two"), mine)
+            assertEquals("each once", 2, count("send"))
+        }
+    }
+
+    /** A pass takes minutes with a slow server: any number of openings meanwhile is one more look at the queue. */
+    @Test
+    fun openingsDuringAPassAreOneMore() = world {
+        messages.send(channel, "one")
+        fails["send"] = { httpError(503) }
+        val sending = hold("send")
+        repeat(20) { flap() }
+        assertEquals(1, count("send"))
+        release(sending)
+        assertEquals(2, count("send"))
+        later(5_000)
+        assertEquals(2, count("send"))
+    }
+
+    /** The last attempt says "not sent" of what no pass is sending: the next one waits until it has. */
+    @Test
+    fun theLastAttemptGivesNothingUpThatAnotherPassSends() = world {
+        messages.send(channel, "one")
+        fails["send"] = { httpError(503) }
+        assertEquals(DrainResult.Retry, messages.drain(channel))
+        val sending = hold("send")
+        begin { messages.drain(channel, last = true) }
+        flap()
+        fails.clear()
+        val lock = CompletableDeferred<Unit>()
+        begin { tokens.signIns.change { lock.await() } }
+        release(sending)
+        assertEquals("not beside the end of the last attempt", 2, count("send"))
+        release(lock)
+        assertEquals(mapOf("one" to MessageStatus.FAILED), stored())
+        assertEquals(2, count("send"))
+    }
+
+    /** Whatever goes wrong, the message waits for the worker as before, and goes with the key it had. */
+    @Test
+    fun anOpeningGivesNothingUp() {
+        val troubles = listOf({ httpError(503) }, { httpError(401) }, { IOException("offline") }, { httpError(429, """{"retryAfterSeconds":60}""") })
+        for (trouble in troubles) world {
+            messages.send(channel, "one")
+            messages.send(channel, "two")
+            val scheduled = scheduler.scheduled.size
+            fails["send"] = trouble
+            repeat(12) {
+                flap()
+                later(1_000)
+            }
+            assertEquals(mapOf("one" to MessageStatus.PENDING, "two" to MessageStatus.PENDING), stored())
+            assertTrue("${sentKeys.size}", sentKeys.size <= 12)
+            assertEquals("the worker is as it was", scheduled, scheduler.scheduled.size)
+            fails.clear()
+            assertEquals(DrainResult.Done, messages.drain(channel))
+            assertEquals(listOf("one", "two"), mine)
+            assertEquals("one key for each", 2, sentKeys.toSet().size)
+        }
+    }
+
+    /** The server has the message and its answer was lost. */
+    @Test
+    fun aMessageWithoutAClearAnswerKeepsItsKey() = world {
+        messages.send(channel, "one")
+        api.lostResponse = true
+        // Nothing but the pass tells of it.
+        fails["page"] = { httpError(503) }
+        assertEquals(DrainResult.Retry, messages.drain(channel))
+        flap()
+        assertEquals(2, sentKeys.size)
+        assertEquals(1, sentKeys.toSet().size)
+        assertEquals(listOf("one"), mine)
+        assertEquals(mapOf("one" to MessageStatus.SENT), stored())
+    }
+
+    /** The limit is the server's, and no opening shortens it. The worker has a pause of its own. */
+    @Test
+    fun anOpeningKeepsToTheLimit() {
+        for ((answer, seconds) in listOf("""{"retryAfterSeconds":60}""" to 60, "" to 10)) world {
+            messages.send(channel, "one")
+            fails["send"] = { httpError(429, answer) }
+            assertEquals(DrainResult.Retry, messages.drain(channel))
+            fails.clear()
+            repeat(seconds - 1) {
+                flap()
+                later(1_000)
+            }
+            assertEquals("$seconds", 1, count("send"))
+            later(1_000)
+            flap()
+            assertEquals("$seconds", listOf("one"), mine)
+        }
+    }
+
+    // Who is out sends nothing.
+
+    /** Another read lets the user in while the leave is out. */
+    @Test
+    fun nothingGoesWhileALeaveIsOut() = world {
+        messages.send(channel, "one")
+        fails["leave"] = { httpError(503) }
+        val leave = hold("leave")
+        begin { membership.leave("team", channel) }
+        messages.noteRefused(channel, ChannelAsk.Press)
+        begin { messages.refreshLatest(channel) }
+        assertFalse(isClosed)
+        assertEquals(0, count("send"))
+        release(leave)
+        later(60_000)
+        assertEquals("the worker's", DrainResult.Done, messages.drain(channel))
+        assertEquals(listOf("one"), mine)
+    }
+
+    private suspend fun World.remove() = sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(channel)))) })
+
+    /** What was there goes with the removal. What is written after it is not sent by the return. */
+    @Test
+    fun aReturnAfterALossSendsNothing() {
+        for (isRefusedToo in listOf(false, true)) world {
+            messages.send(channel, "one")
+            remove()
+            messages.send(channel, "two")
+            if (isRefusedToo) messages.noteRefused(channel, ChannelAsk.Press)
+            conversations.refresh("team")
+            messages.refreshLatest(channel)
+            later(60_000)
+            assertFalse(isClosed)
+            assertEquals(mapOf("two" to MessageStatus.PENDING), stored())
+            assertEquals(0, count("send"))
+        }
+    }
+
+    private suspend fun World.signOut() = tokens.signIns.change {
+        sync.onSignOut()
+        conversations.onSignOut()
+        messages.onSignOut()
+        tokens.save(null)
+    }
+
+    private fun World.signInAgain() {
+        tokens.save(Tokens("next", "next"))
+        tokens.noteUser("$ME")
+    }
+
+    @Test
+    fun aSignOutEndsWhatWaited() {
+        for (isNext in listOf(false, true)) world {
+            messages.send(channel, "one")
+            val question = close()
+            signOut()
+            if (isNext) signInAgain()
+            release(question)
+            now()
+            if (isNext) messages.refreshLatest(channel)
+            later(60_000)
+            assertEquals(0, count("send"))
+        }
+    }
+
+    /** Of the last sign-in: the next one has a worker of its own, and nothing was closed for it. */
+    @Test
+    fun anOpeningIsOfItsSignIn() = world {
+        flap()
+        signOut()
+        signInAgain()
+        messages.send(channel, "next")
+        now()
+        assertEquals(0, count("send"))
+        flap()
+        assertEquals(1, count("send"))
+    }
+
+    /** Whoever hears of an opening, on any thread, finds the channel open: a pass that does not would be the last one. */
+    @Test
+    fun anOpeningIsToldOnceTheChannelIsOpen() = world {
+        val found = mutableListOf<Boolean>()
+        val listener = scope.launch(Dispatchers.Unconfined) { closed.openings.collect { if (it.isNotEmpty()) found += isClosed } }
+        flap()
+        flap()
+        assertEquals(listOf(false, false), found)
+        listener.cancel()
+    }
+
+    /** A request that hangs is given up with its sign-in, as that of the worker: the next one does not wait for it. */
+    @Test
+    fun aPassEndsWithItsSignIn() = world {
+        messages.send(channel, "one")
+        hold("send")
+        flap()
+        assertEquals(1, count("send"))
+        signOut()
+        signInAgain()
+        now()
+        messages.send(channel, "next")
+        begin { messages.drain(channel) }
+        assertTrue(mine.toString(), "next" in mine)
+    }
+
+    /** One that waits for its turn when the sign-in ends touches nothing of the next one. */
+    @Test
+    fun aPassThatWaitedIsOfItsOwnSignIn() = world {
+        messages.send(channel, "one")
+        val sending = hold("send")
+        scope.launch { messages.drain(channel) }
+        now()
+        scope.launch { messages.drain(channel, last = true) }
+        now()
+        signOut()
+        signInAgain()
+        // Its place is known, so its first request is the only thing that is not on the disk.
+        begin { messages.refreshLatest(channel) }
+        messages.send(channel, "next")
+        release(sending)
+        assertEquals(MessageStatus.PENDING, stored()["next"])
+        assertEquals(1, count("send"))
+        messages.drain(channel)
+        assertEquals("still known as never sent, so without reactions", "[]", dao.messages.value.single { it.body == "next" }.reactionsJson)
+    }
+
+    /** The queue is of its channel, whichever workspace is open. */
+    @Test
+    fun anotherWorkspaceHoldsNothingBack() = world {
+        messages.send(channel, "one")
+        val question = close()
+        workspaces.select("other")
+        now()
+        release(question)
+        assertEquals(listOf("one"), mine)
+        assertEquals(1, count("send"))
+    }
+
+    /**
+     * The channel closes and opens, the server has trouble or loses answers, and the worker comes with its own pauses. No two requests are out
+     * together, none follows an answer, the order stays, and a request without success costs a pass.
+     */
+    @Test
+    fun inAnyOrderWhatWaitsGoesOnceAndInItsOrder() {
+        var openings = 0L
+        var beside = 0
+        for ((seed, pauses) in seeds()) world(seed = pauses) {
+            val random = Random(seed)
+            val log = mutableListOf<String>()
+            val wrong = mutableListOf<String>()
+            val delivered = mutableSetOf<String>()
+            var isOut = false
+            var failed = 0
+            var passes = 0
+            var isWorking = false
+            var chain = 0
+            var worker: Job? = null
+            // As WorkManager: one after the other, each with its pauses.
+            suspend fun work() {
+                while (chain > 0) {
+                    var pause = 10_000L
+                    while (true) {
+                        passes++
+                        isWorking = true
+                        val result = messages.drain(channel)
+                        isWorking = false
+                        if (result == DrainResult.Done) break
+                        kotlinx.coroutines.delay(pause)
+                        pause *= 2
+                    }
+                    chain--
+                }
+            }
+            scheduler.onSchedule = { if (chain++ == 0) worker = scope.launch { work() } }
+            latency = { random.nextLong(0, 3_000) }
+            onAsk = { name ->
+                if (name == "send") {
+                    if (isOut) wrong += "two at once"
+                    if (sentKeys.last() in delivered) wrong += "again after its answer"
+                    if (isWorking) beside++
+                    isOut = true
+                }
+                sentKeys.lastOrNull()
+            }
+            onAnswer = { name, key, error ->
+                if (name == "send") {
+                    isOut = false
+                    if (error == null) delivered += key as String else failed++
+                }
+            }
+            val written = mutableListOf<String>()
+            fun server(answer: (() -> Throwable)?) = listOf("send", "page", "question").forEach { if (answer == null) fails -= it else fails[it] = answer }
+            repeat(60) { step ->
+                when (random.nextInt(12)) {
+                    0, 1, 2 -> { log += "write"; "text $step".let { written += it; messages.send(channel, it) } }
+                    3, 4, 5 -> { log += "refused"; scope.launch { messages.noteRefused(channel, listOf(ChannelAsk.Press, ChannelAsk.PINS, ChannelAsk.Page).random(random)) } }
+                    6 -> { log += "page"; scope.launch { runCatching { messages.refreshLatest(channel) } } }
+                    7 -> { log += "503"; server { httpError(503) } }
+                    8 -> { log += "limited"; fails["send"] = { httpError(429, """{"retryAfterSeconds":${random.nextInt(1, 20)}}""") } }
+                    9 -> { log += "lost answer"; api.lostResponse = true }
+                    else -> { log += "well"; server(null) }
+                }
+                later(random.nextLong(0, 2_000))
+                val where = "seed $seed/$pauses step $step\n${log.joinToString("\n")}"
+                assertEquals(where, emptyList<String>(), wrong)
+                assertTrue(where, dao.messages.value.none { it.status == MessageStatus.FAILED })
+                assertEquals(where, written.take(mine.size), mine)
+            }
+            // Without the worker, and with nothing in the way: the next opening takes all. A request that is cancelled has no end here.
+            server(null)
+            api.lostResponse = false
+            while (isOut) later(100)
+            worker?.cancel()
+            later(1_300_000)
+            flap()
+            later(300_000)
+            val where = "seed $seed/$pauses at the end\n${log.joinToString("\n")}"
+            assertFalse(where, isClosed)
+            assertEquals(where, written, mine)
+            assertTrue(where, dao.messages.value.none { it.status == MessageStatus.PENDING })
+            assertEquals(where, emptyList<String>(), wrong)
+            val opened = closed.openings.value.values.maxOrNull() ?: 0
+            assertTrue("$where\n$failed requests without success, $opened openings, $passes passes of the worker", failed <= opened + passes)
+            openings += opened
+        }
+        assertTrue("$openings openings, $beside by the worker", System.getenv("REFUSAL_SEEDS") != null || openings > 1_000 && beside > 200)
+    }
+
     // A part that is refused for good.
 
     /** Seconds in which the channel was closed, of [seconds]. */
@@ -1315,7 +1730,8 @@ class RefusalHeardTest {
             latency = { random.nextLong(0, 3_000) }
             onAsk = { ++clock }
             onAnswer = { name, token, error ->
-                if (error is HttpException && error.code() in listOf(403, 404)) refusedAt = ++clock
+                // Of a write only "no such channel" is one.
+                if (name != "send" && error is HttpException && error.code() in listOf(403, 404)) refusedAt = ++clock
                 if (error == null && name in listOf("page", "question")) readAt = maxOf(readAt, token as Int)
             }
             val kinds = askers.map { it.kind }.toSet() + "question"
@@ -1374,7 +1790,7 @@ class RefusalHeardTest {
             latency = { random.nextLong(0, 3_000) }
             onAsk = { ++clock }
             onAnswer = { name, token, error ->
-                val isRefusal = error is HttpException && error.code() in listOf(403, 404)
+                val isRefusal = name != "send" && error is HttpException && error.code() in listOf(403, 404)
                 when {
                     name == "leave" -> if (error == null) isTaken = true
                     isRefusal && name == "participants" && out?.isActive == true -> { heldAt = ++clock; held++ }

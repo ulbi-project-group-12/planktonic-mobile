@@ -280,6 +280,33 @@ class StoredRepliesTest {
         assertEquals(listOf("three!"), next.lines())
     }
 
+    /** The opening, the worker and an opening again: one request, and no attempt of the worker is needed (UL-1079). */
+    @Test
+    fun aHeldReplyGoesOnceWhenItsChannelOpens() = world {
+        base.dao.drafts.value = listOf(row("one", 1), row("two", 2))
+        val next = Process(this)
+        next.messages.noteRefused(base.channel, ChannelAsk.Press)
+        next.list()
+        assertEquals(DrainResult.Retry, next.pass())
+        assertTrue(api.created.isEmpty())
+        val gate = CompletableDeferred<Unit>()
+        api.heldWrite = gate
+        next.messages.reactions.take(base.channel, emptyList(), next.messages.reactions.nextMoment())
+        now()
+        assertEquals("nobody waited for the worker", listOf("one"), api.created.map { it.first })
+        val pass = next.scope.async { next.composers.sendReplies(base.channel, last = true) }
+        now()
+        assertTrue("it waits for what the opening has begun", pass.isActive)
+        gate.complete(Unit)
+        now()
+        assertEquals(DrainResult.Done, pass.await())
+        next.messages.noteRefused(base.channel, ChannelAsk.Press)
+        next.messages.reactions.take(base.channel, emptyList(), next.messages.reactions.nextMoment())
+        now()
+        assertEquals(listOf("one", "two"), api.created.map { it.first })
+        assertTrue(failures().isEmpty())
+    }
+
     // The worker.
 
     /** UL-1077: no thread and no feed of the channel is there. */

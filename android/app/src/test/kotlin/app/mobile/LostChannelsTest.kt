@@ -2004,6 +2004,8 @@ class LostChannelsTest {
 
         /** After every deletion, with who made it. */
         private fun deleted() {
+            // Those that went out are no longer unsent, and nobody took them (UL-1079: an opened channel sends).
+            newer -= messagesApi.server.mapTo(mutableSetOf()) { it.body }
             val gone = newer.keys - unsent()
             val (answer, note, there) = asked ?: Triple(null, null, emptySet())
             log += "  $taking deletes $gone, note ${note()?.let { it.only ?: "all" }}"

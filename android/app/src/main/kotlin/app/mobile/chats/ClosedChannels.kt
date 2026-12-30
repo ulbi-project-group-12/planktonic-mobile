@@ -88,6 +88,17 @@ class ClosedChannels(private val file: SecretFile? = null) {
     @Synchronized
     fun snapshot() = Snapshot(idsState.value, closingsState.value)
 
+    /** Let in while [set] has not been told yet, see [openings]. */
+    private val letIn = mutableSetOf<String>()
+    private var openingsCounted = 0L
+    private val openingsState = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /**
+     * By channel, the number of its last opening in this sign-in: a page was let in after a refusal, and [ids] lacks it by then. Not the return
+     * after a loss. A number and not the difference of two [ids]: a channel that closes and opens before anybody looks has none.
+     */
+    val openings: StateFlow<Map<String, Long>> = openingsState.asStateFlow()
+
     /** The ids of [closings]. */
     val refused: Set<String> get() = closingsState.value.keys
 
@@ -208,9 +219,10 @@ class ClosedChannels(private val file: SecretFile? = null) {
         }
     }
 
-    /** A page asked for after the last refusal was let in. */
+    /** A page asked for after the last refusal was let in. [isReturn]: the channel was lost. */
     @Synchronized
-    internal fun noteLetIn(channelId: String) {
+    internal fun noteLetIn(channelId: String, isReturn: Boolean = false) {
+        if (!isReturn) letIn += channelId
         // The whole channel was refused: the parts were right.
         if (pagesRefused.remove(channelId)) {
             tries -= channelId
@@ -230,6 +242,8 @@ class ClosedChannels(private val file: SecretFile? = null) {
             tries.clear()
             pagesRefused.clear()
             unlisted.clear()
+            letIn.clear()
+            openingsState.value = emptyMap()
         } else {
             tries -= channelIds.toSet()
             pagesRefused -= channelIds.toSet()
@@ -277,6 +291,11 @@ class ClosedChannels(private val file: SecretFile? = null) {
     internal fun set(ids: Set<String>, refused: Map<String, Closing>, stored: Set<String>) {
         closingsState.value = refused.toMap()
         if (idsState.value != ids) idsState.value = ids.toSet()
+        // After [ids]: whoever hears of it finds the channel open.
+        if (letIn.isNotEmpty()) {
+            openingsState.update { all -> all + letIn.associateWith { ++openingsCounted } }
+            letIn.clear()
+        }
         this.stored = stored.toSet()
         write()
     }

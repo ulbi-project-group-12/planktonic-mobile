@@ -424,7 +424,14 @@ Versions without a path in their filter leave its links to the browser.
     again", and a page that was refused and is let in again give all tries anew, an event about the part or the channel one, beside a try that is out or not counted yet; an older answer gives none, also when it comes after the channel has opened again. A visit is of the feed, or of "About channel" for who is in it. A connect,
     a return to the app and a repeated catch-up give none. A thread that is given up says that it could not be loaded, with "Try again".
   - What waits to be sent stays in the queue while the channel is closed (`MessageRepository.drain`): a late refusal closes a good channel
-    for one read, and that must not turn a message into "not sent". The later ones wait with it, also when the channel is open again by the time that is heard. The worker comes again: it goes out once the channel is open, or is "not sent" after the last attempt.
+    for one read, and that must not turn a message into "not sent". The later ones wait with it, also when the channel is open again by the time that is heard. They go out at once when a read opens the channel
+    (UL-1079, `RealtimeSync.sendAtOpenings`): one pass of `MessageRepository.sendAtOpening` beside the worker, whose pause may be up to
+    640 s by then. It is no attempt of the worker, gives nothing up and changes nothing that WorkManager has scheduled: what it could not send
+    goes with the worker's next attempt, or is "not sent" after its last one. A channel has one pass at a time, whoever began it: the lock is held for the
+    whole pass with its requests, and is taken before the account's write lock and the one of the messages. Openings during a pass are one
+    more pass, so an opening costs at most one request without success. Nothing goes at an opening while the server's limit (429) runs, while a
+    removal or a leave of the channel is noted, or when the reader comes back after a loss: that is the worker's. A pass ends with its sign-in.
+    Replies that an ended process left on their way go at the opening too, by `ThreadComposers`; one sent while the channel is closed says "not sent".
   - A refusal deletes nothing. What waits to be sent, drafts, files and an open edit are hidden, and the words say that they are kept.
     The place in the list and a history window stay in memory, so a reader comes back to the same message. A thread is read again.
   - A loss deletes what is unsent (UL-889). A message, a reply or an edit on which Send, Retry or Save was pressed in this process is told all

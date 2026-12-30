@@ -509,12 +509,11 @@ class SavedScreenTest {
         compose.onNodeWithText("What you have not sent is kept on this device.", substring = true).assertIsDisplayed()
         world.api.listFailure = null
         world.api.accessAnswer = { null }
+        world.api.createFailure = null
         tap("Try again")
         compose.waitForIdle()
         compose.onNodeWithText("my long text").assertIsDisplayed()
-        // It waited for the channel (UL-1077), and goes out now.
-        world.api.createFailure = null
-        runBlocking { world.messages.drain(world.channel) }
+        // It waited for the channel (UL-1077), and has gone out with it, without the worker (UL-1079).
         assertEquals("my long text", world.api.server.last().body)
     }
 

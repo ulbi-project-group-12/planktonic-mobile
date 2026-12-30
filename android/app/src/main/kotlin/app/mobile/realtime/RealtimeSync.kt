@@ -33,12 +33,14 @@ import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -175,6 +177,7 @@ class RealtimeSync @Inject constructor(
         // Feeds of every workspace are read, also when its list is old.
         scope.launch { messages.refused.collect { if (it.isNotEmpty()) lostChannels.ask() } }
         scope.launch { followClosed() }
+        scope.launch { sendAtOpenings() }
         scope.launch { answerPresses() }
         scope.launch {
             conversations.storedLists.collect {
@@ -251,6 +254,23 @@ class RealtimeSync @Inject constructor(
                 false
             }
             if (!isListed) lostChannels.askForList()
+        }
+    }
+
+    /**
+     * What waited for a closed channel goes out when it opens (UL-1079), the messages here and the replies in `ThreadComposers`. One pass of a channel
+     * at a time, and its openings meanwhile are one more; a pass ends with its sign-in, as the worker does.
+     */
+    private suspend fun sendAtOpenings() = signIns.changes.collectLatest { signIn ->
+        if (signIn == null) return@collectLatest
+        val openings = messages.closedChannels.openings
+        coroutineScope {
+            val watched = mutableSetOf<String>()
+            openings.collect { all ->
+                for (channelId in all.keys.filter(watched::add)) {
+                    launch { openings.mapNotNull { it[channelId] }.distinctUntilChanged().collect { messages.sendAtOpening(channelId) } }
+                }
+            }
         }
     }
 
