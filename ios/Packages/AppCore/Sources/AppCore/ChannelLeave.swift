@@ -140,6 +140,13 @@ public final class ChannelLeave {
         await directory.reload()
     }
 
+    /// The channel was refused to another request of the screen. A leave that is out decides first: once it has succeeded
+    /// the channel goes as one that was left.
+    func noteRefused(askedAt moment: Int) {
+        guard directory.isSameSignIn(ticket) else { return }
+        if leaving { refusedAt = max(refusedAt ?? 0, moment) } else { directory.noteRefused(channelID, askedAt: moment) }
+    }
+
     /// Sends the leave; `inGroup` is nil without a clear answer, `accepted` says that it was a 204.
     private func isInGroupAfterLeave() async -> (accepted: Bool, inGroup: Bool?) {
         let askedAt = SavedOrder.next()
@@ -148,7 +155,7 @@ public final class ChannelLeave {
             return (true, false)
         } catch {
             if MessageFeed.saysChannelNotFound(error) {
-                refusedAt = askedAt
+                refusedAt = max(refusedAt ?? 0, askedAt)
                 return (false, false)
             }
             // 408 is a proxy giving up on the answer, not a refusal.
@@ -163,11 +170,12 @@ public final class ChannelLeave {
         let askedAt = SavedOrder.next()
         do {
             _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
-            refusedAt = nil
+            // One that another request met since is not taken back.
+            if refusedAt ?? 0 < askedAt { refusedAt = nil }
             return true
         } catch {
             guard MessageFeed.saysChannelNotFound(error) else { return nil }
-            refusedAt = askedAt
+            refusedAt = max(refusedAt ?? 0, askedAt)
             return false
         }
     }

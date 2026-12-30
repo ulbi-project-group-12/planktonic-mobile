@@ -184,7 +184,7 @@ public final class ChannelReactions {
         queue.removeFirst()
         switch answer {
         case .success(let chips): land(chips, of: sent, sentAt: sentAt)
-        case .failure(let error): fail(error, of: sent, askedAt: askedAt)
+        case .failure(let error): fail(error, of: sent, askedAt: askedAt, toldTo: feed)
         }
     }
 
@@ -228,12 +228,12 @@ public final class ChannelReactions {
     }
 
     /// [askedAt]: when the request went out.
-    private func fail(_ error: any Error, of toggle: Toggle, askedAt: Int) {
+    private func fail(_ error: any Error, of toggle: Toggle, askedAt: Int, toldTo feed: MessageFeed) {
         let api = error.apiError
         switch (api?.status, api?.code) {
         case (404?, "message.not_found"?):
             doubt(toggle.messageID)
-            if feed?.confirmed(toggle.messageID)?.deletedAt == nil { notice = .messageNotFound }
+            if feed.confirmed(toggle.messageID)?.deletedAt == nil { notice = .messageNotFound }
             return
         case (403?, let code?) where code.hasPrefix("message."):
             // About the channel: those behind it would hear the same.
@@ -242,7 +242,7 @@ public final class ChannelReactions {
         case (403?, _), (404?, _):
             notice = .failed
             if MessageFeed.closesChannel(error) {
-                feed?.noteRefused(askedAt: askedAt)
+                feed.noteRefused(askedAt: askedAt)
                 return
             }
         default:

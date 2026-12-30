@@ -835,6 +835,23 @@ struct GroupOnceTests {
         #expect(world.navigation.channelID == nil)
     }
 
+    /// The group is refused to the sheet, whether that is still there or not: its feed hears it.
+    @Test(arguments: [false, true]) func aRefusalOfTheGroupReachesItsFeed(isGone: Bool) async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        await world.server.openMessages()
+        await world.server.answerChannel(404, code: "channel.not_found")
+        let read = await world.server.holdChannel()
+        let open = Task { await sheet.openEarlier(in: world.navigation) }
+        await read.arrived.untilRaised()
+        let next = try #require(world.directory.feed(for: id, authorID: me))
+        let closings = next.closings
+        if isGone { world.screen.slug = "other" }
+        await read.release.raise()
+        await open.value
+        #expect(next.closings == closings + 1)
+    }
+
     /// A feed the server refused before is asked again: the group answers now.
     @Test func aGroupWithARefusedFeedIsAskedFirst() async throws {
         let world = OnceWorld()

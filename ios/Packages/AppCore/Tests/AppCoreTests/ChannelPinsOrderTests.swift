@@ -319,8 +319,12 @@ struct ChannelPinsOrderTests {
         #expect(world.pins.pins == nil)
         await world.expectNoneOut()
 
+        // An event waits with it.
         await world.store.handle(await world.server.pin(5))
-        #expect(world.pins.pins == nil)
+        #expect(world.pins.pins == nil && !world.pins.loading)
+        await world.expectNoneOut()
+        await world.server.refusePages(nil)
+        await world.feed.loadLatest()
         await world.expectOut("list")
         #expect(world.pins.pins == nil)
         await world.answer()
@@ -394,18 +398,18 @@ struct ChannelPinsOrderTests {
 
     @Test func aSecondRefusalOfTheChannelHidesPinsReadSince() async {
         let world = await PinWorld()
-        await world.server.refusePages(404)
         // The page, then a reaction or a thread; the feed knows of the refusal both times.
         for refuse in [{ _ = await $0.loadLatest() }, { _ = $0.noteRefused(askedAt: SavedOrder.next()) }]
             as [@MainActor (MessageFeed) async -> Void] {
+            world.feed.noteRefused()
+            await world.server.refusePages(nil)
             await world.feed.loadLatest()
-            await quiet()
-            world.pins.refetch()
             await world.server.answerAll()
-            await world.pins.idle()
+            await quiet()
             #expect(world.shown == [3])
-            #expect(world.feed.accessRefused)
+            #expect(!world.feed.accessRefused)
             await world.server.hold()
+            await world.server.refusePages(404)
             await refuse(world.feed)
             #expect(world.pins.pins == nil)
         }
@@ -424,18 +428,23 @@ struct ChannelPinsOrderTests {
             await world.feed.loadLatest()
         }
         await world.pins.idle()
-        #expect(await eventually { await world.server.lists() == before + 4 })
+        #expect(await eventually { await world.server.lists() == before + 3 })
         await world.expectQuiet()
         #expect(world.pins.pins == nil)
-        // A connect begins anew.
+        // A connect asks for nothing, a visit begins anew.
+        world.pins.refetch()
+        await world.expectQuiet()
+        #expect(await world.server.lists() == before + 3)
+        await world.server.forgetFailures()
         await world.server.fail(refusal, refusal, refusal, refusal)
+        world.pins.renewTries()
         world.pins.refetch()
         for _ in 0..<8 {
             await world.pins.idle()
             await world.feed.loadLatest()
         }
         await world.pins.idle()
-        #expect(await eventually { await world.server.lists() == before + 8 })
+        #expect(await eventually { await world.server.lists() == before + 6 })
     }
 
     /// Each refusal closes the channel, the last one too. Its page opens it, which is worth another list until the tries
@@ -443,12 +452,12 @@ struct ChannelPinsOrderTests {
     @Test func theChannelClosesWithEveryRefusalOfTheList() async {
         let world = await PinWorld()
         let refusal = PinServer.Failure.answer(403, "channel.forbidden")
-        await world.server.fail(refusal, refusal, refusal, refusal)
+        await world.server.fail(refusal, refusal, refusal)
         func refusedAndOpened() async { await answerAndOpen(world) }
         world.pins.refetch()
         for isLast in [false, true] {
             await world.expectOut("list")
-            for _ in 0..<3 {
+            for _ in 0..<2 {
                 await refusedAndOpened()
                 await world.expectOut("list")
             }
@@ -461,7 +470,7 @@ struct ChannelPinsOrderTests {
             await world.answer()
             #expect(world.shown == [4, 3])
             if isLast { break }
-            await world.server.fail(refusal, refusal, refusal, refusal)
+            await world.server.fail(refusal, refusal, refusal)
             await world.store.handle(await world.server.pin(4))
         }
     }
@@ -483,9 +492,9 @@ struct ChannelPinsOrderTests {
     @Test func anEventDuringARefusedListAsksOnceMore() async {
         let world = await PinWorld()
         let refusal = PinServer.Failure.answer(403, "channel.forbidden")
-        await world.server.fail(refusal, refusal, refusal, refusal, refusal)
+        await world.server.fail(refusal, refusal, refusal, refusal)
         world.pins.refetch()
-        for _ in 0..<4 {
+        for _ in 0..<3 {
             await world.expectOut("list")
             await answerAndOpen(world)
         }
@@ -1726,6 +1735,8 @@ private final class PinChaos {
         // A limit among the answers begins one more pause.
         for _ in 0..<2 {
             await pass(.seconds(200))
+            // A visit.
+            pins.renewTries()
             pins.refetch()
             await sync()
             while let index = await server.out().first { await receive(index) }

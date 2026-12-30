@@ -426,7 +426,13 @@ public final class ForwardMessage: Identifiable {
             // Not a proof that the source is readable: for a key it knows the server does not look at it.
             self.copy = copy
         } catch {
-            guard isLive else { return }
+            guard isLive else {
+                // The feeds of this sign-in hear it without the sheet too.
+                if directory.isSameSignIn(ticket), error.apiError?.status == 404, error.apiError?.code == "channel.not_found" {
+                    await findWhichIsGone(target: press.target, refusedAt: askedAt, by: deadline)
+                }
+                return
+            }
             await failed(error, of: press, askedAt: askedAt, by: deadline)
         }
     }
@@ -517,13 +523,13 @@ public final class ForwardMessage: Identifiable {
                 ).ok.body.json.messages.first { $0.id.lowercased() == messageID.lowercased() }
                     .flatMap { MessageFeed.message($0) }
             }
+            if directory.isSameSignIn(ticket) { directory.noteRefused(target, askedAt: refusedAt) }
             guard isLive else { return }
             // It may be a deleted one, or edited since: the feed takes it before the text may show again.
             if let copy {
                 feed.replace(copy)
                 sourceInDoubt = false
             }
-            directory.noteRefused(target, askedAt: refusedAt)
             refused[target] = directory.listsAsked
             lastFailure = .targetGone
         } catch {

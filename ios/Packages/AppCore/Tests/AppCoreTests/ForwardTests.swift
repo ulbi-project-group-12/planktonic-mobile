@@ -624,6 +624,46 @@ struct ForwardRequestTests {
         #expect(feed.accessRefused)
     }
 
+    /// The target of a copy was refused, and the sheet or its workspace has gone by then.
+    @Test(arguments: [false, true], [false, true])
+    func aRefusalOfTheTargetCountsWithoutTheSheet(duringTheRead: Bool, byWorkspace: Bool) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold(duringTheRead ? "aroundMessageId" : "/forward")
+        let press = Task { await model.submit() }
+        await gate.arrived.untilRaised()
+        if byWorkspace {
+            await world.directory.load(workspace: "other")
+            await world.directory.load(workspace: "team")
+        } else {
+            model.close()
+        }
+        let feed = try #require(world.directory.feed(for: random, authorID: me))
+        #expect(feed.closings == 0)
+        await gate.release.raise()
+        await press.value
+        #expect(feed.closings == 1)
+        #expect(model.failure == nil && model.copy == nil)
+    }
+
+    /// Another person's feeds hear nothing of it.
+    @Test func aRefusalOfTheTargetOfAnEarlierSignInCountsForNothing() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold("/forward")
+        let press = Task { await model.submit() }
+        await gate.arrived.untilRaised()
+        world.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "b2"))
+        world.directory.reset()
+        await world.directory.load(workspace: "team")
+        let feed = try #require(world.directory.feed(for: random, authorID: me))
+        await gate.release.raise()
+        await press.value
+        #expect(feed.closings == 0)
+    }
+
     /// Nothing is told to a sheet that is gone.
     @Test func theSourceReadTellsAClosedSheetNothing() async throws {
         let world = ForwardWorld()

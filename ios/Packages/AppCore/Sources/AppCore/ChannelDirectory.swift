@@ -559,7 +559,10 @@ public final class ChannelDirectory {
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
-        feed.uploads.onRefused = { [weak feed] moment in feed?.noteRefused(askedAt: moment) }
+        // The upload can outlive its feed.
+        feed.uploads.onRefused = { [weak feed, late = feed.onRefusedLate] moment in
+            if let feed { feed.noteRefused(askedAt: moment) } else { late(moment) }
+        }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
@@ -701,6 +704,7 @@ public final class ChannelDirectory {
     /// "Try again" on the closed screen of [feed], or of a thread in it. The lists come first: a channel that the
     /// reader was removed from is open again once they name it.
     public func retryClosed(_ feed: MessageFeed) async {
+        feed.renewTries()
         await reload()
         if feed.isClosed { await feed.retryOpen() }
     }

@@ -103,6 +103,7 @@ public final class ThreadStore {
     private var misses = 0
     /// Refused writes that emptied the thread.
     private var refusals = 0
+    private var tries = RefusedTries()
 
     @ObservationIgnored private var runner: Task<Void, Never>?
     private var reading = false
@@ -144,6 +145,7 @@ public final class ThreadStore {
     // MARK: what the reader asks for
 
     func open() {
+        tries = RefusedTries()
         firstWanted = true
         run()
     }
@@ -151,6 +153,11 @@ public final class ThreadStore {
     /// "Try again", when nothing is shown.
     public func reload() {
         guard root == nil else { return }
+        tries = RefusedTries()
+        readFirst()
+    }
+
+    private func readFirst() {
         failure = nil
         firstWanted = true
         stopBackingOff()
@@ -175,6 +182,7 @@ public final class ThreadStore {
     /// [own]: written here just now. The reader sees it, and the thread is read up to it.
     func receive(_ reply: ThreadReply, summary: ThreadSummary?, own: Bool = false) {
         guard !retired else { return }
+        renewTries()
         note(summary)
         if !take(reply), own { showAhead(reply) }
     }
@@ -223,7 +231,16 @@ public final class ThreadStore {
     }
 
     func noteChannelBack() {
-        if !retired { reload() }
+        if !retired, root == nil, !tries.isUsedUp { readFirst() }
+    }
+
+    func noteChannelGranted() { tries.noteLetIn() }
+
+    /// A thread that was given up is asked for again, in a closed channel once it is let in.
+    func renewTries() {
+        let gaveUp = tries.isUsedUp
+        tries = RefusedTries()
+        if gaveUp, !retired, feed?.accessRefused == false { readFirst() }
     }
 
     /// An edit or the deletion of the root. Its thread outlives it.
@@ -250,7 +267,7 @@ public final class ThreadStore {
         guard !retired else { return }
         misses += 1
         unverifiedAfter = 0
-        if root == nil { firstWanted = true }
+        if root == nil, !tries.isUsedUp { firstWanted = true }
         stopBackingOff()
         run()
     }
@@ -369,6 +386,8 @@ public final class ThreadStore {
         }
         let (missesAtRequest, knownAtRequest, askedAt) = (misses, newestKnown, SavedOrder.next())
         let refusalsAtRequest = refusals
+        // Another workspace can release the feed before the answer, which counts for the channel's next one.
+        let asker = feed
         do {
             let page = try await client.threadsList(
                 path: .init(channelId: channelID, messageId: rootID),
@@ -388,10 +407,10 @@ public final class ThreadStore {
         } catch {
             guard !retired, refusalsAtRequest == refusals else {
                 // Nothing of the thread is left to hide, but the channel may be closed for longer than was known.
-                if MessageFeed.closesChannel(error) { feed?.noteRefused(askedAt: askedAt) }
+                if MessageFeed.closesChannel(error) { asker?.noteRefused(askedAt: askedAt) }
                 return
             }
-            fail(error, of: read, missed: missesAtRequest != misses, askedAt: askedAt)
+            fail(error, of: read, missed: missesAtRequest != misses, askedAt: askedAt, toldTo: asker)
         }
     }
 
@@ -401,6 +420,7 @@ public final class ThreadStore {
         let wasAtEnd = self.root != nil && !hasMore
         firstWanted = false
         failure = nil
+        tries = RefusedTries()
         self.root = prepared(root.replacing(heldChanges[rootID]).replacing(self.root))
         note(root.thread)
         feed?.pins.learn([root])
@@ -444,12 +464,13 @@ public final class ThreadStore {
     }
 
     /// [missed]: a reconnect came since the request. [askedAt]: when it went out.
-    private func fail(_ error: any Error, of read: Read, missed: Bool, askedAt: Int) {
+    private func fail(_ error: any Error, of read: Read, missed: Bool, askedAt: Int, toldTo feed: MessageFeed?) {
         if let api = error.apiError, api.status == 403 || api.status == 404 {
             clear()
             failure = .notAvailable
             if MessageFeed.closesChannel(error) {
                 // Not only this message: the channel itself.
+                tries.noteRefused()
                 feed?.noteRefused(askedAt: askedAt)
             } else if missed || feed?.grantedAt ?? 0 > askedAt {
                 // An old answer hides the thread, but does not decide: it is asked for again.

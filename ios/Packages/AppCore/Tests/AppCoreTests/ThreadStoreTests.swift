@@ -748,6 +748,7 @@ struct ThreadStoreTests {
         #expect(await eventually { await world.feed.timeline.last?.delivery == .failed })
         let lists = await world.transport.count("/api/workspaces/team/projects")
         await world.server.refuse(403, "forbidden")
+        await world.server.setFeed(fails: true)
         _ = world.open()
         #expect(await eventually { await world.feed.accessRefused })
         // The refusal has the lists read again; they do not name the channel.
@@ -758,6 +759,7 @@ struct ThreadStoreTests {
         await quiet()
         #expect(world.feed.timeline.isEmpty)
         #expect(world.feed.outbox.last?.body == "mine")
+        await world.server.setFeed(fails: false)
         await world.feed.loadLatest()
         #expect(world.feed.timeline.last?.body == "mine")
     }

@@ -237,9 +237,7 @@ public final class MessageFeed: ComposerDraft {
     /// The channel roster in the server's order, for suggestion labels and ordering.
     private var roster: [MentionCandidate] = []
     private var namesRequested = false
-    /// Refusals of the names since a visit or a reconnect: with each the channel closes, and its return asks again.
-    private var namesRefusals = 0
-    private static let namesTries = 3
+    private var namesTries = RefusedTries()
     /// Bumped when the shown history is replaced: an older page asked for before is dropped.
     private var historyGeneration = 0
     /// Live edits and deletions of messages not shown yet, kept so a page on its way (read
@@ -319,6 +317,8 @@ public final class MessageFeed: ComposerDraft {
     private var unconfirmedReads = 0
     /// The server refused this channel (403, 404), and has not let the reader in since.
     private(set) var accessRefused = false
+    /// The weightiest request refused since the channel was last let in.
+    @ObservationIgnored private var refusedRequest = RefusedRequest.part
     /// When the newest read of the channel that succeeded was asked for (`SavedOrder`).
     @ObservationIgnored private(set) var grantedAt = 0
     /// When the last refusal was heard, not when its request went out: the server may have answered one that was asked
@@ -623,6 +623,7 @@ public final class MessageFeed: ComposerDraft {
         // Rows seen beyond a gap are per-visit memory: a new visit starts with a clean stretch.
         restartReading()
         // The marks and the menu read these lists; a slow answer must not hold the feed.
+        renewTries()
         refetchLists()
         refreshRight()
         scheduleAttachmentSettling()
@@ -665,6 +666,7 @@ public final class MessageFeed: ComposerDraft {
     public func retryOpen() async -> Bool {
         // What was written before this press is the older wish.
         destination?.written = []
+        renewTries()
         // The rows are still there, and the reader's place in them: a newest page could take both away.
         if accessRefused, loadedOnce, destination == nil { return await askAccess() }
         return await openAgain()
@@ -1277,12 +1279,23 @@ public final class MessageFeed: ComposerDraft {
     /// A page that the server refuses says the same as a refused mark.
     private func noteRefusedPage(_ error: any Error, asked: Asked) {
         noteLimit(error)
-        noteRefusal(error, askedAt: asked.access)
+        noteRefusal(error, askedAt: asked.access, of: .page)
+    }
+
+    /// What a refusal of the channel answered.
+    enum RefusedRequest: Int {
+        /// Anything beside the history. The next read of a page decides, at once.
+        case part
+        /// The read mark goes out again by itself, so the checks wait longer and longer, as after a page.
+        case mark
+        case page
     }
 
     /// Of any request about this channel that was asked for at [moment].
-    func noteRefusal(_ error: any Error, askedAt moment: Int) {
-        if Self.closesChannel(error) { noteRefused(askedAt: moment) }
+    func noteRefusal(_ error: any Error, askedAt moment: Int) { noteRefusal(error, askedAt: moment, of: .part) }
+
+    private func noteRefusal(_ error: any Error, askedAt moment: Int, of request: RefusedRequest) {
+        if Self.closesChannel(error) { noteRefused(askedAt: moment, of: request) }
     }
 
     /// For a request whose other refusals can be about the right to one action (`file.upload_forbidden`).
@@ -1396,7 +1409,7 @@ public final class MessageFeed: ComposerDraft {
             return accessRefused ? max(clock.now, accessPauseEnd ?? clock.now) : clock.now
         }
         defer { verificationPause = min(verificationPause * 2, Self.longestEndPause) }
-        return max(clock.now + verificationPause, heldUntil ?? clock.now)
+        return max(clock.now + verificationPause, accessPauseEnd ?? clock.now, heldUntil ?? clock.now)
     }
 
     private var needsVerification: Bool {
@@ -1406,7 +1419,8 @@ public final class MessageFeed: ComposerDraft {
     }
 
     /// The first refusal is checked at once: if the next read disproves it, the rows are back after one
-    /// request. When requests go on disagreeing about the access, each check waits longer.
+    /// request. When pages go on disagreeing about the access, each check waits longer. A refused part does not count:
+    /// its own tries end (`RefusedTries`).
     private var accessPauseEnd: ContinuousClock.Instant?
     private var accessPause: Duration = .zero
 
@@ -1893,7 +1907,7 @@ public final class MessageFeed: ComposerDraft {
     func postReadMark(_ seq: Int64) async throws {
         guard canSend else { throw CancellationError() }
         let requestedAt = eventClock()
-        let answer = try await reading { [client, channelID] in
+        let answer = try await reading(as: .mark) { [client, channelID] in
             try await client.channelMarkRead(
                 path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
             ).ok.body.json
@@ -2042,7 +2056,7 @@ public final class MessageFeed: ComposerDraft {
     /// Tells whether the server let the reader in. After a refusal the bar is gone until an answer to a
     /// later request, and the lists are asked what became of the channel.
     private func reading<Answer: Sendable>(
-        _ request: @Sendable () async throws -> Answer
+        as kind: RefusedRequest = .page, _ request: @Sendable () async throws -> Answer
     ) async throws -> Answer {
         let askedAt = SavedOrder.next()
         do {
@@ -2050,7 +2064,7 @@ public final class MessageFeed: ComposerDraft {
             noteGranted(askedAt: askedAt)
             return answer
         } catch {
-            noteRefusal(error, askedAt: askedAt)
+            noteRefusal(error, askedAt: askedAt, of: kind)
             throw error
         }
     }
@@ -2063,11 +2077,19 @@ public final class MessageFeed: ComposerDraft {
             return
         }
         grantedAt = max(grantedAt, moment)
+        // The access was lost and came back: whatever was refused meanwhile says nothing of now.
+        if refusedRequest == .page { renewTries() }
+        refusedRequest = .part
+        let wasClosed = accessRefused && !retired
+        // Before the pins hear it: they ask for nothing in a closed channel.
+        if wasClosed { accessRefused = false }
+        namesTries.noteLetIn()
+        changes.noteChannelGranted()
+        for thread in threads.values { thread.noteChannelGranted() }
         pins.noteChannelGranted()
         saved.noteChannelGranted(askedAt: moment)
         // The channel may have another feed by now, with an answer of its own.
-        guard accessRefused, !retired else { return }
-        accessRefused = false
+        guard wasClosed else { return }
         onRefused(nil)
         reopen()
     }
@@ -2101,7 +2123,6 @@ public final class MessageFeed: ComposerDraft {
         closings += 1
         accessRefused = true
         typing.clear()
-        pauseBeforeCheck()
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelRefused() }
     }
@@ -2124,9 +2145,12 @@ public final class MessageFeed: ComposerDraft {
     /// The server refused the channel to a request that was asked for at [moment]: a page, a mark, a thread, a
     /// reaction, the pins, the saved marks, the members, "About". Everything goes, also what a later request brought. The
     /// feed's next read tells what holds now.
-    func noteRefused(askedAt moment: Int) {
+    func noteRefused(askedAt moment: Int, of request: RefusedRequest = .part) {
         // The channel may have another feed by now.
         guard !retired else { return onRefusedLate(moment) }
+        // Once until the channel is let in: the check itself waits longer with each refusal.
+        if request != .part, refusedRequest == .part { pauseBeforeCheck() }
+        if request.rawValue > refusedRequest.rawValue { refusedRequest = request }
         saved.noteChannelRefused(askedAt: moment)
         // Nothing asked for until now opens the channel.
         refusedAt = SavedOrder.next()
@@ -2820,17 +2844,37 @@ public final class MessageFeed: ComposerDraft {
         }
     }
 
-    /// The pins and the saved marks, and everything refused so far may be tried again: a visit, a reconnect, a return.
+    /// The pins and the saved marks: a visit, a reconnect, a return. Not one whose tries are used up.
     func refetchLists() {
-        namesRefusals = 0
-        changes.allowReads()
         pins.refetch()
         saved.refetch()
     }
 
+    /// Every part may be asked for again, also one that was refused again and again: see `RefusedTries`.
+    func renewTries() {
+        namesTries = RefusedTries()
+        changes.renewTries()
+        pins.renewTries()
+        saved.renewTries()
+        uploads.renewTries(isOpen: !accessRefused && canSend)
+        for thread in threads.values { thread.renewTries() }
+    }
+
+    /// Something about the channel or its members has changed. What was given up is asked for now, and nothing else.
+    func noteMembershipChanged() {
+        guard !retired else { return }
+        let (pinsWait, savedWait, namesWait) = (pins.gaveUp, saved.gaveUp, namesTries.isUsedUp)
+        renewTries()
+        // A closed channel asks when it is let in.
+        guard !accessRefused, canSend else { return }
+        if pinsWait { pins.refetch() }
+        if savedWait { saved.refetch() }
+        if namesWait { Task { await loadNames() } }
+    }
+
     /// Asked again by the next load when the channel was closed to this request.
     private func loadNames() async {
-        guard !isConversation, !namesRequested, !accessRefused, namesRefusals < Self.namesTries else { return }
+        guard !isConversation, !namesRequested, !accessRefused, !namesTries.isUsedUp else { return }
         namesRequested = true
         let askedAt = SavedOrder.next()
         let members: [Operations.ChannelListMembers.Output.Ok.Body.JsonPayload.MembersPayloadPayload]
@@ -2841,7 +2885,7 @@ public final class MessageFeed: ComposerDraft {
         } catch {
             if Self.closesChannel(error) {
                 namesRequested = false
-                namesRefusals += 1
+                namesTries.noteRefused()
                 noteRefused(askedAt: askedAt)
             }
             return

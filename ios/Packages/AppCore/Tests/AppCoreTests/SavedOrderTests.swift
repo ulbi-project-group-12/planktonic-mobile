@@ -560,7 +560,10 @@ struct SavedOrderTests {
         feed.noteGranted(askedAt: SavedOrder.next())
         for _ in 0..<200 { await Task.yield() }
         #expect(await world.server.asked.count == asked && world.marks == [nil, nil, nil])
-        // The next visit asks again.
+        // A connect does not ask, the next visit does.
+        world.saved.refetch()
+        #expect(world.saved.out == 0)
+        world.saved.renewTries()
         world.saved.refetch()
         try? await savedEventually { await world.server.names() == ["ids 1"] }
         await world.server.hold(false)

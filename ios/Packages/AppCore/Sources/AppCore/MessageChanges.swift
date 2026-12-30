@@ -135,10 +135,7 @@ public final class MessageChanges {
     private var moderationWanted = false
     /// Bumped by a refusal: an answer asked for before it no longer counts.
     private var refusals = 0
-    /// Times the channel was refused to `readModeration` since a visit or a reconnect: with each the feed closes, and
-    /// the lists that are read then ask again.
-    private var refusedReads = 0
-    private static let refusedReadsLimit = 3
+    private var tries = RefusedTries()
 
     init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String, isConversation: Bool
@@ -440,7 +437,7 @@ public final class MessageChanges {
     /// Reads again whether the user moderates here. One request at a time; a failure keeps what is
     /// known, and the next visit or list load asks again.
     func refreshModeration() {
-        guard !retired, refusedReads < Self.refusedReadsLimit else { return }
+        guard !retired, !tries.isUsedUp else { return }
         moderationWanted = true
         guard moderationRead == nil else { return }
         moderationRead = Task {
@@ -452,8 +449,9 @@ public final class MessageChanges {
         }
     }
 
-    /// A visit, a reconnect or a return.
-    func allowReads() { refusedReads = 0 }
+    func noteChannelGranted() { tries.noteLetIn() }
+
+    func renewTries() { tries = RefusedTries() }
 
     private func readModeration() async {
         let refusalsAtRequest = refusals
@@ -473,10 +471,11 @@ public final class MessageChanges {
         do {
             channel = try await client.channelGetById(path: .init(slug: workspaceSlug, channelId: channelID)).ok.body.json
         } catch {
-            if MessageFeed.closesChannel(error) { refusedReads += 1 }
+            if MessageFeed.closesChannel(error) { tries.noteRefused() }
             target?.noteRefusal(error, askedAt: askedAt)
             throw error
         }
+        renewTries()
         // Opened before the lists said what it is.
         if ["DM", "GROUP"].contains(channel._type) { return try await isWorkspaceAdmin() }
         return channel.canManageChannel

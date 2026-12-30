@@ -229,6 +229,16 @@ public final class AttachmentUploads {
         }
     }
 
+    /// A file that was given up after its refusals is tried again, in a closed channel once it is let in. The reader has
+    /// no "Retry" for it.
+    func renewTries(isOpen: Bool) {
+        for item in items {
+            guard let entry = entries[item.id], entry.refusals >= Self.refusalsLimit else { continue }
+            entry.refusals = 0
+            if isOpen, item.state.failure?.reason == .forbidden { startAgain(entry) }
+        }
+    }
+
     private func startAgain(_ entry: Entry) {
         update(entry) { $0.state = entry.prepared == nil ? .preparing : .uploading(percent: 0) }
         start(entry)

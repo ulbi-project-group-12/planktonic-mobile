@@ -80,6 +80,8 @@ public final class ChannelSavedMessages {
     @ObservationIgnored private var isWanted = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var triesAfterRefusal = 0
+    /// Those that were refused with the channel.
+    @ObservationIgnored private var tries = RefusedTries()
     private static let triesLimit = 3
     /// For tests: requests that are out, and whether the end of a pause is waited for.
     @ObservationIgnored private(set) var out = 0
@@ -149,7 +151,7 @@ public final class ChannelSavedMessages {
     /// Joins a read that is out, and returns when nothing is being read.
     func load() async {
         if reading == nil {
-            triesAfterRefusal = 0
+            renewTries()
             want()
         }
         await idle()
@@ -157,6 +159,7 @@ public final class ChannelSavedMessages {
 
     /// The channel opens, or the socket or the channel is back: an answer asked for before may be out of date.
     public func refetch() {
+        guard !gaveUp else { return }
         triesAfterRefusal = 0
         // During a pause nothing could take its place now.
         if pauseEnd == nil { reading = nil }
@@ -167,6 +170,11 @@ public final class ChannelSavedMessages {
     func noteShown() {
         if isWanted, reading == nil { want() }
     }
+
+    /// Refused with the channel again and again while the pages were let in: nothing is asked for until `renewTries`.
+    var gaveUp: Bool { tries.isUsedUp }
+
+    func renewTries() { (triesAfterRefusal, tries) = (0, RefusedTries()) }
 
     private func idle() async {
         while let reading { await reading.task.value }
@@ -228,7 +236,8 @@ public final class ChannelSavedMessages {
         reading = nil
         // The channel was refused while this was out.
         guard isOpen(since: askedAt) else { return want() }
-        (confirmed, loadFailure, triesAfterRefusal) = ((ids, askedAt), nil, 0)
+        (confirmed, loadFailure) = ((ids, askedAt), nil)
+        renewTries()
         words = words.filter { $0.value.at > askedAt }
         onAccess(true)
         endLost(before: askedAt) { id, wish in ids.contains(id) == wish ? nil : .failed }
@@ -243,6 +252,7 @@ public final class ChannelSavedMessages {
             (reading, loadFailure) = (nil, WorkspaceFailure(error))
             endLost(before: askedAt)
         }
+        if MessageFeed.closesChannel(error) { tries.noteRefused() }
         noteRefusal(error, askedAt: askedAt, toldTo: asker)
         if isWanted || isLimited { want() }
     }
@@ -273,6 +283,7 @@ public final class ChannelSavedMessages {
 
     /// The channel could be read by a request asked for at [moment].
     func noteChannelGranted(askedAt moment: Int) {
+        tries.noteLetIn()
         guard !retired, bar > confirmed?.at ?? 0 else { return }
         // An older one may have been answered before the access was lost. The ids asked for now tell.
         if isOpen(since: moment) { onAccess(true) }
@@ -280,7 +291,7 @@ public final class ChannelSavedMessages {
     }
 
     private func readAfterRefusal() {
-        guard reading == nil, triesAfterRefusal < Self.triesLimit else { return }
+        guard reading == nil, !gaveUp, triesAfterRefusal < Self.triesLimit else { return }
         triesAfterRefusal += 1
         wantIfNeeded()
     }

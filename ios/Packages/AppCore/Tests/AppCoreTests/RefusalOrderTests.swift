@@ -24,7 +24,7 @@ private actor RefusalServer: ClientTransport {
         let line: String
         var answer: (status: Int, text: String)?
         var isOut = true
-        var isLetIn: Bool { answer.map { $0.status < 300 } ?? false }
+        var isLetIn: Bool { answer.map { (200..<300).contains($0.status) } ?? false }
         var isRefused: Bool { answer.map { $0.text.contains("channel.not_found") } ?? false }
     }
 

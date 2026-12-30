@@ -1007,6 +1007,28 @@ struct ChannelAboutTests {
         #expect(exit.left)
     }
 
+    /// The leave fails, and nothing else tells the feed that the channel was refused.
+    @Test func aRefusalDuringALeaveThatFailsCloses() async throws {
+        let world = ChannelWorld()
+        let about = try await world.about()
+        let feed = try world.feed()
+        let exit = try #require(about.exit)
+        await world.server.set("GET \(membersPath)", channelGone)
+        let read = await world.server.hold("GET \(membersPath)")
+        let loading = Task { await about.load() }
+        await read.arrived.untilRaised()
+        await world.server.set("POST \(leavePath)", refusal(403, "channel.leave_forbidden"))
+        let gate = await world.server.hold("POST \(leavePath)")
+        let leave = Task { await exit.leave(closing: world.navigation, told: exit.unsent()) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await loading.value
+        #expect(feed.closings == 0)
+        await gate.release.raise()
+        await leave.value
+        #expect(exit.leaveFailed && feed.closings == 1)
+    }
+
     @Test func nothingIsReadWhileALeaveIsOut() async throws {
         let world = ChannelWorld()
         let about = try await world.about()

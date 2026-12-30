@@ -131,6 +131,8 @@ public final class ChannelPins {
     @ObservationIgnored private var isRefused = false
     /// Reads made because the rest of the channel can be read after a refusal.
     @ObservationIgnored private var triesAfterRefusal = 0
+    /// Those that were refused with the channel.
+    @ObservationIgnored private var tries = RefusedTries()
     @ObservationIgnored private(set) var heard: [String: Heard] = [:]
     /// The newest copy of every message that came here, whatever brought it: an older one must not take its place.
     @ObservationIgnored private(set) var copies: [String: (message: FeedMessage, order: Int)] = [:]
@@ -179,7 +181,7 @@ public final class ChannelPins {
     /// being read. It goes on when the panel closes.
     public func load() async {
         if reading == nil {
-            triesAfterRefusal = 0
+            renewTries()
             want()
         }
         await idle()
@@ -188,6 +190,7 @@ public final class ChannelPins {
     /// Events may have been missed (a visit begins, the socket or the channel is back): an answer asked for before
     /// may lack them.
     public func refetch() {
+        guard !gaveUp else { return }
         triesAfterRefusal = 0
         // During a pause nothing could take its place now.
         if pauseEnd == nil { drop() }
@@ -199,6 +202,11 @@ public final class ChannelPins {
         if isWanted, reading == nil { want() }
     }
 
+    /// Refused with the channel again and again while the pages were let in: nothing is asked for until `renewTries`.
+    var gaveUp: Bool { tries.isUsedUp }
+
+    func renewTries() { (triesAfterRefusal, tries) = (0, RefusedTries()) }
+
     /// Until no read is out.
     func idle() async {
         while let reading { await reading.task.value }
@@ -209,6 +217,8 @@ public final class ChannelPins {
     private func want() {
         guard !retired else { return }
         guard reading == nil else { return isWanted = true }
+        // It would be refused too, and close the channel for longer: `noteChannelGranted` asks.
+        guard feed?.accessRefused != true else { return isWanted = true }
         guard pauseEnd == nil else {
             isWanted = true
             // Nothing is on its way that would end a spinner.
@@ -266,7 +276,8 @@ public final class ChannelPins {
         }
         pins = shown
         loadFailure = nil
-        (isRefused, triesAfterRefusal) = (false, 0)
+        isRefused = false
+        renewTries()
         trim()
         // By the server's rows alone: an event over them may be somebody else's.
         let pinned = Set(list.map(\.messageID))
@@ -283,7 +294,10 @@ public final class ChannelPins {
     private func fail(_ error: any Error, askedAt: Int, toldTo feed: MessageFeed?) {
         // Also of a read that another one has replaced.
         hold(after: error)
-        if MessageFeed.closesChannel(error) { return loseChannel(askedAt: askedAt, toldTo: feed) }
+        if MessageFeed.closesChannel(error) {
+            tries.noteRefused()
+            return loseChannel(askedAt: askedAt, toldTo: feed)
+        }
         let isRefusal = ChannelDirectory.isRefusal(error)
         guard reading?.askedAt == askedAt else {
             // The later one may have been answered before the access was lost, so the list goes now. One that is out goes
@@ -358,12 +372,13 @@ public final class ChannelPins {
 
     /// The channel can be read.
     func noteChannelGranted() {
+        tries.noteLetIn()
         if isRefused { readAfterRefusal() }
     }
 
     private func readAfterRefusal() {
         // News that came during a refused read is a reason of its own.
-        guard reading == nil, isWanted || triesAfterRefusal < Self.triesLimit else { return }
+        guard reading == nil, !gaveUp, isWanted || triesAfterRefusal < Self.triesLimit else { return }
         triesAfterRefusal += 1
         want()
     }
@@ -513,6 +528,7 @@ public final class ChannelPins {
     private func applyEvent(_ messageID: String, _ pin: ChannelPin?) {
         for press in presses where press.messageID == messageID { press.isDone = true }
         hear(messageID, pin)
+        renewTries()
         want()
     }
 
