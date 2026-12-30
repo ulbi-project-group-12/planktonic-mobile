@@ -153,10 +153,9 @@ class AuthViewModel @Inject constructor(
                 confirmationLink = ""
                 // What was done in one sign-in is no news to the next, whoever ended it.
                 noticeState.value = null
+                if (it == null) linkedAccounts.forgetEndedSession()
             }
         }
-        // Apart: it waits while an account is being cleared, and the next sign-in may begin meanwhile.
-        viewModelScope.launch { repository.signIns.collect { if (it == null) linkedAccounts.forgetEndedSession() } }
         // Keep the stored profile current (email confirmed on the web, a new name); offline it stays.
         viewModelScope.launch { repository.refreshProfile() }
         // A sign-in link that opened the app (UL-513): spent once, after any form in flight.
