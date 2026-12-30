@@ -781,6 +781,23 @@ struct WorkspacePresenceTests {
         #expect(!app.directory.isPeerOnline(in: direct))
     }
 
+    /// The direct messages or the groups say that somebody is gone, and another list fails.
+    @Test(arguments: ["/projects", "/direct-messages", "/group-conversations"])
+    func aListThatNamesSomebodyGoneCountsWhateverTheOthersSay(failing: String) async {
+        let app = await App.connected(online: [grace, linus])
+        await app.server.setPeer(active: false)
+        await app.server.fail([failing: 503])
+        await app.directory.load(workspace: "team")
+        #expect(app.directory.loadFailure != nil)
+        #expect(app.shown() == [linus])
+        #expect(!app.directory.isPeerOnline(in: direct))
+        // What was heard after that list was asked for stays, with a failure too.
+        let loading = await askLists(app)
+        await app.changed(grace, "online")
+        await release(app, loading)
+        #expect(app.shown() == [grace, linus])
+    }
+
     @Test func anOlderListTakesNobodyFromANewerSnapshot() async {
         let app = await App()
         await app.server.setPeer(active: false)

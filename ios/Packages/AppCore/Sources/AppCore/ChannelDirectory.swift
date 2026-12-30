@@ -368,8 +368,14 @@ public final class ChannelDirectory {
             let (directOutcome, groupsOutcome) = await (directMessages, groups)
             let failures = [projectsOutcome.failure, channelsOutcome.failure, directOutcome.failure, groupsOutcome.failure]
                 .compactMap(\.self)
+            let gone = ((try? directOutcome.get())?.0 ?? []).filter { !$0.peer.active }.map(\.peer.userId)
+                + ((try? groupsOutcome.get())?.0 ?? []).flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
             // Of a list that was given up the failure is another one's.
-            if let failure = failures.first(where: { !Self.isCancellation($0) }) ?? failures.first { throw failure }
+            if let failure = failures.first(where: { !Self.isCancellation($0) }) ?? failures.first {
+                // True whatever the others said. What was asked for or heard later wins, so an older load does no harm.
+                presence?.peopleGone(gone, askedAt: askedAt)
+                throw failure
+            }
             let (listed, projectsAnsweredAt) = try projectsOutcome.get()
             let channels = try channelsOutcome.get()
             let loadedProjects = listed.enumerated().map { index, project in
@@ -515,8 +521,6 @@ public final class ChannelDirectory {
                 publishUnread(id)
             }
             for feed in feeds.values { feed.noteListsLoaded() }
-            let gone = dms.filter { !$0.peer.active }.map(\.peer.userId)
-                + groupList.flatMap { $0.participants.filter { !$0.active }.map(\.userId) }
             presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
