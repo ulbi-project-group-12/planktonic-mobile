@@ -118,7 +118,7 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
     val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
     val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
-    val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, tokens.signIns)
+    val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), clock(), tokens.signIns)
     private val access = ChannelAccess()
     val channelsApi = FakeChannelsApi()
     val taskApi = FakeTasksApi()
@@ -200,6 +200,15 @@ class ReactionWorld(private val test: TestScope, count: Int = 3) {
         test.testScheduler.runCurrent()
     }
 
+    val testTime get() = test.testScheduler.currentTime
+
+    /** The monotonic time is the test's. */
+    fun clock(now: () -> Long = { 1L }) = object : Clock {
+        override fun now() = now()
+
+        override fun elapsedRealtime() = test.testScheduler.currentTime
+    }
+
     fun <T> begin(block: suspend () -> T): Deferred<T> = test.backgroundScope.async { block() }.also { test.testScheduler.runCurrent() }
 
     val reads get() = api.listArgs.size
@@ -232,6 +241,8 @@ fun reactionWorld(count: Int = 3, before: FakeReactionsApi.() -> Unit = {}, test
                 world.test()
             } finally {
                 world.feed.viewModelScope.cancel()
+                // Also when the test failed: a read or a write that is still refused would be repeated for ever.
+                world.dao.draftFailure = null
             }
         }
     } finally {

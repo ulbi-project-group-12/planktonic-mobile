@@ -30,6 +30,12 @@ interface ThreadWork {
 
     /** The user is out of the channel: its work goes, or, of it, what [only] names. What was sent or saved in it is told, see [LostTexts]. */
     suspend fun removeChannel(channelId: String, only: Set<String>? = null)
+
+    /**
+     * Sends the replies of the channel that an ended process left on their way, and waits until none is (UL-1046). With
+     * [last] those that cannot go yet say "not sent".
+     */
+    suspend fun sendReplies(channelId: String, last: Boolean): DrainResult
 }
 
 fun ThreadWork?.of(channelId: String): ThreadItems = this?.items?.value?.get(channelId.lowercase()) ?: ThreadItems()

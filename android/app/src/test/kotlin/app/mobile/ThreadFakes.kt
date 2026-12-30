@@ -157,7 +157,7 @@ class FakeThreadsApi(private val messages: FakeMessagesApi) : ThreadsApi {
 class ThreadWorld(val base: ReactionWorld, count: Int) {
     val api = FakeThreadsApi(base.api)
     val threads = ThreadRepository(base.messages, base.conversations, SessionApi(api), base.tokens.signIns, base.scope)
-    val composers = ThreadComposers(threads, base.messages, base.conversations, base.tokens.signIns, Clock { ++moment }, base.scope)
+    val composers = ThreadComposers(threads, base.messages, base.conversations, base.tokens.signIns, base.clock { ++moment }, base.scope)
     private var moment = 1_000L
     val rootId = "${idOf("message:1")}"
 

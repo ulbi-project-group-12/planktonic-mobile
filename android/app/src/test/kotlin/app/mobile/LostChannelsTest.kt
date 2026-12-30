@@ -17,6 +17,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.OpenResult
 import app.mobile.chats.PendingRemovals
 import app.mobile.chats.ThreadItems
+import app.mobile.chats.DrainResult
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.of
 import app.mobile.data.Clock
@@ -106,6 +107,8 @@ class LostChannelsTest {
 
         /** Notes on the disk at the last removal. */
         var noted: String? = null
+
+        override suspend fun sendReplies(channelId: String, last: Boolean) = DrainResult.Done
 
         override suspend fun removeChannel(channelId: String, only: Set<String>?) {
             noted = preferences.file("channels").read()?.decodeToString()

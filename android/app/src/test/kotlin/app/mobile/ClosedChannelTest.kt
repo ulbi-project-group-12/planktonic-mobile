@@ -464,6 +464,37 @@ class ClosedChannelTest {
         assertFalse("$CHANNEL" in closed)
     }
 
+    /** Room refuses the end of the session, so the rows are still there, also for the same person's next sign-in and the next process. */
+    @Test
+    fun aSignOutThatRoomRefusesLeavesTheChannelClosed() = runTest {
+        val tokens = signedInStore()
+        val preferences = FakePreferences()
+        val closed = ClosedChannels(preferences.file("closed"))
+        val full = object : FakeMessageDao() {
+            override suspend fun keepUnsent(now: Long, notes: Set<SignOutNote>, signIn: String?) = throw IOException("disk")
+        }
+        val api = FakeMessagesApi().apply { seed(3) }
+        val messages = MessageRepository(full, SessionApi(api), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), FakeSendScheduler(), Clock { 0L }, tokens.signIns, closedChannels = closed)
+        messages.refreshLatest("$CHANNEL")
+        messages.noteRefused("$CHANNEL", messages.reactions.nextMoment())
+        tokens.signIns.change {
+            assertTrue(runCatching { messages.onSignOut() }.exceptionOrNull() is IOException)
+            tokens.save(null)
+        }
+        tokens.save(Tokens("again", "again"))
+        tokens.noteUser("$ME")
+        assertEquals(3, full.messages.value.size)
+        assertTrue("$CHANNEL" in closed)
+        preferences.restart()
+        assertTrue("$CHANNEL" in ClosedChannels(preferences.file("closed")))
+        api.listFailure = { IOException("offline") }
+        assertTrue(runCatching { messages.refreshLatest("$CHANNEL") }.isFailure)
+        assertTrue("$CHANNEL" in closed)
+        api.listFailure = null
+        messages.refreshLatest("$CHANNEL")
+        assertFalse("a read opens it", "$CHANNEL" in closed)
+    }
+
     /** The server is sure by now: the press does not wait for the end of a pause to have the channel removed. */
     @Test
     fun aPressThatHearsOfALossIsFollowedAtOnce() = feedTest {

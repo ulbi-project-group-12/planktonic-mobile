@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class, KeptMessageEntity::class,
         DraftEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -101,6 +101,14 @@ abstract class AppDatabase : RoomDatabase() {
                         " id TEXT NOT NULL, signInId TEXT NOT NULL, text TEXT NOT NULL, picksJson TEXT, keptAt INTEGER, sentAt INTEGER," +
                         " PRIMARY KEY(authorId, channelId, slot, id))",
                 )
+            }
+        }
+
+        /** Version 12 stores why a reply was not sent (UL-1046). Version 11 did not know, and sent none of them by itself. */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE drafts ADD COLUMN failure TEXT")
+                db.execSQL("UPDATE drafts SET failure = 'REFUSED' WHERE sentAt IS NOT NULL")
             }
         }
     }

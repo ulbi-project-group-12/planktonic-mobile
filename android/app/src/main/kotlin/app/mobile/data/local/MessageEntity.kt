@@ -421,6 +421,10 @@ abstract class MessageDao {
     @Query("SELECT DISTINCT channelId FROM drafts WHERE authorId = :author")
     abstract suspend fun draftChannels(author: String): List<String>
 
+    /** The channels with a reply of [author] that goes out by itself, see [DraftEntity.isWaiting]. */
+    @Query("SELECT DISTINCT channelId FROM drafts WHERE authorId = :author AND sentAt IS NOT NULL AND failure IS NULL AND keptAt IS NULL")
+    abstract suspend fun waitingReplyChannels(author: String): List<String>
+
     @Query("SELECT DISTINCT authorId, signInId FROM drafts")
     abstract suspend fun draftOwners(): List<DraftOwner>
 
@@ -448,7 +452,11 @@ abstract class MessageDao {
     @Query("UPDATE drafts SET keptAt = :now WHERE keptAt IS NULL AND (:except IS NULL OR signInId != :except)")
     abstract suspend fun keepDrafts(now: Long, except: String?)
 
-    @Query("UPDATE drafts SET signInId = :signIn, keptAt = NULL WHERE authorId = :authorId")
+    /** A reply of an ended session does not go by itself any more, as a kept message does not. */
+    @Query(
+        "UPDATE drafts SET signInId = :signIn, keptAt = NULL, failure = CASE WHEN sentAt IS NOT NULL AND failure IS NULL" +
+            " AND (keptAt IS NOT NULL OR signInId != :signIn) THEN 'STOPPED' ELSE failure END WHERE authorId = :authorId",
+    )
     abstract suspend fun claimDrafts(authorId: String, signIn: String)
 
     @Query("DELETE FROM drafts WHERE keptAt <= :time")

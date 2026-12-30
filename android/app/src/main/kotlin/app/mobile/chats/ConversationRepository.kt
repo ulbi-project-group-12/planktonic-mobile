@@ -238,6 +238,16 @@ class ConversationRepository @Inject constructor(
     private val listAnswersState = MutableStateFlow<Map<String, ListAnswer>>(emptyMap())
     val listAnswers: StateFlow<Map<String, ListAnswer>> = listAnswersState.asStateFlow()
 
+    /** Whether a list that was read since the start names the channel: the stored ones may be old (UL-1046). */
+    fun isNamed(channelId: String): Boolean = listAnswers.value.values.any { channelId.lowercase() in it.channels }
+
+    /** The same, and with no such list yet its workspace's is read. Throws what the server or the network did. */
+    suspend fun confirmNamed(channelId: String): Boolean {
+        if (isNamed(channelId)) return true
+        refresh(dao.channelRows(channelId).firstOrNull()?.workspaceSlug ?: return false)
+        return isNamed(channelId)
+    }
+
     /** The number of the last list request: only a list with a greater one was asked for after now. It waits for nothing: a read of Room may hold the lock. */
     fun listsAsked(): Long = listRequests
 

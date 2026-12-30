@@ -7,6 +7,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.ThreadRemovals
 import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.ReplyFailure
 import app.mobile.ui.feed.ComposerText
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.SavedTexts
@@ -89,9 +90,9 @@ class ThreadTextsTest {
         process?.cancel()
         base.dao.draftFailure = IOException("busy").takeIf { refuses }
         val scope = CoroutineScope(SupervisorJob() + base.scope.coroutineContext.minusKey(Job)).also { process = it }
-        val messages = MessageRepository(base.dao, SessionApi(base.api), SessionApi(base.workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), { 2L }, base.tokens.signIns)
+        val messages = MessageRepository(base.dao, SessionApi(base.api), SessionApi(base.workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), base.clock { 2L }, base.tokens.signIns)
         nextMessages = messages
-        return ThreadComposers(threads, messages, base.conversations, base.tokens.signIns, { 2L }, scope, removals).also { now() }
+        return ThreadComposers(threads, messages, base.conversations, base.tokens.signIns, base.clock { 2L }, scope, removals).also { now() }
     }
 
     private lateinit var nextMessages: MessageRepository
@@ -125,7 +126,7 @@ class ThreadTextsTest {
     }
 
     @Test
-    fun aReplyOfAnEndedProcessIsNotSentUntilItIsAskedFor() = threadWorld {
+    fun failedRepliesOfAnEndedProcessGoWithTheNextOne() = threadWorld {
         val composer = shown().composer.value!!
         api.writes += FakeThreadsApi.Write(IOException("offline"))
         composer.draft.set(ComposerText("one"))
@@ -147,16 +148,8 @@ class ThreadTextsTest {
         again.draft.set(ComposerText("three"))
         again.send(again.draft.take())
         settle()
-        assertEquals("nothing old goes along", listOf("three"), api.created.map { it.first })
-        again.retry(key)
-        settle()
-        assertEquals("the same reply to the server", "one" to key, api.created.last())
-        threads.open(base.channel, rootId)
-        settle()
-        val reads = api.asked.size
-        again.discard(again.written.value.unsent.single().clientMsgId)
-        settle()
-        assertTrue("the server may have it: the thread is read", api.asked.size > reads)
+        assertEquals("in the order written", listOf("one", "two", "three"), api.created.map { it.first })
+        assertEquals("the same reply to the server", "one" to key, api.created.first())
         assertTrue(rows().isEmpty())
     }
 
@@ -387,7 +380,7 @@ class ThreadTextsTest {
         ThreadTextsViewModel(composers, SavedTexts(), saved)
         edit(composers.open(base.channel, rootId)!!, "edit")
         val state = saved.keys().associateWith { saved.get<String>(it) }
-        val row = DraftEntity("$ME", base.channel, rootId, "0190a6f2-7c4e-7a10-8b2a-0123456789ab", base.tokens.signIns.currentId!!, "reply", sentAt = 1)
+        val row = DraftEntity("$ME", base.channel, rootId, "0190a6f2-7c4e-7a10-8b2a-0123456789ab", base.tokens.signIns.currentId!!, "reply", sentAt = 1, failure = ReplyFailure.STOPPED)
         for (since in listOf("disk first", "disk last", "a new reply", "a retry")) {
             base.dao.drafts.value = listOf(row)
             val next = nextProcess(refuses = since == "disk last")
@@ -424,8 +417,10 @@ class ThreadTextsTest {
         model.setEditText(ComposerText("new"))
         hear(serverReply(4, author = ME, version = 2, deleted = true))
         api.writes += FakeThreadsApi.Write(IOException("offline"))
+        base.dao.draftFailure = IOException("full")
         model.sendEditAsNew(ComposerText("new"))
         now()
+        base.dao.draftFailure = null
         val state = saved.keys().associateWith { saved.get<String>(it) }
         assertEquals(1, state.size)
         val key = api.created.single().second
@@ -692,7 +687,7 @@ class ThreadTextsTest {
         assertEquals("after", composer.editing.value?.text)
     }
 
-    /** Unsent replies do not outlive the process, and the text of an edit does: it stays saved until the server has the new reply. */
+    /** The disk refuses the new reply, and the text of an edit is in the saved state: it stays there until the server has the reply. */
     @Test
     fun anEditSentAsANewReplyIsSavedUntilTheServerHasIt() = threadWorld {
         ThreadTextsViewModel(composers, SavedTexts(), saved)
@@ -702,6 +697,7 @@ class ThreadTextsTest {
         model.setEditText(ComposerText("new"))
         hear(serverReply(4, author = ME, version = 2, deleted = true))
         api.writes += FakeThreadsApi.Write(java.io.IOException("offline"), isDone = true)
+        base.dao.draftFailure = IOException("full")
         model.sendEditAsNew(ComposerText("new"))
         now()
         assertNull(model.ui.value.editing)
@@ -713,6 +709,7 @@ class ThreadTextsTest {
 
         // The process ends without an answer.
         composers.onSignOut()
+        base.dao.draftFailure = null
         ThreadTextsViewModel(composers, SavedTexts(), state)
         val again = shown()
         val edit = again.ui.value.editing!!
@@ -733,9 +730,14 @@ class ThreadTextsTest {
         model.setEditText(ComposerText("new"))
         hear(serverReply(4, author = ME, version = 2, deleted = true))
         api.writes += FakeThreadsApi.Write(httpError(403, """{"code":"message.send_forbidden"}"""))
+        base.dao.draftFailure = IOException("full")
         model.sendEditAsNew(ComposerText("new"))
         now()
+        base.dao.draftFailure = null
         assertEquals(1, saved.keys().size)
+        settle()
+        assertTrue("the disk has it now", saved.keys().isEmpty())
+        base.dao.drafts.value = emptyList()
         model.delete(model.ui.value.written.single())
         now()
         assertTrue(saved.keys().isEmpty())

@@ -37,11 +37,17 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import androidx.work.ListenableWorker
 import androidx.work.ListenableWorker.Result
+import androidx.work.WorkInfo
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import androidx.work.workDataOf
+import app.mobile.chats.DrainResult
 import app.mobile.chats.SendMessagesWorker
+import app.mobile.chats.SendRepliesWorker
+import app.mobile.chats.ThreadItems
+import app.mobile.chats.ThreadWork
+import kotlinx.coroutines.flow.MutableStateFlow
 import app.mobile.data.local.MessageStatus
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -199,14 +205,39 @@ class SendQueueTest {
         override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker? = null
     }
 
-    private fun worker(messages: MessageRepository, attempt: Int): SendMessagesWorker {
+    private val replies = object : ThreadWork {
+        override val items = MutableStateFlow<Map<String, ThreadItems>>(emptyMap())
+        val passes = mutableListOf<Boolean>()
+        var result: DrainResult = DrainResult.Done
+
+        override suspend fun removeChannel(channelId: String, only: Set<String>?) = Unit
+
+        override suspend fun sendReplies(channelId: String, last: Boolean): DrainResult = result.also { passes += last }
+    }
+
+    private fun worker(messages: MessageRepository, attempt: Int) = SendMessagesWorker(context, parameters(attempt), messages)
+
+    private fun parameters(attempt: Int): WorkerParameters {
         val tasks = WorkManagerTaskExecutor(Runnable::run)
-        val parameters = WorkerParameters(
+        return WorkerParameters(
             UUID.randomUUID(), workDataOf(SendMessagesWorker.CHANNEL_ID to channel), emptySet(), WorkerParameters.RuntimeExtras(),
             attempt, 0, Runnable::run, EmptyCoroutineContext, tasks, noFactory,
             { _, _, _ -> error("no progress") }, { _, _, _ -> error("not in the foreground") },
         )
-        return SendMessagesWorker(context, parameters, messages)
+    }
+
+    /** Nothing that becomes of the messages keeps the replies from their attempt, nor the other way round. */
+    @Test
+    fun theRepliesHaveAWorkerOfTheirOwn() = runTest {
+        for (result in DrainResult.entries) {
+            replies.result = result
+            for (attempt in listOf(0, SendMessagesWorker.MAX_ATTEMPTS - 2, SendMessagesWorker.MAX_ATTEMPTS - 1)) {
+                assertEquals(if (result == DrainResult.Retry) Result.retry() else Result.success(), SendRepliesWorker(context, parameters(attempt), replies).doWork())
+            }
+        }
+        assertEquals(listOf(false, false, true, false, false, true), replies.passes)
+        assertEquals(Result.success(), worker(repository(FakeMessageDao(), FakeSendScheduler()), attempt = 0).doWork())
+        assertEquals("a message's worker asks for none", 6, replies.passes.size)
     }
 
     @Test
@@ -275,13 +306,20 @@ class SendQueueTest {
         val tasks = Executors.newSingleThreadExecutor()
         WorkManager.initialize(context, Configuration.Builder().setExecutor { }.setTaskExecutor(tasks).build())
         val scheduler = WorkManagerSendScheduler(context)
-        fun queued() = WorkManager.getInstance(context).getWorkInfosForUniqueWork("send:$channel").get(5, TimeUnit.SECONDS).size
+        fun queued(chain: String = "send") = WorkManager.getInstance(context).getWorkInfosForUniqueWork("$chain:$channel").get(5, TimeUnit.SECONDS).size
         scheduler.resume(channel)
         assertEquals(1, queued())
         repeat(3) { scheduler.resume(channel) }
         assertEquals(1, queued())
         scheduler.schedule(channel)
         assertEquals("a new message waits behind it", 2, queued())
+        repeat(2) { scheduler.resumeReplies(channel) }
+        assertEquals(1, queued("replies"))
+        scheduler.scheduleReplies(channel)
+        assertEquals("no message waits for a reply", listOf(2, 2), listOf(queued(), queued("replies")))
+        scheduler.cancelAll()
+        val left = listOf("send", "replies").flatMap { WorkManager.getInstance(context).getWorkInfosForUniqueWork("$it:$channel").get(5, TimeUnit.SECONDS) }
+        assertTrue("$left", left.all { it.state == WorkInfo.State.CANCELLED })
         tasks.shutdown()
     }
 }

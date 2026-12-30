@@ -28,6 +28,7 @@ import app.mobile.data.local.MemberEntity
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.ReplyFailure
 import app.mobile.data.local.SentDraft
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -249,6 +250,17 @@ class FakeSendScheduler : SendScheduler {
 
     override fun resume(channelId: String) {
         resumed += channelId
+    }
+
+    val scheduledReplies = mutableListOf<String>()
+    val resumedReplies = mutableListOf<String>()
+
+    override fun scheduleReplies(channelId: String) {
+        scheduledReplies += channelId
+    }
+
+    override fun resumeReplies(channelId: String) {
+        resumedReplies += channelId
     }
 
     override fun cancelAll() {
@@ -617,6 +629,8 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
 
     override suspend fun draftChannels(author: String) = drafts(author).map { it.channelId }.distinct()
 
+    override suspend fun waitingReplyChannels(author: String) = drafts(author).filter { it.isWaiting }.map { it.channelId }.distinct()
+
     override suspend fun draftOwners() = drafts.value.map { DraftOwner(it.authorId, it.signInId) }.distinct()
 
     override suspend fun putDraft(draft: DraftEntity) = writeDrafts { all ->
@@ -640,7 +654,12 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     }
 
     override suspend fun claimDrafts(authorId: String, signIn: String) {
-        drafts.update { all -> all.map { if (it.authorId == authorId) it.copy(signInId = signIn, keptAt = null) else it } }
+        drafts.update { all ->
+            all.map {
+                val isStopped = it.sentAt != null && it.failure == null && (it.keptAt != null || it.signInId != signIn)
+                if (it.authorId == authorId) it.copy(signInId = signIn, keptAt = null, failure = if (isStopped) ReplyFailure.STOPPED else it.failure) else it
+            }
+        }
     }
 
     override suspend fun deleteDraftsKeptUntil(time: Long) {

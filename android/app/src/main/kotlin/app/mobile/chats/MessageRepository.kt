@@ -333,6 +333,7 @@ class MessageRepository @Inject constructor(
     val closedChannels: ClosedChannels = ClosedChannels(),
     val lostTexts: LostTexts = LostTexts(),
     val drafts: DraftLedger = DraftLedger(),
+    val sendLimit: SendLimit = SendLimit(),
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
@@ -1384,7 +1385,11 @@ class MessageRepository @Inject constructor(
     private suspend fun store(write: DraftWrite) {
         if (!signIns.isSignedOut(write.authorId, write.signInId)) {
             when {
-                write.row != null -> dao.upsertDraft(write.row)
+                write.row != null -> {
+                    if (write.ofField) dao.upsertDraft(write.row) else dao.putDraft(write.row)
+                    // As for a message: with its worker, or a process that ends now would leave it until the next start.
+                    if (write.row.isWaiting) scheduler.scheduleReplies(write.row.channelId)
+                }
                 write.replyId != null -> dao.deleteDrafts(listOf(write.replyId))
                 else -> dao.deleteDraft(write.authorId, write.key.channelId, write.key.slot)
             }
@@ -1406,10 +1411,13 @@ class MessageRepository @Inject constructor(
 
     suspend fun isStored(authorId: String, clientMsgId: String): Boolean = dao.find(authorId, clientMsgId) != null
 
-    /** Messages whose process ended before their worker was asked for: at each start and connect. */
+    /** Messages and replies whose process ended before their worker was asked for: at each start and connect. */
     suspend fun resumeSending() {
         val author = currentUserDao.observe().first()?.id ?: return
-        runMutex.withLock { dao.pendingChannels(author).forEach(scheduler::resume) }
+        runMutex.withLock {
+            dao.pendingChannels(author).forEach(scheduler::resume)
+            dao.waitingReplyChannels(author).forEach(scheduler::resumeReplies)
+        }
     }
 
     /** Sends a failed message again, with the clientMsgId it was first sent with; not one with [hasInvalidFiles]. */
@@ -1590,6 +1598,8 @@ class MessageRepository @Inject constructor(
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.
                 if (isFirst && error.code() in 400..499 && error.code() != 408) noteNotSent(message.clientMsgId)
+                // The replies wait for it too; the next pass is later than that anyway.
+                if (error.code() == 429) sendLimit.note(UploadApiException.of(error).retryAfterMs, clock.elapsedRealtime())
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 noteLost(channelId, sentAt, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
@@ -2187,18 +2197,23 @@ class MessageRepository @Inject constructor(
                 threads.clear()
                 plaques.clear()
                 lostTexts.clear()
-                stored()
-                reactions.clear()
-                newestLive.clear()
-                failedCatchUps.clear()
-                unopened.clear()
-                accessProofs.clear()
-                liveDuringReads.clear()
-                for (state in listOf(behindState, failingState, refusedState)) state.value = emptySet()
-                synchronized(connections) { caughtUpState.value = emptyMap() }
-                ownChangesState.value = OwnChanges()
-                synchronized(settledFilesLock) { settledFiles.clear() }
-                fileSettlementsState.value = emptyMap()
+                try {
+                    stored()
+                    // Not when Room failed: the rows of the closed channels are still there.
+                    reactions.clear()
+                } finally {
+                    newestLive.clear()
+                    failedCatchUps.clear()
+                    unopened.clear()
+                    accessProofs.clear()
+                    sendLimit.clear()
+                    liveDuringReads.clear()
+                    for (state in listOf(behindState, failingState, refusedState)) state.value = emptySet()
+                    synchronized(connections) { caughtUpState.value = emptyMap() }
+                    ownChangesState.value = OwnChanges()
+                    synchronized(settledFilesLock) { settledFiles.clear() }
+                    fileSettlementsState.value = emptyMap()
+                }
             }
         }
     }

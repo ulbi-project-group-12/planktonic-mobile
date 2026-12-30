@@ -714,10 +714,10 @@ Versions without a path in their filter leave its links to the browser.
   confirmed leave and a removal.
   - A reply shows at once and has one key (`clientMsgId`) for every try, so the server stores it once; its row goes when any
     copy with that key comes: the answer, a live event or a read. One request is out at a time, in the order written. The
-    app repeats none by itself. No answer, a 401, 408, 429 or 5xx stops the queue, and the next Retry or Send takes
+    app repeats none by itself, but for a short 429 (below). No answer, a 401, 408 or 5xx stops the queue, and the next Retry or Send takes
     along what it stopped, in its place. A refusal (400, 403, 404, 409, 413, 422) concerns that reply only: it goes again on
-    its own press, and after a 409 it can only be deleted. Before each request the app looks whether the channel is still
-    listed and not archived. Deleting a row whose try had no clear answer reads the thread again.
+    its own press, and after a 409 or in a deleted thread it can only be deleted. Before each request the app looks whether the channel is still
+    listed, not archived and not closed. Deleting a row whose try had no clear answer reads the thread again.
   - An own reply past the pages loaded shows below "Load more replies" (`ThreadState.ahead`) while the thread is read up to it,
     whichever of the three brought it.
   - A 403 or 404 of a write that is not about the reply itself hides the thread until a read asked for after it succeeds.
@@ -726,9 +726,11 @@ Versions without a path in their filter leave its links to the browser.
   - A leave counts what is written in threads (`chats/ThreadWork.kt`): each thing has a name, a deletion that names what it takes
     names these too, and the question of the leave shows again when something new was written after it opened.
   - After the end of the process drafts come back (see Drafts), and so do open edits (`ThreadTextsViewModel`, in the room of `SavedTexts`), without what
-    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies come back as "not sent"
-    (see Drafts); the worker of the send queue takes them over in UL-1046. The text of a deleted reply that was sent as a new
-    one stays saved as that edit, with the key of the new reply, until the server has it or the user deletes it.
+    a removal took after they were saved (`ThreadRemovals`, on the disk). Unsent replies come back
+    as they were (see Drafts). The text of a deleted reply that was sent as a new one is a reply like any other; only while the disk
+    refuses it does it stay saved as that edit, with the key of the new reply.
+  - A 429 up to 10 s, or without a time, is waited out once with the reply "sending"; a longer or a second one stops the queue. Until
+    its end no thread sends anything, also when a message met it (`chats/SendLimit.kt`). A message has its worker's pause.
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
   Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the
@@ -768,9 +770,17 @@ Versions without a path in their filter leave its links to the browser.
   - The message goes into Room and its draft out of it in one transaction, so a process that ends at any point leaves one of the two.
     A refused message gives its text back, also when the chat is closed. 
   - A reply goes out with the id of its draft as `clientMsgId`, and its row stays, marked with `sentAt`, until the server has the reply or the
-    user deletes it. The next process shows it as "not sent": Retry sends it with the same key, a read that has the copy removes it, also one from before the disk was read, and it
-    never goes by itself. When the disk refused the mark, the text is back in the field and still has the key; once
+    user deletes it. A read that has the copy removes it, also one from before the disk was read. When the disk refused the mark, the text is back in the field and still has the key; once
     changed, it is another reply.
+  - The row also has what became of the reply (`failure`, UL-1046), written at once. One that was on its way when the process ended
+    goes by itself, once and with the same key, after a list that this process read names the channel, which is not archived and not
+    closed; it does not matter whether its thread is opened. One behind a stopped reply is stopped too. A failed one waits for the user:
+    a stopped one goes with any Retry or new reply, a refused one with its own Retry, and after a 409 or in a deleted thread there is only Delete.
+  - `ThreadComposers` is the only sender. A worker (`SendRepliesWorker`) is asked for with each such row; it starts
+    `ThreadComposers`, reads the list if there is none yet, and waits for the end, so a reply goes out with the app closed too and never twice at
+    a time. It has a chain of its own per channel, so no message waits behind a reply's pause. After its last attempt the reply says "not sent", also
+    one that the disk gave back only later, and so does every reply of a session that the server ended.
+  - The order of the replies is that of `sentAt`, which only grows, whatever the clock does. What was sent before the disk was read comes after all that it had.
   - What is typed before the disk was read wins over the stored text; a field nobody touched erases nothing. After a restart the caret is at the end.
   - A sign-out erases the drafts with the unsent messages; when Room fails, before anything is read at the next start. A session that the
     server ended keeps them 30 days for the same person. Nobody else sees or erases them.

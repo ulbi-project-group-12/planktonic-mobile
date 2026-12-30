@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.ReplyFailure
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -61,7 +62,7 @@ class MigrationTest {
 
     private fun migrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
             .allowMainThreadQueries()
             .build()
 
@@ -213,6 +214,32 @@ class MigrationTest {
         }
     }
 
+    /** What version 11 showed as "not sent" it could not explain: each waits for its own retry (UL-1046). From 10 there is nothing yet. */
+    @Test
+    fun from11To12NoReplyGoesByItself() = runBlocking {
+        val replies = listOf("d1", "r1").map { DraftEntity("ada", "general", "root", it, "in1", "text of $it", keptAt = 5, sentAt = 7L.takeIf { _ -> it == "r1" }) }
+        for (version in listOf(11, 10)) {
+            create(version) {
+                execSQL(insertMessage("pending1", "PENDING", withServerId = false))
+                if (version == 11) {
+                    for (row in replies) execSQL("INSERT INTO drafts(authorId, channelId, slot, id, signInId, text, keptAt, sentAt) VALUES('ada', 'general', 'root', '${row.id}', 'in1', '${row.text}', 5, ${row.sentAt})")
+                }
+            }
+            val room = migrated()
+            try {
+                val dao = room.messageDao()
+                val expected = if (version == 11) replies.map { it.copy(failure = ReplyFailure.REFUSED.takeIf { _ -> it.sentAt != null }) } else emptyList()
+                assertEquals(expected, dao.drafts("ada").sortedBy { it.id })
+                assertEquals(1, dao.unsent().size)
+                val reply = DraftEntity("ada", "general", "root", "r2", "in1", "new", sentAt = 8, failure = ReplyFailure.FINAL)
+                dao.putDraft(reply)
+                assertTrue(reply in dao.drafts("ada"))
+            } finally {
+                room.close()
+            }
+        }
+    }
+
     /** As after `adb install -d` of an older app: it does not start its database, and what is in the file waits for the newer one. */
     @Test
     fun aFileOfANewerVersionIsNotWiped() {
@@ -242,7 +269,7 @@ class MigrationTest {
             execSQL("ALTER TABLE kept_messages ADD COLUMN reactionsJson TEXT")
         }
         val room = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11)
+            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
             .fallbackToDestructiveMigrationFrom(true, *AppDatabase.PRE_RELEASE_VERSIONS)
             .allowMainThreadQueries()
             .build()
