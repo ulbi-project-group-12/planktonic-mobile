@@ -380,7 +380,9 @@ Versions without a path in their filter leave its links to the browser.
   touched (UL-876); those that Room could not put aside yet are put aside in the deletion itself, for `channel:removed`
   and a leave too, or nothing is deleted. What is added to the open chat while the channel is being deleted, or after,
   was no part of the question: a message sent in that moment goes back to the composer, a later one stays as not sent,
-  and a file or a photo stays with "You cannot upload files here". That holds as well when Room refuses the deletion:
+  and a file or a photo stays with "You cannot upload files here". The server may refuse the removed channel once more, to "Try again" or
+  to a request that was on its way: it is asked about again, to open it, and nothing newer than the removal goes by the answer (UL-1083).
+  That holds as well when Room refuses the deletion:
   the note names the unsent messages and files that it was to take (`PendingRemovals.Note.only`), and the repeated
   deletion takes no others. That note is on the disk before Room is touched; when it cannot be written nothing is
   deleted, and the channel is asked about again. The note of an event or a leave names none, takes what is there then
