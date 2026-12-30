@@ -614,7 +614,9 @@ class LinkedAccountsTest {
         for (body in listOf("[$good]", "[${good.replace("2026-12-01T10", "yesterday")}]")) {
             val accounts = linkedAccounts(store, list = answering(body).create(LinkedAccountsApi::class.java))
             accounts.enter()
-            val read = withTimeout(10_000) { accounts.state.first { !it.loading } }
+            // The thread of the last round may still hold the sign-in lock: then the load has not even begun here.
+            val read = withTimeout(10_000) { accounts.state.first { it.loaded || it.loadFailure != null } }
+            assertFalse(read.loading)
             assertEquals(body, LinkedAccountsFailure.GENERAL.takeIf { body != "[$good]" }, read.loadFailure)
         }
 
@@ -622,8 +624,9 @@ class LinkedAccountsTest {
         api.linkStartAnswer = { throw URISyntaxException("a b", "space") }
         accounts.enter()
         accounts.link()
-        assertEquals(LinkedAccountsFailure.GENERAL, state.actionFailure)
-        assertEquals(LinkStep.IDLE, state.step)
+        val failed = withTimeout(10_000) { accounts.state.first { it.actionFailure != null } }
+        assertEquals(LinkedAccountsFailure.GENERAL, failed.actionFailure)
+        assertEquals(LinkStep.IDLE, failed.step)
     }
 
     @Test

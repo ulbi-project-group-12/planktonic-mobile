@@ -331,8 +331,10 @@ class DeviceSessionsTest {
         for (body in listOf("[$good]", "[${good.replace("2026-12-01T10", "yesterday")}]", "[${good.replace("${THIS_PHONE.id}", "x")}]", "[{}]", "<html>")) {
             val devices = deviceSessions(store, answering(body).create(SessionsApi::class.java))
             devices.enter()
-            // Retrofit throws on a thread of its own.
-            val read = withTimeout(10_000) { devices.state.first { !it.loading } }
+            // Retrofit throws on a thread of its own, and the one of the last round may still hold the sign-in lock:
+            // then the load has not even begun here. So this waits for a result, not for the end of the loading.
+            val read = withTimeout(10_000) { devices.state.first { it.sessions != null || it.loadFailure != null } }
+            assertFalse(read.loading)
             assertEquals(body, DevicesFailure.GENERAL.takeIf { body != "[$good]" }, read.loadFailure)
         }
     }
