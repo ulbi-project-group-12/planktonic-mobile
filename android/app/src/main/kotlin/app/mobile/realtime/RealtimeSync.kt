@@ -23,6 +23,7 @@ import app.mobile.chats.SavedRepository
 import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
+import app.mobile.chats.TypingRepository
 import app.mobile.chats.of
 import app.mobile.data.local.MessageTask
 import app.mobile.di.ApplicationScope
@@ -81,6 +82,7 @@ class RealtimeSync @Inject constructor(
     private val threadWork: ThreadWork? = null,
     private val pins: PinRepository? = null,
     private val saved: SavedRepository? = null,
+    private val typing: TypingRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -191,6 +193,7 @@ class RealtimeSync @Inject constructor(
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
                     saved?.openWorkspace(workspace?.slug)
+                    typing?.openWorkspace(workspace?.slug)
                     if (workspace == null) return@collectLatest
                     // Its debt could not be paid while another workspace was open.
                     if (owesList(workspace.slug)) settlements.trySend(Unit)
@@ -361,6 +364,7 @@ class RealtimeSync @Inject constructor(
     override fun onState(state: ConnectionState) {
         messages.noteConnection(state)
         threads?.noteConnection(state)
+        typing?.noteConnection(state)
         if (state != ConnectionState.CONNECTED) missed.value = null
         // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
@@ -436,6 +440,8 @@ class RealtimeSync @Inject constructor(
         noteChannelEvent(name, data)
         when (name) {
             MESSAGE_NEW -> data["message"]?.let { element ->
+                // First: whatever becomes of the message here, its author has written it.
+                (element as? JsonObject)?.let { typing?.wrote(uuid(it, "channelId") ?: return@let, uuid(it, "authorId") ?: return@let) }
                 val message = decodeMessage(element)
                 val seq = message.seq.toLongOrNull() ?: return@let
                 val channelId = message.channelId.toString()
@@ -524,6 +530,7 @@ class RealtimeSync @Inject constructor(
                 // A status of a newer server does not say "online".
                 presence?.apply(userId, isOnline = (text(data, "status") ?: return) == ONLINE)
             }
+            TypingRepository.TYPING -> typing?.heard(uuid(data, "channelId") ?: return, uuid(data, "userId") ?: return)
             TASK_CREATED, TASK_UPDATED -> {
                 val slug = text(data, "workspaceSlug") ?: return
                 val task = data["task"] as? JsonObject ?: return

@@ -123,6 +123,10 @@ class ClosedChannels(private val file: SecretFile? = null) {
     private val refusalNumbers = mutableMapOf<String, Long>()
     private var refusalsHeard = 0L
 
+    /** Another number than before: the channel was refused meanwhile, also when it is open again and nobody saw it closed. 0: never. */
+    @Synchronized
+    fun lastRefusal(channelId: String): Long = refusalNumbers[channelId.lowercase()] ?: 0
+
     /** [at]: when it was heard, a moment of the [ReactionLedger]. [tasksAt]: the same of the `TaskPlaques`, which count for themselves. */
     internal class Unlisted(val ask: ChannelAsk, val at: Long, val tasksAt: Long)
 

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -68,6 +69,8 @@ class OkHttpFrameSocketFactory @Inject constructor(@RefreshClient client: OkHttp
             override val frames: Channel<String> = frames
 
             override fun send(text: String): Boolean = webSocket.send(text)
+
+            override val isBehind: Boolean get() = webSocket.queueSize() > 0
 
             override fun close() {
                 webSocket.close(NORMAL_CLOSURE, null)
@@ -114,6 +117,9 @@ class RealtimeService @Inject constructor(
         RealtimeClient(SocketIo.url(it.apiBaseUrl), factory, auth, handler)
     }
     override val state: StateFlow<ConnectionState> = client?.state ?: MutableStateFlow(ConnectionState.OFFLINE)
+
+    override fun emit(name: String, payload: JsonObject): Boolean = client?.emit(name, payload) == true
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var started = false
 

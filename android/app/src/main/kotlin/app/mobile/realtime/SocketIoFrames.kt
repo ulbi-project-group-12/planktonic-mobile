@@ -55,6 +55,9 @@ object SocketIo {
     /** CONNECT to the main namespace with `SocketHandshakeAuth` (packages/contracts/src/realtime.ts). */
     fun connect(token: String): String = "40" + buildJsonObject { put("token", token) }.toString()
 
+    /** EVENT in the main namespace, without an acknowledgement. */
+    fun event(name: String, payload: JsonObject): String = "42" + JsonArray(listOf(JsonPrimitive(name), payload)).toString()
+
     const val PONG = "3"
 
     fun decode(text: String): Frame {

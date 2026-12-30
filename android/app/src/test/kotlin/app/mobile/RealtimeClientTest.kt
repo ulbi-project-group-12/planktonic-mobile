@@ -14,7 +14,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -23,6 +26,7 @@ class FakeFrameSocket : FrameSocket {
     override val frames = Channel<String>(Channel.UNLIMITED)
     val sent = mutableListOf<String>()
     var closed = false
+    override var isBehind = false
 
     override fun send(text: String): Boolean {
         if (closed) return false
@@ -264,6 +268,80 @@ class RealtimeClientTest {
         assertTrue(first in 1_000L..1_500L)
         assertTrue(client.backoff(3) in 8_000L..12_000L)
         assertTrue(client.backoff(20) in 30_000L..45_000L)
+    }
+
+    private val payload = buildJsonObject { put("channelId", "c") }
+    private val packet = """42["typing",{"channelId":"c"}]"""
+
+    @Test
+    fun nothingIsEmittedBeforeTheServerAccepted() = runTest {
+        assertFalse(client.emit("typing", payload))
+        started()
+        val socket = sockets.single()
+        assertFalse(client.emit("typing", payload))
+        socket.frames.send(FakeFrameSocket.OPEN)
+        runCurrent()
+        assertFalse(client.emit("typing", payload))
+        socket.frames.send("""40{"sid":"socket"}""")
+        runCurrent()
+        assertEquals("only the handshake", 1, socket.sent.size)
+        assertTrue(client.emit("typing", payload))
+        assertEquals(packet, socket.sent.last())
+    }
+
+    @Test
+    fun emitWithoutAConnectionSendsNothingLater() = runTest {
+        started()
+        sockets.single().accept()
+        runCurrent()
+        sockets.single().frames.close()
+        runCurrent()
+        // Some socket still takes what it can no longer send.
+        sockets.single().closed = false
+        assertFalse(client.emit("typing", payload))
+        advanceTimeBy(60_000)
+        runCurrent()
+        sockets.last().accept()
+        runCurrent()
+        assertEquals(ConnectionState.CONNECTED, client.state.value)
+        assertFalse(sockets.any { packet in it.sent })
+    }
+
+    @Test
+    fun anEmitGoesToTheConnectionThatIsUp() = runTest {
+        started()
+        sockets.single().accept()
+        runCurrent()
+        sockets.single().frames.close()
+        advanceTimeBy(60_000)
+        runCurrent()
+        sockets.last().accept()
+        runCurrent()
+        assertTrue(client.emit("typing", payload))
+        assertEquals(listOf(sockets.last()), sockets.filter { packet in it.sent })
+    }
+
+    @Test
+    fun onlyOneWriteWaitsAtATime() = runTest {
+        started()
+        val socket = sockets.single()
+        socket.accept()
+        runCurrent()
+        socket.isBehind = true
+        assertFalse(client.emit("typing", payload))
+        assertFalse(packet in socket.sent)
+        socket.isBehind = false
+        assertTrue(client.emit("typing", payload))
+    }
+
+    @Test
+    fun aRunThatIsStoppedTakesNothingMore() = runTest {
+        val job = started()
+        sockets.single().accept()
+        runCurrent()
+        job.cancel()
+        runCurrent()
+        assertFalse(client.emit("typing", payload))
     }
 }
 
