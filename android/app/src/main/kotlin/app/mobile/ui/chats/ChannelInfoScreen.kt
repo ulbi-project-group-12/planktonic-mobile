@@ -64,6 +64,11 @@ fun ChannelInfoRoute(
     typed: Set<String> = emptySet(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+    DisposableEffect(viewModel) {
+        // As in [MembersVisit].
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.endVisit() }
+    }
     LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
     LifecycleStartEffect(viewModel, channelId) {
         viewModel.watchUnsent(channelId)
