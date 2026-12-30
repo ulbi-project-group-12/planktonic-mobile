@@ -34,9 +34,9 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param n
- * @param sourceId
  * @param sourceType
  * @param state
+ * @param sourceId
  */
 @Serializable
 
@@ -45,14 +45,14 @@ data class AiCitationOneOf1 (
     @SerialName(value = "n")
     val n: kotlin.Int,
 
-    @Contextual @SerialName(value = "sourceId")
-    val sourceId: java.util.UUID,
-
     @SerialName(value = "sourceType")
     val sourceType: kotlin.String,
 
     @SerialName(value = "state")
-    val state: AiCitationOneOf1.State
+    val state: AiCitationOneOf1.State,
+
+    @Contextual @SerialName(value = "sourceId")
+    val sourceId: java.util.UUID? = null
 
 ) {
 

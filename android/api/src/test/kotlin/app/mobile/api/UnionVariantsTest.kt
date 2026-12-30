@@ -2,6 +2,7 @@ package app.mobile.api
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AiCitation
+import app.mobile.api.models.AiRequestCreate429Response
 import app.mobile.api.models.AiRequestCreateRequest
 import app.mobile.api.models.AiScope
 import app.mobile.api.models.AiScopeOneOf
@@ -23,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.OffsetDateTime
 import java.util.UUID
 
 /** The variants of a union are separate types, and one added to the API later is `Unknown` (UL-782). */
@@ -79,6 +81,37 @@ class UnionVariantsTest {
 
         assertTrue(withoutIds is TaskList200ResponseInnerThread.Unknown)
         assertTrue(hiddenWithIds is TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOf1Value)
+    }
+
+    /** Each 429 of an AI request is read by its own variant, so a spent limit keeps `resetAt`. */
+    @Test
+    fun tellsTheAiRequestLimitsApart() {
+        fun read(code: String, reset: Boolean = true): AiRequestCreate429Response {
+            val more = if (reset) ""","resetAt":"2027-01-01T00:00:00Z"""" else ""
+            return json.decodeFromString<AiRequestCreate429Response>(
+                """{"statusCode":429,"code":"$code","message":"m","error":"e","retryAfterMs":5$more}""",
+            )
+        }
+        val midnight = OffsetDateTime.parse("2027-01-01T00:00:00Z")
+
+        val rate = (read("request.rate_limited", reset = false) as AiRequestCreate429Response.RateLimitedResponseValue).value
+        assertEquals("request.rate_limited" to 5, rate.code.value to rate.retryAfterMs)
+
+        val quota = (read("ai.quota_exhausted") as AiRequestCreate429Response.AiQuotaExhaustedResponseValue).value
+        assertEquals("ai.quota_exhausted", quota.code.value)
+        assertEquals(midnight to 5, quota.resetAt to quota.retryAfterMs)
+
+        for (code in listOf("ai.token_budget_exhausted", "ai.workspace_token_budget_exhausted")) {
+            val tokens = (read(code) as AiRequestCreate429Response.AiTokenBudgetExhaustedResponseValue).value
+            assertEquals(code, tokens.code.value)
+            assertEquals(midnight to 5, tokens.resetAt to tokens.retryAfterMs)
+        }
+        for (code in listOf("ai.daily_requests_exhausted", "ai.workspace_daily_requests_exhausted")) {
+            val requests = (read(code) as AiRequestCreate429Response.AiDailyRequestsExhaustedResponseValue).value
+            assertEquals(code, requests.code.value)
+            assertEquals(midnight to 5, requests.resetAt to requests.retryAfterMs)
+        }
+        assertTrue(read("ai.later_limit") is AiRequestCreate429Response.Unknown)
     }
 
     /** No variant reads the other's object, so the order they are tried in does not matter (UL-799). */

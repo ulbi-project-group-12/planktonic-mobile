@@ -502,6 +502,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "task.checklist_full")
     TASK_PERIOD_CHECKLIST_FULL("task.checklist_full"),
 
+    @SerialName(value = "task.checklist_client_request_id_reused")
+    TASK_PERIOD_CHECKLIST_CLIENT_REQUEST_ID_REUSED("task.checklist_client_request_id_reused"),
+
     @SerialName(value = "task.column_not_in_project")
     TASK_PERIOD_COLUMN_NOT_IN_PROJECT("task.column_not_in_project"),
 
@@ -783,6 +786,18 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "ai.quota_exhausted")
     AI_PERIOD_QUOTA_EXHAUSTED("ai.quota_exhausted"),
+
+    @SerialName(value = "ai.token_budget_exhausted")
+    AI_PERIOD_TOKEN_BUDGET_EXHAUSTED("ai.token_budget_exhausted"),
+
+    @SerialName(value = "ai.workspace_token_budget_exhausted")
+    AI_PERIOD_WORKSPACE_TOKEN_BUDGET_EXHAUSTED("ai.workspace_token_budget_exhausted"),
+
+    @SerialName(value = "ai.daily_requests_exhausted")
+    AI_PERIOD_DAILY_REQUESTS_EXHAUSTED("ai.daily_requests_exhausted"),
+
+    @SerialName(value = "ai.workspace_daily_requests_exhausted")
+    AI_PERIOD_WORKSPACE_DAILY_REQUESTS_EXHAUSTED("ai.workspace_daily_requests_exhausted"),
 
     @SerialName(value = "ai.disabled")
     AI_PERIOD_DISABLED("ai.disabled"),

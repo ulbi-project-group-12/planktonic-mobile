@@ -143,6 +143,49 @@ struct UnknownUnionVariantTests {
         }
     }
 
+    /// Each 429 of an AI request is read by one variant only, so a spent limit keeps `resetAt`. An
+    /// `anyOf` fills every variant that reads the object: the codes tell the two budgets apart.
+    @Test func eachAiRequestLimitReadsAsItsOwnVariant() throws {
+        typealias Limit = Operations.AiRequestCreate.Output.TooManyRequests.Body.JsonPayload
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        func read(_ code: String, _ more: String = "") throws -> Limit {
+            let json = #"{"statusCode":429,"code":"\#(code)","message":"m","error":"e","retryAfterMs":5\#(more)}"#
+            return try decoder.decode(Limit.self, from: Data(json.utf8))
+        }
+        let reset = #","resetAt":"2027-01-01T00:00:00Z""#
+        let midnight = Date(timeIntervalSince1970: 1_798_761_600)
+        func filled(_ limit: Limit) -> [Bool] {
+            [limit.value1 != nil, limit.value2 != nil, limit.value3 != nil, limit.value4 != nil]
+        }
+
+        let rate = try read("request.rate_limited")
+        #expect(filled(rate) == [true, false, false, false])
+        #expect(rate.value1?.code == .request_rateLimited)
+        #expect(rate.value1?.retryAfterMs == 5)
+
+        let quota = try read("ai.quota_exhausted", reset)
+        #expect(filled(quota) == [false, true, false, false])
+        #expect(quota.value2?.code == .ai_quotaExhausted)
+        #expect(quota.value2?.resetAt == midnight)
+        #expect(quota.value2?.retryAfterMs == 5)
+
+        for code in ["ai.token_budget_exhausted", "ai.workspace_token_budget_exhausted"] {
+            let tokens = try read(code, reset)
+            #expect(filled(tokens) == [false, false, true, false])
+            #expect(tokens.value3?.code.rawValue == code)
+            #expect(tokens.value3?.resetAt == midnight)
+            #expect(tokens.value3?.retryAfterMs == 5)
+        }
+        for code in ["ai.daily_requests_exhausted", "ai.workspace_daily_requests_exhausted"] {
+            let requests = try read(code, reset)
+            #expect(filled(requests) == [false, false, false, true])
+            #expect(requests.value4?.code.rawValue == code)
+            #expect(requests.value4?.resetAt == midnight)
+            #expect(requests.value4?.retryAfterMs == 5)
+        }
+    }
+
     /// The unknown case writes back the object it read.
     @Test func anUnknownVariantEncodesItsObject() throws {
         let json = #"{"n":2,"reason":"legal","state":"REDACTED"}"#

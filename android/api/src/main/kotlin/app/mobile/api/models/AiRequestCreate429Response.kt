@@ -23,7 +23,9 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.AiDailyRequestsExhaustedResponse
 import app.mobile.api.models.AiQuotaExhaustedResponse
+import app.mobile.api.models.AiTokenBudgetExhaustedResponse
 import app.mobile.api.models.RateLimitedResponse
 
 import kotlinx.serialization.Serializable
@@ -60,6 +62,12 @@ sealed interface AiRequestCreate429Response {
     @JvmInline
     value class AiQuotaExhaustedResponseValue(val value: AiQuotaExhaustedResponse) : AiRequestCreate429Response
 
+    @JvmInline
+    value class AiTokenBudgetExhaustedResponseValue(val value: AiTokenBudgetExhaustedResponse) : AiRequestCreate429Response
+
+    @JvmInline
+    value class AiDailyRequestsExhaustedResponseValue(val value: AiDailyRequestsExhaustedResponse) : AiRequestCreate429Response
+
 }
 
 object AiRequestCreate429ResponseSerializer : KSerializer<AiRequestCreate429Response> {
@@ -72,6 +80,8 @@ object AiRequestCreate429ResponseSerializer : KSerializer<AiRequestCreate429Resp
             is AiRequestCreate429Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
             is AiRequestCreate429Response.RateLimitedResponseValue -> jsonEncoder.encodeSerializableValue(RateLimitedResponse.serializer(), value.value)
             is AiRequestCreate429Response.AiQuotaExhaustedResponseValue -> jsonEncoder.encodeSerializableValue(AiQuotaExhaustedResponse.serializer(), value.value)
+            is AiRequestCreate429Response.AiTokenBudgetExhaustedResponseValue -> jsonEncoder.encodeSerializableValue(AiTokenBudgetExhaustedResponse.serializer(), value.value)
+            is AiRequestCreate429Response.AiDailyRequestsExhaustedResponseValue -> jsonEncoder.encodeSerializableValue(AiDailyRequestsExhaustedResponse.serializer(), value.value)
         }
     }
 
@@ -95,6 +105,22 @@ object AiRequestCreate429ResponseSerializer : KSerializer<AiRequestCreate429Resp
                 return AiRequestCreate429Response.AiQuotaExhaustedResponseValue(instance)
             } catch (e: Exception) {
                 errorMessages.add("Failed to deserialize as AiQuotaExhaustedResponse: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiTokenBudgetExhaustedResponse>(jsonElement)
+                return AiRequestCreate429Response.AiTokenBudgetExhaustedResponseValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiTokenBudgetExhaustedResponse: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiDailyRequestsExhaustedResponse>(jsonElement)
+                return AiRequestCreate429Response.AiDailyRequestsExhaustedResponseValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiDailyRequestsExhaustedResponse: ${e.message}")
             }
         }
 

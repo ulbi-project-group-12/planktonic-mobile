@@ -21,11 +21,11 @@ interface ChecklistApi {
      * 
      * Responses:
      *  - 201: Checklist item added
-     *  - 400: Invalid item text or route params
+     *  - 400: Invalid item text, clientRequestId or route params
      *  - 401: Authentication required
      *  - 403: Task update forbidden
      *  - 404: Project or task not found
-     *  - 409: The checklist has reached its item limit
+     *  - 409: The checklist has reached its item limit, or clientRequestId was already used for another text
      *
      * @param slug 
      * @param key 
