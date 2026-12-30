@@ -8,18 +8,21 @@ import Foundation
 /// | The server says | Then |
 /// |---|---|
 /// | `channel.not_found`, and nothing changed since the question | as `channel:removed` |
+/// | the same, of a channel removed before and not seen since | nothing goes, it only closes (UL-1084) |
 /// | the same, but something changed | nothing goes, asked again |
 /// | the channel can be read | nothing goes, and its note is over; a newer note is asked about again |
 /// | anything else, or nothing | nothing goes, asked again |
 ///
 /// Asked after every load of the lists and on every connect, one channel at a time. After an unclear answer
 /// a channel waits 10 s, doubled up to 10 minutes; a connect ends that wait, but not the server's own after a
-/// 429. A readable one that the lists lack (of another workspace) is asked about again after 10 minutes at the
-/// earliest. A channel that has just gone from the lists is asked about at once.
+/// 429. A readable one that the lists lack (of another workspace), or one whose removal was known, is asked about
+/// again after 10 minutes at the earliest. A channel that has just gone from the lists is asked about at once.
 @MainActor
 final class LostChannels {
     enum Answer {
         case settled, readable, unclear
+        /// Lost, as was known: what is there was written since.
+        case known
         /// A 429: no channel asks before `Outbox.questionsHeldUntil`.
         case limited
         /// No connection, for the other channels neither, or the sign-in is over.
@@ -113,7 +116,7 @@ final class LostChannels {
                 guard !Task.isCancelled else { return }
                 switch answer {
                 case .settled: pauses[id] = nil
-                case .readable:
+                case .readable, .known:
                     pauses[id] = Pause(until: clock.now + Self.longestPause, length: .zero, retries: false)
                 case .unclear: postpone(id)
                 case .none, .limited:

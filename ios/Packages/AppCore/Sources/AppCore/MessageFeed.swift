@@ -331,6 +331,8 @@ public final class MessageFeed: ComposerDraft {
     @ObservationIgnored var onRefused: @MainActor ((asked: Int, heard: Int)?) -> Void = { _ in }
     /// Told when the server refuses the channel to a request of this feed after the feed was over.
     @ObservationIgnored var onRefusedLate: @MainActor (_ askedAt: Int) -> Void = { _ in }
+    /// Each read that the server let in, with the moment it was asked for.
+    @ObservationIgnored var onGranted: @MainActor (_ askedAt: Int) -> Void = { _ in }
     /// How often the channel was closed: what stood over the rows before is gone (`ChannelBound`).
     private(set) var closings = 0
     private struct Place {
@@ -2087,6 +2089,7 @@ public final class MessageFeed: ComposerDraft {
 
     /// The server let the reader in. Only a request asked for after the last refusal was heard opens the channel.
     func noteGranted(askedAt moment: Int) {
+        onGranted(moment)
         guard moment > refusedAt else {
             // The refusal may be the older news, so one more read decides. On screen it comes by itself (`verifyRows`).
             if accessRefused, canSend, !needsVerification { checkAccess() }
