@@ -266,8 +266,7 @@ public final class ChannelAbout: Identifiable {
     /// The server refused the channel to a request that was asked for at [askedAt]. A leave that is out ends with an answer of
     /// its own.
     private func tellFeed(askedAt: Int) {
-        guard directory.isSameSignIn(ticket) else { return }
-        if let exit { exit.noteRefused(askedAt: askedAt) } else { directory.noteRefused(channelID, askedAt: askedAt) }
+        if directory.isSameSignIn(ticket) { directory.noteRefused(channelID, askedAt: askedAt) }
     }
 
     /// The channel is not the reader's. What is unsent there stays until the server has said so of the

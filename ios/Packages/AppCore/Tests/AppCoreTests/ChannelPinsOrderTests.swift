@@ -1764,6 +1764,8 @@ private final class PinChaos {
 
     private func check() {
         let shown = pins.pins
+        // Refused with the channel again and again: no list is waited for.
+        if pins.gaveUp { owesRead = false }
         if isHidden { #expect(shown == nil, text) }
         for pin in shown ?? [] {
             let seq = Int(pin.message.seq ?? 0)

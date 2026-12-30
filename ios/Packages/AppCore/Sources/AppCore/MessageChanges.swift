@@ -471,7 +471,11 @@ public final class MessageChanges {
         do {
             channel = try await client.channelGetById(path: .init(slug: workspaceSlug, channelId: channelID)).ok.body.json
         } catch {
-            if MessageFeed.closesChannel(error) { tries.noteRefused() }
+            if MessageFeed.closesChannel(error) {
+                tries.noteRefused()
+                // Asked for meanwhile, it would go to a closed channel. The return asks, if there are tries left.
+                moderationWanted = false
+            }
             target?.noteRefusal(error, askedAt: askedAt)
             throw error
         }

@@ -90,11 +90,14 @@ public final class ChannelSavedMessages {
     @ObservationIgnored private let onWriteSettled: @MainActor (String) -> Void
     /// The channel was refused (false), or can be read again.
     @ObservationIgnored private let onAccess: @MainActor (Bool) -> Void
+    /// The server refused the channel while it has no feed here: the directory hears it, and tells this store.
+    @ObservationIgnored private let onRefused: (@MainActor (_ askedAt: Int) -> Void)?
 
     init(
         client: Client, channelID: String, clock: any PauseClock = SystemPauseClock(), pause: ListsPause = ListsPause(),
         onWriteSettled: @escaping @MainActor (String) -> Void = { _ in },
-        onAccess: @escaping @MainActor (Bool) -> Void = { _ in }
+        onAccess: @escaping @MainActor (Bool) -> Void = { _ in },
+        onRefused: (@MainActor (_ askedAt: Int) -> Void)? = nil
     ) {
         self.client = client
         self.channelID = channelID
@@ -102,6 +105,7 @@ public final class ChannelSavedMessages {
         self.pause = pause
         self.onWriteSettled = onWriteSettled
         self.onAccess = onAccess
+        self.onRefused = onRefused
     }
 
     /// The feed that shows these marks: a refusal of either counts for both.
@@ -176,6 +180,12 @@ public final class ChannelSavedMessages {
 
     func renewTries() { (triesAfterRefusal, tries) = (0, RefusedTries()) }
 
+    /// Given up: no read comes that somebody still waited for.
+    private func forgetWish() {
+        isWanted = false
+        endLost()
+    }
+
     private func idle() async {
         while let reading { await reading.task.value }
     }
@@ -187,6 +197,7 @@ public final class ChannelSavedMessages {
 
     private func want() {
         guard !retired else { return }
+        guard !gaveUp else { return forgetWish() }
         guard reading == nil else { return isWanted = true }
         guard pauseEnd == nil else {
             isWanted = true
@@ -263,7 +274,8 @@ public final class ChannelSavedMessages {
     /// kept until the answer, since both it and this store may be over by then while the channel has others.
     private func noteRefusal(_ error: any Error, askedAt: Int, toldTo asker: MessageFeed?) {
         guard MessageFeed.closesChannel(error) else { return }
-        if let feed = feed ?? asker { feed.noteRefused(askedAt: askedAt) } else { noteChannelRefused(askedAt: askedAt) }
+        if let feed = feed ?? asker { return feed.noteRefused(askedAt: askedAt) }
+        if let onRefused { onRefused(askedAt) } else { noteChannelRefused(askedAt: askedAt) }
     }
 
     /// All that is known goes. A read that is out goes on: its refusal counts, its success only asks for another one.
@@ -284,6 +296,7 @@ public final class ChannelSavedMessages {
     /// The channel could be read by a request asked for at [moment].
     func noteChannelGranted(askedAt moment: Int) {
         tries.noteLetIn()
+        if gaveUp { forgetWish() }
         guard !retired, bar > confirmed?.at ?? 0 else { return }
         // An older one may have been answered before the access was lost. The ids asked for now tell.
         if isOpen(since: moment) { onAccess(true) }
@@ -291,7 +304,7 @@ public final class ChannelSavedMessages {
     }
 
     private func readAfterRefusal() {
-        guard reading == nil, !gaveUp, triesAfterRefusal < Self.triesLimit else { return }
+        guard reading == nil, triesAfterRefusal < Self.triesLimit else { return }
         triesAfterRefusal += 1
         wantIfNeeded()
     }
@@ -321,6 +334,7 @@ public final class ChannelSavedMessages {
     /// reader; a press that a later one has overtaken ends without a word.
     public func setSaved(_ saved: Bool, messageID: String) async throws {
         guard !retired else { throw CancellationError() }
+        tries.allowOne()
         try await withCheckedThrowingContinuation { end in
             let press = Press(wish: saved, at: SavedOrder.next(), end: end)
             let before = writes[messageID]

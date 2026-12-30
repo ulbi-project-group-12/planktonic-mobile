@@ -2130,6 +2130,14 @@ public final class MessageFeed: ComposerDraft {
     /// The server refused the channel just now.
     func noteRefused() { noteRefused(askedAt: SavedOrder.next()) }
 
+    /// Made for a channel that was refused while it had no feed: closed until its first page, or until the read that a
+    /// list naming the channel leads to.
+    func startClosed() {
+        refusedAt = SavedOrder.next()
+        pins.noteChannelRefused()
+        close()
+    }
+
     /// The first refusal of an open channel.
     private func lose() {
         close()

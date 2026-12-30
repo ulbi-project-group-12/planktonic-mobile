@@ -310,7 +310,9 @@ public final class AttachmentUploads {
         // Deleted already, but a copy that was being written then may have come after.
         guard isKnown(entry) else { return UploadFiles.remove(entry.folder) }
         // Asked for before the channel came back, which could not know of it.
-        if state.failure?.reason == .forbidden, entry.returnsAtStart != returns { return startAgain(entry) }
+        if state.failure?.reason == .forbidden, entry.returnsAtStart != returns, entry.refusals < Self.refusalsLimit {
+            return startAgain(entry)
+        }
         update(entry) { $0.state = state }
     }
 

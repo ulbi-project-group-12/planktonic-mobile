@@ -186,13 +186,15 @@ public final class ThreadStore {
     /// [own]: written here just now. The reader sees it, and the thread is read up to it.
     func receive(_ reply: ThreadReply, summary: ThreadSummary?, own: Bool = false) {
         guard !retired else { return }
-        renewTries()
+        allowOneTry()
         note(summary)
         if !take(reply), own { showAhead(reply) }
     }
 
     func apply(changed reply: ThreadReply, own: Bool = false) {
-        guard !retired, !take(reply) else { return }
+        guard !retired else { return }
+        allowOneTry()
+        guard !take(reply) else { return }
         hold(reply.message)
         if own { showAhead(reply) }
     }
@@ -238,13 +240,27 @@ public final class ThreadStore {
         if !retired, root == nil, !tries.isUsedUp { readFirst() }
     }
 
-    func noteChannelGranted() { tries.noteLetIn() }
+    func noteChannelGranted() {
+        tries.noteLetIn()
+        if tries.isUsedUp { firstWanted = false }
+    }
 
     /// A thread that was given up is asked for again, in a closed channel once it is let in.
     func renewTries() {
         let gaveUp = tries.isUsedUp
         tries = RefusedTries()
-        if gaveUp, !retired, feed?.accessRefused == false { readFirst() }
+        if gaveUp { readAgain() }
+    }
+
+    /// The same for an event about one of its replies, with one try: a busy thread would close the channel on and on.
+    private func allowOneTry() {
+        let gaveUp = tries.isUsedUp
+        tries.allowOne()
+        if gaveUp { readAgain() }
+    }
+
+    private func readAgain() {
+        if !retired, feed?.accessRefused == false { readFirst() }
     }
 
     /// An edit or the deletion of the root. Its thread outlives it.
@@ -358,7 +374,7 @@ public final class ThreadStore {
     private var nextRead: Read? {
         // While the lists miss the channel or it is closed nothing is asked; the feed tells when it is back.
         guard !retired, !backingOff, let feed, feed.canSend, !feed.accessRefused else { return nil }
-        guard root != nil else { return firstWanted ? Read(after: 0, limit: Self.pageSize) : nil }
+        guard root != nil else { return firstWanted && !tries.isUsedUp ? Read(after: 0, limit: Self.pageSize) : nil }
         if hasMore, pagesWanted > 0 {
             return Read(after: loadedThrough, limit: pageLimit, paging: .reader)
         }

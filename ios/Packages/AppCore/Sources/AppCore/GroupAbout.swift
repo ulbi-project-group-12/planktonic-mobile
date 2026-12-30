@@ -57,9 +57,8 @@ public final class GroupAbout: Identifiable {
             guard directory.isSameSignIn(ticket) else { return }
             guard MessageFeed.closesChannel(error) else { return loadFailed = true }
             directory.noteRefused(channelID, askedAt: askedAt)
-            // The next read of its feed tells how long the channel is closed.
-            guard directory.isCurrent(ticket), directory.keptFeed(channelID) != nil else { return isRefused = true }
-            loadFailed = true
+            // A leave that is out decides first, else the next read of the channel's feed or of the lists.
+            if exit.leaving || directory.isClosed(channelID) { loadFailed = true } else { isRefused = true }
         }
     }
 

@@ -1141,6 +1141,29 @@ struct LostChannelsTests {
         #expect(bodies(device, group) == ["unsent"])
     }
 
+    /// The question went out before the reader pressed "Leave" once more, and is answered while that is out.
+    @Test(arguments: [true, false]) func aLostAnswerDuringALeaveWaitsForItsEnd(works: Bool) async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        await device.server.close(group)
+        let feed = device.app.feed(group)
+        let read = await device.server.gate("?limit=1")
+        device.clock.advance(by: LostChannels.firstPause)
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.server.leave(works ? .accepted : .refused)
+        let post = await device.server.gate("/leave")
+        let about = try about(device)
+        let leave = Task { await about.leave(closing: AppNavigation()) }
+        await post.arrived.untilRaised()
+        await read.release.raise()
+        await idle(device)
+        #expect(feed.closings == 0)
+        await post.release.raise()
+        await leave.value
+        #expect(about.left == works && feed.closings == (works ? 0 : 1))
+    }
+
     // MARK: two windows
 
     /// While one window's leave is out, the server may not have come to it: the other's end settles nothing.

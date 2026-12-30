@@ -207,6 +207,12 @@ public final class ChannelPins {
 
     func renewTries() { (triesAfterRefusal, tries) = (0, RefusedTries()) }
 
+    /// Given up: no list comes that somebody still waited for.
+    private func forgetWish() {
+        isWanted = false
+        tellLost()
+    }
+
     /// Until no read is out.
     func idle() async {
         while let reading { await reading.task.value }
@@ -216,6 +222,7 @@ public final class ChannelPins {
 
     private func want() {
         guard !retired else { return }
+        guard !gaveUp else { return forgetWish() }
         guard reading == nil else { return isWanted = true }
         // It would be refused too, and close the channel for longer: `noteChannelGranted` asks.
         guard feed?.accessRefused != true else { return isWanted = true }
@@ -373,12 +380,12 @@ public final class ChannelPins {
     /// The channel can be read.
     func noteChannelGranted() {
         tries.noteLetIn()
-        if isRefused { readAfterRefusal() }
+        if gaveUp { forgetWish() } else if isRefused { readAfterRefusal() }
     }
 
     private func readAfterRefusal() {
         // News that came during a refused read is a reason of its own.
-        guard reading == nil, !gaveUp, isWanted || triesAfterRefusal < Self.triesLimit else { return }
+        guard reading == nil, isWanted || triesAfterRefusal < Self.triesLimit else { return }
         triesAfterRefusal += 1
         want()
     }
@@ -423,6 +430,7 @@ public final class ChannelPins {
 
     private func press(_ press: Press) async {
         guard !retired else { return }
+        tries.allowOne()
         let earlier = presses.filter { $0.messageID == press.messageID }
         // Only the newest press, still out and with no news since, can answer for this one too.
         if let out = earlier.last, out.on == press.on, out.overtakenAt == nil, out.lostAt == nil, !out.isDone {

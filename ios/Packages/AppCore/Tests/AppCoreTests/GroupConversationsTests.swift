@@ -941,6 +941,36 @@ struct GroupAboutTests {
         #expect(new.isClosed && world.directory.isClosed(oldGroup))
     }
 
+    /// The sheet's own read is refused while its leave is out: the leave decides, with a feed and without.
+    @Test(arguments: [true, false], [true, false])
+    func aRefusalDuringALeaveWaitsForItsEnd(works: Bool, hasFeed: Bool) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = hasFeed ? world.directory.feed(for: oldGroup, authorID: me) : nil
+        await world.server.update { $0.detail = notFound }
+        let read = await world.server.hold(detailPath)
+        let load = Task { await about.load() }
+        await read.arrived.untilRaised()
+        if !works { await world.server.update { $0.leave = refusal(403) } }
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        await read.release.raise()
+        await load.value
+        #expect(!about.isUnavailable && about.loadFailed && feed?.isClosed != true)
+        #expect(!world.directory.isClosed(oldGroup))
+        await gate.release.raise()
+        await leave.value
+        #expect(about.left == works && about.leaveFailed == !works)
+        #expect(feed?.closings ?? 0 == (works || !hasFeed ? 0 : 1))
+        guard !works else { return }
+        #expect(world.directory.isClosed(oldGroup) && about.isUnavailable)
+        // "Try again" reads the feed, or the lists without one.
+        await world.server.update { $0.detail = (200, GroupServer.present) }
+        await about.retry()
+        #expect(!about.isUnavailable && about.participants?.count == 2)
+    }
+
     @Test func participantsThatFailCanBeReadAgain() async throws {
         let world = GroupWorld()
         let about = try await world.about()

@@ -151,11 +151,17 @@ public final class ChannelDirectory {
     /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
     /// again.
     private var removed: Set<String> = []
-    /// Those whose feed the server refused (`MessageFeed.accessRefused`), for whoever shows a channel's name.
+    /// Those whose feed the server refused (`MessageFeed.accessRefused`), for whoever shows a channel's name. One without
+    /// a feed is here until a list asked for since names it, or its next feed is let in.
     private var refused: Set<String> = []
     /// Of those, the ones that no list asked for since has named, each with the order of its refusal. The row, the
     /// title, the search and "Saved" follow this: the lists know who is in a channel.
     private var unnamed: [String: Int] = [:]
+    /// Refused without a feed while no list named them, by when that was heard: lists on their way may bring the name.
+    @ObservationIgnored private var refusedUnlisted: [String: Int] = [:]
+    /// The leaves that are out, by channel, and the newest refusal heard meanwhile: when it was asked for and heard.
+    @ObservationIgnored private var leavesOut: [String: Set<Int>] = [:]
+    @ObservationIgnored private var heldRefusals: [String: (asked: Int, heard: Int)] = [:]
     /// When the newest lists were asked for, by each channel that they name.
     @ObservationIgnored private var namedAt: [String: Int] = [:]
     /// Removed while there was no outbox to take their messages and drafts from.
@@ -468,8 +474,12 @@ public final class ChannelDirectory {
             }
             for id in refused.intersection(listedIDs) where unnamed[id] ?? 0 < namedAt[id] ?? 0 {
                 unnamed[id] = nil
-                feeds[id]?.noteListed()
+                if let feed = feeds[id] { feed.noteListed() } else { refused.remove(id) }
             }
+            for (id, heard) in refusedUnlisted where listedIDs.contains(id) && heard > namedAt[id] ?? 0 && feeds[id] == nil {
+                hideUntilListed(id, since: heard)
+            }
+            refusedUnlisted = [:]
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
@@ -567,6 +577,7 @@ public final class ChannelDirectory {
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
         if disconnected { feed.noteDisconnected() }
+        if refused.contains(id) { feed.startClosed() }
         feeds[id] = feed
         return feed
     }
@@ -696,9 +707,10 @@ public final class ChannelDirectory {
         filterChannels.mapValues { $0.filter { !hidesName($0.id) } }
     }
 
-    /// "Try again" of a screen about a closed channel: only a read of its feed opens it.
+    /// "Try again" of a screen about a closed channel: only a read of its feed opens it, or of the lists without one.
     func reopen(_ channelID: String) async {
-        if isClosed(channelID) { await keptFeed(channelID)?.retryOpen() }
+        guard isClosed(channelID) else { return }
+        if let feed = keptFeed(channelID) { await feed.retryOpen() } else { await reload() }
     }
 
     /// "Try again" on the closed screen of [feed], or of a thread in it. The lists come first: a channel that the
@@ -719,10 +731,46 @@ public final class ChannelDirectory {
     public func keptFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
     /// The server refused the channel to a request of this sign-in that was asked for at [moment], from a screen or from a
-    /// feed that is over: the feed there is now closes, until its own read.
+    /// feed that is over: the feed there is now closes, until its own read. Without a feed the lists are read once, and
+    /// until they or a new feed's page have come nothing of the channel shows. A leave that is out decides first: once it
+    /// has succeeded the channel goes as one that was left.
     public func noteRefused(_ channelID: String, askedAt moment: Int) {
         let id = channelID.lowercased()
-        if let feed = feeds[id] { feed.noteRefused(askedAt: moment) } else { savedStores[id]?.noteChannelRefused(askedAt: moment) }
+        guard leavesOut[id] == nil else {
+            return heldRefusals[id] = (max(heldRefusals[id]?.asked ?? 0, moment), SavedOrder.next())
+        }
+        if let feed = feeds[id] { return feed.noteRefused(askedAt: moment) }
+        savedStores[id]?.noteChannelRefused(askedAt: moment)
+        let heard = SavedOrder.next()
+        if listedIDs.contains(id) { hideUntilListed(id, since: heard) } else { refusedUnlisted[id] = heard }
+    }
+
+    private func hideUntilListed(_ id: String, since heard: Int) {
+        refused.insert(id)
+        unnamed[id] = heard
+        settleCounts()
+    }
+
+    /// A leave of the channel goes out: what is refused until `endHold` waits for its end.
+    func holdRefusals(of channelID: String, _ ticket: RequestTicket) -> Int {
+        let number = SavedOrder.next()
+        if isSameSignIn(ticket) { leavesOut[channelID.lowercased(), default: []].insert(number) }
+        return number
+    }
+
+    /// When the refusal heard during the leave was asked for; nil: there was none.
+    func endHold(_ number: Int, of channelID: String) -> Int? {
+        let id = channelID.lowercased()
+        // Of a sign-in that is over.
+        guard leavesOut[id]?.remove(number) != nil else { return nil }
+        if leavesOut[id]?.isEmpty == true { leavesOut[id] = nil }
+        return heldRefusals.removeValue(forKey: id)?.asked
+    }
+
+    /// The reader is in the channel, says an answer asked for at [moment]. A refusal heard since is not taken back.
+    func dropHeldRefusal(of channelID: String, before moment: Int) {
+        let id = channelID.lowercased()
+        if let held = heldRefusals[id], held.heard < moment { heldRefusals[id] = nil }
     }
 
     /// The channel's saved-mark store, made once for the workspace and shared by the feed and
@@ -730,10 +778,15 @@ public final class ChannelDirectory {
     private func savedStore(for channelID: String) -> ChannelSavedMessages {
         let id = channelID.lowercased()
         if let store = savedStores[id] { return store }
+        let signIn = sessionClient.signIn
         let store = ChannelSavedMessages(
             client: client, channelID: id, clock: clock, pause: savedPause,
             onWriteSettled: { [weak self] _ in self?.savedMessagesList?.savedWriteSettled() },
-            onAccess: { [weak self] isOpen in self?.savedMessagesList?.noteAccess(id, isOpen: isOpen) })
+            onAccess: { [weak self] isOpen in self?.savedMessagesList?.noteAccess(id, isOpen: isOpen) },
+            onRefused: { [weak self] moment in
+                guard let self, sessionClient.signIn == signIn else { return }
+                noteRefused(id, askedAt: moment)
+            })
         savedStores[id] = store
         return store
     }
@@ -1402,6 +1455,7 @@ public final class ChannelDirectory {
     /// Signed out.
     public func reset() {
         leaveWorkspace()
+        (leavesOut, heldRefusals) = ([:], [:])
         savedPause = ListsPause()
         lostBeforeProfile = []
         for kept in unsavedTasks.values { kept.clear() }
@@ -1447,7 +1501,7 @@ public final class ChannelDirectory {
         unavailable = []
         removed = []
         refused = []
-        (unnamed, namedAt) = ([:], [:])
+        (unnamed, namedAt, refusedUnlisted) = ([:], [:], [:])
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

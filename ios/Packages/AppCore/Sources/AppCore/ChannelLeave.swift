@@ -36,9 +36,6 @@ public final class ChannelLeave {
     /// The reader is out: the screen closes.
     public private(set) var left = false
 
-    /// The last answer refused the group: when it was asked for.
-    /// When the newest refusal of the channel was asked for, and when the last one was heard.
-    @ObservationIgnored private var refusal: (asked: Int, heard: Int)?
     private let directory: ChannelDirectory
     private let ticket: ChannelDirectory.RequestTicket
 
@@ -101,8 +98,8 @@ public final class ChannelLeave {
         leaveFailed = false
         unsentSince = nil
         let queue = directory.leaveBegan(channelID, ticket)
+        let hold = directory.holdRefusals(of: channelID, ticket)
         var asked = directory.membership(of: channelID)
-        refusal = nil
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup
         // A 204, and no sign of a return since.
@@ -120,11 +117,12 @@ public final class ChannelLeave {
             isPlainLeave = isPlainLeave && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         }
         queue?.leaveEnded(channelID, readableAt: inGroup == true ? readAt : nil)
+        let refusedAt = directory.endHold(hold, of: channelID)
         guard directory.isSameSignIn(ticket) else { return }
         // From the last answer to the deletion nothing is awaited.
         let isOut = inGroup == false && directory.membership(of: channelID) == asked
         guard isOut || (inGroup != true && isPlainLeave) else {
-            if let refusal { directory.noteRefused(channelID, askedAt: refusal.asked) }
+            if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             leaveFailed = true
             directory.lostChannels.askLater(about: channelID.lowercased())
             return
@@ -141,15 +139,9 @@ public final class ChannelLeave {
         await directory.reload()
     }
 
-    /// The channel was refused to another request of the screen. A leave that is out decides first: once it has succeeded
-    /// the channel goes as one that was left.
-    func noteRefused(askedAt moment: Int) {
-        guard directory.isSameSignIn(ticket) else { return }
-        if leaving { keepRefusal(askedAt: moment) } else { directory.noteRefused(channelID, askedAt: moment) }
-    }
-
+    /// Kept by the directory until the end of the leave.
     private func keepRefusal(askedAt moment: Int) {
-        refusal = (max(refusal?.asked ?? 0, moment), SavedOrder.next())
+        if directory.isSameSignIn(ticket) { directory.noteRefused(channelID, askedAt: moment) }
     }
 
     /// Sends the leave; `inGroup` is nil without a clear answer, `accepted` says that it was a 204.
@@ -176,7 +168,7 @@ public final class ChannelLeave {
         do {
             _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
             // One that another request heard since is not taken back.
-            if let heard = refusal?.heard, heard < askedAt { refusal = nil }
+            if directory.isSameSignIn(ticket) { directory.dropHeldRefusal(of: channelID, before: askedAt) }
             return true
         } catch {
             guard MessageFeed.saysChannelNotFound(error) else { return nil }
