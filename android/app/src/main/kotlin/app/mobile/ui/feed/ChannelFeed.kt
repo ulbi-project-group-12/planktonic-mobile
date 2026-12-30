@@ -200,6 +200,8 @@ data class MessageActions(
     val onDismissNotice: () -> Unit = {},
     /** Something was typed that is not an edit. */
     val onDraft: () -> Unit = {},
+    /** The user's own input made the draft longer, see [isTyping]: others may hear of it (UL-987). */
+    val onTyped: () -> Unit = {},
     /** An `@` is being typed. */
     val onMention: () -> Unit = {},
     /** Whether an edit is open, when the composer appears and on each change. */
@@ -321,6 +323,7 @@ fun ChannelFeedRoute(
             onCloseLost = viewModel::closeLost,
             onDismissNotice = viewModel::consumeNotice,
             onDraft = viewModel::noteDraft,
+            onTyped = viewModel::noteTyped,
             onMention = viewModel::askMentionable,
             onEditOpen = { open -> drafts?.noteEdit(channelId, open, viewModel.restorationId) },
         ),
@@ -339,6 +342,7 @@ fun ChannelFeedRoute(
             remove = viewModel::removeUpload,
         ),
         composer = viewModel.composer(channelId),
+        typing = remember(viewModel) { TypingOnScreen(viewModel.typists, viewModel::typistsToSpeak) },
     )
 }
 
@@ -361,6 +365,7 @@ fun ChannelFeed(
     attachmentActions: AttachmentActions = AttachmentActions(),
     uploadActions: UploadActions = UploadActions(),
     composer: ComposerState = remember { ComposerState() },
+    typing: TypingOnScreen? = null,
 ) {
     // Out of the list, which goes while the channel is closed: the reader comes back to the same place. Any other time
     // without rows makes both anew.
@@ -495,6 +500,7 @@ fun ChannelFeed(
             )
         }
         state.notice?.let { NoticeRow(it, actions.onDismissNotice) }
+        if (typing != null) TypingLine(typing, speaks = !covered)
         Composer(field, composer, onSend, state, actions, uploadActions, mentions, fieldFocus)
     }
 
@@ -1501,7 +1507,12 @@ internal fun Composer(
             OutlinedTextField(
                 value = text.value,
                 enabled = !state.archived,
-                onValueChange = { changeField(field, field.text.typed(it), editing != null, actions) },
+                // Only here: a restored draft, a picked mention and the formatting bar are not typing.
+                onValueChange = {
+                    val typed = editing == null && isTyping(field.text.text, it.text)
+                    changeField(field, field.text.typed(it), editing != null, actions)
+                    if (typed) actions.onTyped()
+                },
                 placeholder = { Text(stringResource(hint)) },
                 supportingText = if (body.length > MESSAGE_BODY_MAX_LENGTH - COUNTER_FROM) {
                     { Text("${body.length} / $MESSAGE_BODY_MAX_LENGTH") }

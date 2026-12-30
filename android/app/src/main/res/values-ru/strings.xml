@@ -305,6 +305,14 @@
     <string name="feed_sending">Отправляется…</string>
     <string name="feed_failed">Не отправлено. Нажмите, чтобы отправить ещё раз.</string>
     <string name="feed_failed_archived">Не отправлено.</string>
+    <string name="typing_one">%1$s печатает…</string>
+    <string name="typing_two">%1$s и %2$s печатают…</string>
+    <plurals name="typing_many">
+        <item quantity="one">%1$s, %2$s и ещё %3$d человек печатают…</item>
+        <item quantity="few">%1$s, %2$s и ещё %3$d человека печатают…</item>
+        <item quantity="many">%1$s, %2$s и ещё %3$d человек печатают…</item>
+        <item quantity="other">%1$s, %2$s и ещё %3$d человека печатают…</item>
+    </plurals>
     <string name="feed_composer_hint">Сообщение</string>
     <!-- The formatting bar; the texts are the web's. -->
     <string name="format_bar">Форматирование</string>

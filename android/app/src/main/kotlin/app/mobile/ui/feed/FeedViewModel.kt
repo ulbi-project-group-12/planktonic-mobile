@@ -32,6 +32,8 @@ import app.mobile.chats.ReactionRepository
 import app.mobile.chats.SendResult
 import app.mobile.chats.SeqRange
 import app.mobile.chats.SeqAuthorship
+import app.mobile.chats.Typist
+import app.mobile.chats.TypingRepository
 import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
@@ -306,7 +308,7 @@ private fun shownRows(
 class FeedViewModel @Inject constructor(
     private val messages: MessageRepository,
     workspaces: WorkspaceRepository,
-    realtime: Realtime,
+    private val realtime: Realtime,
     private val conversations: ConversationRepository,
     private val tokens: TokenStore,
     private val clock: Clock,
@@ -320,6 +322,7 @@ class FeedViewModel @Inject constructor(
     private val pinned: PinRepository? = null,
     private val saved: SavedRepository? = null,
     private val drafts: Drafts = Drafts(messages, SignIns(tokens), clock, applicationScope),
+    private val typing: TypingRepository? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -388,6 +391,21 @@ class FeedViewModel @Inject constructor(
 
     /** Who reads; null until it is known. */
     val readerId: StateFlow<String?> = messages.observeReader().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Who types here now (UL-987), as far as their names are known, and never the reader; nobody while it is not known who reads. */
+    val typists: StateFlow<List<Typist>> = combine(channel, typing?.typists ?: flowOf(emptyMap()), memberNames, readerId) { id, all, names, me ->
+        if (id == null || me == null) return@combine emptyList()
+        all[id.lowercase()].orEmpty().filterNot { it.equals(me, ignoreCase = true) }.mapNotNull { who -> names[who]?.let { Typist(who, it) } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** See [TypingRepository.toSpeak]. */
+    fun typistsToSpeak(old: List<Typist>, now: List<Typist>): List<Typist> = channel.value?.let { typing?.toSpeak(it, old, now) }.orEmpty()
+
+    /** The user's own input made the draft longer. */
+    fun noteTyped() {
+        // The field may not show yet that an edit is open.
+        if (editing.value == null) typing?.tell(channel.value ?: return, realtime)
+    }
 
     /** Whom an `@` offers here (UL-596), never the reader themself; null while it is not known. */
     val mentionable: StateFlow<MentionPeople?> = combine(roster.people, readerId) { found, me ->
@@ -596,6 +614,9 @@ class FeedViewModel @Inject constructor(
     /** This view model outlives its screen: until the next one, a re-read is only remembered in [rereadOwed]. */
     private var offScreen = false
     private var rereadOwed = false
+
+    /** The channel that [typing] was told is on screen. */
+    private var typingIn: String? = null
 
     /** An own message was stored between two screens: the next one of the same visit goes to the end. */
     private var endOwed = false
@@ -2087,10 +2108,19 @@ class FeedViewModel @Inject constructor(
         screens += 1
         offScreen = false
         channel.value?.let { pinned?.open(it) }
+        if (typingIn != channel.value) {
+            leaveTyping()
+            typingIn = channel.value?.also { typing?.open(it) }
+        }
         channel.value?.let { saved?.open(it) }
         if (endOwed) jumpToLatest()
         if (rereadOwed && connection.value == ConnectionState.CONNECTED) channel.value?.let(::rereadChannelLater)
         checkVisibleLater()
+    }
+
+    private fun leaveTyping() {
+        typingIn?.let { typing?.close(it) }
+        typingIn = null
     }
 
     /** The reader left the channel, or the screen is made anew: only the next one asks for more. */
@@ -2099,6 +2129,7 @@ class FeedViewModel @Inject constructor(
         if (screens > 0) return
         offScreen = true
         channel.value?.let { pinned?.close(it) }
+        leaveTyping()
         channel.value?.let { saved?.close(it) }
         drafts.flush()
         // The next screen says itself what it shows: a check of the rows on this one is not owed.
@@ -2476,6 +2507,7 @@ class FeedViewModel @Inject constructor(
         val hasLeft = messages.left.value.any { it.equals(id, ignoreCase = true) }
         val left = leaves[id.lowercase()]
         val draft = drafts.claim(id)
+        typing?.sent(id)
         writing {
             var queued = false
             try {
@@ -2646,7 +2678,8 @@ class FeedViewModel @Inject constructor(
 
     fun readLatestText() = editor.readLatest()
 
-    fun sendEditAsNew(field: ComposerText): Boolean = !archivedState.value && editor.sendAsNew(field)
+    fun sendEditAsNew(field: ComposerText): Boolean =
+        (!archivedState.value && editor.sendAsNew(field)).also { if (it) channel.value?.let { id -> typing?.sent(id) } }
 
     /** The messages of the open channel, from Room or from the window on screen. */
     private inner class ChannelEdits : EditTarget {
@@ -2816,6 +2849,7 @@ class FeedViewModel @Inject constructor(
 
     override fun onCleared() {
         cleared = true
+        leaveTyping()
         savedTexts.remove(this to SAVED_EDIT)
         drafts.flush()
         readTracker?.dispose(sending = true)

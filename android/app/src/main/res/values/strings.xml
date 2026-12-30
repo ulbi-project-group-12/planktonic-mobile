@@ -291,6 +291,12 @@
     <string name="feed_sending">Sending…</string>
     <string name="feed_failed">Not sent. Tap to send again.</string>
     <string name="feed_failed_archived">Not sent.</string>
+    <string name="typing_one">%1$s is typing…</string>
+    <string name="typing_two">%1$s and %2$s are typing…</string>
+    <plurals name="typing_many">
+        <item quantity="one">%1$s, %2$s and %3$d other are typing…</item>
+        <item quantity="other">%1$s, %2$s and %3$d others are typing…</item>
+    </plurals>
     <string name="feed_composer_hint">Message</string>
     <!-- The formatting bar; the texts are the web's. -->
     <string name="format_bar">Formatting</string>

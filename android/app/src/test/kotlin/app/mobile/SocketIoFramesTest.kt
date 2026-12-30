@@ -3,7 +3,9 @@ package app.mobile
 import app.mobile.realtime.Frame
 import app.mobile.realtime.SocketIo
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -17,6 +19,13 @@ class SocketIoFramesTest {
     @Test
     fun theConnectFrameCarriesTheHandshakeAuth() {
         assertEquals("""40{"token":"abc"}""", SocketIo.connect("abc"))
+    }
+
+    @Test
+    fun anEventIsWrittenAsItIsRead() {
+        val packet = SocketIo.event("typing", buildJsonObject { put("channelId", "a \"b\"") })
+        assertEquals("""42["typing",{"channelId":"a \"b\""}]""", packet)
+        assertEquals(Frame.Event("typing", buildJsonObject { put("channelId", "a \"b\"") }), SocketIo.decode(packet))
     }
 
     @Test

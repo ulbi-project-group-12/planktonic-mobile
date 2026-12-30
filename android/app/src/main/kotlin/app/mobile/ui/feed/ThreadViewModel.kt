@@ -12,6 +12,7 @@ import app.mobile.chats.ThreadFailure
 import app.mobile.chats.ThreadReply
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadState
+import app.mobile.chats.TypingRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageEntity
@@ -91,12 +92,13 @@ class ThreadViewModel @Inject constructor(
     private val threads: ThreadRepository,
     private val messages: MessageRepository,
     workspaces: WorkspaceRepository,
-    realtime: Realtime,
+    private val realtime: Realtime,
     private val composers: ThreadComposers,
     private val conversations: ConversationRepository,
     clock: Clock,
     private val fileLinks: FileLinkRepository? = null,
     private val attachmentDownloader: AttachmentDownloader? = null,
+    private val typing: TypingRepository? = null,
 ) : ViewModel() {
     val connection: StateFlow<ConnectionState> = realtime.state
     val attachmentLinkStates: StateFlow<Map<String, AttachmentLinkState>> = fileLinks?.states ?: MutableStateFlow(emptyMap())
@@ -257,6 +259,7 @@ class ThreadViewModel @Inject constructor(
     private fun start(channelId: String, rootId: String) {
         end()
         open.value = threads.open(channelId, rootId) ?: return
+        typing?.open(channelId)
         // Opened first: what is written of the thread stays when only its screen begins anew.
         composerState.value = composers.open(channelId, rootId)?.also { it.names = { names.value } }
         moderation.ask()
@@ -268,7 +271,10 @@ class ThreadViewModel @Inject constructor(
         archived.value = false
         composerState.value?.let(composers::close)
         composerState.value = null
-        open.value?.let(threads::close)
+        open.value?.let {
+            threads.close(it)
+            typing?.close(it.channelId)
+        }
         open.value = null
     }
 
@@ -297,6 +303,7 @@ class ThreadViewModel @Inject constructor(
     /** False when [field] cannot be sent, so that it stays. */
     fun send(field: ComposerText): Boolean {
         if (archived.value || composer.value?.send(field) != true) return false
+        noteSent()
         follow.update { it.goToEnd() }
         return true
     }
@@ -321,7 +328,19 @@ class ThreadViewModel @Inject constructor(
     }
 
     fun sendEditAsNew(field: ComposerText) {
-        if (!archived.value && composer.value?.editor?.sendAsNew(field) == true) follow.update { it.goToEnd() }
+        if (archived.value || composer.value?.editor?.sendAsNew(field) != true) return
+        noteSent()
+        follow.update { it.goToEnd() }
+    }
+
+    private fun noteSent() {
+        open.value?.let { typing?.sent(it.channelId) }
+    }
+
+    /** The user's own input made the draft longer: the channel is told, as on the web (UL-987). */
+    fun noteTyped() {
+        val composer = composer.value ?: return
+        if (composer.editing.value == null) typing?.tell(composer.channelId, realtime)
     }
 
     fun cancelEdit() {

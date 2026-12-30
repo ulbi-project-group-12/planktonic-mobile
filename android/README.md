@@ -632,6 +632,17 @@ Versions without a path in their filter leave its links to the browser.
   state themselves (`ui/chats/OnlinePeople.kt`), so somebody who comes or goes recomposes no list and no feed. The app's own
   presence needs nothing: the socket closes in the background, and the server waits 10 seconds before it says "offline",
   as for a closed tab.
+- **Who is typing** (UL-987): a line over the field of a channel names who types there now, two by name and then how many
+  more; a thread has none, as on the web. `chats/TypingRepository.kt` keeps them in memory only: `typing` shows a person for
+  5 seconds, their `message:new` ends it at once. A break of the connection, another workspace, a sign-out, and a channel that is
+  closed, removed, left, archived or missing from the lists empty the line, and nothing of it comes back without a new event.
+  Nothing is heard for a channel that no screen has; a screen that goes is waited for a second, since a rotation, or a
+  thread over the feed, brings the next one. The names are those the feed knows, without a request: somebody unknown is left
+  out, also of the count. The line is always one line high, so the feed does not move, and it reads its state itself, so nothing
+  else recomposes. TalkBack hears only who joined, each person at most once in 10 seconds over all windows. The app's own
+  `typing` goes out when the user's own input makes a draft longer, at most once in 3 seconds for a channel with its threads
+  and windows, and a sent message or reply begins anew. A restored draft, a picked mention, the formatting bar and an edit
+  tell nothing. `Realtime.emit` writes to the connection that is up, now or never: nothing is queued for a reconnect.
 - **A feed that is behind** (UL-893): a read of the newest messages that fails is repeated while the
   connection is up, after 2 seconds and then with a doubled pause of at most a minute, one read at a
   time per channel and four in all; one that is refused (403, 404) waits until it is open again (UL-1055).

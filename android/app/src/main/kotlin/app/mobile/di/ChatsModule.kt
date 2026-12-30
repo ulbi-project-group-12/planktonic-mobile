@@ -20,6 +20,7 @@ import app.mobile.chats.SavedRepository
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.SendScheduler
+import app.mobile.chats.TypingRepository
 import app.mobile.chats.WorkManagerSendScheduler
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.ConversationDao
@@ -88,6 +89,10 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun presenceSignOut(repository: PresenceRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun typingSignOut(repository: TypingRepository): SignOutHook
 
     @Binds
     @IntoSet
