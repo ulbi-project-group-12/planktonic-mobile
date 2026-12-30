@@ -31,6 +31,7 @@ import app.mobile.workspace.PendingInvite
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -140,9 +141,57 @@ class AuthViewModel @Inject constructor(
     /** Whose page the open Custom Tab shows; null when none is open or its redirect came back. */
     private var inBrowser: BrowserSignIn? = null
     private var completing = false
+
+    /** The work of [form], whichever way it was sent. */
     private var formJob: Job? = null
 
+    /** The sign-in [form] belongs to: the one it was sent in, or the one it has started. Null until it has. */
+    private var formOf: Int? = null
+
+    /** A sign-out runs: it may wait for the server for up to 10 seconds. */
+    val signingOut: StateFlow<Boolean> = repository.signingOut.stateIn(viewModelScope, SharingStarted.Eagerly, repository.isSigningOut)
+
+    private val passkeyState = MutableStateFlow<PasskeyPrompt?>(null)
+
+    /** A passkey prompt for the screen to show with its activity (UL-533), once. */
+    val passkeyPrompt: StateFlow<PasskeyPrompt?> = passkeyState.asStateFlow()
+
+    private val addPasskeyState = MutableStateFlow(FormState())
+
+    /** Adding a passkey on the signed-in home, apart from the email confirmation's [form]. */
+    val addPasskeyForm: StateFlow<FormState> = addPasskeyState.asStateFlow()
+
+    /** Adding a passkey; a sign-in with one is [formJob]. */
+    private var addPasskeyJob: Job? = null
+
     init {
+        // First of all: what follows may already have something to say to this sign-in.
+        viewModelScope.launch {
+            repository.signIns.collect {
+                confirmationLink = ""
+                // What was done in one sign-in is no news to the next, whoever ended it.
+                noticeState.value = null
+                // Nor is a form of it, busy or answered. One already sent by the next person is theirs.
+                if (formOf != null && formOf != it) {
+                    formOf = null
+                    formJob?.cancel()
+                    formState.value = FormState()
+                } else if (formOf == null && it != null && formState.value.busy) {
+                    // A form that signs in is that sign-in's from here on, also while the profile still loads: if it
+                    // ends meanwhile, the form goes as above. What led to it is spent.
+                    formOf = it
+                    setTwoFactorTicket(null)
+                    emailLinkAddress.value = null
+                }
+                if (it == null) {
+                    addPasskeyJob?.cancel()
+                    passkeyState.value = null
+                    addPasskeyState.value = FormState()
+                    destinationState.value = null
+                    linkedAccounts.forgetEndedSession()
+                }
+            }
+        }
         // Keep the stored profile current (email confirmed on the web, a new name); offline it stays.
         viewModelScope.launch { repository.refreshProfile() }
         // A sign-in link that opened the app (UL-513): spent once, after any form in flight.
@@ -172,12 +221,6 @@ class AuthViewModel @Inject constructor(
             apple.forgetStale()
             linkedAccounts.forgetStale()
         }
-        viewModelScope.launch {
-            repository.signIns.collect {
-                confirmationLink = ""
-                if (it == null) linkedAccounts.forgetEndedSession()
-            }
-        }
         viewModelScope.launch { pendingChannelInvite.follow() }
         // A finished password reset: the ticket and its recovery are over, also while a code is on its way.
         viewModelScope.launch {
@@ -191,31 +234,28 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch { redirects.pending.filterNotNull().collect { completeRedirect() } }
     }
 
-    private val passkeyState = MutableStateFlow<PasskeyPrompt?>(null)
-
-    /** A passkey prompt for the screen to show with its activity (UL-533), once. */
-    val passkeyPrompt: StateFlow<PasskeyPrompt?> = passkeyState.asStateFlow()
-
-    private val addPasskeyState = MutableStateFlow(FormState())
-
-    /** Adding a passkey on the signed-in home, apart from the email confirmation's [form]. */
-    val addPasskeyForm: StateFlow<FormState> = addPasskeyState.asStateFlow()
-
-    private var passkeyJob: Job? = null
-
-    fun signInWithPasskey() = startPasskey(formState) { passkeys.signInOptions() }
+    fun signInWithPasskey() {
+        if (formState.value.busy || passkeyState.value != null) return
+        takeForm()
+        formJob = startPasskey(formState) { passkeys.signInOptions() }
+    }
 
     /** Adding a passkey re-authenticates: the password and the two-factor code, when the account has them. */
-    fun addPasskey(password: String, code: String) = startPasskey(addPasskeyState) { passkeys.registrationOptions(password, code) }
+    fun addPasskey(password: String, code: String) {
+        if (addPasskeyState.value.busy || passkeyState.value != null) return
+        addPasskeyState.value = FormState(busy = true)
+        noticeState.value = null
+        addPasskeyJob = startPasskey(addPasskeyState) { passkeys.registrationOptions(password, code) }
+    }
 
     /** The prompt's answer, from the screen. */
     fun onPasskeyAnswered(outcome: PasskeyOutcome) {
         val prompt = passkeyState.value ?: return
         passkeyState.value = null
-        passkeyJob = viewModelScope.launch {
-            when (prompt) {
-                is PasskeyPrompt.SignIn -> finish(formState, twoFactorOr { passkeys.signIn(outcome) })
-                is PasskeyPrompt.Create -> {
+        when (prompt) {
+            is PasskeyPrompt.SignIn -> formJob = viewModelScope.launch { finish(formState, twoFactorOr { passkeys.signIn(outcome) }) }
+            is PasskeyPrompt.Create -> {
+                addPasskeyJob = viewModelScope.launch {
                     val result = passkeys.register(outcome)
                     finish(addPasskeyState, result)
                     if (result == AuthResult.Success) noticeState.value = Notice.PASSKEY_ADDED
@@ -224,16 +264,18 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    private fun startPasskey(state: MutableStateFlow<FormState>, options: suspend () -> PasskeyStart) {
-        if (state.value.busy || passkeyState.value != null) return
-        state.value = FormState(busy = true)
-        noticeState.value = null
-        passkeyJob = viewModelScope.launch {
-            when (val start = options()) {
-                is PasskeyStart.Prompt -> passkeyState.value = start.prompt
-                is PasskeyStart.Failed -> finish(state, start.result)
-            }
+    private fun startPasskey(state: MutableStateFlow<FormState>, options: suspend () -> PasskeyStart) = viewModelScope.launch {
+        when (val start = options()) {
+            is PasskeyStart.Prompt -> passkeyState.value = start.prompt
+            is PasskeyStart.Failed -> finish(state, start.result)
         }
+    }
+
+    /** Every way in starts here; [formJob] is to be its work. [of] is the sign-in it is sent in, if it needs one. */
+    private fun takeForm(of: Int? = null) {
+        formState.value = FormState(busy = true)
+        noticeState.value = null
+        formOf = of
     }
 
     private fun finish(state: MutableStateFlow<FormState>, result: AuthResult) {
@@ -245,16 +287,14 @@ class AuthViewModel @Inject constructor(
     val googleEnabled: Boolean get() = google.enabled
 
     private val googleState = MutableStateFlow<GoogleStart.Prompt?>(null)
-    private var googleJob: Job? = null
 
     /** The Google sheet for the screen to show with its activity, once. */
     val googlePrompt: StateFlow<GoogleStart.Prompt?> = googleState.asStateFlow()
 
     fun signInWithGoogle() {
         if (formState.value.busy) return
-        formState.value = FormState(busy = true)
-        noticeState.value = null
-        googleJob = viewModelScope.launch {
+        takeForm()
+        formJob = viewModelScope.launch {
             when (val start = google.start()) {
                 is GoogleStart.Prompt -> googleState.value = start
                 is GoogleStart.Failed -> formState.value = FormState(result = start.result)
@@ -265,7 +305,7 @@ class AuthViewModel @Inject constructor(
     fun onGoogleAnswered(outcome: GoogleOutcome) {
         if (googleState.value == null) return
         googleState.value = null
-        googleJob = viewModelScope.launch {
+        formJob = viewModelScope.launch {
             val result = twoFactorOr { google.complete(outcome) }
             formState.value = FormState(result = result.takeUnless { it == AuthResult.Success || it == AuthResult.GoogleCancelled })
         }
@@ -279,11 +319,10 @@ class AuthViewModel @Inject constructor(
 
     private fun startInBrowser(provider: BrowserSignIn, start: suspend () -> GitHubStart) {
         if (formState.value.busy) return
-        formState.value = FormState(busy = true)
-        noticeState.value = null
+        takeForm()
         // One browser flow at a time: a late redirect of the other provider finds nothing waiting.
         BrowserSignIn.entries.filter { it != provider }.forEach(::cancelBrowserFlow)
-        viewModelScope.launch {
+        formJob = viewModelScope.launch {
             when (val started = start()) {
                 is GitHubStart.Open -> {
                     opening = provider
@@ -351,14 +390,16 @@ class AuthViewModel @Inject constructor(
         }
         inBrowser = null
         completing = true
-        formState.value = FormState(busy = true)
-        // Every provider ends in the same two-factor challenge as the password (UL-512).
-        val result = try {
-            twoFactorOr { complete(uri) }
-        } finally {
-            completing = false
+        takeForm()
+        // Every provider ends in the same two-factor challenge as the password (UL-512). A job of its own: the end
+        // of the sign-in stops it, and not the wait for the next redirect.
+        val job = viewModelScope.launch {
+            val result = twoFactorOr { complete(uri) }
+            formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })
         }
-        formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })
+        formJob = job
+        job.join()
+        completing = false
     }
 
     fun signIn(email: String, password: String) = submit { twoFactorOr { repository.signIn(email, password) } }
@@ -488,20 +529,25 @@ class AuthViewModel @Inject constructor(
     fun resendConfirmation() = submit(Notice.CONFIRMATION_SENT) { repository.resendConfirmation() }
 
     fun signOut() {
+        if (repository.isSigningOut) return
         // Nothing of this session must go on into the signed-out screen.
         formJob?.cancel()
         formState.value = FormState()
-        passkeyJob?.cancel()
+        addPasskeyJob?.cancel()
         passkeyState.value = null
-        googleJob?.cancel()
         googleState.value = null
         addPasskeyState.value = FormState()
+        noticeState.value = null
         // Started at once: a screen closed right after the tap must not drop the sign-out.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (!repository.signOut()) return@launch
-            formState.value = FormState()
-            noticeState.value = null
-            destinationState.value = null
+            try {
+                repository.signOut()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Room failed. The session is over all the same, and the erase is repeated without this screen.
+            }
+            // Nothing is reset here: the next person may be signing in already. The end of the sign-in did it.
         }
     }
 
@@ -512,12 +558,13 @@ class AuthViewModel @Inject constructor(
 
     private fun submit(onSuccess: Notice? = null, action: suspend () -> AuthResult) {
         if (formState.value.busy) return
-        formState.value = FormState(busy = true)
-        noticeState.value = null
+        val signIn = repository.signIn
+        takeForm(signIn)
         formJob = viewModelScope.launch {
             val result = action()
             formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })
-            if (result == AuthResult.Success) noticeState.value = onSuccess
+            // Only to the one who asked: the address may be the last account's by now.
+            if (result == AuthResult.Success && repository.signIn == signIn) noticeState.value = onSuccess
         }
     }
 

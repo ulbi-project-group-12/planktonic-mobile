@@ -42,6 +42,7 @@ import app.mobile.ui.auth.TwoFactorScreen
 import app.mobile.ui.auth.recoveryTime
 import app.mobile.ui.profile.ProfileMainScreen
 import app.mobile.ui.theme.AppTheme
+import app.mobile.ui.workspace.JoinDialog
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -325,6 +326,21 @@ class TwoFactorRecoveryScreenTest {
         assertEquals(listOf("135790"), submitted)
         assertTrue("the address field is saved", "" in saved())
         assertFalse("135790" in saved())
+    }
+
+    @Test
+    fun aPastedInviteLinkIsNotInSavedState() {
+        compose.setContent {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                AppTheme { JoinDialog(onJoin = { submitted += it; false }, onDismiss = {}) }
+            }
+        }
+        val pasted = "https://app.example.com/invite/secret"
+        compose.onNodeWithText("Invitation link").performTextInput(pasted)
+        compose.onNodeWithText("Open").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(pasted), submitted)
+        assertFalse("what is said of it goes with it", saved().any { it == pasted || it == true })
     }
 
     @Test

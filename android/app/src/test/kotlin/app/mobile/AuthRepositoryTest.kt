@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.advanceTimeBy
@@ -231,6 +232,43 @@ class AuthRepositoryTest {
             assertEquals(listOf("cleared:none"), hookCalls)
             assertNull(store.tokens.value)
         }
+    }
+
+    @Test
+    fun aSecondSignOutWhileTheCachesAreClearedClearsThemOnce() = runTest {
+        repository.beginSession(Tokens("a1", "r1"))
+        hookCalls.clear()
+        hookGate = CompletableDeferred()
+        val first = async { repository.signOut() }
+        runCurrent()
+        val second = async { repository.signOut() }
+        runCurrent()
+        assertEquals("the first is in the hooks", listOf("cleared:none"), hookCalls)
+        hookGate?.complete(Unit)
+
+        assertTrue(first.await())
+        assertFalse(second.await())
+        assertEquals(listOf("cleared:none"), hookCalls)
+    }
+
+    @Test
+    fun theNextPersonIsNotSigningOut() = runTest {
+        repository.beginSession(Tokens("a1", "r1"))
+        logout.answer = { awaitCancellation() }
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch { repository.signingOut.collect(seen::add) }
+        runCurrent()
+        val late = async { repository.signOut() }
+        runCurrent()
+        assertTrue(repository.isSigningOut)
+
+        // Somebody else signs in while the request of the last one is still out.
+        repository.beginSession(Tokens("b1", "s1"))
+        runCurrent()
+        assertFalse(repository.isSigningOut)
+        assertFalse(late.await())
+        runCurrent()
+        assertEquals(listOf(false, true, false), seen)
     }
 
     @Test

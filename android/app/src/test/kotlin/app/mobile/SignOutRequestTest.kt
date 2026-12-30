@@ -209,6 +209,18 @@ class SignOutRequestTest {
     }
 
     @Test
+    fun aLogoutWithoutAnAnswerIsLogged() = runTest {
+        release = CountDownLatch(1)
+        val repository = repository()
+        repository.beginSession(Tokens("a1", "r1"))
+
+        assertTrue(repository.signOut())
+
+        assertEquals(10_000, testScheduler.currentTime)
+        assertEquals(listOf("logout: no answer in 10 s"), logged)
+    }
+
+    @Test
     fun withoutAnAnswerTheLocalSessionStillEnds() {
         signOut()
         assertTrue("the request was sent", received.isNotEmpty())

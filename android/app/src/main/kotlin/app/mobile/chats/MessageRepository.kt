@@ -17,6 +17,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.auth.contextOfOwnWork
 import app.mobile.auth.leaving
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelHistoryEntity
@@ -48,7 +49,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -633,7 +633,7 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun SignedIn.schedulePendingAttachmentsRepair(channelId: String) {
         val key = channelId.lowercase()
-        val scope = CoroutineScope(currentCoroutineContext().minusKey(Job))
+        val scope = CoroutineScope(contextOfOwnWork())
         val run = synchronized(repairLock) {
             repairRuns[key]?.let { running ->
                 running.again = true

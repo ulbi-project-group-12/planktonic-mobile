@@ -110,7 +110,7 @@ Versions without a path in their filter leave its links to the browser.
   (`ResetLinkInBrowser`): the default one, else the only one, else the only preinstalled one. If there is no
   such browser, or it did not open, the update screen lists the browsers and the person picks one: any app
   can declare itself a browser, so none gets the token unasked. Not the system chooser: where this app is
-  verified for the link, it may be the only app offered there. A new password on its way is waited for.
+  verified for the link, it may be the only app offered there. A new password on its way is waited for, and the screen says so.
 
 ## Architecture
 
@@ -133,7 +133,13 @@ Versions without a path in their filter leave its links to the browser.
   treats as reuse and answers by ending the session. Calls that waited for a failed refresh fail with
   it. The refresh call has its own client (`auth/SessionClients.kt`): no authenticator, 20 seconds at
   most, and its own OkHttp dispatcher, since the waiting calls may hold every place of the shared one. Sign-out revokes the session (`POST /api/auth/logout`), then clears it locally,
-  even offline or when no answer comes within 10 seconds.
+  even offline or when no answer comes within 10 seconds. While it runs the button waits, also on a recreated
+  screen (`AuthRepository.signingOut`, UL-1017). If Room fails in the erase, the person is on the sign-in screen
+  all the same and `AccountCleanup` repeats it at once and at every start. A notice ("Email confirmed") belongs
+  to the sign-in it was asked in and never shows in another; so do a form and its result. If Room fails when a
+  session is stored (`SessionNotStoredException`), nobody is signed in and the form says "unavailable". What the
+  server took for that session is spent: a password can be sent again, a two-factor ticket leads back to the
+  password, a letter's link or code needs a new letter, and GitHub, Google, Apple and a passkey start again.
 - **One sign-in per piece of work** (UL-783, `auth/SignInCalls.kt`): Hilt provides every API that needs a
   session only as a `SessionApi`, which can be called nowhere but inside `SignIns.bound { }`. The block
   belongs to the sign-in of the moment it starts, so put it around the whole action or job. Its requests go
@@ -142,7 +148,8 @@ Versions without a path in their filter leave its links to the browser.
   `SignInChangedException`, which `boundOr` turns into a quiet result. A token refresh keeps the sign-in.
   Whatever an answer changes on the device goes through `write { }`, which excludes the purge at an account
   change and is not cut by a cancellation. Take a repository's own lock inside `write`, never around it;
-  keep requests and other `write`s out of it. Public routes use the plain `Retrofit`, without a token.
+  keep requests and other `write`s out of it: a `write` or `SignIns.change` inside another one fails at once in
+  a debug build, and in a release runs under the lock that is held already (`Mutex.alone`). Public routes use the plain `Retrofit`, without a token.
 - **Adaptive layout** (UL-536): `ui/main/MainScaffold.kt` is a `NavigationSuiteScaffold` — a bottom
   bar on a phone, a rail from 600dp — chosen from the window size, never the device type, with
   "New message" in the primary action slot. Chats are list-detail with Navigation 3
@@ -831,6 +838,11 @@ Versions without a path in their filter leave its links to the browser.
   `POST /api/me/push-devices` (UL-496) on every launch while signed in, after every sign-in and on
   every new token (and when the app comes to the front, at most hourly per sign-in); the server drops the device
   with the session, and sign-out also deletes the token (retried at the next launch when offline).
+  A registration ends with its sign-in, so one without an answer never holds up the next one's. The sign-out
+  waits for the deletion for 5 seconds at most, but the deletion keeps its lock to the end (UL-1017). A sign-in
+  meanwhile first sends the token that is about to go, without the lock: a server that did not hear of the
+  sign-out moves it to the new session, so the last person's pushes stop at once. Only after the deletion it
+  registers the new token, never at the same time: the server keeps one token for a session, the last it got.
   Pushes are not shown while signed out.
   On Android 13+ a card above the conversations explains notifications before the system dialog.
   Notifications go to the "Messages" channel, one per conversation; a tap opens that conversation,

@@ -10,6 +10,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.auth.contextOfOwnWork
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
@@ -19,7 +20,6 @@ import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -261,7 +261,7 @@ class ConversationRepository @Inject constructor(
      */
     suspend fun refresh(slug: String) = signIns.bound {
         // No children of this load: the first failure ends it at once, and what the other list then says is still heard.
-        val beside = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
+        val beside = CoroutineScope(contextOfOwnWork() + SupervisorJob())
         try {
             readList(slug, presence?.listAsked() ?: 0, beside)
         } catch (cancelled: CancellationException) {

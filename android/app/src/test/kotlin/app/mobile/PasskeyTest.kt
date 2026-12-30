@@ -12,6 +12,7 @@ import app.mobile.auth.PasskeyStart
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.ui.auth.Notice
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -43,7 +44,7 @@ class FakePasskeyApi : PasskeySignInApi, PasskeyApi {
     val registrations = mutableListOf<JsonObject>()
     var signInOptionsAnswer: () -> JsonObject = { Json.parseToJsonElement("""{"options":$REQUEST_OPTIONS}""").jsonObject }
     var signInAnswer: () -> TokenResponse = { TokenResponse(accessToken = "a-pk", refreshToken = "r-pk") }
-    var registrationOptionsAnswer: () -> JsonObject = { Json.parseToJsonElement("""{"options":$CREATION_OPTIONS}""").jsonObject }
+    var registrationOptionsAnswer: suspend () -> JsonObject = { Json.parseToJsonElement("""{"options":$CREATION_OPTIONS}""").jsonObject }
     var registerAnswer: () -> JsonObject = { JsonObject(emptyMap()) }
 
     override suspend fun signInOptions(): JsonObject = signInOptionsAnswer()
@@ -245,6 +246,34 @@ class PasskeyTest {
         advanceUntilIdle()
 
         assertNull(viewModel.passkeyPrompt.value)
+        assertFalse(viewModel.addPasskeyForm.value.busy)
+    }
+
+    @Test
+    fun theEndByTheServerDropsAPendingPromptAndALateResult() = runTest {
+        store.save(Tokens("a", "r"))
+        val viewModel = viewModel()
+        viewModel.addPasskey("correct horse battery", "")
+        advanceUntilIdle()
+        store.rotate("r", null)
+        advanceUntilIdle()
+        assertNull(viewModel.passkeyPrompt.value)
+        assertFalse(viewModel.addPasskeyForm.value.busy)
+
+        store.save(Tokens("b", "s"))
+        val out = CompletableDeferred<Unit>()
+        api.registrationOptionsAnswer = {
+            out.await()
+            throw IOException("offline")
+        }
+        viewModel.addPasskey("correct horse battery", "")
+        advanceUntilIdle()
+        store.rotate("s", null)
+        advanceUntilIdle()
+        out.complete(Unit)
+        advanceUntilIdle()
+        assertNull(viewModel.passkeyPrompt.value)
+        assertNull(viewModel.addPasskeyForm.value.result)
         assertFalse(viewModel.addPasskeyForm.value.busy)
     }
 }

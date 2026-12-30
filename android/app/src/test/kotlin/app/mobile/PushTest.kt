@@ -11,9 +11,14 @@ import app.mobile.push.PushState
 import app.mobile.push.PushTarget
 import app.mobile.push.PushTokenSource
 import app.mobile.push.RegisterPushDeviceRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runCurrent
@@ -245,6 +250,254 @@ class PushTest {
         store.save(Tokens("a2", "r2"))
         runCurrent()
         assertEquals(listOf("fcm-1", "fcm-2"), api.registered.map { it.token })
+    }
+
+    @Test
+    fun aNewTokenWithoutAnAnswerDoesNotHoldTheNextSignInsRegistration() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val hanging = object : PushDevicesApi {
+            override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
+                api.register(body)
+                if (body.token == "fcm-new") awaitCancellation()
+                return api.answer()
+            }
+        }
+        val registrar = PushRegistrar(source, SessionApi(hanging), store.signIns, state, "1.2.3", backgroundScope)
+        registrar.start()
+        runCurrent()
+        registrar.onNewToken("fcm-new")
+        // Waits behind it, and goes with it.
+        registrar.onForeground()
+        registrar.onNewToken("fcm-old")
+        runCurrent()
+        store.signIns.change {
+            registrar.onSignOut()
+            store.save(Tokens("a2", "r2"))
+        }
+        runCurrent()
+
+        assertEquals(0, testScheduler.currentTime)
+        assertEquals(listOf("fcm-1", "fcm-new", "fcm-2"), api.registered.map { it.token })
+    }
+
+    /** As FCM: it deletes to the end, also when nobody waits, and gives out the old token until then. */
+    private class SlowPushTokenSource(private val scope: CoroutineScope, private val millis: Long, var fails: Boolean = false) : PushTokenSource {
+        override val available = true
+        var current = "fcm-1"
+        var deletions = 0
+
+        override fun prepare() = Unit
+
+        override suspend fun token(): String = current
+
+        override suspend fun delete() {
+            deletions++
+            scope.async {
+                delay(millis)
+                if (!fails) current = "fcm-${deletions + 1}"
+            }.await()
+            if (fails) throw IOException("offline")
+        }
+    }
+
+    @Test
+    fun duringASlowDeletionTheNextPersonTakesTheTokenOverAndThenRegistersTheNewOne() = runTest {
+        val phone = SlowPhone(this)
+        phone.signIn("a")
+        phone.signOut()
+        assertEquals("the sign-out waits no longer", 5_000, testScheduler.currentTime)
+
+        phone.signIn("b")
+        assertEquals("at once", listOf("a fcm-1", "b fcm-1"), phone.sent)
+        advanceTimeBy(14_999)
+        assertEquals("not before the deletion is over", 2, phone.sent.size)
+        advanceTimeBy(2)
+        assertEquals(listOf("a fcm-1", "b fcm-1", "b fcm-2"), phone.sent)
+        assertTrue(state.registered)
+    }
+
+    /** A phone whose deletion takes 20 seconds; [sent] is what reached the server, in order. */
+    private inner class SlowPhone(
+        private val test: TestScope,
+        val source: SlowPushTokenSource = SlowPushTokenSource(test.backgroundScope, 20_000),
+        private val asked: PushTokenSource = source,
+    ) {
+        val store = MemoryTokenStore()
+        val sent = mutableListOf<String>()
+        var answer: suspend (String) -> Unit = {}
+        private val devices = object : PushDevicesApi {
+            override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
+                sent += "${store.current.tokens.accessToken} ${body.token}"
+                answer(sent.last())
+                return PushDeviceResponse("id")
+            }
+        }
+        val registrar = PushRegistrar(asked, SessionApi(devices), store.signIns, state, "1.2.3", test.backgroundScope).also {
+            it.start()
+            test.runCurrent()
+        }
+
+        suspend fun signIn(who: String) {
+            store.signIns.change { store.save(Tokens(who, "r-$who")) }
+            test.runCurrent()
+        }
+
+        suspend fun signOut() = store.signIns.change {
+            store.save(null)
+            registrar.onSignOut()
+        }
+    }
+
+    @Test
+    fun theThirdPersonTakesTheTokenOverFromTheSecond() = runTest {
+        val phone = SlowPhone(this)
+        phone.signIn("a")
+        phone.signOut()
+        phone.signIn("b")
+        phone.signOut()
+        phone.signIn("c")
+        assertEquals(listOf("a fcm-1", "b fcm-1", "c fcm-1"), phone.sent)
+        advanceTimeBy(60_000)
+
+        assertEquals(listOf("c fcm-2"), phone.sent.drop(3))
+        assertEquals("the second one found nothing to do", 1, phone.source.deletions)
+        assertTrue(state.registered)
+    }
+
+    @Test
+    fun aFailedTakeOverIsTriedAgainWhileTheDeletionRuns() = runTest {
+        val phone = SlowPhone(this)
+        phone.signIn("a")
+        phone.signOut()
+        phone.answer = { throw IOException("offline") }
+        phone.signIn("b")
+        phone.answer = {}
+        advanceTimeBy(2_001)
+        assertEquals(listOf("b fcm-1", "b fcm-1"), phone.sent.drop(1))
+        advanceTimeBy(60_000)
+        assertEquals(listOf("b fcm-2"), phone.sent.drop(3))
+    }
+
+    /** One token per session: a take-over that lands after the new token would remove it. */
+    @Test
+    fun theNewTokenWaitsForASlowTakeOver() = runTest {
+        val phone = SlowPhone(this)
+        phone.signIn("a")
+        phone.signOut()
+        val slow = CompletableDeferred<Unit>()
+        phone.answer = { if (it == "b fcm-1") slow.await() }
+        phone.signIn("b")
+        advanceTimeBy(60_000)
+        assertEquals(listOf("a fcm-1", "b fcm-1"), phone.sent)
+        slow.complete(Unit)
+        runCurrent()
+        assertEquals("b fcm-2", phone.sent.last())
+    }
+
+    @Test
+    fun aDeletionThatFailsLateLeavesTheTokenWithTheNewPerson() = runTest {
+        val phone = SlowPhone(this, SlowPushTokenSource(backgroundScope, 20_000, fails = true))
+        phone.signIn("a")
+        phone.signOut()
+        phone.signIn("b")
+        advanceTimeBy(60_000)
+        assertEquals(listOf("a fcm-1", "b fcm-1", "b fcm-1"), phone.sent)
+        assertTrue(state.registered)
+    }
+
+    @Test
+    fun aTokenAnnouncedDuringTheDeletionIsNotSentAfterTheNewOne() = runTest {
+        val phone = SlowPhone(this)
+        phone.signIn("a")
+        phone.signOut()
+        phone.signIn("b")
+        phone.registrar.onNewToken("fcm-1")
+        advanceTimeBy(60_000)
+        assertEquals("fcm-2", phone.source.current)
+        assertEquals(setOf("b fcm-2"), phone.sent.drop(2).toSet())
+    }
+
+    @Test
+    fun aNewTokenIsNeverSentWithoutTheMark() = runTest {
+        val read = CompletableDeferred<Unit>()
+        val slow = SlowPushTokenSource(backgroundScope, 20_000)
+        val waiting = object : PushTokenSource by slow {
+            override suspend fun token(): String {
+                if (slow.deletions == 1) read.await()
+                return slow.token()
+            }
+        }
+        val phone = SlowPhone(this, slow, waiting)
+        phone.signIn("a")
+        phone.signOut()
+        phone.signIn("b")
+        advanceTimeBy(60_000)
+        phone.answer = { awaitCancellation() }
+        read.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("a fcm-1", "b fcm-2"), phone.sent)
+
+        phone.signOut()
+        advanceTimeBy(60_000)
+        assertEquals("the new token is deleted too", 2, slow.deletions)
+    }
+
+    /** The process ended during the deletion: the mark is still there, and the next one deletes while somebody signs in. */
+    @Test
+    fun aDeletionAtTheStartDoesNotHoldUpWhoSignsIn() = runTest {
+        state.registered = true
+        val phone = SlowPhone(this)
+        assertEquals(1, phone.source.deletions)
+        phone.signIn("b")
+        assertEquals(listOf("b fcm-1"), phone.sent)
+        assertTrue("until it is over", state.registered)
+        advanceTimeBy(60_000)
+        assertEquals(listOf("b fcm-1", "b fcm-2"), phone.sent)
+        assertTrue(state.registered)
+    }
+
+    @Test
+    fun aSecondSignOutHookDeletesNothingTwice() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val slow = SlowPushTokenSource(backgroundScope, 7_000)
+        val registrar = registrar(store, slow)
+        registrar.start()
+        runCurrent()
+        store.signIns.change {
+            store.save(null)
+            registrar.onSignOut()
+        }
+        // As [AuthRepository.beginSession] does right after it.
+        store.signIns.change {
+            registrar.onSignOut()
+            store.save(Tokens("b", "s"))
+        }
+        advanceTimeBy(60_000)
+
+        assertEquals(1, slow.deletions)
+        assertEquals("fcm-2", api.registered.last().token)
+        assertTrue(state.registered)
+    }
+
+    /** UL-783: the mark would have the next launch delete a token that no session has. */
+    @Test
+    fun aTokenReadAfterTheEndLeavesNoMark() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val read = CompletableDeferred<Unit>()
+        val waiting = object : PushTokenSource by source {
+            override suspend fun token(): String {
+                read.await()
+                return "fcm-1"
+            }
+        }
+        val registration = async { registrar(store, waiting).register() }
+        runCurrent()
+        store.save(null)
+        read.complete(Unit)
+
+        assertFalse(registration.await())
+        assertFalse(state.registered)
+        assertTrue(api.registered.isEmpty())
     }
 
     /** UL-619, from the gate of #109: whoever waits for a replaced opening is told at once. */
