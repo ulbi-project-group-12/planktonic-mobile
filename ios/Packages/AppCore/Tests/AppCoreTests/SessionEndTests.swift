@@ -443,6 +443,27 @@ struct SessionEndTests {
         #expect(await until { feed.closings > 0 })
     }
 
+    /// The same while nobody has opened the channel in this sign-in.
+    @Test func aRefusedSearchIsHeardWithoutAFeed() async throws {
+        let device = await Device.started()
+        await device.server.fail(.answerLost)
+        _ = try #require(device.app.feed().send("stored").id)
+        await device.settle(until: .failed)
+        await device.app.forceOut()
+        await device.server.failSearch(true)
+        await signIn("ada", on: device)
+        #expect(await until { await device.server.searches == 1 })
+        await quiet()
+        let directory = device.app.directory
+        #expect(directory.title(for: World.general) == "general")
+        await device.server.failSearch(false)
+        await device.server.refuseMessages(true, of: World.general)
+        await device.server.failLists(true)
+        await device.app.session.refreshProfile()
+        #expect(await until { directory.isClosed(World.general) })
+        #expect(directory.title(for: World.general) == nil)
+    }
+
     /// What was written long after the session cannot be it: the search ends there.
     @Test func theSearchEndsADayAfterTheSession() async throws {
         let device = await Device.started()

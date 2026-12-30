@@ -136,6 +136,8 @@ public final class MessageChanges {
     /// Bumped by a refusal: an answer asked for before it no longer counts.
     private var refusals = 0
     private var tries = RefusedTries()
+    /// When the channel was last refused, whoever had asked.
+    @ObservationIgnored private var refusedAt = 0
 
     init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String, isConversation: Bool
@@ -451,6 +453,8 @@ public final class MessageChanges {
 
     func noteChannelGranted() { tries.noteLetIn() }
 
+    func noteChannelRefused() { refusedAt = SavedOrder.next() }
+
     func renewTries() { tries = RefusedTries() }
 
     private func readModeration() async {
@@ -479,7 +483,8 @@ public final class MessageChanges {
             target?.noteRefusal(error, askedAt: askedAt)
             throw error
         }
-        renewTries()
+        // From before the last refusal it proves nothing.
+        if askedAt > refusedAt { renewTries() }
         // Opened before the lists said what it is.
         if ["DM", "GROUP"].contains(channel._type) { return try await isWorkspaceAdmin() }
         return channel.canManageChannel

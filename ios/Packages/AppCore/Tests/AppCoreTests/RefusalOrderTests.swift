@@ -18,7 +18,7 @@ private func event(_ name: String, _ argument: String) -> SocketEvent {
 /// A channel of three messages. Every request about it is answered twice over: what the answer says is fixed at one moment
 /// (`serve`), and it comes back at another (`send back`), both in any order.
 private actor RefusalServer: ClientTransport {
-    enum Kind { case page, mark, thread, pins, pin, reaction, marks, save, members, right }
+    enum Kind { case page, mark, thread, pins, pin, reaction, marks, save, members, right, send, reply, list }
     struct Request {
         let kind: Kind
         let line: String
@@ -31,13 +31,14 @@ private actor RefusalServer: ClientTransport {
     private(set) var asked: [Request] = []
     private var gates: [Int: CheckedContinuation<Void, Never>] = [:]
     private var isHolding = false
+    private var holdsLists = false
     private var isReadable = true
     private var faults: [Int] = []
     private var pinned: Set<Int> = [2]
     private(set) var hasReacted = false
     private(set) var hasSaved = false
 
-    func hold() { isHolding = true }
+    func hold(lists: Bool = false) { (isHolding, holdsLists) = (true, lists) }
     func set(readable: Bool) { isReadable = readable }
     /// The next request served meets this status instead.
     func fail(_ status: Int) { faults.append(status) }
@@ -53,7 +54,7 @@ private actor RefusalServer: ClientTransport {
         if let status = faults.popLast() {
             let limit = status == 429 ? #","retryAfterMs":40000"# : ""
             asked[index].answer = (status, #"{"code":"\#(status == 429 ? "request.rate_limited" : "server.internal")"\#(limit)}"#)
-        } else if !isReadable {
+        } else if !isReadable, request.kind != .list {
             asked[index].answer = (404, #"{"code":"channel.not_found"}"#)
         } else {
             asked[index].answer = answer(request)
@@ -104,6 +105,9 @@ private actor RefusalServer: ClientTransport {
             return (204, "")
         case .members: return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
         case .right: return (503, "")
+        // The outbox tries again by itself, whatever feeds there are.
+        case .send, .reply: return (503, "")
+        case .list: return (200, other(line))
         case .mark:
             return (200, #"{"channelId":"\#(channel)","lastReadSeq":"3","unreadCount":0,"mentionCount":0}"#)
         case .thread:
@@ -128,13 +132,16 @@ private actor RefusalServer: ClientTransport {
         if path.hasSuffix("/projects") {
             return #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#
         }
-        if path.hasSuffix("/projects/BE/channels") {
+        if path.hasSuffix("/projects/BE/channels"), !path.contains("/workspaces/other/") {
             return #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"3","unreadCount":0,"mentionCount":0}]"#
         }
         return "[]"
     }
 
-    private func kind(_ path: String) -> Kind? {
+    private func kind(_ path: String, isPost: Bool) -> Kind? {
+        if holdsLists, path.hasSuffix("/workspaces/team/projects/BE/channels") { return .list }
+        if isPost, path.hasSuffix("/channels/\(channel)/messages") { return .send }
+        if isPost, path.hasSuffix("/replies") { return .reply }
         if path.contains("/reactions/") { return .reaction }
         if path.hasSuffix("/channels/\(channel)/saved-messages") { return .marks }
         if path.hasSuffix("/saved") { return .save }
@@ -152,9 +159,10 @@ private actor RefusalServer: ClientTransport {
     ) async throws -> (HTTPResponse, HTTPBody?) {
         let path = request.path ?? ""
         var answer = (status: 200, text: "")
-        if let kind = kind(path) {
+        if let kind = kind(path, isPost: request.method == .post) {
             let index = asked.count
             asked.append(Request(kind: kind, line: "\(request.method.rawValue) \(path)"))
+            await stopAtCap(asked.count, limit: 2_000)
             // The names are asked for once, unless they are refused: that answer is out from the start.
             if isHolding || kind == .members { await withCheckedContinuation { gates[index] = $0 } } else { sendBack(index) }
             answer = asked[index].answer!
@@ -386,8 +394,210 @@ private final class RefusalChaos {
     }
 }
 
+/// UL-1076. The same without a feed that is always there: messages and replies outlive it, lists of any age land, and a feed
+/// is made at any moment. After a refusal the channel has no name, is no target and shows nothing until something asked
+/// for later was let in: a list for the name, a page or a read mark for all of it.
+@MainActor
+private final class AccessChaos {
+    private let seed: UInt64
+    private var random: SeededRandom
+    private let server = RefusalServer()
+    private let clock = ManualClock()
+    private let screen = MessageFeed.ReadingScreen(window: UUID())
+    private let directory: ChannelDirectory
+    private let outbox: Outbox
+    private var log: [String] = []
+    private var isHere = false
+    /// Requests from this number on were made after the last refusal was heard; nil: none was.
+    private var from: Int?
+    /// Nothing asked for since was let in: no page and no read mark; no list either.
+    private var (isRefused, isUnnamed) = (false, false)
+    /// No feed was there when a later list named the channel, or another workspace came: the refusal is forgotten, with all
+    /// that was known.
+    private var isFresh = false
+
+    init(seed: UInt64) {
+        self.seed = seed
+        random = SeededRandom(mixing: seed)
+        let session: SessionClient = client(server, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let outbox = Outbox(client: session.current, accountID: ada, clock: clock)
+        self.outbox = outbox
+        directory = ChannelDirectory(client: session, outbox: { outbox }, clock: clock)
+    }
+
+    private var text: Comment { "seed \(seed): \(log.joined(separator: ", "))" }
+    private func pick(_ count: Int) -> Int { Int.random(in: 0..<count, using: &random) }
+    private var feed: MessageFeed? { directory.keptFeed(channel) }
+
+    func run() async {
+        await directory.load(workspace: "team")
+        if pick(2) == 0 { visit() }
+        await quiet()
+        await server.hold(lists: true)
+        for _ in 0..<60 {
+            await step()
+            await quiet(rounds: 2)
+            check()
+        }
+        await server.heal()
+        await server.set(readable: true)
+        _ = await goOn(seconds: 1) { false }
+        // By itself without a feed. One that is off screen has asked once for each list, and lists that failed wait for a
+        // connection.
+        if feed != nil || directory.loadFailure != nil { Task { await directory.load(workspace: "team") } }
+        let isNamed = await goOn(seconds: 200) { self.directory.title(for: channel) == "general" && self.directory.reaches(channel) }
+        #expect(isNamed, "no name: \(text)")
+        if feed == nil || !isHere { visit() }
+        let isBack = await goOn(seconds: 200) {
+            guard let feed = self.feed, !feed.isClosed else { return false }
+            // The first page met a server in trouble: the reader presses "Try again". Not for a refusal that is over.
+            if let failure = feed.loadFailure, failure != .workspaceNotFound { Task { await feed.retryOpen() } }
+            return feed.timeline.count { $0.seq != nil } == 3
+        }
+        #expect(isBack, "it does not come back: \(text)")
+        // A message the server is in trouble with goes on for so long.
+        _ = await goOn(seconds: 6_000, step: 60) { false }
+        let count = await server.asked.count
+        _ = await goOn(seconds: 600, step: 60) { false }
+        #expect(await server.asked.count == count, "it goes on asking: \(text)")
+        #expect(directory.title(for: channel) == "general" && feed?.isClosed == false, text)
+    }
+
+    private func visit() {
+        isHere = true
+        guard let feed = directory.feed(for: channel, authorID: ada) else { return }
+        feed.setReadingActive(true, on: screen)
+        Task { await feed.beginVisit(unread: directory.unread(for: channel), on: screen) }
+    }
+
+    private func goOn(seconds: Int, step: Int = 1, until isDone: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<seconds / step {
+            for _ in 0..<20 {
+                await quiet(rounds: 2)
+                guard let index = await server.out.first else { break }
+                await answer(index)
+            }
+            check()
+            if isDone() { return true }
+            clock.advance(by: .seconds(step))
+        }
+        return isDone()
+    }
+
+    private func answer(_ index: Int) async {
+        let next = await server.asked.count
+        await server.sendBack(index)
+        let request = await server.asked[index]
+        log.append("\(index) \(request.kind) \(request.answer!.status)")
+        if request.isRefused {
+            refused(next)
+            #expect(await until { self.directory.isClosed(channel) }, "a refusal was not heard: \(text)")
+        } else if request.isLetIn, index >= from ?? 0 {
+            if [.page, .mark].contains(request.kind) { (isRefused, isUnnamed) = (false, false) }
+            if request.kind == .list {
+                isUnnamed = false
+                // Its next feed starts open, and empty.
+                if feed == nil { isFresh = true }
+            }
+        }
+        await quiet(rounds: 2)
+    }
+
+    private func refused(_ next: Int) { (from, isRefused, isUnnamed, isFresh) = (next, true, true, false) }
+
+    private func check() {
+        if isRefused {
+            #expect(isFresh || directory.isClosed(channel), "open after a refusal: \(text)")
+            #expect(isFresh || feed?.isClosed != false, "its feed is open after a refusal: \(text)")
+            let rows = feed?.timeline.count { $0.seq != nil } ?? 0
+            #expect(rows == 0, "\(rows) rows after a refusal: \(text)")
+            #expect(isFresh || feed?.pins.pins == nil && feed?.threads[messageID(1)]?.root == nil, "parts after a refusal: \(text)")
+        }
+        if isUnnamed {
+            #expect(directory.title(for: channel) == nil, "a name after a refusal: \(text)")
+            #expect(!directory.searchableChannels.values.joined().contains { $0.id == channel }, "found after a refusal: \(text)")
+            #expect(isFresh || !directory.reaches(channel), "a target after a refusal: \(text)")
+        }
+    }
+
+    private func step() async {
+        // The channel may have been found lost, and its feed gone with the visit.
+        if feed == nil { isHere = false }
+        switch pick(24) {
+        case 0...6:
+            if let index = await server.out.randomElement(using: &random) { await answer(index) }
+        case 7, 8:
+            if let index = await server.unserved.randomElement(using: &random) {
+                log.append("serves \(index)")
+                await server.serve(index)
+            }
+        case 9, 10:
+            log.append("access lost")
+            await server.set(readable: false)
+        case 11, 12:
+            log.append("access back")
+            await server.set(readable: true)
+        case 13:
+            let status = [429, 503, 0][pick(3)]
+            log.append("fails \(status)")
+            await server.fail(status)
+        case 14, 15:
+            log.append("lists")
+            Task { await directory.load(workspace: "team") }
+        case 16:
+            log.append("another workspace and back")
+            isHere = false
+            isFresh = true
+            await directory.load(workspace: "other")
+            Task { await directory.load(workspace: "team") }
+        case 17:
+            log.append("makes a feed")
+            _ = directory.feed(for: channel, authorID: ada)
+        case 18:
+            log.append(isHere ? "leaves" : "comes")
+            if isHere, let feed {
+                isHere = false
+                feed.readingEnded(on: screen)
+                feed.endVisit(on: screen)
+            } else {
+                visit()
+            }
+        case 19:
+            guard let feed, !feed.isClosed else { return }
+            log.append("sends")
+            _ = feed.send("hello")
+        case 20:
+            guard let feed, !feed.isClosed else { return }
+            log.append("replies")
+            outbox.openComposer(of: messageID(1), in: feed)
+            guard let composer = feed.threadComposers[messageID(1)] else { return }
+            composer.draft = "a reply"
+            _ = composer.send()
+        case 21:
+            guard let feed else { return }
+            log.append("marks, tries again")
+            Task { try? await feed.postReadMark(3) }
+            Task { _ = await feed.retryOpen() }
+        case 22:
+            log.append("a screen is refused")
+            directory.noteRefused(channel, askedAt: SavedOrder.next())
+            refused(await server.asked.count)
+        default:
+            let seconds = [1, 5, 70][pick(3)]
+            log.append("\(seconds) s")
+            clock.advance(by: .seconds(seconds))
+        }
+        await quiet(rounds: 2)
+    }
+}
+
 @MainActor
 struct RefusalOrderTests {
+    /// 400 orders too.
+    @Test(arguments: 0..<40) func aRefusalHidesTheChannelWithAFeedOrWithout(part: UInt64) async {
+        for seed in 0..<10 { await AccessChaos(seed: part * 10 + UInt64(seed)).run() }
+    }
+
     /// 400 orders, 40 of them at a time.
     @Test(arguments: 0..<40) func anyOrderShowsNothingFromBeforeARefusal(part: UInt64) async {
         for seed in 0..<10 { await RefusalChaos(seed: part * 10 + UInt64(seed)).run() }

@@ -75,6 +75,9 @@ public final class Outbox {
     let pinsPause = ListsPause()
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
+    /// The server refused a channel to a message, a reply or a search of this sign-in, asked for at that moment. Most of
+    /// them need no feed, so the directory hears it (`ChannelDirectory.noteRefused`), which knows whether there is one.
+    @ObservationIgnored var onRefused: (@MainActor (_ channelID: String, _ askedAt: Int) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
     /// restored is sent without the user.
@@ -813,7 +816,7 @@ public final class Outbox {
                 }
             } catch {
                 guard !retired else { return }
-                feeds[channelID]?.feed?.noteRefusal(error, askedAt: askedAt)
+                noteRefusal(error, askedAt: askedAt, in: channelID)
                 let status = error.apiError?.status
                 let refused = status.map(Self.refusals.contains) ?? false
                 // The server's own wait, whatever became of this message meanwhile, as long as the sign-in
@@ -917,12 +920,19 @@ public final class Outbox {
                 }
                 if over { return true }
             } catch {
-                if !retired { feeds[channelID]?.feed?.noteRefusal(error, askedAt: askedAt) }
+                noteRefusal(error, askedAt: askedAt, in: channelID)
                 // A refusal or a server error in this channel says nothing about the others.
                 return !retired && error.apiError?.status != nil
             }
         }
         return true
+    }
+
+    /// The answer to a request about the channel that was asked for at [moment], also of a thread's.
+    func noteRefusal(_ error: any Error, askedAt moment: Int, in channelID: String) {
+        guard MessageFeed.closesChannel(error) else { return }
+        // Without a directory (tests, previews) there is one feed.
+        if let onRefused { onRefused(channelID, moment) } else { feeds[channelID]?.feed?.noteRefused(askedAt: moment) }
     }
 
     /// How long to wait before attempt [attempt] + 1: the backoff, or what the server asked for if

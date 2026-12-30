@@ -1383,18 +1383,25 @@ public final class MessageFeed: ComposerDraft {
     private func cancelVerification() {
         verification?.cancel()
         verification = nil
+        isCheckAsleep = false
         verificationPause = Self.firstEndPause
     }
 
     /// Fetches the unverified rows again, a page at a time. On screen only: a visit starts it too.
     private func verifyRows() {
         guard verification == nil, needsVerification else { return }
+        isCheckAsleep = true
         verification = Task { [weak self, clock] in
-            if let due = self?.accessPauseEnd, due > clock.now { await clock.pause(until: due) }
-            await Self.pause(clock) { self?.heldUntil }
-            while !Task.isCancelled, let due = await self?.verifyOnce() {
-                await clock.pause(until: due)
+            var due = self?.accessPauseEnd ?? clock.now
+            while true {
+                if due > clock.now { await clock.pause(until: due) }
                 await Self.pause(clock) { self?.heldUntil }
+                // Cancelled, the next one may be asleep already.
+                guard !Task.isCancelled else { return }
+                self?.isCheckAsleep = false
+                guard let next = await self?.verifyOnce(), !Task.isCancelled else { return }
+                self?.isCheckAsleep = true
+                due = next
             }
         }
     }
@@ -1421,8 +1428,17 @@ public final class MessageFeed: ComposerDraft {
     /// The first refusal is checked at once: if the next read disproves it, the rows are back after one
     /// request. When pages go on disagreeing about the access, each check waits longer. A refused part does not count:
     /// its own tries end (`RefusedTries`).
+    /// The end is over with the first read that opens the channel; how long it was counts for the next one.
     private var accessPauseEnd: ContinuousClock.Instant?
     private var accessPause: Duration = .zero
+    /// `verification` waits for its next read: for the end of a pause, or for the server's time.
+    private var isCheckAsleep = false
+
+    /// The channel is open by another read: no check waits on for what kept it closed.
+    private func endPauseOfChecks() {
+        accessPauseEnd = accessPauseEnd.map { min($0, clock.now) }
+        if isCheckAsleep { cancelVerification() }
+    }
 
     private func pauseBeforeCheck() {
         let isRepeated = accessPauseEnd.map { clock.now - $0 < Self.longestEndPause } ?? false
@@ -2082,7 +2098,10 @@ public final class MessageFeed: ComposerDraft {
         refusedRequest = .part
         let wasClosed = accessRefused && !retired
         // Before the pins hear it: they ask for nothing in a closed channel.
-        if wasClosed { accessRefused = false }
+        if wasClosed {
+            accessRefused = false
+            endPauseOfChecks()
+        }
         namesTries.noteLetIn()
         changes.noteChannelGranted()
         for thread in threads.values { thread.noteChannelGranted() }
@@ -2106,6 +2125,8 @@ public final class MessageFeed: ComposerDraft {
         uploads.noteChannelBack()
         if visits > 0 { refreshRight() }
         checkEnd()
+        // The first page was refused, and a read of something else opened the channel.
+        if visits > 0, !loadedOnce, endLoads == 0 { Task { await openAgain() } }
         unsent.noteReopened(channelID)
     }
 
@@ -2170,6 +2191,7 @@ public final class MessageFeed: ComposerDraft {
         tasks.refuse()
         onRefused((moment, refusedAt))
         pins.noteChannelRefused()
+        changes.noteChannelRefused()
         if !accessRefused { lose() }
     }
 
