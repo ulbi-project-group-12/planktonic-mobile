@@ -2,6 +2,7 @@ package app.mobile.auth
 
 import app.mobile.api.apis.SessionsApi
 import app.mobile.di.ApplicationScope
+import app.mobile.di.SingleShot
 import app.mobile.tasks.neverLeft
 import java.io.IOException
 import java.time.Instant
@@ -74,6 +75,8 @@ data class DeviceSessionsState(
 @Singleton
 class DeviceSessions @Inject constructor(
     private val api: SessionApi<SessionsApi>,
+    /** A repeat by OkHttp itself could end a session that has signed in since. */
+    @param:SingleShot private val endApi: SessionApi<SessionsApi>,
     private val signIns: SignIns,
     @param:ApplicationScope private val scope: CoroutineScope,
 ) : SignOutHook {
@@ -142,8 +145,8 @@ class DeviceSessions @Inject constructor(
         } ?: return@work
         val answer = request {
             when (question) {
-                is SessionsToEnd.One -> unlessGone { api { authRevokeSession(question.session.id) } }
-                SessionsToEnd.Others -> api { authRevokeOtherSessions() }
+                is SessionsToEnd.One -> unlessGone { endApi { authRevokeSession(question.session.id) } }
+                SessionsToEnd.Others -> endApi { authRevokeOtherSessions() }
             }
         }
         write {
@@ -248,8 +251,7 @@ class DeviceSessions @Inject constructor(
             else -> Answer.Failed(DevicesFailure.GENERAL, unclear = status >= 500, refused = status == 403 || status == 404)
         }
     } catch (error: IOException) {
-        // OkHttp may have sent it on another connection before; that failure is then a suppressed one.
-        Answer.Failed(DevicesFailure.OFFLINE, unclear = !error.neverLeft() || error.suppressed.isNotEmpty())
+        Answer.Failed(DevicesFailure.OFFLINE, unclear = !error.neverLeft())
     } catch (_: SerializationException) {
         // Not the api's answer: a Wi-Fi sign-in page, for instance.
         Answer.Failed(DevicesFailure.GENERAL, unclear = true)

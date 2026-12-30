@@ -99,7 +99,7 @@ fun answering(body: String): Retrofit {
 
 /** The process's sessions; [scope] runs its work at once, on the caller's thread. */
 fun deviceSessions(store: MemoryTokenStore, api: SessionsApi, scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined)) =
-    DeviceSessions(SessionApi(api), store.signIns, scope)
+    DeviceSessions(SessionApi(api), SessionApi(api), store.signIns, scope)
 
 /** The account's sessions (UL-715): what is ended, what the list says after it, and whose it is. */
 class DeviceSessionsTest {
@@ -298,6 +298,32 @@ class DeviceSessionsTest {
         assertTrue(state.ended is SessionsToEnd.One)
     }
 
+    /** The server had ended them all; a second request would also end the one that signed in after it. */
+    @Test
+    fun anEndIsSentOnceAlsoWhenA503AsksForItAgainAtOnce() {
+        fun json(name: String, current: Boolean = false) =
+            """{"id":"${idOf("session:$name")}","browser":null,"os":null,"signedInAt":"2026-12-01T10:00:00Z","lastActiveAt":"2026-12-01T10:00:00Z","isCurrent":$current}"""
+        for (others in listOf(true, false)) {
+            var rows = listOf(json("phone", current = true), json("laptop"))
+            RepeatingServer(store, onDelete = { rows = listOf(rows.first()) }) { "[${rows.joinToString()}]" }.use { proxy ->
+                val devices = DeviceSessions(
+                    AppModule.sessionsApi(proxy.regular), AppModule.singleShotSessionsApi(proxy.singleShot), store.signIns, CoroutineScope(Dispatchers.Unconfined),
+                )
+                devices.enter()
+                val read = runBlocking { withTimeout(10_000) { devices.state.first { it.sessions != null && !it.loading } } }
+                val question = if (others) SessionsToEnd.Others else SessionsToEnd.One(read.sessions!!.last())
+                devices.ask(question)
+                devices.confirm(question)
+                val end = runBlocking { withTimeout(10_000) { devices.state.first { it.ending == null && it.question == null && (it.ended ?: it.endFailure) != null } } }
+
+                val path = "/api/auth/sessions"
+                assertEquals(listOf("GET $path", "DELETE $path" + if (others) "" else "/${OTHER_LAPTOP.id}", "GET $path"), proxy.requests.toList())
+                assertEquals("the read tells that it worked", question, end.ended)
+                assertEquals(listOf(THIS_PHONE.id), end.sessions?.map { it.id })
+            }
+        }
+    }
+
     /** Over the app's Retrofit and the generated adapters, which throw something else for each of these. */
     @Test
     fun anAnswerThatCannotBeReadIsAFailedLoad() = runBlocking {
@@ -329,16 +355,12 @@ class DeviceSessionsTest {
     }
 
     @Test
-    fun aRequestThatNeverLeftIsAFailureUnlessAnEarlierTryDid() {
+    fun aRequestThatNeverLeftIsAFailure() {
         devices.enter()
         server.onList = { throw UnknownHostException() }
         server.onEnd = { throw UnknownHostException() }
         end(OTHER_LAPTOP.id)
         assertEquals(DevicesFailure.OFFLINE, state.endFailure)
-
-        server.onEnd = { throw UnknownHostException().apply { addSuppressed(IOException("reset")) } }
-        end(OTHER_LAPTOP.id)
-        assertEquals(DevicesFailure.UNCONFIRMED, state.endFailure)
     }
 
     @Test

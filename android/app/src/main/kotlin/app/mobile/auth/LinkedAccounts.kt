@@ -7,6 +7,7 @@ import app.mobile.api.models.AuthStartGithubNativeLinkRequest
 import app.mobile.di.ApplicationScope
 import app.mobile.di.GitHubLinkFlowStore
 import app.mobile.di.OAuthRedirectScheme
+import app.mobile.di.SingleShot
 import java.io.IOException
 import java.time.Instant
 import javax.inject.Inject
@@ -110,6 +111,8 @@ data class LinkedAccountsState(
 class LinkedAccounts @Inject constructor(
     private val github: SessionApi<GithubApi>,
     private val list: SessionApi<LinkedAccountsApi>,
+    /** A repeat by OkHttp itself could unlink an account that was linked since. */
+    @param:SingleShot private val unlinkApi: SessionApi<LinkedAccountsApi>,
     @param:GitHubLinkFlowStore private val pending: PendingGitHubStore,
     private val redirects: OAuthRedirects,
     private val signIns: SignIns,
@@ -364,7 +367,7 @@ class LinkedAccounts @Inject constructor(
     }
 
     private suspend fun SignedIn.unlink(startedIn: Int) {
-        val answer = request { unlessNotLinked { list { authUnlinkGithub() } } }
+        val answer = request { unlessNotLinked { unlinkApi { authUnlinkGithub() } } }
         load()
         write {
             val failure = (answer as? Answer.Failed)?.failure?.takeIf { visit == startedIn }

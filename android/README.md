@@ -879,11 +879,12 @@ Versions without a path in their filter leave its links to the browser.
   in the moment between that read and the request is not noticed.
 - **Devices** (UL-715, `auth/DeviceSessions.kt`, `ui/profile/DevicesScreen.kt`, on the profile tab): the account's
   sessions, ending one, ending all others. This device's is marked and ends through the sign-out only; a list that
-  does not name it is not taken. Nothing is optimistic: a session leaves the list when the server said that it is over
-  (also `auth.session_not_found`), and after every answer, or none, the list is read again. After a lost answer that
-  read decides: gone is ended (of all others, none left), still there is a failure, and if it fails too the screen says that it is not clear. The
-  list is read when the screen opens, on the return to the app and on pull-to-refresh; it is in memory only and goes
-  with the visit and with the sign-in.
+  does not name it is not taken. Nothing is optimistic: a session leaves the list when the server said that it is
+  over (also `auth.session_not_found`), and after every answer, or none, the list is read again. After a lost answer
+  that read decides: gone is ended (of all others, none left), still there is a failure, and if it fails too the
+  screen says that it is not clear. An ending goes through the `@SingleShot` client, as unlinking GitHub does: a
+  repeat by OkHttp could end a session newer than the tap. The list is read when the screen opens, on the return to
+  the app and on pull-to-refresh; it is in memory only and goes with the visit and with the sign-in.
 - **User-Agent** (UL-715): `app/<version> (Android <major>)` on every request to the api. The api stores the system of
   a new session from it, and every device list shows it; sessions from before stay "Unknown device" until the next
   sign-in. The phone's model is not sent, since nothing reads it.

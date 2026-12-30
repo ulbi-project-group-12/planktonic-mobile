@@ -311,7 +311,15 @@ object AppModule {
     fun linkedAccountsApi(retrofit: SessionRetrofit): SessionApi<LinkedAccountsApi> = retrofit.create(LinkedAccountsApi::class.java)
 
     @Provides
+    @SingleShot
+    fun singleShotLinkedAccountsApi(@SingleShot retrofit: SessionRetrofit): SessionApi<LinkedAccountsApi> = retrofit.create(LinkedAccountsApi::class.java)
+
+    @Provides
     fun sessionsApi(retrofit: SessionRetrofit): SessionApi<SessionsApi> = retrofit.create(SessionsApi::class.java)
+
+    @Provides
+    @SingleShot
+    fun singleShotSessionsApi(@SingleShot retrofit: SessionRetrofit): SessionApi<SessionsApi> = retrofit.create(SessionsApi::class.java)
 
     @Provides
     @Singleton
