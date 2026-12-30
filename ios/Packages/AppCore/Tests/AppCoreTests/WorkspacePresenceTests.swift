@@ -139,6 +139,7 @@ private final class SecondRetryHangs: TestAccount {
 private struct App {
     let server = Server()
     let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+    let time = ManualClock()
     let directory: ChannelDirectory
     let store: RealtimeStore
 
@@ -146,7 +147,7 @@ private struct App {
         workspace: String? = "team", connector: any WebSocketConnector = FakeConnector([]),
         clock: any SocketClock = SystemSocketClock(), account: (any RealtimeAccount)? = nil
     ) async {
-        directory = ChannelDirectory(client: client(server, tokens), clock: ManualClock())
+        directory = ChannelDirectory(client: client(server, tokens), clock: time)
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
             clock: clock, account: account, currentUserID: { ada }, token: { "a1" }, refreshToken: {})
@@ -637,6 +638,81 @@ struct WorkspacePresenceTests {
         await app.answer(1, .status(503))
         await app.server.releaseFirstList()
         await loading.value
+        await release(app, switching)
+        // A refusal would be over with these lists, and the presence read again.
+        await quiet()
+        #expect(await app.server.asked.count == 2)
+    }
+
+    /// The direct messages take longer to answer than the load waits after the projects failed.
+    private func loadIsOver(_ app: App) async {
+        await app.server.fail(["/projects": 503, "/direct-messages": 404])
+        await app.server.hold(only: "/team/direct-messages")
+        let listed = await app.server.listsAsked
+        let ended = Flag()
+        Task {
+            await app.directory.load(workspace: "team")
+            await ended.raise()
+        }
+        #expect(await eventually { await app.server.listsAsked >= listed + 3 })
+        #expect(await eventually { app.time.waiting == 1 })
+        app.time.advance(by: .seconds(5))
+        #expect(await eventually { await ended.raised == 1 })
+        #expect(app.directory.loadFailure == .unavailable)
+        #expect(app.shown() == [grace])
+    }
+
+    @Test(arguments: [false, true]) func aRefusalThatComesAfterItsLoadCounts(newerIsOut: Bool) async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        let listed = await app.server.listsAsked
+        let newer = newerIsOut ? Task { _ = await app.directory.load(workspace: "team") } : nil
+        if newerIsOut { #expect(await eventually { await app.server.listsAsked >= listed + 3 }) }
+        await app.server.releaseFirstList()
+        #expect(await eventually { await app.shown() == [] })
+        #expect(app.directory.loadFailure == .unavailable)
+        await app.server.releaseLists()
+        await newer?.value
+        await app.server.fail([:])
+        await app.directory.load(workspace: "team")
+        await app.answer(1, .online([grace]))
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aLateRefusalChangesNothingAfterANewerAnswer() async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        await app.server.hold(only: "/none")
+        await app.server.fail([:])
+        #expect(await app.directory.load(workspace: "team"))
+        await app.server.fail(["/direct-messages": 404])
+        await app.server.releaseFirstList()
+        await quiet()
+        #expect(app.shown() == [grace])
+        #expect(app.directory.loadFailure == nil)
+        #expect(await app.server.asked.count == 1)
+    }
+
+    @Test func aLateFailureOfAnotherKindChangesNothing() async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        await app.server.fail(["/direct-messages": 503])
+        await app.server.releaseFirstList()
+        await quiet()
+        #expect(app.shown() == [grace])
+    }
+
+    @Test func aLateRefusalOfTheWorkspaceLeftBehindSaysNothingOfThisOne() async {
+        let app = await App.connected(online: [grace])
+        await loadIsOver(app)
+        await app.server.fail(["/team/direct-messages": 404])
+        await app.server.hold(only: "/other/direct-messages")
+        let listed = await app.server.listsAsked
+        let switching = Task { _ = await app.directory.load(workspace: "other") }
+        #expect(await eventually { await app.server.listsAsked >= listed + 3 })
+        await app.answer(1, .status(503))
+        await app.server.releaseFirstList()
+        await quiet()
         await release(app, switching)
         // A refusal would be over with these lists, and the presence read again.
         await quiet()

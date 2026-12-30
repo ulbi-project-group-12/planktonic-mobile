@@ -13,14 +13,13 @@ private let direct = "0190f5c4-0000-7000-8000-0000000000d1"
 private actor Lists: ClientTransport {
     private var failures: [String: Int] = [:]
     private var hanging: Set<String> = []
-    /// Cancelled, it answers all the same: the answer was already there.
-    private var late: String?
     private(set) var out: Set<String> = []
     private(set) var asked = 0
+    /// How often one of [hanging] was asked for, and cancelled.
+    private(set) var (hung, cancelled) = (0, 0)
 
     /// Both by the end of the path.
     func set(failures: [String: Int], hanging: Set<String>) { (self.failures, self.hanging) = (failures, hanging) }
-    func answerWhenCancelled(_ end: String) { late = end }
     func answerAll() { hanging = [] }
 
     func send(
@@ -30,10 +29,11 @@ private actor Lists: ClientTransport {
         asked += 1
         if let end = hanging.first(where: path.hasSuffix) {
             out.insert(end)
+            hung += 1
             defer { out.remove(end) }
             while hanging.contains(end) {
                 do { try await Task.sleep(for: .milliseconds(2)) } catch {
-                    if late == end { break }
+                    cancelled += 1
                     throw URLError(.cancelled)
                 }
             }
@@ -55,16 +55,18 @@ private actor Lists: ClientTransport {
     }
 }
 
-/// One list fails and another gets no answer (UL-797): the load does not wait for the network to give up.
+/// One list fails and another gets no answer (UL-797): the load does not wait for the network to give up. What a late
+/// refusal does is in `WorkspacePresenceTests`.
 @MainActor
 struct ListLoadLimitTests {
     private let lists = Lists()
     private let clock = ManualClock()
+    private let api: SessionClient
     private let directory: ChannelDirectory
 
     init() async {
-        directory = ChannelDirectory(
-            client: client(lists, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))), clock: clock)
+        api = client(lists, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        directory = ChannelDirectory(client: api, clock: clock)
         await directory.load(workspace: "team")
     }
 
@@ -119,15 +121,22 @@ struct ListLoadLimitTests {
         #expect(await lists.out == [hanging])
         await pass(.milliseconds(100))
         #expect(await eventually { await load.ended.raised == 1 })
-        #expect(await lists.out.isEmpty)
-        // The line tells of the failure; that the rest was given up is not one of its own.
+        // The line tells of the failure; that the rest was not waited for is not one of its own.
         #expect(directory.loadFailure == .unavailable)
         expectNothingLost()
         // The lists are asked for again, and nothing else waits.
         #expect(directory.wantsReload)
         #expect(await eventually { clock.waiting == 1 })
-        load.task.cancel()
-        _ = await load.task.value
+
+        // It answers after all, for a load that is over.
+        let (answers, seen) = (directory.listAnswers, [general, direct].map(api.sightings.count))
+        #expect(await lists.cancelled == 0)
+        await lists.answerAll()
+        #expect(await eventually { await lists.out.isEmpty })
+        await quiet(rounds: 10)
+        #expect(directory.listAnswers == answers && [general, direct].map(api.sightings.count) == seen)
+        #expect(directory.loadFailure == .unavailable)
+        expectNothingLost()
 
         await lists.set(failures: [:], hanging: [])
         #expect(await directory.load(workspace: "team"))
@@ -145,15 +154,50 @@ struct ListLoadLimitTests {
         #expect(clock.waiting == 1)
     }
 
-    /// The projects answer at the very moment the rest is given up: their channels are not waited for.
-    @Test func whatIsAskedForAfterTheLimitIsGivenUpAtOnce() async {
-        await lists.answerWhenCancelled("/projects")
-        let load = await load(failing: ["/direct-messages": 503], hanging: "/projects", isLimited: true)
-        await lists.set(failures: [:], hanging: ["/projects", "/channels"])
-        await pass(.seconds(5))
-        #expect(await eventually { await load.ended.raised == 1 })
-        #expect(directory.loadFailure == .unavailable)
-        expectNothingLost()
+    /// The projects answered just before the limit: their channels are not asked for any more.
+    @Test func nothingIsAskedForAfterTheLimit() async {
+        let rest = RestOfLists(clock: clock, leftBehind: .init())
+        let (first, second) = (Flag(), Flag())
+        async let waited = rest.result(of: { await first.untilRaised() }, late: { _ in })
+        rest.oneFailed()
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(5))
+        let givenUp = await waited
+        #expect(throws: CancellationError.self) { try givenUp.get() }
+        let next = await rest.result(of: { await second.raise() }, late: { _ in })
+        #expect(throws: CancellationError.self) { try next.get() }
+        await quiet(rounds: 5)
+        #expect(await second.raised == 0)
+        await first.raise()
+    }
+
+    /// Whatever the network does, only so many requests nobody waits for are out.
+    @Test func onlySoManyLoadsLeaveRequestsBehind() async {
+        await lists.set(failures: ["/direct-messages": 503], hanging: ["/projects"])
+        func fail(_ number: Int, waiting: Int) async {
+            let ended = Flag()
+            Task {
+                await directory.load(workspace: "team")
+                await ended.raise()
+            }
+            #expect(await eventually { await lists.hung == number })
+            // The limit, and the reload that the load before is owed.
+            #expect(await eventually { clock.waiting == waiting })
+            clock.advance(by: .seconds(5))
+            #expect(await eventually { await ended.raised == 1 })
+            #expect(await eventually { clock.waiting == 1 })
+        }
+        for number in 1...RestOfLists.LeftBehind.most { await fail(number, waiting: number == 1 ? 1 : 2) }
+        #expect(await lists.cancelled == 0)
+        await fail(5, waiting: 2)
+        #expect(await eventually { await lists.cancelled == 1 })
+        // The earlier ones have ended: there is room again.
+        await lists.answerAll()
+        await quiet(rounds: 10)
+        await lists.set(failures: ["/direct-messages": 503], hanging: ["/projects"])
+        await fail(6, waiting: 2)
+        await quiet(rounds: 10)
+        #expect(await lists.cancelled == 1)
         await lists.answerAll()
     }
 
@@ -184,7 +228,7 @@ struct ListLoadLimitTests {
         let load = await load(failing: [:], hanging: "/direct-messages", isLimited: false)
         load.task.cancel()
         #expect(await eventually { await load.ended.raised == 1 })
-        #expect(await lists.out.isEmpty)
+        #expect(await eventually { await lists.cancelled == 1 })
         await lists.answerAll()
         #expect(await load.task.value == false)
         #expect(directory.loadFailure == nil)

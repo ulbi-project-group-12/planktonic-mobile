@@ -1025,10 +1025,13 @@ struct ChannelReactionsTests {
         let world = await ReactionWorld()
         await world.server.refusePages(404, "channel.not_found")
         let (lists, reads) = (await world.server.listReads, await world.reads())
+        let asked = world.directory.listsAsked
         await world.feed.loadLatest()
         for _ in 0..<5 {
             await quiet(rounds: 5)
             world.clock.advance(by: .seconds(61))
+            // A refusal heard while the lists are still out rightly asks for them once more.
+            #expect(await eventually { await world.directory.listsAnswered(after: asked) })
         }
         await quiet(rounds: 5)
         #expect(await world.reads() >= reads + 5)
