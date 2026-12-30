@@ -221,16 +221,16 @@ class RealtimeSync @Inject constructor(
 
     /** A channel that closes is asked about, by [lostChannels] alone. One that opens again reads what it missed, and a list that lacks it is read. */
     private suspend fun followClosed() {
-        var closed = messages.closedChannels.ids.value
-        var closings = messages.closedChannels.closings.value
+        var (closed, closings) = messages.closedChannels.snapshot().let { it.ids to it.closings }
         var signIn = signIns.current
         combine(messages.closedChannels.ids, messages.closedChannels.closings, messages.refused, signIns.changes) { _, _, _, _ -> }.collect {
             // As they are now, of one moment.
-            val ids = messages.closedChannels.ids.value
+            val current = messages.closedChannels.snapshot()
+            val ids = current.ids
             // Also one that opened and closed again unseen, or was refused again.
-            val news = messages.closedChannels.closings.value.filter { (id, closing) -> closings[id] != closing }
+            val news = current.closings.filter { (id, closing) -> closings[id] != closing }
             val reopened = news.filter { (id, closing) -> closings[id].let { it != null && it.since != closing.since } }.keys
-            closings = messages.closedChannels.closings.value
+            closings = current.closings
             // Those that the end of a sign-in opened are nobody's to read.
             if (signIn != signIns.current) closed = ids
             val now = signIns.current

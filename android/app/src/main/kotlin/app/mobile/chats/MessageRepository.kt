@@ -78,6 +78,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -337,7 +338,14 @@ class MessageRepository @Inject constructor(
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
-        closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> if (!onlyIfHere || isHere(channelId)) noteRefused(channelId, ask, signIn) }
+        closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere ->
+            // It is heard, whatever becomes of the caller during the look into Room.
+            withContext(NonCancellable) {
+                signIns.boundOr(Unit, signIn) {
+                    if (!onlyIfHere || isHere(channelId)) noteRefused(channelId, ask) else write { closedChannels.noteUnlisted(channelId, ask) }
+                }
+            }
+        }
     }
 
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
@@ -1549,11 +1557,12 @@ class MessageRepository @Inject constructor(
 
     /**
      * The only way out for a message, asked directly before each attempt to send it: it is still here and waits to be
-     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment.
+     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment. [onClosed]: only its channel holds it back.
      */
-    private suspend fun mayLeave(message: MessageEntity): Boolean {
+    private suspend fun mayLeave(message: MessageEntity, onClosed: () -> Unit): Boolean {
         val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
-        return message.channelId !in closedChannels && signIns.mayLeave(row.authorId, row.signInId)
+        if (message.channelId in closedChannels) return false.also { onClosed() }
+        return signIns.mayLeave(row.authorId, row.signInId)
     }
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
@@ -1565,9 +1574,11 @@ class MessageRepository @Inject constructor(
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
             var isFirst = false
+            // Asked on another thread.
+            val wasClosed = AtomicBoolean()
             try {
                 val askedAt = verified.now
-                val saved = leaving({ mayLeave(message) }) {
+                val saved = leaving({ mayLeave(message) { wasClosed.set(true) } }) {
                     isFirst = neverSent.remove(message.clientMsgId)
                     messagesApi {
                         messagesCreate(
@@ -1593,7 +1604,8 @@ class MessageRepository @Inject constructor(
             } catch (_: NotSentException) {
                 // Nothing of it went out: the next attempt is the first one again.
                 if (isFirst) neverSent += message.clientMsgId
-                if (channelId in closedChannels) return DrainResult.Retry
+                // Also when the channel is open again by now: the later ones wait for this one, and the worker comes again for all.
+                if (wasClosed.get()) return DrainResult.Retry
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.

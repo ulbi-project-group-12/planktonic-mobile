@@ -92,7 +92,7 @@ class PinRepository @Inject constructor(
     private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
 ) : SignOutHook {
-    private class Reading(val at: Long)
+    private class Reading(val at: Long, val begun: Long)
 
     /** The last word on whether a message is pinned; [pin] is null when it is not. */
     private class Heard(val at: Long, val pin: ChannelPin?)
@@ -283,7 +283,7 @@ class PinRepository @Inject constructor(
     private fun read() {
         val id = channelId ?: return
         isWanted = false
-        val next = Reading(ledger.nextMoment())
+        val next = Reading(ledger.nextMoment(), closed.begin(id, ChannelAsk.PINS))
         reading = next
         show { it }
         val signIn = signIn
@@ -311,7 +311,7 @@ class PinRepository @Inject constructor(
         this.reading = null
         // Else the channel was refused since, and another read is owed.
         if (reading.at > bar) {
-            closed.noteAnswered(channelId ?: return, ChannelAsk.PINS)
+            closed.noteAnswered(channelId ?: return, ChannelAsk.PINS, reading.begun)
             var pins = answer.mapNotNull(::pinOf).mapNotNull { it.withNewest(copies[it.messageId]) }
             for ((messageId, news) in heard) {
                 if (news.at <= reading.at) continue

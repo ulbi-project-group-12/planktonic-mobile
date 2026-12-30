@@ -222,9 +222,10 @@ internal class LostChannels(
                     messages.doubt(candidate.id)
                 }
                 // Refused again while it was asked: that is newer than this answer.
-                val closing = messages.closedChannels.closings.value[candidate.id.lowercase()]?.takeIf { answer == ChannelAnswer.Readable }
+                val closed = messages.closedChannels.snapshot()
+                val closing = closed.closings[candidate.id.lowercase()]?.takeIf { answer == ChannelAnswer.Readable }
                 if (closing != null) askAgain(candidate.id, asked.listings, closing, isOfPages = closing.pagesAt > askedAt)
-                else pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id !in messages.closedChannels, refusedAt = if (answer == ChannelAnswer.Readable) 0 else null)
+                else pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable && candidate.id.lowercase() !in closed.ids, refusedAt = if (answer == ChannelAnswer.Readable) 0 else null)
                 synchronized(pauses) { asking = null }
                 // One heard since that look was left to this question.
                 messages.closedChannels.closings.value[candidate.id.lowercase()]?.takeIf { it != closing }?.let { noteClosed(mapOf(candidate.id.lowercase() to it)) }
@@ -299,10 +300,11 @@ internal class LostChannels(
 
     private suspend fun missing(): List<String> {
         // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved].
-        val closed = messages.closedChannels.ids.value
+        val now = messages.closedChannels.snapshot()
+        val closed = now.ids
         val attached = uploads?.items?.value.orEmpty().keys + threadWork?.items?.value.orEmpty().keys
         val stored = messages.storedChannels(attached = attached + closed)
-            .filterNot { conversations.isRemoved(it) && it.lowercase() !in messages.closedChannels.refused }
+            .filterNot { conversations.isRemoved(it) && it.lowercase() !in now.closings }
         val refused = closed + messages.refused.value.map { it.lowercase() }
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
         val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true

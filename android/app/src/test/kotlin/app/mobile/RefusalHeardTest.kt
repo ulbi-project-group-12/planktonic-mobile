@@ -15,10 +15,12 @@ import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ChannelAsk
+import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ChannelMembers
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DrainResult
 import app.mobile.chats.GroupMembership
+import app.mobile.chats.LeaveResult
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenThread
@@ -44,6 +46,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -85,6 +89,9 @@ class RefusalHeardTest {
         var onAsk: (String) -> Any? = { null }
         var onAnswer: (String, Any?, Throwable?) -> Unit = { _, _, _ -> }
 
+        /** As the client is about to write the request. */
+        var beforeSend: suspend () -> Unit = {}
+
         /** Who asks for the channel by its id now. */
         var byIdFor = "rights"
 
@@ -109,15 +116,15 @@ class RefusalHeardTest {
         val channelsApi = FakeChannelsApi().apply {
             members = { listOf("Ada") }
             byId = { channelDetails(id = it) }
-            channels = { listOf(channel("general").copy(id = CHANNEL)) }
+            channels = { serve("list") { listOf(channel("general").copy(id = CHANNEL)) } }
             leave = { serve("leave") {} }
         }
         val readApi = FakeReadStateApi()
         val messagesWire = object : MessagesApi by api {
             override suspend fun messagesList(channelId: UUID, afterSeq: String?, beforeSeq: String?, aroundSeq: String?, aroundMessageId: UUID?, limit: String?) =
-                serve(if (limit == "1") "question" else "page") { api.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
+                serve(if (limit == "1" && aroundMessageId == null) "question" else "page") { api.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
 
-            override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest) = serve("send") { api.messagesCreate(channelId, messagesCreateRequest) }
+            override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest) = beforeSend().let { serve("send") { api.messagesCreate(channelId, messagesCreateRequest) } }
 
             override suspend fun messagesUpdate(channelId: UUID, messageId: UUID, messagesUpdateRequest: MessagesUpdateRequest) =
                 serve("edit") { api.messagesUpdate(channelId, messageId, messagesUpdateRequest) }
@@ -263,12 +270,14 @@ class RefusalHeardTest {
         Asker("an earlier group", "rights") { groups.find("team", channel) },
     )
 
-    private fun world(test: suspend World.() -> Unit) = runTest {
+    private fun world(isShown: Boolean = true, test: suspend World.() -> Unit) = runTest {
         val job = SupervisorJob()
         val world = World(this, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
-            world.show()
-            world.assertShown("at the start")
+            if (isShown) {
+                world.show()
+                world.assertShown("at the start")
+            }
             world.test()
         } finally {
             world.fails.clear()
@@ -494,7 +503,169 @@ class RefusalHeardTest {
         }
     }
 
+    /** The way back from the disk's thread throws in a leave that was cancelled: all of its end runs all the same. */
+    @Test
+    fun aCancelledLeaveTellsItsRefusalAndIsOver() = world {
+        byIdFor = "participants"
+        fails["participants"] = ::noChannel
+        val leave = hold("leave")
+        val job = scope.launch { membership.leave("team", channel) }
+        now()
+        begin { membership.participants("team", channel) }
+        assertFalse("held", isClosed)
+        val question = hold("question")
+        job.cancel()
+        now()
+        assertTrue("told", isClosed)
+        release(question)
+        later(1_000)
+        assertFalse(isClosed)
+        begin { membership.participants("team", channel) }
+        later(1_000)
+        assertEquals("a later one is told by itself", 2, count("question"))
+        release(leave)
+    }
+
+    /** The leave has no clear answer, and the look for the user finds the channel refused: it does not say that they are out. */
+    @Test
+    fun aRefusedLookDuringALeaveIsTold() {
+        for (code in listOf("channel.forbidden", null)) world {
+            byIdFor = "participants"
+            fails["leave"] = { httpError(503) }
+            fails["participants"] = { httpError(403, code?.let { """{"code":"$it"}""" }.orEmpty()) }
+            hold("question")
+            var result: LeaveResult? = null
+            begin { result = membership.leave("team", channel) }
+            assertEquals("the user may be in", LeaveResult.FAILED, result)
+            assertTrue("$code", isClosed)
+        }
+    }
+
+    /** One that no list has, but messages of it are here. Room answers when nobody waits for the read any more. */
+    @Test
+    fun aRefusalIsHeardAlthoughItsReaderIsGone() {
+        for (isSameUser in listOf(true, false)) world {
+            conversationDao.rows.value = emptyList()
+            fails["page"] = ::noChannel
+            hold("question")
+            val room = CompletableDeferred<Unit>()
+            dao.afterFind = { room.await() }
+            begin { messages.retry("$ME", "nothing") }
+            val job = scope.launch { runCatching { messages.readById(channel, root, isListed = false) } }
+            now()
+            job.cancel()
+            now()
+            assertFalse("nobody knows yet", isClosed)
+            if (!isSameUser) scope.launch { tokens.signIns.change { tokens.save(Tokens("next", "next")) } }
+            now()
+            room.complete(Unit)
+            dao.afterFind = {}
+            now()
+            assertEquals(isSameUser, isClosed)
+        }
+    }
+
+    // Before any list has the channel.
+
+    /** Opened from a push; the pages meet trouble, and then a list lands that is older than the refusal. */
+    @Test
+    fun anOlderListShowsNothingOfARefusedChannel() = world(isShown = false) {
+        workspaces.refresh()
+        val list = hold("list")
+        begin { conversations.refresh("team") }
+        scope.launch { reconnect0() }
+        now()
+        pins.open(channel)
+        saved.open(channel)
+        thread = threads.open(channel, root)
+        fails["question"] = { httpError(503) }
+        fails["page"] = ::noChannel
+        begin { messages.refreshLatest(channel) }
+        assertHidden("refused")
+        fails["page"] = { httpError(503) }
+        release(list)
+        later(5_000)
+        assertTrue("listed", conversationDao.rows.value.any { it.id == channel })
+        assertHidden("the list is no read")
+        assertEquals(ChannelClosure.REFUSED, closedNow())
+    }
+
+    /** Whoever asks for a channel that is none of those here: the older list makes it one. A later list is news of its own. */
+    @Test
+    fun aRefusalOfAnUnlistedChannelMeetsAnOlderList() {
+        val asks = listOf<suspend World.() -> Unit>({ groups.find("team", channel) }, { messages.readById(channel, root, isListed = false) })
+        for (ask in asks) for (isOlder in listOf(true, false)) world(isShown = false) {
+            workspaces.refresh()
+            for (kind in listOf("page", "rights")) fails[kind] = ::noChannel
+            val list = hold("list")
+            if (isOlder) begin { conversations.refresh("team") }
+            begin { ask() }
+            assertFalse("nothing of it is here", isClosed)
+            if (!isOlder) begin { conversations.refresh("team") }
+            hold("question")
+            release(list)
+            assertTrue(conversationDao.rows.value.any { it.id == channel })
+            assertEquals("older: $isOlder", isOlder, isClosed)
+        }
+    }
+
+    private suspend fun World.closedNow() = closed.observe(channel, flowOf(false)).first()
+
     // What waits to be sent.
+
+    /** Refused because the channel was closed, which it is no more when that is heard: those behind it wait all the same. */
+    @Test
+    fun aMessageHeldBackByAClosedChannelHoldsTheLaterOnes() = world {
+        messages.send(channel, "one")
+        messages.send(channel, "two")
+        val question = hold("question")
+        beforeSend = {
+            messages.noteRefused(channel, ChannelAsk.PINS)
+            try {
+                askedNow().ensureMayLeave()
+            } finally {
+                messages.reactions.take(channel, emptyList(), messages.reactions.nextMoment())
+            }
+        }
+        assertEquals("the worker comes again", DrainResult.Retry, messages.drain(channel))
+        beforeSend = {}
+        assertFalse(isClosed)
+        assertEquals(0, count("send"))
+        assertEquals(DrainResult.Done, messages.drain(channel))
+        assertEquals(listOf("one", "two"), api.createRequests.map { it.body })
+        release(question)
+    }
+
+    /** Deleted at the last moment: nobody waits for it, also in a channel that has closed. */
+    @Test
+    fun aMessageThatIsGoneHoldsNobody() = world {
+        messages.send(channel, "one")
+        messages.send(channel, "two")
+        val one = dao.messages.value.single { it.body == "one" }.clientMsgId
+        beforeSend = {
+            beforeSend = {}
+            messages.delete("$ME", one)
+            askedNow().ensureMayLeave()
+        }
+        assertEquals(DrainResult.Done, messages.drain(channel))
+        assertEquals(listOf("two"), api.createRequests.map { it.body })
+    }
+
+    /** "Send again" by the worker, with no feed there. */
+    @Test
+    fun aRefusedRetryIsToldWithoutAFeed() = world(isShown = false) {
+        messages.send(channel, "mine")
+        fails["send"] = { httpError(400) }
+        messages.drain(channel)
+        val mine = dao.messages.value.single { it.body == "mine" }
+        assertEquals(MessageStatus.FAILED, mine.status)
+        messages.retry("$ME", mine.clientMsgId)
+        fails["send"] = ::noChannel
+        hold("question")
+        messages.drain(channel)
+        assertTrue(isClosed)
+        assertEquals("kept", MessageStatus.FAILED, dao.messages.value.single { it.body == "mine" }.status)
+    }
 
     @Test
     fun aMessageWaitsForAClosedChannel() = world {
@@ -698,6 +869,72 @@ class RefusalHeardTest {
         }
         assertEquals(waits[0], waits[1])
         assertTrue("$waits", waits[0] >= 20)
+    }
+
+    /** The same when a page has opened the channel in between. */
+    @Test
+    fun anOlderSuccessGivesNoNewTriesAfterAReopening() = world {
+        for (part in listOf("names" to "members", "participants" to "rights")) {
+            val (name, kind) = part
+            suspend fun ask() { if (name == "names") conversations.mentionable("team", channel) else membership.participants("team", channel) }
+            repeat(3) {
+                val good = hold(kind)
+                begin { ask() }
+                fails[kind] = ::noChannel
+                begin { ask() }
+                fails.clear()
+                later(1_000)
+                assertFalse("open again", isClosed)
+                release(good)
+            }
+            assertFalse(name, closed.mayAsk(channel, if (name == "names") ChannelAsk.NAMES else ChannelAsk.PARTICIPANTS))
+        }
+    }
+
+    /** The event comes when the third try has been refused but not counted yet, or is still out: its own try is another one. */
+    @Test
+    fun anEventsTryIsNotEatenByAnOlderRefusal() {
+        for (isHeard in listOf(true, false)) for (events in listOf(1, 3)) world {
+            val event = buildJsonObject { put("channelId", channel); put("messageId", root) }
+            fails["pins"] = ::noChannel
+            latency = { 100 }
+            val before = count("pins")
+            pins.reload(channel)
+            repeat(200) { if (count("pins") < before + 3) later(10) }
+            assertEquals("the third is out", before + 3, count("pins"))
+            val question = hold("question")
+            if (isHeard) later(150)
+            assertEquals(isHeard, isClosed)
+            repeat(events) { sync.onEvent("pin:removed", event) }
+            later(1_000)
+            release(question)
+            later(30_000)
+            assertEquals("heard: $isHeard, $events events", before + 4, count("pins"))
+            assertFalse(isClosed)
+        }
+    }
+
+    /** Pages were refused again and again and the pause is long. Another read opens the channel: a part refused after it closes for one read. */
+    @Test
+    fun aLongPauseEndsWithAnotherRead() = world {
+        fun refusePage() {
+            fails["page"] = ::noChannel
+            begin { messages.refreshLatest(channel) }
+            fails.clear()
+        }
+        repeat(4) { round ->
+            refusePage()
+            if (round < 3) repeat(200) { if (isClosed) later(1_000) }
+        }
+        later(20_000)
+        assertTrue("a long one", isClosed)
+        begin { messages.refreshLatest(channel) }
+        assertFalse(isClosed)
+        val questions = count("question")
+        messages.noteRefused(channel, ChannelAsk.PINS)
+        later(1_000)
+        assertFalse("one read", isClosed)
+        assertEquals(questions + 1, count("question"))
     }
 
     /** A right to manage is no refusal of the channel. */

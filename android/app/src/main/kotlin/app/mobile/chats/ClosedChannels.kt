@@ -82,6 +82,12 @@ class ClosedChannels(private val file: SecretFile? = null) {
     /** Those of [ids] that the server refused: they are asked about, and again when a refusal is heard meanwhile. */
     val closings: StateFlow<Map<String, Closing>> = closingsState.asStateFlow()
 
+    /** [ids] and [closings] of one moment: read one after the other, they may lie on both sides of a refusal. */
+    class Snapshot(val ids: Set<String>, val closings: Map<String, Closing>)
+
+    @Synchronized
+    fun snapshot() = Snapshot(idsState.value, closingsState.value)
+
     /** The ids of [closings]. */
     val refused: Set<String> get() = closingsState.value.keys
 
@@ -89,6 +95,12 @@ class ClosedChannels(private val file: SecretFile? = null) {
     private class Tries {
         var contradicted = 0
         var isRefused = false
+
+        /**
+         * New tries were given while a request may have been out: its refusal, heard or not, was of a try before them. So once it is
+         * counted no more than this many are used up. Null once a request has begun since.
+         */
+        var cap: Int? = null
     }
 
     /** By channel and part. */
@@ -96,6 +108,12 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     /** Channels of which a page was refused since they were last open. */
     private val pagesRefused = mutableSetOf<String>()
+    /** By channel, the number of its newest refusal, of all that were heard. */
+    private val refusalNumbers = mutableMapOf<String, Long>()
+    private var refusalsHeard = 0L
+
+    /** Refused channels of which nothing is here, by when that was heard: a list that was asked for before may still name them. */
+    private val unlisted = mutableMapOf<String, Pair<Long, ChannelAsk>>()
     private val renewalsState = MutableStateFlow(0L)
 
     /** Grows when a part that was given up may be asked for again. */
@@ -114,13 +132,14 @@ class ClosedChannels(private val file: SecretFile? = null) {
     internal suspend fun <T> SignedIn.telling(
         channelId: String, ask: ChannelAsk, isWhole: Boolean = true, isRefusal: (HttpException) -> Boolean = HttpException::isChannelRefusal, request: suspend () -> T,
     ): T {
+        val begun = if (ask is ChannelAsk.Part) begin(channelId, ask) else 0
         val answer = try {
             request()
         } catch (error: HttpException) {
             if (isRefusal(error)) refuse(channelId, ask, signIn)
             throw error
         }
-        if (isWhole && ask is ChannelAsk.Part) noteAnswered(channelId, ask)
+        if (isWhole && ask is ChannelAsk.Part) noteAnswered(channelId, ask, begun)
         return answer
     }
 
@@ -133,10 +152,23 @@ class ClosedChannels(private val file: SecretFile? = null) {
     fun mayAsk(channelId: String, part: ChannelAsk.Part): Boolean =
         channelId !in this && (tries[channelId.lowercase()]?.get(part)?.contradicted ?: 0) < REFUSED_TRIES
 
-    /** [part] was let in. Not while the channel is closed: that request is older than the refusal. */
+    /** Nobody asks for [part] any more although the channel is open. */
     @Synchronized
-    fun noteAnswered(channelId: String, part: ChannelAsk.Part) {
-        if (channelId !in this) tries[channelId.lowercase()]?.remove(part)
+    fun isGivenUp(channelId: String, part: ChannelAsk.Part): Boolean = channelId !in this && !mayAsk(channelId, part)
+
+    /** A request for [part] goes out now; the result is for [noteAnswered]. */
+    @Synchronized
+    fun begin(channelId: String, part: ChannelAsk.Part): Long {
+        val id = channelId.lowercase()
+        tries[id]?.get(part)?.cap = null
+        return refusalNumbers[id] ?: 0
+    }
+
+    /** [part] was let in, asked for at [begun]. Nothing when the channel was refused since, also when it is open again: the answer is older. */
+    @Synchronized
+    fun noteAnswered(channelId: String, part: ChannelAsk.Part, begun: Long) {
+        val id = channelId.lowercase()
+        if (id !in ids.value && (refusalNumbers[id] ?: 0) == begun) tries[id]?.remove(part)
     }
 
     /**
@@ -149,6 +181,7 @@ class ClosedChannels(private val file: SecretFile? = null) {
         val limit = if (isEvent) REFUSED_TRIES - 1 else 0
         val all = tries[channelId.lowercase()] ?: return
         val renewed = if (part == null) all.values.toList() else listOfNotNull(all[part])
+        renewed.forEach { it.cap = minOf(it.cap ?: limit, limit) }
         if (renewed.none { it.contradicted > limit }) return
         renewed.forEach { it.contradicted = minOf(it.contradicted, limit) }
         renewalsState.update { it + 1 }
@@ -157,6 +190,8 @@ class ClosedChannels(private val file: SecretFile? = null) {
     /** Under the lock of the ledger, as the next two. */
     @Synchronized
     internal fun noteRefused(channelId: String, ask: ChannelAsk) {
+        refusalNumbers[channelId] = ++refusalsHeard
+        unlisted -= channelId
         when (ask) {
             ChannelAsk.Page -> pagesRefused += channelId
             is ChannelAsk.Part -> tries.getOrPut(channelId) { mutableMapOf() }.getOrPut(ask) { Tries() }.isRefused = true
@@ -174,7 +209,8 @@ class ClosedChannels(private val file: SecretFile? = null) {
         }
         tries[channelId]?.values?.filter { it.isRefused }?.forEach {
             it.isRefused = false
-            it.contradicted += 1
+            it.contradicted = minOf(it.contradicted + 1, it.cap ?: Int.MAX_VALUE)
+            it.cap = null
         }
     }
 
@@ -184,10 +220,28 @@ class ClosedChannels(private val file: SecretFile? = null) {
         if (channelIds == null) {
             tries.clear()
             pagesRefused.clear()
+            unlisted.clear()
         } else {
             tries -= channelIds.toSet()
             pagesRefused -= channelIds.toSet()
         }
+    }
+
+    /** When a list goes out, for [takeUnlisted]. */
+    @Synchronized
+    internal fun listAsked(): Long = refusalsHeard
+
+    /** The channel was refused, and nothing of it is on the device. */
+    @Synchronized
+    internal fun noteUnlisted(channelId: String, ask: ChannelAsk) {
+        unlisted[channelId.lowercase()] = ++refusalsHeard to ask
+    }
+
+    /** Those of the listed [channelIds] that were refused after the list was [asked] for: it is older. A later one is news of its own. */
+    @Synchronized
+    internal fun takeUnlisted(channelIds: List<String>, asked: Long): Map<String, ChannelAsk> {
+        if (unlisted.isEmpty()) return emptyMap()
+        return channelIds.mapNotNull { id -> unlisted.remove(id.lowercase())?.takeIf { it.first > asked }?.let { id to it.second } }.toMap()
     }
 
     private val pressesFlow = MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)

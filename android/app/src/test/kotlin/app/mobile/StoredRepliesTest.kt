@@ -282,6 +282,17 @@ class StoredRepliesTest {
 
     // The worker.
 
+    /** UL-1077: no thread and no feed of the channel is there. */
+    @Test
+    fun aRefusedReplyClosesTheChannelWithoutAScreen() = world {
+        base.dao.drafts.value = listOf(row("one", 1))
+        val next = Process(this)
+        api.writes += fate(noChannel())
+        assertEquals(DrainResult.Done, next.pass())
+        assertTrue(base.channel in next.messages.closedChannels)
+        assertEquals(mapOf("one" to ReplyFailure.REFUSED), failures())
+    }
+
     /** Nobody opens the app: the worker reads the list itself, sends, and waits for the end of it. */
     @Test
     fun theWorkerSendsWithoutAScreen() = world {

@@ -415,14 +415,14 @@ Versions without a path in their filter leave its links to the browser.
     thread, a press. A message, an edit, an upload, an invitation and a forward close only with `channel.not_found`, since their other refusals may be about the
     right to do it; of a forward its source is read first, to know which channel it was. All of them tell `MessageRepository.noteRefused`, or
     `ClosedChannels.refuse` where that is out of reach, also when their screen, sheet or workspace has moved on; only another sign-in stops
-    it. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in.
+    it. One of a channel of which nothing is here closes nothing, unless a list lands that names it and was asked for before the refusal. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in.
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
     opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the
     channel for that one read; then no more (`ClosedChannels.mayAsk`), or a part that is refused for good would close it with every connect. A visit, "Try
-    again", and a page that was refused and is let in again give all tries anew, an event about the part or the channel one; a connect,
+    again", and a page that was refused and is let in again give all tries anew, an event about the part or the channel one, beside a try that is out or not counted yet; an older answer gives none, also when it comes after the channel has opened again. A visit is of the feed, or of "About channel" for who is in it. A connect,
     a return to the app and a repeated catch-up none. A thread that is given up says that it could not be loaded, with "Try again".
   - What waits to be sent stays in the queue while the channel is closed (`MessageRepository.drain`): a late refusal closes a good channel
-    for one read, and that must not turn a message into "not sent". It goes out once the channel is open, or is "not sent" after the last attempt.
+    for one read, and that must not turn a message into "not sent". The later ones wait with it, also when the channel is open again by the time that is heard. The worker comes again: it goes out once the channel is open, or is "not sent" after the last attempt.
   - A refusal deletes nothing. What waits to be sent, drafts, files and an open edit are hidden, and the words say that they are kept.
     The place in the list and a history window stay in memory, so a reader comes back to the same message. A thread is read again.
   - A loss deletes what is unsent (UL-889). A message, a reply or an edit on which Send, Retry or Save was pressed in this process is told all

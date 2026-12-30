@@ -90,7 +90,7 @@ class ThreadRepository @Inject constructor(
     private fun mayRead(thread: OpenThread) = messages.closedChannels.mayAsk(thread.channelId, ChannelAsk.thread(thread.rootId))
 
     /** Its channel is open, and nobody asks for the thread any more. */
-    private fun isGivenUp(thread: OpenThread) = thread.channelId !in messages.closedChannels && !mayRead(thread)
+    private fun isGivenUp(thread: OpenThread) = messages.closedChannels.isGivenUp(thread.channelId, ChannelAsk.thread(thread.rootId))
 
     /** What of its channel concerns a thread. */
     private data class Around(val refusedAt: Long, val removals: Int, val mayRead: Boolean, val isGivenUp: Boolean)
@@ -165,10 +165,14 @@ class ThreadRepository @Inject constructor(
 
     private inner class Server(private val signIn: Int) : OpenThread.Server {
         override suspend fun read(thread: OpenThread, afterThreadSeq: Int, limit: Int, take: (ThreadsList200Response) -> Unit) = signIns.bound(signIn) {
+            val closed = messages.closedChannels
+            val part = ChannelAsk.thread(thread.rootId)
+            val begun = closed.begin(thread.channelId, part)
             val page = threadsApi {
                 threadsList(UUID.fromString(thread.channelId), UUID.fromString(thread.rootId), afterThreadSeq.toString(), limit.toString())
             }
             write { take(page) }
+            closed.noteAnswered(thread.channelId, part, begun)
         }
 
         override fun entity(page: ThreadsList200Response): MessageEntity = messages.entityFromWire(page.root)
@@ -188,7 +192,6 @@ class ThreadRepository @Inject constructor(
         override fun removals(channelId: String): Int = messages.removals(channelId)
 
         override suspend fun noteRead(thread: OpenThread, page: ThreadsList200Response, askedAt: Long) = signIns.boundOr(Unit, signIn) {
-            messages.closedChannels.noteAnswered(thread.channelId, ChannelAsk.thread(thread.rootId))
             onStored(thread.channelId, thread.rootId, page.replies.map(ThreadReply::of))
             messages.noteThread(thread.channelId, thread.rootId, page.root.thread, askedAt)
         }

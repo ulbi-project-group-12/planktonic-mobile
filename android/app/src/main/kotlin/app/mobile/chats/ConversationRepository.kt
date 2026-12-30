@@ -279,6 +279,7 @@ class ConversationRepository @Inject constructor(
     }
 
     private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
+        val refusalsHeard = closed.listAsked()
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
@@ -353,6 +354,9 @@ class ConversationRepository @Inject constructor(
             }
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
+        // Refused since this list was asked for, when nothing of them was here: they close before they show.
+        suspend fun closeRefused() = closed.takeUnlisted(rows.map { it.id }, refusalsHeard).forEach { (id, ask) -> closed.refuse(id, ask, signIn) }
+        closeRefused()
         write {
             presence?.listAnswered(slug, asked)
             unreadLock.withLock {
@@ -365,6 +369,8 @@ class ConversationRepository @Inject constructor(
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
+        // And one that was heard while it was stored.
+        closeRefused()
     }
 
     /** The workspace's projects, stored at once for the Tasks tab (UL-635): the chats read after them may still fail. */
@@ -570,6 +576,7 @@ class ConversationRepository @Inject constructor(
      */
     suspend fun mentionable(slug: String, channelId: String): MentionPeople? = signIns.boundOr(null) {
         if (!closed.mayAsk(channelId, ChannelAsk.NAMES)) return@boundOr null
+        val begun = closed.begin(channelId, ChannelAsk.NAMES)
         val rows = dao.channelRows(channelId)
         val row = rows.firstOrNull { it.workspaceSlug == slug } ?: rows.firstOrNull()
         val place = row?.workspaceSlug ?: slug
@@ -578,7 +585,7 @@ class ConversationRepository @Inject constructor(
             // Opened before the list said what it is: the channel itself tells.
             val details = if (row?.kind == ConversationKind.CHANNEL) null else with(closed) { telling(channelId, ChannelAsk.NAMES, isWhole = false) { channelsApi { channelGetById(place, id) } } }
             if (details != null && details.type in CONVERSATION_TYPES) {
-                closed.noteAnswered(channelId, ChannelAsk.NAMES)
+                closed.noteAnswered(channelId, ChannelAsk.NAMES, begun)
                 val people = listOfNotNull(details.directMessagePeer) + details.groupParticipants.orEmpty()
                 MentionPeople(
                     people.filter { it.active }.map { MentionCandidate(it.userId.toString(), it.name) },

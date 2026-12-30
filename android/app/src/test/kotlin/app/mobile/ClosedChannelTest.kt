@@ -1,16 +1,18 @@
 package app.mobile
 
-import app.mobile.chats.ChannelAsk
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SessionApi
+import app.mobile.auth.SignOutNote
 import app.mobile.auth.Tokens
+import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.ReactionLedger
 import app.mobile.data.Clock
-import app.mobile.auth.SignOutNote
 import app.mobile.ui.feed.FeedViewModel
+import java.io.IOException
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,7 +30,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 /** A channel that the server refuses shows nothing until a read asked for later works (UL-1055). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -53,6 +54,24 @@ class ClosedChannelTest {
         fun settle() = world.later(5_000)
 
         suspend fun read(): Throwable? = runCatching { world.messages.refreshLatest(world.channel) }.exceptionOrNull().also { world.now() }
+    }
+
+    /** Whoever reads the two one after the other may see a refusal in one of them only (UL-1077). */
+    @Test
+    fun theIdsAndTheirClosingsAreOfOneMoment() {
+        val closed = ClosedChannels()
+        val ledger = ReactionLedger(closing = closed)
+        val end = System.nanoTime() + 300_000_000
+        val writer = thread {
+            while (System.nanoTime() < end) {
+                ledger.refuse("a", ChannelAsk.PINS)
+                ledger.take("a", emptyList(), ledger.nextMoment())
+            }
+        }
+        var torn = 0
+        while (writer.isAlive) closed.snapshot().let { if (it.ids != it.closings.keys) torn++ }
+        writer.join()
+        assertEquals(0, torn)
     }
 
     private fun feedTest(count: Int = 4, at: Long? = null, main: TestDispatcher = UnconfinedTestDispatcher(), test: suspend Feed.() -> Unit) {

@@ -101,7 +101,7 @@ class SavedRepository @Inject constructor(
 ) : SignOutHook {
     private class Evidence(val at: Long, val saved: Boolean?)
 
-    private class Reading(val at: Long)
+    private class Reading(val at: Long, val begun: Long)
 
     private class Channel(val id: String) {
         /** A feed of it is on screen. */
@@ -407,7 +407,7 @@ class SavedRepository @Inject constructor(
 
     private fun read(channel: Channel) {
         val signIn = signIns.current ?: return
-        val reading = Reading(ledger.nextMoment())
+        val reading = Reading(ledger.nextMoment(), closed.begin(channel.id, ChannelAsk.SAVED))
         channel.reading = reading
         channel.isWanted = false
         scope.launch {
@@ -445,7 +445,7 @@ class SavedRepository @Inject constructor(
         limited = 0
         channel.failed = false
         if (reading.at > bar(channel)) {
-            closed.noteAnswered(channel.id, ChannelAsk.SAVED)
+            closed.noteAnswered(channel.id, ChannelAsk.SAVED, reading.begun)
             channel.ids = ids
             channel.idsAt = reading.at
             channel.words.values.removeAll { it.at <= reading.at }

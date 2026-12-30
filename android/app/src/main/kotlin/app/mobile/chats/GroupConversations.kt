@@ -189,6 +189,7 @@ class GroupMembership(
 
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
+        val begun = messages.closedChannels.begin(channelId, ChannelAsk.PARTICIPANTS)
         val group = try {
             channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
         } catch (error: HttpException) {
@@ -200,7 +201,7 @@ class GroupMembership(
             }
             throw error
         }
-        messages.closedChannels.noteAnswered(channelId, ChannelAsk.PARTICIPANTS)
+        messages.closedChannels.noteAnswered(channelId, ChannelAsk.PARTICIPANTS, begun)
         group.groupParticipants.orEmpty().map { Participant(it.userId.toString(), it.name, it.active) }
     }
 
@@ -272,10 +273,16 @@ class GroupMembership(
             withContext(io) { note = sync.holdRemoval(this@boundOr, channelId) }
             leave(slug, channelId, leave) { open = false }.also { result = it }
         } finally {
-            withContext(NonCancellable + io) { note?.let { sync.releaseRemoval(it, open) } }
-            leaves.remove(key, leave)
-            // The group is still here: the refusal counts as any other.
-            if (leave.isRefused && (result == null || result == LeaveResult.FAILED)) messages.noteRefused(channelId, ChannelAsk.Press, signIn)
+            // All of it, in this order: the way back from [io] would throw in a leave that was cancelled.
+            withContext(NonCancellable) {
+                try {
+                    withContext(io) { note?.let { sync.releaseRemoval(it, open) } }
+                } finally {
+                    leaves.remove(key, leave)
+                    // The group is still here: the refusal counts as any other.
+                    if (leave.isRefused && (result == null || result == LeaveResult.FAILED)) messages.noteRefused(channelId, ChannelAsk.Press, signIn)
+                }
+            }
         }
     }
 
@@ -386,16 +393,20 @@ class GroupMembership(
 }
 
 /** What the server says of the channel itself; null without a clear answer. */
-internal suspend fun SignedIn.isInChannel(channelsApi: SessionApi<ChannelsApi>, slug: String, channelId: String, onGone: suspend () -> Unit): Boolean? =
-    askChannel(channelsApi, slug, channelId, gone = false, onGone) { true }
+internal suspend fun SignedIn.isInChannel(channelsApi: SessionApi<ChannelsApi>, slug: String, channelId: String, onRefused: suspend () -> Unit): Boolean? =
+    askChannel(channelsApi, slug, channelId, gone = false, onRefused = onRefused) { true }
 
-/** What [seen] makes of the channel, [gone] when the user is not in it, which [onGone] hears; null without a clear answer. */
+/**
+ * What [seen] makes of the channel, [gone] when the user is not in it, which [onGone] hears; null without a clear answer. [onRefused] hears
+ * every refusal of the channel, also one that does not say whether the user is in it.
+ */
 internal suspend fun <T : Any> SignedIn.askChannel(
     channelsApi: SessionApi<ChannelsApi>,
     slug: String,
     channelId: String,
     gone: T,
-    onGone: suspend () -> Unit,
+    onGone: suspend () -> Unit = {},
+    onRefused: suspend () -> Unit = {},
     seen: (ChannelGetById200Response) -> T,
 ): T? = try {
     seen(channelsApi { channelGetById(slug, UUID.fromString(channelId)) })
@@ -404,6 +415,7 @@ internal suspend fun <T : Any> SignedIn.askChannel(
 } catch (ended: SignInChangedException) {
     throw ended
 } catch (error: HttpException) {
+    if (error.isChannelRefusal()) onRefused()
     if (error.isChannelNotFound()) gone.also { onGone() } else null
 } catch (_: Exception) {
     null
