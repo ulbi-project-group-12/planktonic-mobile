@@ -1,5 +1,7 @@
 package app.mobile.ui.feed
 
+import app.mobile.chats.ChannelAsk
+import app.mobile.chats.CHANNEL_NOT_FOUND
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DrainResult
@@ -394,9 +396,9 @@ class ThreadComposer internal constructor(
     }
 
     /** [stored]: a live event or a read has brought the reply meanwhile, and the failure says nothing of the others. */
-    private fun noteFailure(reply: UnsentReply, error: Exception, place: Any, stored: ThreadReply?) {
+    private suspend fun noteFailure(reply: UnsentReply, error: Exception, place: Any, stored: ThreadReply?) {
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
-        noteRefusal(refusal, place, ofReply = false)
+        noteRefusal(refusal, place, ofReply = false, isRead = false)
         if (stored != null) return noteStored(stored)
         val status = refusal?.status
         val isUnclear = status == null || status == 408 || status >= 500
@@ -439,9 +441,16 @@ class ThreadComposer internal constructor(
         false
     }
 
-    /** A refusal as the whole thread or its channel would give it hides the thread; one of the right to write does not. */
-    private fun noteRefusal(refusal: UploadApiException?, place: Any, ofReply: Boolean) {
-        if (refusal == null || place != place()) return
+    /**
+     * The refusal of the channel closes it, whatever has become of what is written here; of a write only "no such channel" is one. A
+     * refusal as the whole thread would give it hides the thread; one of the right to write does not.
+     */
+    private suspend fun noteRefusal(refusal: UploadApiException?, place: Any, ofReply: Boolean, isRead: Boolean) {
+        if (refusal == null) return
+        val isOfChannel = if (isRead) refusal.isChannelRefusal else refusal.status == 404 && refusal.code == CHANNEL_NOT_FOUND
+        // The thread goes with it.
+        if (isOfChannel) return messages.noteRefused(channelId, ChannelAsk.Press, signIn)
+        if (place != place()) return
         val hides = when (refusal.status) {
             404 if !ofReply && refusal.code == "message.not_found" -> true
             403, 404 -> refusal.isChannelRefusal
@@ -490,7 +499,7 @@ class ThreadComposer internal constructor(
                     return ChangeResult.SignInEnded to null
                 } catch (error: Exception) {
                     val refusal = (error as? HttpException)?.let(UploadApiException::of)
-                    noteRefusal(refusal, place, ofReply = true)
+                    noteRefusal(refusal, place, ofReply = true, isRead = false)
                     val isAboutReply = refusal?.status == 409 || refusal?.status == 404 && refusal.code == "message.not_found"
                     val read = if (isAboutReply && threadSeq != null) read(replyId, threadSeq, place) else null
                     copy = read?.getOrNull()
@@ -536,7 +545,7 @@ class ThreadComposer internal constructor(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        noteRefusal((error as? HttpException)?.let(UploadApiException::of), place, ofReply = false)
+        noteRefusal((error as? HttpException)?.let(UploadApiException::of), place, ofReply = false, isRead = true)
         Result.failure(error)
     }
 

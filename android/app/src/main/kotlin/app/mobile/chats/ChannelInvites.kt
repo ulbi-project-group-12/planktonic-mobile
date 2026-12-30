@@ -151,6 +151,7 @@ class ChannelInvites @Inject constructor(
     private val workspaces: WorkspaceRepository,
     private val open: PendingPushOpen,
     private val signIns: SignIns,
+    private val closed: ClosedChannels = ClosedChannels(),
 ) {
     /**
      * An accepted invitation is deleted, so the second time the server says "not found" as for a revoked one. After that
@@ -201,7 +202,7 @@ class ChannelInvites @Inject constructor(
         } catch (_: Exception) {
         }
         // Anybody in the workspace may read a public channel: that says nothing of an invitation, which is to a private one.
-        val seen = askChannel(channelsApi, link.slug, link.channelId, gone = otherwise) {
+        val seen = askChannel(channelsApi, link.slug, link.channelId, gone = otherwise, onGone = { closed.refuse(link.channelId, ChannelAsk.Press, signIn, onlyIfHere = true) }) {
             if (it.type == "PRIVATE") AcceptResult.JOINED else AcceptResult.UNAVAILABLE
         } ?: AcceptResult.UNCLEAR
         return seen.takeUnless { it == AcceptResult.JOINED }

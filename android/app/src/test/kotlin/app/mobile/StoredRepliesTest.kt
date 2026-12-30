@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.Closing
+import app.mobile.chats.ChannelAsk
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
@@ -40,7 +42,7 @@ class StoredRepliesTest {
         val scheduler = FakeSendScheduler()
         private val users = FakeCurrentUserDao().apply { user.value = app.mobile.data.local.CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
         val messages = MessageRepository(base.dao, SessionApi(base.api), SessionApi(base.workspaceApi), users, scheduler, base.clock { ++now }, base.tokens.signIns)
-        val conversations = ConversationRepository(base.conversationDao, SessionApi(base.channelsApi), SessionApi(base.workspaceApi), users, SessionApi(FakeReadStateApi()), base.tokens.signIns)
+        val conversations = ConversationRepository(base.conversationDao, SessionApi(base.channelsApi), SessionApi(base.workspaceApi), users, SessionApi(FakeReadStateApi()), base.tokens.signIns, closed = messages.closedChannels)
         val composers = ThreadComposers(world.threads, messages, conversations, base.tokens.signIns, base.clock { ++now }, scope)
         val composer get() = composers.open(base.channel, world.rootId)!!
 
@@ -260,18 +262,18 @@ class StoredRepliesTest {
     fun aClosedChannelHoldsItsRepliesUntilItOpens() = world {
         base.dao.drafts.value = listOf(row("one", 1))
         val next = Process(this)
-        next.messages.closedChannels.set(setOf(base.channel), setOf(base.channel), emptySet())
+        next.messages.closedChannels.set(setOf(base.channel), mapOf(base.channel to Closing(1, pagesAt = 1)), emptySet())
         next.list()
         assertEquals(DrainResult.Retry, next.pass())
         assertTrue(api.created.isEmpty())
-        next.messages.closedChannels.set(emptySet(), emptySet(), emptySet())
+        next.messages.closedChannels.set(emptySet(), emptyMap(), emptySet())
         now()
         assertEquals(listOf("one"), api.created.map { it.first })
         // Closed after the press.
         val gate = CompletableDeferred<Unit>()
         api.heldWrite = gate
         next.send("two", "three")
-        next.messages.closedChannels.set(setOf(base.channel), setOf(base.channel), emptySet())
+        next.messages.closedChannels.set(setOf(base.channel), mapOf(base.channel to Closing(1, pagesAt = 1)), emptySet())
         gate.complete(Unit)
         now()
         assertEquals(listOf("one", "two"), api.created.map { it.first })
@@ -279,6 +281,17 @@ class StoredRepliesTest {
     }
 
     // The worker.
+
+    /** UL-1077: no thread and no feed of the channel is there. */
+    @Test
+    fun aRefusedReplyClosesTheChannelWithoutAScreen() = world {
+        base.dao.drafts.value = listOf(row("one", 1))
+        val next = Process(this)
+        api.writes += fate(noChannel())
+        assertEquals(DrainResult.Done, next.pass())
+        assertTrue(base.channel in next.messages.closedChannels)
+        assertEquals(mapOf("one" to ReplyFailure.REFUSED), failures())
+    }
 
     /** Nobody opens the app: the worker reads the list itself, sends, and waits for the end of it. */
     @Test
@@ -477,7 +490,7 @@ class StoredRepliesTest {
             }
             assertEquals(what, listOf("one…"), process.lines())
             // A leave that names nothing: the reply is still there.
-            if (what == "left") process.messages.leaveChannel(base.channel) { _, delete -> delete(emptySet()).let { true } } else process.messages.noteRefused(base.channel, process.messages.reactions.nextMoment())
+            if (what == "left") process.messages.leaveChannel(base.channel) { _, delete -> delete(emptySet()).let { true } } else process.messages.noteRefused(base.channel, ChannelAsk.Page)
             gate.complete(Unit)
             now()
             assertTrue(what, api.created.isEmpty())

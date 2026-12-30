@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ClosedChannels
+import app.mobile.chats.ChannelAsk
 import kotlinx.coroutines.flow.first
 import app.mobile.auth.Tokens
 import app.mobile.chats.DepartedChats
@@ -153,7 +155,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
         fun rows() = shown?.sections?.flatMap { it.rows }.orEmpty().map { Triple(it.name, it.isClosed, it.unread) }
 
-        ledger.refuse(idOf("general").toString(), ledger.nextMoment())
+        ledger.refuse(idOf("general").toString(), ChannelAsk.Page)
         // The one that collects is in the background scope.
         runCurrent()
         assertEquals(listOf(Triple("", true, null), Triple("history", false, 0)), rows())
@@ -179,7 +181,7 @@ class ChatsViewModelTest {
         screen.cancel()
         kotlinx.coroutines.delay(6_000)
 
-        for (name in listOf("general", "history")) ledger.refuse(idOf(name).toString(), ledger.nextMoment())
+        for (name in listOf("general", "history")) ledger.refuse(idOf(name).toString(), ChannelAsk.Page)
         for (list in listOf(viewModel.list.value!!, viewModel.list.first()!!)) {
             assertEquals(listOf("" to true), list.sections.flatMap { it.rows }.map { it.name to it.isClosed })
             assertEquals(listOf("" to true), list.archived.map { it.name to it.isClosed })

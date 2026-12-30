@@ -46,7 +46,8 @@ data class ReactionDoubt(val messageId: String, val seq: Long)
  * asked for before a change takes that change over its own chips (the web's rule of UL-903). Where the order cannot be
  * told, the message is read again ([nextDoubt]).
  *
- * After the server refused a channel nothing of it shows until a read that was asked for later has the row.
+ * After the server refused a channel nothing of it shows until a read has the row that was asked for after the refusal was
+ * heard (UL-1077): of two answers nobody knows which one the server gave last, and hiding too much costs one read.
  *
  * Nor does a message whose own mark is not known: after a lost answer an event tells the new counts, but not whether
  * the reader is in them, and a tap on such a chip would do the opposite of what it says.
@@ -86,8 +87,13 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         }
     }
 
-    /** [at]: when the newest request that was refused went out. [isRemoval]: the channel left the device, and nothing of it is on it. */
-    private class Refusal(var at: Long, var isRemoval: Boolean = false) {
+    /**
+     * [at]: when the newest refusal was heard. [pagesAt]: the newest one of a page or the read mark since the channel closed, 0 without one.
+     * [isRemoval]: the channel left the device, and nothing of it is on it.
+     */
+    private class Refusal(var at: Long, var pagesAt: Long = at, var isRemoval: Boolean = false) {
+        val since = at
+
         /** A read asked for later was answered. */
         var over = false
 
@@ -106,6 +112,10 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private val lock = Any()
     private var moment = 0L
 
+    init {
+        closing.nextMoment = ::nextMoment
+    }
+
     /** A page asked for before the last sign-in ended tells nothing. */
     private var floor = 0L
 
@@ -123,9 +133,8 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private val queues = mutableMapOf<String, MutableList<ReactionToggle>>()
     private val refusals = closing.ids.value.associateWithTo(mutableMapOf()) { Refusal(++moment) }
 
-    /** When the last answered read of each channel was asked for. */
-    private val readAt = mutableMapOf<String, Long>()
-    private val readsOut = mutableListOf<Long>()
+    /** The channel of each read of a history that is out, by when it was asked for. */
+    private val readsOut = mutableMapOf<Long, String>()
 
     /** By channel, the messages that a page or a screen has had: there may be a copy that only this keeps right. */
     private val loaded = mutableMapOf<String, MutableSet<String>>()
@@ -141,7 +150,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private fun <T> change(block: () -> T): T = synchronized(lock) {
         block().also {
             val closed = refusals.filterValues { !it.over }
-            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.keys, stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys)
+            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.mapValues { Closing(it.value.at, it.value.pagesAt, it.value.since) }, stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys)
             changesState.value += 1
         }
     }
@@ -178,7 +187,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     /** The channel is closed: by the last that is known the server does not let the reader into it. */
     fun isRefused(channelId: String): Boolean = synchronized(lock) { refusals[channelId]?.over == false }
 
-    /** When the request that was refused last went out, or the channel was removed; 0 without either: an answer asked for before proves nothing. */
+    /** When the last refusal was heard, or the channel was removed; 0 without either: an answer asked for before proves nothing. */
     fun refusedAt(channelId: String): Long = synchronized(lock) { refusals[channelId]?.at ?: 0 }
 
     /** A request that is no read of the history goes out now, or something was refused. */
@@ -259,7 +268,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     // What the server tells.
 
     /** The moment a request for history goes out; [answered] follows. */
-    fun asking(): Long = synchronized(lock) { (++moment).also(readsOut::add) }
+    fun asking(channelId: String): Long = synchronized(lock) { (++moment).also { readsOut[it] = channelId } }
 
     fun answered(askedAt: Long): Unit = synchronized(lock) { readsOut -= askedAt }
 
@@ -294,8 +303,11 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         loaded.getOrPut(channelId) { mutableSetOf() } += rows.mapNotNull { it.id }
         val refusal = refusals[channelId]
         if (askedAt <= floor || askedAt <= (refusal?.at ?: 0)) return@change
-        readAt[channelId] = maxOf(askedAt, readAt[channelId] ?: 0)
-        refusal?.over = true
+        closing.forgetUnlisted(channelId, askedAt)
+        if (refusal?.over == false) {
+            refusal.over = true
+            closing.noteLetIn(channelId)
+        }
         for (row in rows) {
             val id = row.id ?: continue
             refusal?.readBack?.add(id)
@@ -324,7 +336,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
             if (refusal != null || id !in pageOnly) unsaved[id] = ++moment
             if (pageOnly.remove(id)) pageOnly += id
         }
-        val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
+        val oldestRead = readsOut.keys.minOrNull() ?: Long.MAX_VALUE
         while (pageOnly.size > limit) {
             val oldest = pageOnly.first()
             if (oldest in unsaved || known.getValue(oldest).at > oldestRead) break
@@ -362,28 +374,36 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     }
 
     /**
-     * The server refused a request for the channel sent at [askedAt]. False when a read that was asked for later has
-     * been answered since, which knows better, or when it was refused before and nothing was read since: then only a read
-     * asked for after this one opens it.
+     * The server refused [ask] because of the channel, and that is heard now. A page that was asked for later may have been let in:
+     * the refusal counts all the same. False when the channel was closed already: only a read asked for from now on opens it.
+     * [heardAt]: it was heard then, see [noteUnlisted], and what was asked for since is newer.
      */
-    fun refuse(channelId: String, askedAt: Long): Boolean = change {
-        if (!isNewer(channelId, askedAt)) return@change false
+    fun refuse(channelId: String, ask: ChannelAsk, heardAt: Long? = null): Boolean = change {
+        closing.noteRefused(channelId, ask)
+        val at = heardAt ?: ++moment
+        val isOfPages = ask == ChannelAsk.Page || ask == ChannelAsk.Mark
         val known = refusals[channelId]?.takeIf { !it.over }
         if (known != null) {
-            known.at = maxOf(known.at, askedAt)
+            known.at = maxOf(known.at, at)
+            if (isOfPages) known.pagesAt = maxOf(known.pagesAt, at) else if (known.isRemoval) known.pagesAt = 0
             // A page asked for between the removal and this may still bring rows: the next process has to know.
             known.isRemoval = false
             return@change false
         }
         forgetChannel(channelId)
-        refusals[channelId] = Refusal(askedAt)
+        refusals[channelId] = Refusal(at, pagesAt = if (isOfPages) at else 0)
         true
     }
 
-    private fun isNewer(channelId: String, askedAt: Long) = askedAt > floor && askedAt >= (readAt[channelId] ?: 0)
-
-    /** Whether a refusal of something beside the messages, asked for at [askedAt], is a reason to read the channel. */
-    fun isDoubted(channelId: String, askedAt: Long): Boolean = synchronized(lock) { isNewer(channelId, askedAt) && !isRefused(channelId) }
+    /**
+     * The server refused [ask] because of the channel, of which Room has nothing: that waits for a list, see [ClosedChannels.noteListed].
+     * False when a page of it is out or has come since it was last forgotten: it may be on its way to a screen or to Room, so [refuse] it.
+     */
+    fun noteUnlisted(channelId: String, ask: ChannelAsk, tasksAt: Long): Boolean = synchronized(lock) {
+        if (channelId in loaded || channelId in readsOut.values) return false
+        closing.noteUnlisted(channelId, ClosedChannels.Unlisted(ask, at = ++moment, tasksAt))
+        true
+    }
 
     /** Refused channels whose chips Room may still have, with the moment for [cleared]. */
     fun uncleared(): Map<String, Long> = synchronized(lock) { refusals.filterValues { !it.isCleared }.mapValues { it.value.at } }
@@ -430,15 +450,14 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     /**
      * Forgets the messages heard of longest ago when there are too many that nobody has loaded: their rows, if any, are
      * right in Room. Never one that a tap or a doubt is about, that Room has not got, or that changed after a page on
-     * its way was asked for: that page would win. When the channel was read last is kept: forgetting is no answer of
-     * the server.
+     * its way was asked for: that page would win.
      */
     fun forgetSurplus(): Unit = synchronized(lock) {
         if (known.size <= limit) return
         val unloaded = known.filter { (id, entry) -> loaded[entry.channelId]?.contains(id) != true }
         if (unloaded.size <= limit) return
         val needed = queues.values.flatten().mapTo(mutableSetOf()) { it.messageId } + doubts.keys + unsaved.keys
-        val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
+        val oldestRead = readsOut.keys.minOrNull() ?: Long.MAX_VALUE
         unloaded.entries.filter { (id, entry) -> id !in needed && entry.at < oldestRead }
             .take(unloaded.size - limit * 9 / 10)
             .forEach { known -= it.key }
@@ -466,13 +485,15 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
             forgetChannel(id)
             refusals[id] = Refusal(++moment, isRemoval = isDeleted)
         }
+        closing.forgetTries(channelIds.map { it.lowercase() })
     }
 
     /** The session is over: `mine` is of its reader. [keepsClosed]: the rows of its channels are still in Room. */
     fun clear(keepsClosed: Boolean = false) = change {
         floor = ++moment
-        for (all in listOf(known, doubts, queues, readAt, unsaved, loaded)) all.clear()
+        for (all in listOf(known, doubts, queues, unsaved, loaded)) all.clear()
         pageOnly.clear()
         if (!keepsClosed) refusals.clear()
+        closing.forgetTries(null)
     }
 }

@@ -119,8 +119,17 @@ class OpenThread internal constructor(
         /** The server has no such message. */
         suspend fun noteNoMessage(thread: OpenThread)
 
-        /** The server refused the channel; false when it can be read after all, by a later answer. */
-        suspend fun noteRefused(thread: OpenThread, askedAt: Long): Boolean
+        /** The server refused the channel: it closes, whatever has become of this thread. */
+        suspend fun noteRefused(thread: OpenThread)
+
+        /** The channel is open, and this thread was not refused too often, see [ClosedChannels.mayAsk]. Nothing is read otherwise. */
+        fun mayRead(thread: OpenThread): Boolean
+
+        /** It was, and its channel is open: only the reader or a new reply has it read again. */
+        fun isGivenUp(thread: OpenThread): Boolean
+
+        /** The reader asks for it: it may be read again. */
+        fun renew(thread: OpenThread)
     }
 
     private class Read(val after: Int, val limit: Int, val paging: Paging? = null)
@@ -163,8 +172,8 @@ class OpenThread internal constructor(
     /** Refusals in a row that were older than something newer, see [fail]. */
     private var outdatedRefusals = 0
 
-    /** Refused as the whole channel was, and asked for again once that can be read. */
-    private var waitsForChannel = false
+    /** The last refusal of the channel that was seen here. */
+    private var bar = 0L
 
     /** When the last page that is shown was asked for, at first when the thread was opened. */
     private var landedAt = server.nextMoment()
@@ -187,6 +196,8 @@ class OpenThread internal constructor(
         synchronized(lock) {
             if (closed) return
             block()
+            // With "Try again", which "not available" has not.
+            if (stateFlow.value.failure == ThreadFailure.NOT_AVAILABLE && firstWanted && server.isGivenUp(this)) update { copy(failure = ThreadFailure.NOT_LOADED) }
             run()
             update { copy(loadingMore = pagesWanted > 0 || (catchUpPagesLeft > 0 && retry == null && !paused)) }
         }
@@ -202,6 +213,7 @@ class OpenThread internal constructor(
 
     /** "Try again", when nothing is shown. */
     fun reload() = change {
+        server.renew(this)
         update { copy(failure = null) }
         firstWanted = true
         outdatedRefusals = 0
@@ -237,7 +249,7 @@ class OpenThread internal constructor(
         take(reply, isNew = reply.threadSeq > stateFlow.value.newestKnown)
         val now = stateFlow.value
         // After a refusal nothing shows before a read.
-        if (now.failure == ThreadFailure.NOT_AVAILABLE || now.reply(reply.id) != null) return@change
+        if (now.failure == ThreadFailure.NOT_AVAILABLE || server.isGivenUp(this) || now.reply(reply.id) != null) return@change
         update { copy(ahead = (ahead + reply).sortedBy { it.threadSeq }) }
         readToAhead()
     }
@@ -286,24 +298,22 @@ class OpenThread internal constructor(
         stopBackingOff()
     }
 
-    /** The channel left the device, was refused at the moment [refusedAt] (0: it can be read), or can be read again. */
+    /** The channel left the device, was last refused at the moment [refusedAt] (0: never), or can be read again: see [Server.mayRead]. */
     internal fun noteChannel(refusedAt: Long, removed: Boolean) = change {
+        val isNews = refusedAt > bar
+        bar = maxOf(bar, refusedAt)
         // A page that was asked for later has shown the thread again; a removal ends it all the same.
-        if (!removed && refusedAt in 1..landedAt) return@change
-        if (removed || refusedAt > 0) {
-            clear()
-            waitsForChannel = true
-        } else if (waitsForChannel) {
-            waitsForChannel = false
-            firstWanted = true
-            stopBackingOff()
-        }
+        if (!removed && (!isNews || refusedAt <= landedAt)) return@change
+        clear()
+        firstWanted = true
+        stopBackingOff()
     }
 
     /** Nobody shows the thread any more: late answers and events change nothing. [forgets]: nor does anything stay of it. */
     fun close(forgets: Boolean = false) = synchronized(lock) {
         closed = true
-        runner?.cancel()
+        // Else a read that is out ends by itself: a refusal of the channel counts all the same.
+        if (forgets) runner?.cancel()
         retry?.cancel()
         heldReplies.clear()
         heldRoot = null
@@ -357,7 +367,7 @@ class OpenThread internal constructor(
 
     private fun nextRead(): Read? {
         val now = stateFlow.value
-        if (closed || retry != null) return null
+        if (closed || retry != null || !server.mayRead(this)) return null
         if (now.root == null) return if (firstWanted) Read(after = 0, PAGE) else null
         if (now.hasMore && pagesWanted > 0) return Read(now.loadedThrough, pageLimit, Paging.READER)
         if (paused) return null
@@ -414,7 +424,6 @@ class OpenThread internal constructor(
         val wasAtEnd = before.root != null && !before.hasMore
         val nothingMissed = asked.misses == misses
         firstWanted = false
-        waitsForChannel = false
         outdatedRefusals = 0
         pause = FIRST_PAUSE_MS
         landedAt = asked.at
@@ -472,7 +481,15 @@ class OpenThread internal constructor(
     private suspend fun fail(error: Exception, read: Read, asked: Asked) {
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
         val isMessage = refusal?.status == 404 && refusal.code == "message.not_found"
-        if (isMessage || refusal?.isChannelRefusal == true) return refuse(isMessage, asked)
+        if (refusal?.isChannelRefusal == true) {
+            // First, and also when nobody shows the thread any more. [noteChannel] hears it too, maybe later.
+            server.noteRefused(this)
+            return change {
+                if (stateFlow.value.root != null) clear()
+                firstWanted = true
+            }
+        }
+        if (isMessage) return refuse(asked)
         change {
             val missed = asked.misses != misses
             when {
@@ -494,11 +511,10 @@ class OpenThread internal constructor(
     }
 
     /**
-     * Hides the thread at once. A refusal older than a reconnect, than an access to the channel or than a reply heard
+     * The server has no such message: hides the thread at once. A refusal older than a reconnect, than an access to the channel or than a reply heard
      * since does not decide: it is asked for again, a few times at most, for in a busy channel there is always one.
-     * [isMessage]: it is about this message only, else about the channel.
      */
-    private suspend fun refuse(isMessage: Boolean, asked: Asked) {
+    private suspend fun refuse(asked: Asked) {
         var decides = false
         change {
             if (isOutdated(asked)) return@change
@@ -513,18 +529,7 @@ class OpenThread internal constructor(
                 decides = true
             }
         }
-        if (!decides) return
-        if (isMessage) return server.noteNoMessage(this)
-        val isKnownBetter = !server.noteRefused(this, asked.at)
-        change {
-            if (stateFlow.value.root != null) return@change
-            if (isKnownBetter && outdatedRefusals < OUTDATED_TRIES) {
-                outdatedRefusals += 1
-                firstWanted = true
-            } else {
-                waitsForChannel = true
-            }
-        }
+        if (decides) server.noteNoMessage(this)
     }
 
     /** Refused: nothing of the thread shows again until a read succeeds. */

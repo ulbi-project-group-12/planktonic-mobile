@@ -12,7 +12,6 @@ import app.mobile.auth.SignOutHook
 import app.mobile.data.local.MessageEntity
 import app.mobile.di.ApplicationScope
 import app.mobile.realtime.ConnectionState
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
@@ -58,6 +57,7 @@ class ThreadRepository @Inject constructor(
     fun open(channelId: String, rootId: String): OpenThread? {
         val signIn = signIns.current ?: return null
         val channel = channelId.lowercase()
+        messages.closedChannels.renew(channel, ChannelAsk.thread(rootId))
         return synchronized(lock) {
             OpenThread(channel, rootId.lowercase(), Server(signIn), scope, up).also { thread ->
                 open[thread] = watch(thread)
@@ -76,9 +76,8 @@ class ThreadRepository @Inject constructor(
         val ledger = messages.reactions
         var removals = messages.removals(thread.channelId)
         return scope.launch {
-            combine(ledger.changes, messages.observeRemovals(thread.channelId)) { _, _ ->
-                val refusedAt = if (ledger.isRefused(thread.channelId)) ledger.refusedAt(thread.channelId) else 0
-                refusedAt to messages.removals(thread.channelId)
+            combine(ledger.changes, messages.observeRemovals(thread.channelId), messages.closedChannels.renewals) { _, _, _ ->
+                Around(ledger.refusedAt(thread.channelId), messages.removals(thread.channelId), mayRead(thread), isGivenUp(thread))
             }.distinctUntilChanged().collect { (refusedAt, now) ->
                 val isRemoved = now != removals
                 removals = now
@@ -86,6 +85,15 @@ class ThreadRepository @Inject constructor(
             }
         }
     }
+
+    /** Not while its channel is closed, nor once the thread was refused too often. */
+    private fun mayRead(thread: OpenThread) = messages.closedChannels.mayAsk(thread.channelId, ChannelAsk.thread(thread.rootId))
+
+    /** Its channel is open, and nobody asks for the thread any more. */
+    private fun isGivenUp(thread: OpenThread) = messages.closedChannels.isGivenUp(thread.channelId, ChannelAsk.thread(thread.rootId))
+
+    /** What of its channel concerns a thread. */
+    private data class Around(val refusedAt: Long, val removals: Int, val mayRead: Boolean, val isGivenUp: Boolean)
 
     private fun of(rootId: String): List<OpenThread> = synchronized(lock) { open.keys.filter { it.rootId.equals(rootId, ignoreCase = true) } }
 
@@ -104,7 +112,10 @@ class ThreadRepository @Inject constructor(
     suspend fun apply(change: ThreadChange) {
         val rootId = change.reply.parentId.toString()
         val reply = ThreadReply.of(change.reply)
-        of(rootId).forEach { it.receive(reply, change.thread?.replyCount) }
+        of(rootId).forEach {
+            messages.closedChannels.renew(it.channelId, ChannelAsk.thread(it.rootId), isEvent = true)
+            it.receive(reply, change.thread?.replyCount)
+        }
         onStored(change.reply.channelId.toString(), rootId, listOf(reply))
         change.thread?.let { messages.noteThread(change.reply.channelId.toString(), rootId, it) }
     }
@@ -154,10 +165,14 @@ class ThreadRepository @Inject constructor(
 
     private inner class Server(private val signIn: Int) : OpenThread.Server {
         override suspend fun read(thread: OpenThread, afterThreadSeq: Int, limit: Int, take: (ThreadsList200Response) -> Unit) = signIns.bound(signIn) {
+            val closed = messages.closedChannels
+            val part = ChannelAsk.thread(thread.rootId)
+            val begun = closed.begin(thread.channelId, part)
             val page = threadsApi {
                 threadsList(UUID.fromString(thread.channelId), UUID.fromString(thread.rootId), afterThreadSeq.toString(), limit.toString())
             }
             write { take(page) }
+            closed.noteAnswered(thread.channelId, part, begun)
         }
 
         override fun entity(page: ThreadsList200Response): MessageEntity = messages.entityFromWire(page.root)
@@ -165,6 +180,12 @@ class ThreadRepository @Inject constructor(
         override fun isRefusedSince(channelId: String, moment: Long): Boolean = messages.reactions.refusedAt(channelId) > moment
 
         override fun nextMoment(): Long = messages.reactions.nextMoment()
+
+        override fun mayRead(thread: OpenThread): Boolean = this@ThreadRepository.mayRead(thread)
+
+        override fun isGivenUp(thread: OpenThread): Boolean = this@ThreadRepository.isGivenUp(thread)
+
+        override fun renew(thread: OpenThread) = messages.closedChannels.renew(thread.channelId, ChannelAsk.thread(thread.rootId))
 
         override fun accesses(channelId: String): Int = conversations.accesses(channelId)
 
@@ -177,17 +198,6 @@ class ThreadRepository @Inject constructor(
 
         override suspend fun noteNoMessage(thread: OpenThread) = signIns.boundOr(Unit, signIn) { messages.refuseThread(thread.channelId, thread.rootId) }
 
-        override suspend fun noteRefused(thread: OpenThread, askedAt: Long): Boolean = signIns.boundOr(true, signIn) {
-            // The feed of the channel hears it from its own read, which also decides.
-            if (messages.noteRefused(thread.channelId, askedAt)) {
-                try {
-                    messages.refreshLatest(thread.channelId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                }
-            }
-            messages.reactions.isRefused(thread.channelId)
-        }
+        override suspend fun noteRefused(thread: OpenThread) = messages.noteRefused(thread.channelId, ChannelAsk.thread(thread.rootId), signIn)
     }
 }

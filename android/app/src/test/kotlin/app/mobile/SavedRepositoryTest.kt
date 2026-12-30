@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ClosedChannels
+import app.mobile.chats.ChannelAsk
 import app.mobile.auth.Tokens
 import app.mobile.chats.SavedNotice.Kind
 import app.mobile.chats.SavedRepository
@@ -61,7 +63,7 @@ class SavedRepositoryTest {
         assertEquals(listOf(false, false, true, false), marks())
         answer(next)
         assertEquals(listOf(false, false, true, false), marks())
-        // Nor does an older failure end the newer read.
+        // An older refusal hides all, and the newer read was asked for before it was heard.
         server.failures += noChannel()
         disconnect()
         connect()
@@ -69,9 +71,12 @@ class SavedRepositoryTest {
         saves(4)
         connect()
         answer(next + 2)
-        assertEquals(listOf(false, false, true, false), marks())
+        assertEquals(listOf(null, null, null, null), marks())
         assertEquals(next + 4, server.asked.size)
         answer(next + 3)
+        assertEquals(listOf(null, null, null, null), marks())
+        assertEquals(next + 5, server.asked.size)
+        answer(next + 4)
         assertEquals(listOf(false, false, true, true), marks())
     }
 
@@ -467,7 +472,7 @@ class SavedRepositoryTest {
         val next = hold()
         disconnect()
         connect()
-        messages.noteRefused(channel, messages.reactions.nextMoment())
+        messages.noteRefused(channel, ChannelAsk.Page)
         now()
         assertNull(mark(1))
         // Asked for before the refusal.
@@ -480,7 +485,7 @@ class SavedRepositoryTest {
     }
 
     @Test
-    fun anOlderRefusalSaysNothingAgainstALaterAnswer() = savedWorld {
+    fun aRefusedPressHidesThemUntilTheNextRead() = savedWorld {
         server.writes += noChannel() to false
         val next = hold()
         set(2, on = true)
@@ -488,8 +493,10 @@ class SavedRepositoryTest {
         answer(next + 1)
         assertEquals(false, mark(1))
         answer(next)
+        assertNull(mark(1))
+        assertFalse("read again at once", messages.reactions.isRefused(channel))
+        answer(next + 2)
         assertEquals(false, mark(1))
-        assertFalse(messages.reactions.isRefused(channel))
         assertEquals(listOf(Kind.SAVE_FAILED), notices)
     }
 
@@ -506,7 +513,7 @@ class SavedRepositoryTest {
             server.holds = false
             answer(next)
             assertEquals(if (isOver) true else null, mark(1))
-            assertEquals(1 + if (isOver) 1 else SavedRepository.REFUSED_TRIES, server.count("ids general"))
+            assertEquals(if (isOver) 2 else ClosedChannels.REFUSED_TRIES, server.count("ids general"))
         }
     }
 
@@ -516,7 +523,7 @@ class SavedRepositoryTest {
         open()
         repeat(5) { messages.refreshLatest(channel); now() }
         later(3_600_000)
-        assertEquals(1 + SavedRepository.REFUSED_TRIES, server.count("ids general"))
+        assertEquals(ClosedChannels.REFUSED_TRIES, server.count("ids general"))
         assertNull(mark(1))
     }
 
@@ -567,6 +574,9 @@ class SavedRepositoryTest {
         now()
         answer(next)
         assertNull(mark(1))
+        // Nothing is read of a channel that was removed, before its messages are.
+        messages.refreshLatest(channel)
+        now()
         answerAll()
         assertEquals(true, mark(1))
     }

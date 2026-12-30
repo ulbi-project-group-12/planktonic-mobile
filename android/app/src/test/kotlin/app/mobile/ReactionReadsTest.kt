@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 import app.mobile.chats.HistoryWindow
@@ -131,7 +132,7 @@ class ReactionReadsTest {
     }
 
     @Test
-    fun anOldRefusedPageDoesNotHideTheChips() = onEachWay { way ->
+    fun anOldRefusedPageHidesTheChipsUntilTheNextOne() = onEachWay { way ->
         val page = holdPages()
         api.afterList = null
         api.beforeList = { _, _, _ -> page.await(); throw httpError(403) }
@@ -140,6 +141,9 @@ class ReactionReadsTest {
         messages.refreshLatest(channel)
         page.complete(Unit)
         reading.await()
+        testAdvance(1)
+        assertEquals("", chips(9))
+        messages.refreshLatest(channel)
         testAdvance(1)
         assertEquals("👍1 🎉1*", chips(9))
     }
@@ -499,7 +503,7 @@ class ReactionReadsTest {
         val old = holdPages()
         val reading = begin { way.read(this) }
         api.afterList = null
-        messages.noteRefused(channel, messages.reactions.asking())
+        messages.noteRefused(channel, ChannelAsk.Page)
         server.react(ME, "👍", way.seq)
         way.read(this)
         old.complete(Unit)
@@ -560,7 +564,7 @@ class ReactionReadsTest {
         // On screen the feed would read all its rows again.
         feed.noteHidden()
         dao.reactionsFailure = IOException("disk full")
-        messages.noteRefused(channel, messages.reactions.asking())
+        messages.noteRefused(channel, ChannelAsk.Page)
         server.react(BOB, "🎉", 9)
         dao.reactionsFailure = null
         messages.readWindowAround(channel, 9, 3)
@@ -636,17 +640,18 @@ class ReactionReadsTest {
         assertEquals("", ledger.over(ledgerRow("m0")).reactions().text())
     }
 
-    /** Forgetting is no answer of the server: a refusal of a page asked for before it still counts. */
+    /** A refusal counts from when it is heard, also of a page that was asked for before another one was answered. */
     @Test
-    fun anOverflowDoesNotOutdateARefusal() {
+    fun aRefusalCountsAfterAReadAndAnOverflow() {
         val ledger = ReactionLedger(limit = 10)
         val row = ledgerRow("m", Reaction("👍", 1, mine = true))
         val askedAt = ledger.asking()
-        ledger.answered(askedAt)
+        ledger.answered(ledger.asking())
         repeat(30) { ledger.event("m$it") }
         ledger.save()
         ledger.forgetSurplus()
-        assertTrue(ledger.refuse("$CHANNEL", askedAt))
+        assertTrue(ledger.refuse("$CHANNEL", ChannelAsk.Page))
+        ledger.answered(askedAt)
         assertEquals("", ledger.shown(row).text())
         ledger.event("m")
         assertEquals("", ledger.shown(row).text())
@@ -720,10 +725,10 @@ class ReactionReadsTest {
     @Test
     fun aRefusalCountsOnceUntilARead() {
         val ledger = ReactionLedger()
-        assertTrue(ledger.refuse("$CHANNEL", ledger.asking()))
-        assertFalse(ledger.refuse("$CHANNEL", ledger.asking()))
+        assertTrue(ledger.refuse("$CHANNEL", ChannelAsk.Page))
+        assertFalse(ledger.refuse("$CHANNEL", ChannelAsk.Page))
         ledger.take("$CHANNEL", emptyList(), ledger.asking())
-        assertTrue(ledger.refuse("$CHANNEL", ledger.asking()))
+        assertTrue(ledger.refuse("$CHANNEL", ChannelAsk.Page))
     }
 
     @Test
@@ -830,7 +835,7 @@ class ReactionReadsTest {
     fun anAnswerAfterTheReturnIntoAChannelShowsTheChips() {
         val ledger = ReactionLedger()
         val row = ledgerRow("m", Reaction("👍", 2, mine = true))
-        ledger.refuse(row.channelId, ledger.asking())
+        ledger.refuse(row.channelId, ChannelAsk.Page)
         ledger.take(row.channelId, emptyList(), ledger.asking())
         val put = ledger.sent(row, "🎉")
         ledger.land(put, listOf(Reaction("👍", 2, mine = true), Reaction("🎉", 1, mine = true)))

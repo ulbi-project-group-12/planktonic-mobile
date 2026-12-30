@@ -225,7 +225,7 @@ fun ChannelFeedRoute(
     var started by remember { mutableStateOf(false) }
     LifecycleStartEffect(viewModel) {
         viewModel.setReadingActive(true)
-        if (started) viewModel.refresh() else started = true
+        if (started) viewModel.resume() else started = true
         onStopOrDispose { viewModel.setReadingActive(false) }
     }
     // The view model outlives the visit. In the background the connection itself ends.

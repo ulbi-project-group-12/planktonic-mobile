@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.chats.ChannelClosure
+import app.mobile.chats.ChannelAsk
 import app.mobile.auth.SessionApi
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.ThreadFailure
@@ -215,11 +217,11 @@ class ThreadComposerTest {
             api.failure = ::noChannel
             fail(error)
             send(model, "mine")
-            assertEquals(ThreadFailure.NOT_AVAILABLE, model.ui.value.failure)
+            assertEquals(ChannelClosure.REFUSED, model.ui.value.closure)
             assertEquals(listOf(null, 0, 0), listOf(model.ui.value.root, model.lines().size, model.ui.value.replyCount))
             assertEquals("what was written waits", listOf("mine"), composers.open(base.channel, rootId)!!.written.value.unsent.map { it.body })
             api.failure = null
-            model.reload()
+            base.messages.refreshLatest(base.channel)
             settle()
             assertEquals(replyBodies(1..3) + "mine!", model.lines())
         }
@@ -238,7 +240,7 @@ class ThreadComposerTest {
         now()
         assertNull("asked before it", model.ui.value.root)
         settle()
-        assertEquals(ThreadFailure.NOT_AVAILABLE, model.ui.value.failure)
+        assertEquals(ChannelClosure.REFUSED, model.ui.value.closure)
     }
 
     @Test
@@ -435,7 +437,7 @@ class ThreadComposerTest {
         send(model, "mine")
         api.failure = ::noChannel
         reconnect()
-        assertEquals(ThreadFailure.NOT_AVAILABLE, model.ui.value.failure)
+        assertEquals(ChannelClosure.REFUSED, model.ui.value.closure)
         releaseWrites(gate)
         assertNull(threads.reply(rootId, "${stored(4).id}"))
         assertTrue(model.lines().isEmpty())
@@ -550,7 +552,7 @@ class ThreadComposerTest {
         val model = shown()
         fail(offline())
         send(model, "not sent")
-        base.messages.noteRefused(base.channel, base.messages.reactions.nextMoment())
+        base.messages.noteRefused(base.channel, ChannelAsk.Page)
         now()
         val ui = model.ui.value
         assertEquals(app.mobile.chats.ChannelClosure.REFUSED, ui.closure)
@@ -756,8 +758,15 @@ class ThreadComposerTest {
             settle()
             val asked = api.asked.size
             releaseWrites(gate)
+            if (error != null) {
+                // Its refusal counts from now on, for one read.
+                assertEquals(ChannelClosure.REFUSED, model.ui.value.closure)
+                base.messages.refreshLatest(base.channel)
+                settle()
+            } else {
+                assertEquals("the thread is not read again for it", asked, api.asked.size)
+            }
             assertEquals(replyBodies(1..3), model.lines())
-            assertEquals("the thread is not read again for it", asked, api.asked.size)
         }
     }
 
@@ -1076,7 +1085,7 @@ class ThreadComposerTest {
             if (deletes) delete(model, "old") else edit(model, "old", "new")
             assertEquals(listOf(null, 0), listOf(model.ui.value.root, model.lines().size))
             api.failure = null
-            model.reload()
+            base.messages.refreshLatest(base.channel)
             settle()
             assertEquals(listOf("old"), model.own())
             if (!deletes) assertEquals("new", model.ui.value.editing?.text)

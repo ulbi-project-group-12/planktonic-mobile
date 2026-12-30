@@ -397,6 +397,8 @@ class ForwardViewModel @Inject constructor(
                     source = readFor(open)
                 }
             }
+            // Only then is it known which of the two channels it was.
+            if (source is FoundMessage.Here || source == FoundMessage.Gone || source == FoundMessage.Missing) forwards.noteTargetGone(open.place.signIn, target.id)
             answered(open, pair, answer, asked, source, askedAgain)
         }
     }

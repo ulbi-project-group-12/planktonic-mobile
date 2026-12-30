@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Codes of a 403 or 404 that say nothing of the way into the channel: one message, one right, the account, the session or the platform. */
-private val NOT_OF_CHANNEL = listOf("message.", "pin.", "auth.", "impersonation.", "platform.")
+/** Codes of a 403 or 404 that say nothing of the way into the channel: one message, one right, the account, the session, the platform, or what the channel is in. */
+private val NOT_OF_CHANNEL = listOf("message.", "pin.", "auth.", "impersonation.", "platform.", "workspace.", "project.")
 
 /** The server refused the channel itself, by the [status] and [code] of an answer to a request for it. */
 internal fun isChannelRefusal(status: Int, code: String?): Boolean = (status == 403 || status == 404) && NOT_OF_CHANNEL.none { code?.startsWith(it) == true }
@@ -33,6 +33,11 @@ internal fun HttpException.peekCode(): String? = try {
 }
 
 internal fun HttpException.isChannelRefusal(): Boolean = (code() == 403 || code() == 404) && isChannelRefusal(code(), peekCode())
+
+/** Of a write, whose other refusals may be about the right to write. The body stays for whoever reads it next. */
+internal fun HttpException.saysNoChannel(): Boolean = code() == 404 && peekCode() == CHANNEL_NOT_FOUND
+
+internal const val CHANNEL_NOT_FOUND = "channel.not_found"
 
 /**
  * How often the server let the user into each channel (UL-938): a leave must not go by an older "not found".

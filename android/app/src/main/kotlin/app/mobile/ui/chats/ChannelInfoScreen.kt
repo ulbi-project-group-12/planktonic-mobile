@@ -64,6 +64,11 @@ fun ChannelInfoRoute(
     typed: Set<String> = emptySet(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+    DisposableEffect(viewModel) {
+        // As in [MembersVisit].
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.endVisit() }
+    }
     LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
     LifecycleStartEffect(viewModel, channelId) {
         viewModel.watchUnsent(channelId)
@@ -78,7 +83,7 @@ fun ChannelInfoRoute(
         ChannelInfoScreen(
             state,
             onBack = onBack,
-            onRetry = { if (state.isRefused) viewModel.retryAccess() else viewModel.load(channelId) },
+            onRetry = { if (state.isRefused) viewModel.retryAccess() else viewModel.reload(channelId) },
             onLeave = viewModel::leave,
             typed = typed,
             isKnown = state.kind != null || state.loadFailed,

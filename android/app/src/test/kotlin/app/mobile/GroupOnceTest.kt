@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.Closing
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -487,7 +488,7 @@ class GroupOnceTest {
         assertEquals(1, keys.toSet().size)
         // Which of the two exists is known by its row only.
         assertEquals(GroupNotice.EarlierExists("Ada, Alan, Grace"), window.notice)
-        closed.set(setOf(server.made.single()), emptySet(), emptySet())
+        closed.set(setOf(server.made.single()), emptyMap(), emptySet())
         scope.runCurrent()
         assertEquals("a closed channel shows nothing of itself", GroupNotice.EarlierExists(null), window.notice)
     }
@@ -969,7 +970,7 @@ class GroupOnceTest {
         val id = server.made.single()
         listFails = false
         conversations.refresh("team")
-        closed.set(setOf(id), setOf(id), setOf(id))
+        closed.set(setOf(id), mapOf(id to Closing(1, pagesAt = 1)), setOf(id))
         val gate = CompletableDeferred<Unit>()
         api.byId = {
             gate.await()
@@ -1142,7 +1143,7 @@ class GroupOnceTest {
         window.pressLater()
         scope.advanceUntilIdle()
         val id = server.made.single()
-        closed.set(setOf(id), setOf(id), setOf(id))
+        closed.set(setOf(id), mapOf(id to Closing(1, pagesAt = 1)), setOf(id))
         val retried = mutableListOf<String>()
         val presses = scope.launch(UnconfinedTestDispatcher(scope.testScheduler)) { closed.presses.collect { retried += it } }
         window.openEarlier()

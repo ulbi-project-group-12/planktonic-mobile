@@ -71,9 +71,13 @@ class ChannelMembers @Inject constructor(
     private val channelsApi: SessionApi<ChannelsApi>,
     private val signIns: SignIns,
     configuration: AppConfiguration,
+    private val closed: ClosedChannels = ClosedChannels(),
 ) {
     /** The api and the web share it. */
     private val origin = (configuration as? AppConfiguration.Ready)?.apiBaseUrl.orEmpty()
+
+    /** The reader asks for them, or comes to them: see [ClosedChannels.renew]. */
+    fun renew(channelId: String) = listOf(ChannelAsk.MEMBERS, ChannelAsk.INVITATIONS).forEach { closed.renew(channelId, it) }
 
     fun link(slug: String, channelId: String, inviteId: String): String = ChannelInviteLink(slug, channelId, inviteId).url(origin)
 
@@ -81,7 +85,7 @@ class ChannelMembers @Inject constructor(
     suspend fun read(slug: String, channelId: String): MembersRead = signIns.boundOr(MembersRead.SignInEnded) {
         val id = UUID.fromString(channelId)
         val roster = try {
-            channelsApi { channelListMembers(slug, id) }.let { answer ->
+            with(closed) { telling(channelId, ChannelAsk.MEMBERS) { channelsApi { channelListMembers(slug, id) } } }.let { answer ->
                 Roster(
                     canInvite = answer.canInvite,
                     candidates = answer.inviteCandidates.map { Member(it.userId.toString(), it.name) },
@@ -92,8 +96,9 @@ class ChannelMembers @Inject constructor(
             return@boundOr failure(error)
         }
         if (!roster.canInvite) return@boundOr MembersRead.Loaded(roster, emptyList())
+        if (!closed.mayAsk(channelId, ChannelAsk.INVITATIONS)) return@boundOr MembersRead.Loaded(roster, null)
         try {
-            val invitations = channelsApi { channelListInvites(slug, id) }.map {
+            val invitations = with(closed) { telling(channelId, ChannelAsk.INVITATIONS, isRefusal = HttpException::saysNoChannel) { channelsApi { channelListInvites(slug, id) } } }.map {
                 val inviteId = it.id.toString()
                 PendingInvitation(inviteId, it.recipientId.toString(), it.recipientName, it.expiresAt.toInstant(), link(slug, channelId, inviteId))
             }
@@ -107,24 +112,24 @@ class ChannelMembers @Inject constructor(
         }
     }
 
-    suspend fun invite(slug: String, channelId: String, userId: String): MemberChange = change {
+    suspend fun invite(slug: String, channelId: String, userId: String): MemberChange = change(channelId) {
         val invite = channelsApi { channelCreateInvite(slug, UUID.fromString(channelId), ChannelCreateInviteRequest(UUID.fromString(userId))) }
         MemberChange.Done(invite.id.toString())
     }
 
-    suspend fun revoke(slug: String, channelId: String, inviteId: String): MemberChange = change {
+    suspend fun revoke(slug: String, channelId: String, inviteId: String): MemberChange = change(channelId) {
         channelsApi { channelRevokeInvite(slug, UUID.fromString(channelId), UUID.fromString(inviteId)) }
         MemberChange.Done()
     }
 
-    suspend fun remove(slug: String, channelId: String, userId: String): MemberChange = change {
+    suspend fun remove(slug: String, channelId: String, userId: String): MemberChange = change(channelId) {
         channelsApi { channelRemoveMember(slug, UUID.fromString(channelId), UUID.fromString(userId)) }
         MemberChange.Done()
     }
 
-    private suspend fun change(send: suspend SignedIn.() -> MemberChange): MemberChange = signIns.boundOr(MemberChange.SignInEnded) {
+    private suspend fun change(channelId: String, send: suspend SignedIn.() -> MemberChange): MemberChange = signIns.boundOr(MemberChange.SignInEnded) {
         try {
-            send()
+            with(closed) { telling(channelId, ChannelAsk.Press, isRefusal = HttpException::saysNoChannel) { send() } }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
@@ -162,7 +167,6 @@ class ChannelMembers @Inject constructor(
 
     private companion object {
         const val ADMIN = "ADMIN"
-        const val CHANNEL_NOT_FOUND = "channel.not_found"
         const val ALREADY_MEMBER = "channel.invite_already_member"
         val GONE = setOf("invite.not_found", "channel.member_not_found", "channel.invite_recipient_not_found")
     }

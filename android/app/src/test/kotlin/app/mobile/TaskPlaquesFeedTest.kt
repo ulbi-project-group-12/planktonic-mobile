@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
 import app.mobile.chats.ReactionDoubt
 import app.mobile.data.local.MessageTask
@@ -235,7 +236,7 @@ class TaskPlaquesFeedTest {
         messages.refreshLatest(channel)
         now()
         api.listFailure = { httpError(403) }
-        messages.noteRefused(channel, messages.reactions.asking())
+        messages.noteRefused(channel, ChannelAsk.Page)
         now()
         assertBoth(3, "")
         api.listFailure = null
@@ -248,7 +249,7 @@ class TaskPlaquesFeedTest {
     /** The channel is back, and only one message of it was read alone. */
     @Test
     fun oneMessageReadAloneBringsBackNothingOfTheOthers() = reactionWorld {
-        messages.noteRefused(channel, messages.reactions.asking())
+        messages.noteRefused(channel, ChannelAsk.Page)
         api.listFailure = { httpError(503) }
         settle()
         messages.plaques.refuse(listOf(channel))

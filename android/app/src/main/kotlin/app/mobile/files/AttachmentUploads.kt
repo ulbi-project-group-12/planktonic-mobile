@@ -8,6 +8,9 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.chats.ClosedChannels
+import app.mobile.chats.ChannelAsk
+import app.mobile.chats.CHANNEL_NOT_FOUND
 import app.mobile.chats.ChannelAccess
 import app.mobile.chats.isChannelRefusal
 import app.mobile.chats.DepartedChats
@@ -77,6 +80,7 @@ class AttachmentUploads @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     private val departed: DepartedChats = DepartedChats(),
     private val access: ChannelAccess = ChannelAccess(),
+    private val closed: ClosedChannels = ClosedChannels(),
 ) : SignOutHook {
     private class Entry(val id: String, val channelId: String, val signIn: Int, val source: UploadSource, val folder: File) {
         /** Under [lock]. */
@@ -336,11 +340,12 @@ class AttachmentUploads @Inject constructor(
         throw UploadApiException.of(error)
     }
 
-    /** The route names no channel in its path: a refusal is noted here. */
-    private suspend fun <T> askedFor(channelId: String, request: suspend () -> T): T = try {
+    /** The route names no channel in its path: a refusal is noted here. It may be about the right to upload: only "no such channel" closes it. */
+    private suspend fun <T> SignedIn.askedFor(channelId: String, request: suspend () -> T): T = try {
         asked(request)
     } catch (error: UploadApiException) {
         if (error.isChannelRefusal) access.noteRefused(channelId)
+        if (error.status == 404 && error.code == CHANNEL_NOT_FOUND) closed.refuse(channelId, ChannelAsk.Press, signIn)
         throw error
     }
 

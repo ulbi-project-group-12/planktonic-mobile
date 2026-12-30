@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import androidx.lifecycle.viewModelScope
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
@@ -651,9 +652,9 @@ class LostChannelsTest {
         assertTrue(messageDao.messages.value.isEmpty())
     }
 
-    /** The channel can be read when it is asked about, and is refused before that answer comes: the refusal is the news. */
+    /** The channel can be read when it is asked about, and is refused before that answer comes: it is asked once more, and then with pauses. */
     @Test
-    fun aGoodAnswerOlderThanARefusalMakesNoLongPause() = runLostTest {
+    fun aGoodAnswerOlderThanARefusalOpensNothing() = runLostTest {
         val app = process()
         app.start()
         listing(lost)
@@ -664,15 +665,24 @@ class LostChannelsTest {
         runCurrent()
         val gate = CompletableDeferred<Unit>()
         messagesApi.accessAnswer = { gate.await().let { null } }
-        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        app.messages.noteRefused(lost, ChannelAsk.Page)
         runCurrent()
         assertEquals(1, questions.size)
-        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        app.messages.noteRefused(lost, ChannelAsk.Page)
+        val second = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { second.await().let { null } }
         gate.complete(Unit)
         runCurrent()
         assertTrue(lost in app.messages.closedChannels)
-        advanceTimeBy(10_001)
-        assertEquals("asked again after the first pause", 2, questions.size)
+        assertEquals("once more at once", 2, questions.size)
+        app.messages.noteRefused(lost, ChannelAsk.Page)
+        messagesApi.accessAnswer = { null }
+        second.complete(Unit)
+        runCurrent()
+        assertTrue(lost in app.messages.closedChannels)
+        assertEquals("then after a pause", 2, questions.size)
+        advanceTimeBy(20_001)
+        assertEquals(3, questions.size)
         assertFalse(lost in app.messages.closedChannels)
     }
 
@@ -860,7 +870,7 @@ class LostChannelsTest {
         listing(lost)
         messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
         lists = 0
-        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        app.messages.noteRefused(lost, ChannelAsk.Page)
         advanceTimeBy(5_000)
         assertTrue("${questions.size} questions, $lists lists", questions.size <= 3 && lists <= 3)
         advanceTimeBy(3_600_000)
@@ -1913,7 +1923,7 @@ class LostChannelsTest {
         runCurrent()
         serverSaysOut()
         messageDao.storedChannelsFailure = IOException("disk")
-        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        app.messages.noteRefused(lost, ChannelAsk.Page)
         advanceTimeBy(3_600_000)
         assertEquals(emptyList<String>(), questions)
         messageDao.storedChannelsFailure = null
@@ -1949,7 +1959,7 @@ class LostChannelsTest {
         advanceTimeBy(60_000)
         messagesApi.accessAnswer = { IOException("offline") }
         preferences.broken = "closed"
-        app.messages.noteRefused(lost, app.messages.reactions.nextMoment())
+        app.messages.noteRefused(lost, ChannelAsk.Page)
         advanceTimeBy(60_000)
         assertEquals(emptySet<String>(), ClosedChannels(preferences.copyOfDisk().file("closed")).ids.value)
         preferences.broken = null

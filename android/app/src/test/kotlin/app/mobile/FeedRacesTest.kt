@@ -72,7 +72,7 @@ class FeedRacesTest {
     private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
-    private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
+    private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns, closed = messages.closedChannels)
     private val channel = CHANNEL.toString()
 
     @After
@@ -597,19 +597,18 @@ class FeedRacesTest {
     }
 
     @Test
-    fun aRefusalFromBeforeTheChannelWasListedAgainDoesNotStopItsRepair() = withSync {
+    fun aLateRefusalDoesNotStopTheRepair() = withSync {
         api.seed(3)
         messages.refreshLatest(channel)
         api.server += serverMessage(4)
         val late = refusedLate()
-        messages.noteListed(setOf(channel))
         late.complete(Unit)
         advanceTimeBy(60_000)
         assertEquals((1L..4L).toList(), seqs())
     }
 
-    /** The channel is read while a refusal is on its way, and then lacks messages; whether it is still repaired. */
-    private suspend fun TestScope.repairedAfterLateRefusal(removed: Boolean): Boolean {
+    /** The channel is read while a refusal is on its way, and then lacks messages: the refusal closes it, and the next read repairs it too. */
+    private fun repairedAfterLateRefusal(removed: Boolean) = withSync {
         api.seed(3)
         messages.refreshLatest(channel)
         val late = refusedLate()
@@ -620,19 +619,19 @@ class FeedRacesTest {
         runCatching { live(serverMessage(5)) }
         assertEquals(setOf(channel), messages.behind.value)
         late.complete(Unit)
-        advanceUntilIdle()
-        return channel in messages.behind.value
+        runCurrent()
+        assertTrue(channel in messages.closedChannels)
+        api.listFailure = null
+        advanceTimeBy(60_000)
+        assertFalse(channel in messages.closedChannels)
+        assertEquals((1L..5L).toList(), seqs())
     }
 
     @Test
-    fun aRefusalFromBeforeALaterReadDoesNotStopTheRepair() = runTest {
-        assertTrue(repairedAfterLateRefusal(removed = false))
-    }
+    fun aRefusalFromBeforeALaterReadDoesNotStopTheRepair() = repairedAfterLateRefusal(removed = false)
 
     @Test
-    fun aRefusalOfARemovedChannelSaysNothingAboutTheOneOpenedAgain() = runTest {
-        assertTrue(repairedAfterLateRefusal(removed = true))
-    }
+    fun aRefusalOfARemovedChannelDoesNotStopTheRepairOfTheOneOpenedAgain() = repairedAfterLateRefusal(removed = true)
 
     @Test
     fun aChannelListedAgainIsReadWhoeverAskedForTheList() = runTest {
@@ -988,10 +987,6 @@ class FeedRacesTest {
         repeat(seeded) { if (random.nextInt(3) == 0) api.server[it] = serverMessage(it + 1L, author = ME) }
         var down = false
         var access = true
-        suspend fun listedAgain() {
-            access = true
-            messages.noteListed(setOf(channel))
-        }
         api.beforeList = { _, _, _ ->
             delay(random.nextLong(300))
             if (!access) {
@@ -1067,7 +1062,7 @@ class FeedRacesTest {
                     if (random.nextBoolean()) backgroundScope.launch { delay(random.nextLong(40)); retrying.cancel() }
                 }
                 14 -> pass?.cancel()
-                12 -> if (access) access = false else listedAgain()
+                12 -> access = !access
                 5 -> changes += launch { runCatching { messages.loadOlder(channel) } }
                 9 -> changes += launch { runCatching { messages.catchUpAll() } }
                 6, 7 -> stored().filter { it.authorId == ME.toString() && !it.deleted }.randomOrNull(random)?.let { mine ->
@@ -1089,9 +1084,10 @@ class FeedRacesTest {
             }
         }
         down = false
-        listedAgain()
+        access = true
         refusing = false
-        advanceTimeBy(5_000)
+        // The longest pause of the question about a closed channel, for which its messages wait.
+        advanceTimeBy(605_000)
         for (failed in stored().filter { it.status == MessageStatus.FAILED }) messages.retry(failed.authorId, failed.clientMsgId)
         advanceTimeBy(5_000)
         assertTrue("nothing waits without a worker", stored().all { it.status == MessageStatus.SENT })
@@ -1105,7 +1101,7 @@ class FeedRacesTest {
             access = false
             launch { runCatching { messages.catchUpAll() } }
             advanceTimeBy(random.nextLong(600))
-            listedAgain()
+            access = true
         } else if (ending == 1) {
             // One message whose event arrives shows everything lost before it.
             api.server += serverMessage(newest() + 1)

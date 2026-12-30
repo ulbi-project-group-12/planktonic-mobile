@@ -66,6 +66,15 @@ fun serverMessage(
         attachments = attachments,
     )
 
+/** Requests without a pause between them never end in virtual time: a test then fails here. */
+class RequestLimit(private val most: Int = 20_000) {
+    private var asked = 0
+
+    fun count(name: String) {
+        if (++asked > most) throw AssertionError("requests for $name without end")
+    }
+}
+
 /**
  * The server's message list for one channel, with its paging (oldest first, newest page without a
  * cursor) and its idempotent create on (author, clientMsgId). [createFailure] runs before the
@@ -428,7 +437,10 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
 
     override suspend fun findByIds(ids: List<String>): List<MessageEntity> = messages.value.filter { it.id in ids }
 
-    override suspend fun workspaceOf(channelId: String): String? = conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug
+    /** Test hook when the workspace of a channel is looked up. */
+    var beforeWorkspaceOf: suspend () -> Unit = {}
+
+    override suspend fun workspaceOf(channelId: String): String? = beforeWorkspaceOf().let { conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug }
 
     override fun observeById(id: String): Flow<MessageEntity?> = messages.map { rows -> rows.firstOrNull { it.id == id } }
 

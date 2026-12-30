@@ -512,7 +512,10 @@ class SavedScreenTest {
         tap("Try again")
         compose.waitForIdle()
         compose.onNodeWithText("my long text").assertIsDisplayed()
-        compose.onNodeWithText("Not sent", substring = true).assertIsDisplayed()
+        // It waited for the channel (UL-1077), and goes out now.
+        world.api.createFailure = null
+        runBlocking { world.messages.drain(world.channel) }
+        assertEquals("my long text", world.api.server.last().body)
     }
 
     /** "Try again" stays: nothing of the channel is stored, and no list says what became of it. */

@@ -3,6 +3,7 @@ package app.mobile.ui.chats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
@@ -78,6 +79,12 @@ class ChannelInfoViewModel @Inject constructor(
     private var leaveJob: Job? = null
     private var unsentJob: Job? = null
 
+    /** How often the screen was left. */
+    private var visits = 0
+
+    /** The channel and the visit that have had their new tries, see [ClosedChannels.renew]: the background and a rotation are none. */
+    private var renewed: Pair<String, Int>? = null
+
     /** [GroupMembership.removals] before the last leave: one that came since may have done its work. */
     private var removalsBeforeLeave = 0
 
@@ -95,7 +102,7 @@ class ChannelInfoViewModel @Inject constructor(
             combine(state.map { it.channelId }.distinctUntilChanged(), closedChannels.ids) { id, closed -> id to (id.lowercase() in closed) }.distinctUntilChanged().collect { (id, isRefused) ->
                 val wasRefused = mutableState.value.isRefused
                 mutableState.update { if (it.channelId != id) it else it.copy(isRefused = isRefused, participants = it.participants.takeUnless { isRefused }) }
-                if (wasRefused && !isRefused) load(id)
+                if (wasRefused && !isRefused) read(id)
             }
         }
         viewModelScope.launch {
@@ -105,20 +112,33 @@ class ChannelInfoViewModel @Inject constructor(
         // After a failed leave: the group may have gone meanwhile, and a later removal may change no title.
         viewModelScope.launch {
             state.map { it.channelId.takeIf { _ -> it.leaveFailed } }.distinctUntilChanged().collectLatest { failed ->
-                if (failed != null) membership.observeRemovals(failed).collect { load(failed) }
+                if (failed != null) membership.observeRemovals(failed).collect { read(failed) }
             }
         }
     }
 
+    /** The screen of [channelId] is there; whichever of its effects comes first says so. */
+    private fun visit(channelId: String) {
+        val visit = channelId to visits
+        if (renewed != visit) closedChannels.renew(channelId, ChannelAsk.PARTICIPANTS)
+        renewed = visit
+        show(channelId)
+    }
+
     private fun show(channelId: String) =
         mutableState.update { if (it.channelId == channelId) it else ChannelInfoState(channelId, isRefused = channelId in closedChannels) }
+
+    /** The screen is left, which a rotation or the background is not. */
+    fun endVisit() {
+        visits++
+    }
 
     /**
      * Follows what a leave of [channelId] would delete, while the screen is shown: this model lives as long as the
      * activity. Beside the leave, which never waits for it. A failed read is tried again after a growing pause.
      */
     fun watchUnsent(channelId: String) {
-        show(channelId)
+        visit(channelId)
         unsentJob?.cancel()
         unsentJob = viewModelScope.launch {
             membership.observeUnsent(channelId)
@@ -141,8 +161,20 @@ class ChannelInfoViewModel @Inject constructor(
     /** "Try again" of a channel that is not open. */
     fun retryAccess() = closedChannels.retry(mutableState.value.channelId)
 
+    /** "Try again". */
+    fun reload(channelId: String) {
+        closedChannels.renew(channelId, ChannelAsk.PARTICIPANTS)
+        read(channelId)
+    }
+
     /** Reads who is in [channelId], again when the screen or the name in the list changes. */
     fun load(channelId: String) {
+        visit(channelId)
+        read(channelId)
+    }
+
+    /** Also when nobody sees it: that is no visit. */
+    private fun read(channelId: String) {
         loadJob?.cancel()
         show(channelId)
         mutableState.update { it.copy(loadFailed = false, closed = false) }
@@ -162,6 +194,10 @@ class ChannelInfoViewModel @Inject constructor(
                 }
                 mutableState.update { it.copy(slug = slug, kind = row?.kind ?: it.kind, isPrivate = row?.isPrivate ?: it.isPrivate) }
                 if (mutableState.value.kind == ConversationKind.CHANNEL || channelId in closedChannels) return@launch
+                if (!membership.mayAsk(channelId)) {
+                    mutableState.update { it.copy(loadFailed = true) }
+                    return@launch
+                }
                 val participants = membership.participants(slug, channelId)
                 mutableState.update { it.copy(participants = participants.takeUnless { _ -> channelId in closedChannels }) }
             } catch (cancelled: CancellationException) {

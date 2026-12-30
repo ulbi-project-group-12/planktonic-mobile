@@ -114,6 +114,7 @@ class ConversationRepository @Inject constructor(
     private val projects: ProjectRepository? = null,
     private val tasks: TaskRepository? = null,
     private val presence: PresenceRepository? = null,
+    private val closed: ClosedChannels = ClosedChannels(),
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -278,6 +279,7 @@ class ConversationRepository @Inject constructor(
     }
 
     private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
+        val refusalsAsked = closed.nextMoment()
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
@@ -357,6 +359,8 @@ class ConversationRepository @Inject constructor(
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
+                // Whoever hears a refusal looks for the channel in a write too: before this one it is told here, after it the channel is found.
+                closed.noteListed(rows.map { it.id }, refusalsAsked)
                 // The list and what is known of it change together or, when Room fails, not at all.
                 store(slug, rows, request, requestedAt)
                 readProjectsState.update { it + (slug to projectKeys) }
@@ -521,7 +525,9 @@ class ConversationRepository @Inject constructor(
      * Marks the channel read for the sign-in that saw [seq], which may be over by now: false then.
      */
     suspend fun markRead(channelId: String, seq: Long, signIn: Int): Boolean = signIns.boundOr(false, signIn) {
-        val answer = readStateApi { channelMarkRead(UUID.fromString(channelId), ChannelMarkReadRequest(seq = seq.toString())) }
+        val answer = with(closed) {
+            telling(channelId, ChannelAsk.Mark) { readStateApi { channelMarkRead(UUID.fromString(channelId), ChannelMarkReadRequest(seq = seq.toString())) } }
+        }
         write {
             val pointer = answer.lastReadSeq.toLongOrNull() ?: return@write false
             unreadLock.withLock {
@@ -544,7 +550,9 @@ class ConversationRepository @Inject constructor(
                 row == null && rows.isNotEmpty() -> null
                 row != null && row.kind != ConversationKind.CHANNEL -> isWorkspaceAdmin(slug)
                 else -> {
-                    val channel = channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+                    // Not known then, and asked for when the channel opens.
+                    if (!closed.mayAsk(channelId, ChannelAsk.RIGHTS)) return@boundOr null
+                    val channel = with(closed) { telling(channelId, ChannelAsk.RIGHTS) { channelsApi { channelGetById(slug, UUID.fromString(channelId)) } } }
                     // Opened before the list said what it is.
                     if (channel.type in CONVERSATION_TYPES) isWorkspaceAdmin(slug) else channel.canManageChannel
                 }
@@ -564,21 +572,24 @@ class ConversationRepository @Inject constructor(
      * than one person reads. Null when the server refuses; throws when it cannot be read.
      */
     suspend fun mentionable(slug: String, channelId: String): MentionPeople? = signIns.boundOr(null) {
+        if (!closed.mayAsk(channelId, ChannelAsk.NAMES)) return@boundOr null
+        val begun = closed.begin(channelId, ChannelAsk.NAMES)
         val rows = dao.channelRows(channelId)
         val row = rows.firstOrNull { it.workspaceSlug == slug } ?: rows.firstOrNull()
         val place = row?.workspaceSlug ?: slug
         val id = UUID.fromString(channelId)
         try {
             // Opened before the list said what it is: the channel itself tells.
-            val details = if (row?.kind == ConversationKind.CHANNEL) null else channelsApi { channelGetById(place, id) }
+            val details = if (row?.kind == ConversationKind.CHANNEL) null else with(closed) { telling(channelId, ChannelAsk.NAMES, isWhole = false) { channelsApi { channelGetById(place, id) } } }
             if (details != null && details.type in CONVERSATION_TYPES) {
+                closed.noteAnswered(channelId, ChannelAsk.NAMES, begun)
                 val people = listOfNotNull(details.directMessagePeer) + details.groupParticipants.orEmpty()
                 MentionPeople(
                     people.filter { it.active }.map { MentionCandidate(it.userId.toString(), it.name) },
                     offersHere = details.type != DIRECT_MESSAGE,
                 )
             } else {
-                val members = channelsApi { channelListMembers(place, id) }.members
+                val members = with(closed) { telling(channelId, ChannelAsk.NAMES) { channelsApi { channelListMembers(place, id) } } }.members
                 MentionPeople(members.map { MentionCandidate(it.userId.toString(), it.name) }, offersHere = true)
             }
         } catch (error: HttpException) {
@@ -615,11 +626,11 @@ class ConversationRepository @Inject constructor(
         OpenResult.Opened(channelId)
     }
 
-    /** When a request went out: a removal noticed after it is newer than its answer. */
-    class Asked internal constructor(internal val at: Long)
+    /** When a request went out: a removal noticed after it is newer than its answer, and so is a refusal heard after [refusals]. */
+    class Asked internal constructor(internal val at: Long, internal val refusals: Long)
 
     /** For [addCreated], before the request is sent. */
-    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock) }
+    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock, closed.nextMoment()) }
 
     /** A `channel:removed` was heard after the request was [asked], and nothing asked for after it has had the channel. */
     suspend fun isRemovedSince(channelId: String, asked: Asked): Boolean = unreadLock.withLock { isOutSince(channelId, asked) }
@@ -634,6 +645,8 @@ class ConversationRepository @Inject constructor(
      *
      * A list that dropped it meanwhile says the same of a channel that was new. One that may have been there before ([isFound])
      * can be missing from a list that is older than this answer: it is listed again, and a list asked for from now on decides.
+     *
+     * One that was refused after the request was [asked] is listed and closed: its messages are asked for, and that decides.
      */
     suspend fun addCreated(
         slug: String,
@@ -651,6 +664,8 @@ class ConversationRepository @Inject constructor(
                 val rows = dao.workspaceRows(slug)
                 if (rows.none { it.id == channelId }) {
                     if (asked != null && (isOutSince(channelId, asked) || (!isFound && (droppedAt[channelId] ?: -1) > asked.at))) return@withLock false
+                    // As in a list: refused since the request went out, it closes before it shows.
+                    if (asked != null) closed.noteListed(listOf(channelId), asked.refusals)
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)

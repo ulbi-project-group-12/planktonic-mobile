@@ -932,19 +932,30 @@ class FeedViewModel @Inject constructor(
         }
         viewModelScope.launch {
             var last = Triple<String?, Boolean, Int?>(null, false, null)
+            // A late refusal closes the channel for one read only: what was just said of a press is still news then.
+            var isLong = false
+            var length: Job? = null
             combine(channel, messages.closedChannels.ids) { id, _ -> Triple(id, isClosed(), tokens.session.value?.signIn) }.distinctUntilChanged().collect { now ->
                 // The end of a sign-in opens nothing to anybody.
                 val opens = last.second && last.first == now.first && last.third == now.third
                 last = now
                 updateReadingActivity()
+                length?.cancel()
                 if (now.second) {
+                    isLong = false
+                    length = launch {
+                        delay(NOTICE_AGE_MS)
+                        isLong = true
+                    }
+                    moderation.forget()
                     doubtRun()
                     rereads.coroutineContext.cancelChildren()
                 } else if (opens) {
                     // Said under the closed channel, of what is long past.
-                    noticeState.value = null
+                    if (isLong) noticeState.value = null
                     // Nothing was heard of it meanwhile, as without a connection.
                     noteConnectionChange()
+                    moderation.ask()
                     now.first?.let { id ->
                         rereadChannelLater(id)
                         // The removal took all of it. Room may fail for long: by then this may be nobody's to read.
@@ -1117,6 +1128,7 @@ class FeedViewModel @Inject constructor(
             return
         }
         activeVisitId = visitId
+        messages.closedChannels.renew(channelId)
         val switching = channel.value != channelId
         if (switching) {
             rereadOwed = false
@@ -1313,12 +1325,17 @@ class FeedViewModel @Inject constructor(
         if (channel.value == id && activeVisitId == visit) noteKnownEnd(end)
     }
 
-    fun refresh() {
+    fun refresh() = refresh(isAsked = true)
+
+    /** The app is in front again: what was refused too often gets no new tries by that. */
+    fun resume() = refresh(isAsked = false)
+
+    private fun refresh(isAsked: Boolean) {
         val closed = channel.value?.takeIf { isClosed() }
         if (closed != null) {
             // The one question for a closed channel, with its limits. What was asked for waits until it opens.
             isJumpOwed = failedJump != null
-            messages.closedChannels.retry(closed)
+            messages.closedChannels.retry(closed, isAsked)
             return
         }
         val retry = failedJump
@@ -1852,7 +1869,7 @@ class FeedViewModel @Inject constructor(
         val pinnedSend: suspend (Long) -> Unit = { seq ->
             // The mark belongs to this channel and sign-in, whatever is open when it goes out: the
             // last one of a visit may leave after the next channel has opened.
-            if (!markRead(id, seq, signIn)) throw MarkNotTaken()
+            if (!conversations.markRead(id, seq, signIn)) throw MarkNotTaken()
         }
         val tracker = ChannelReadTracker(
             active = canRead(),
@@ -1872,17 +1889,6 @@ class FeedViewModel @Inject constructor(
         tracker.notePassable(shownItems().filter { it.own || it.deleted }.mapNotNull { it.seq })
         visibleSeqs.forEach { tracker.update(it, onScreen = true) }
         return tracker
-    }
-
-    /** A refusal of the mark is about the channel: it closes. */
-    private suspend fun markRead(id: String, seq: Long, signIn: Int): Boolean {
-        val askedAt = messages.reactions.nextMoment()
-        return try {
-            conversations.markRead(id, seq, signIn)
-        } catch (error: HttpException) {
-            if (error.isChannelRefusal()) messages.noteRefused(id, askedAt)
-            throw error
-        }
     }
 
     private fun updateReadState(state: ChannelUnread?) {
@@ -2011,7 +2017,7 @@ class FeedViewModel @Inject constructor(
             var ok = false
             var all: Boolean? = false
             try {
-                ok = markRead(id, end, signIn)
+                ok = conversations.markRead(id, end, signIn)
                 if (ok) all = null
                 all = ok && (conversations.unreadCount(id) ?: 0) == 0
             } catch (cancelled: CancellationException) {
@@ -2825,6 +2831,9 @@ class FeedViewModel @Inject constructor(
 
         /** As on the web: the line is one line. */
         internal const val REPLIERS_SHOWN = 3
+
+        /** After that long in a closed channel a notice is of the past. */
+        private const val NOTICE_AGE_MS = 10_000L
 
         /** Between two tries to read the names after Room failed. */
         internal const val NAMES_PAUSE_MS = 5_000L

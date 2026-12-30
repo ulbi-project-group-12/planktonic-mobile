@@ -177,8 +177,7 @@ class RealtimeSync @Inject constructor(
         scope.launch { followClosed() }
         scope.launch { answerPresses() }
         scope.launch {
-            conversations.storedLists.collect { listed ->
-                messages.noteListed(listed)
+            conversations.storedLists.collect {
                 lostChannels.ask()
             }
         }
@@ -222,19 +221,25 @@ class RealtimeSync @Inject constructor(
 
     /** A channel that closes is asked about, by [lostChannels] alone. One that opens again reads what it missed, and a list that lacks it is read. */
     private suspend fun followClosed() {
-        var closed = messages.closedChannels.ids.value
+        var (closed, closings) = messages.closedChannels.snapshot().let { it.ids to it.closings }
         var signIn = signIns.current
-        combine(messages.closedChannels.ids, messages.refused, signIns.changes) { _, _, _ -> }.collect {
+        combine(messages.closedChannels.ids, messages.closedChannels.closings, messages.refused, signIns.changes) { _, _, _, _ -> }.collect {
             // As they are now, of one moment.
-            val ids = messages.closedChannels.ids.value
+            val current = messages.closedChannels.snapshot()
+            val ids = current.ids
+            // Also one that opened and closed again unseen, or was refused again.
+            val news = current.closings.filter { (id, closing) -> closings[id] != closing }
+            val reopened = news.filter { (id, closing) -> closings[id].let { it != null && it.since != closing.since } }.keys
+            closings = current.closings
             // Those that the end of a sign-in opened are nobody's to read.
             if (signIn != signIns.current) closed = ids
             val now = signIns.current
             signIn = now
             if (now == null) return@collect
             val opened = closed - ids
+            lostChannels.noteOpened(opened + reopened)
             // Not those that were removed: there is nothing to ask before a list has them.
-            lostChannels.noteClosed((ids - closed).intersect(messages.closedChannels.refused))
+            lostChannels.noteClosed(news)
             closed = ids
             if (opened.isNotEmpty() || messages.refused.value.any { it.lowercase() !in ids }) messages.catchUpOpened(opened, now)
             if (opened.isEmpty()) return@collect
@@ -524,6 +529,8 @@ class RealtimeSync @Inject constructor(
                 }
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
+                // The user's role there, or the channel itself: what of it was refused may be let in now.
+                uuid(data, "channelId")?.let { messages.closedChannels.renew(it, isEvent = true) }
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
                 // Only the shown workspace's list is kept fresh; another one is read when opened.
                 if (slug == currentSlug()) askForList()
@@ -686,8 +693,11 @@ class RealtimeSync @Inject constructor(
             signInId
         }
 
-    /** See [PendingRemovals.release]. */
-    fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) = removals.release(note, open)
+    /** See [PendingRemovals.release]. Nobody asked about the channel while the leave was out: if it was refused meanwhile, that is owed. */
+    fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) {
+        removals.release(note, open)
+        if (note.channelId.lowercase() in messages.closedChannels.refused) lostChannels.ask()
+    }
 
     /** The channel was removed from the device, all of it, and nothing has had it since: what is there came later. */
     fun isDone(channelId: String): Boolean = conversations.isRemoved(channelId) && removals.of(channelId) == null

@@ -123,7 +123,10 @@ class FakeSavedApi(val messages: MutableList<MessagesList200ResponseMessagesInne
         return answer(if (cursor == null) "list" else "list older", failures.removeFirstOrNull(), SavedMessageList200Response(items, next))
     }
 
+    private val limit = RequestLimit()
+
     override suspend fun savedMessageListInChannel(channelId: UUID): SavedMessageListInChannel200Response {
+        limit.count("saved")
         val failure = failures.removeFirstOrNull() ?: if (channelId in readable) null else noChannel()
         return answer("ids ${if (channelId == CHANNEL) "general" else "bob"}", failure, SavedMessageListInChannel200Response(all(channelId).map { row(it).id }))
     }
@@ -168,7 +171,7 @@ class SavedWorld(val test: TestScope, val scope: CoroutineScope, count: Int = 4)
     val conversationDao = FakeConversationDao()
     val channelsApi = FakeChannelsApi()
     val access = ChannelAccess()
-    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access)
+    val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access = access, closed = messages.closedChannels)
     val saved = SavedRepository(messages, conversations, SessionApi(server), tokens.signIns, scope)
     val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, saved = saved)
     val notices = mutableListOf<SavedNotice.Kind>()

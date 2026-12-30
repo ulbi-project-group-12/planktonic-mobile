@@ -250,6 +250,16 @@ class TaskPlaquesTest {
     }
 
     @Test
+    fun anOlderRefusalMovesNoNewerOneBack() {
+        val heardAt = plaques.asking()
+        val between = plaques.asking()
+        plaques.refuse(listOf("general"))
+        plaques.refuse(listOf("general"), heardAt)
+        page(row("m", plaque("WEB-1")), askedAt = between)
+        assertEquals("", shown(row("m", plaque("WEB-1"))))
+    }
+
+    @Test
     fun nothingOfARefusedChannelShowsUntilAPageAskedForLater() {
         page(row("m", plaque("WEB-1")))
         val early = plaques.asking()

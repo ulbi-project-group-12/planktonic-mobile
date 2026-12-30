@@ -8,6 +8,7 @@ import app.mobile.auth.Tokens
 import app.mobile.chats.AcceptResult
 import app.mobile.chats.ChannelInviteLink
 import app.mobile.chats.ChannelInvites
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushTarget
@@ -392,6 +393,19 @@ class ChannelInviteTest {
         assertFalse(viewModel.state.value!!.canAccept)
         assertNull(went)
         assertEquals("team", current.slug.value)
+    }
+
+    /** UL-1077: the user was in it, and the channel itself says that it is over; one that is not on the device is no news. */
+    @Test
+    fun aRefusalOfTheChannelItselfIsTold() = runTest {
+        val closed = ClosedChannels()
+        val told = mutableListOf<Pair<String, Boolean>>()
+        closed.onRefused = { id, _, _, onlyIfHere -> told += id to onlyIfHere }
+        channelsApi.accept = { throw notFound("invite.not_found") }
+        shown()
+        val invites = ChannelInvites(SessionApi(channelsApi), conversations, workspaces, open, tokens.signIns, closed = closed)
+        assertEquals(AcceptResult.UNAVAILABLE, invites.accept(link, tokens.signIns.current))
+        assertEquals(listOf(link.channelId to true), told)
     }
 
     /** T11, T13, T14 */

@@ -3,6 +3,7 @@ package app.mobile.ui.chats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ChannelMembers
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
@@ -95,6 +96,9 @@ class ChannelMembersViewModel @Inject constructor(
     /** How often the screen was left. */
     private var visits = 0
 
+    /** The channel and the visit that have had their new tries, see [ClosedChannels.renew]: the background and a rotation are none. */
+    private var renewed: Pair<String, Int>? = null
+
     /** After a 429, for the reads that nobody pressed for. */
     private var rest: Job? = null
 
@@ -129,7 +133,7 @@ class ChannelMembersViewModel @Inject constructor(
                     unsettled = emptyList()
                     mutableState.update { ChannelMembersState(busy = it.busy) }
                 } else if (wasClosed && watchJob != null) {
-                    load()
+                    read()
                 }
             }
         }
@@ -139,12 +143,15 @@ class ChannelMembersViewModel @Inject constructor(
     fun start(slug: String, channelId: String) {
         this.slug = slug
         this.channelId = channelId
-        load()
+        val visit = channelId to visits
+        if (renewed != visit) members.renew(channelId)
+        renewed = visit
+        read()
         watchJob?.cancel()
         watchJob = viewModelScope.launch {
             conversations.storedLists.filter { channelId in it }.conflate().collect {
                 while (rest?.isActive == true) rest?.join()
-                load(isAsked = false)?.join()
+                read(isAsked = false)?.join()
                 delay(PAUSE_MS)
             }
         }
@@ -166,12 +173,22 @@ class ChannelMembersViewModel @Inject constructor(
         mutableState.update { it.copy(notice = null, joinedMeanwhile = emptyList()) }
     }
 
+    /** "Try again". */
+    fun load() {
+        members.renew(channelId)
+        read()
+    }
+
     /** Nothing beside a change, which reads at its end. */
-    fun load(isAsked: Boolean = true): Job? {
+    private fun read(isAsked: Boolean = true): Job? {
         // A closed channel is read when it opens.
         if (mutableState.value.busy != null || channelId in closedChannels) return null
+        if (!closedChannels.mayAsk(channelId, ChannelAsk.MEMBERS)) {
+            mutableState.update { it.copy(failed = true) }
+            return null
+        }
         readJob?.cancel()
-        return viewModelScope.launch { read(isAsked) }.also { readJob = it }
+        return viewModelScope.launch { ask(isAsked) }.also { readJob = it }
     }
 
     fun invite(userId: String, name: String) = change(MemberTarget.Invite(userId, name)) { members.invite(slug, channelId, userId) }
@@ -208,13 +225,13 @@ class ChannelMembersViewModel @Inject constructor(
             if (result == MemberChange.Unclear) {
                 // Only the server can tell what became of it.
                 doubt = target
-                read(isAsked = true)
+                ask(isAsked = true)
                 mutableState.update { it.copy(busy = null, notice = if (doubt == null) it.notice else target.unclear) }
                 return@launch
             }
             mutableState.update { it.after(target, result).copy(busy = null, notice = noticeOf(target, result)) }
             // Off screen the next visit reads.
-            if (watchJob != null) load()
+            if (watchJob != null) read()
         }
     }
 
@@ -296,7 +313,7 @@ class ChannelMembersViewModel @Inject constructor(
         }
     }
 
-    private suspend fun read(isAsked: Boolean): MembersRead {
+    private suspend fun ask(isAsked: Boolean): MembersRead {
         val read = members.read(slug, channelId)
         if (channelId in closedChannels) return read
         rest?.cancel()

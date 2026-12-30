@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ConversationRepository
 import app.mobile.auth.SessionApi
 import kotlinx.coroutines.cancel
@@ -84,7 +85,7 @@ class MessageNotificationsTest {
         val scope = CoroutineScope(Dispatchers.Unconfined)
         ClosedChannelNotifications(context, closed, scope).start()
         val ledger = ReactionLedger(closing = closed)
-        ledger.refuse(channel, ledger.nextMoment())
+        ledger.refuse(channel, ChannelAsk.Page)
         assertEquals(setOf(other), tags())
 
         val service = Robolectric.buildService(PushService::class.java).get()
@@ -108,14 +109,14 @@ class MessageNotificationsTest {
         assertEquals("not even for a moment", 1, asked)
         // Refused right before it is shown.
         val third = idOf("channel:third").toString()
-        reads += listOf({}, { ledger.refuse(third, ledger.nextMoment()) })
+        reads += listOf({}, { ledger.refuse(third, ChannelAsk.Page) })
         push(third)
         assertEquals(setOf(other), tags())
         assertEquals("still a sign of membership", 1, service.access.pushes(channel))
         // Closed while its badge is looked up.
         val fourth = idOf("channel:fourth").toString()
         service.conversations = ConversationRepository(
-            FakeConversationDao().apply { beforeUnreadCount = { ledger.refuse(fourth, ledger.nextMoment()) } }, SessionApi(FakeChannelsApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signedInStore().signIns,
+            FakeConversationDao().apply { beforeUnreadCount = { ledger.refuse(fourth, ChannelAsk.Page) } }, SessionApi(FakeChannelsApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signedInStore().signIns,
         )
         asked = 0
         push(fourth)

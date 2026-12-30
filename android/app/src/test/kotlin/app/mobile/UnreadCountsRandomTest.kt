@@ -81,7 +81,7 @@ class UnreadCountsRandomTest {
         private val dao = FakeConversationDao()
         private val channelsApi = FakeChannelsApi()
         private val readStateApi = FakeReadStateApi()
-        private val conversations = ConversationRepository(dao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
+        private val conversations = ConversationRepository(dao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns, closed = messages.closedChannels)
         private val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope)
 
         // The server.

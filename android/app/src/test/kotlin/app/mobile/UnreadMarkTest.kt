@@ -47,7 +47,7 @@ class UnreadMarkTest {
     private val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns)
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
-    private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
+    private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns, closed = messages.closedChannels)
     private val realtime = FakeRealtime(onState = messages::noteConnection)
     private val channel = CHANNEL.toString()
 

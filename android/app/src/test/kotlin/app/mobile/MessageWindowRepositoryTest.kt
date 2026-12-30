@@ -841,6 +841,8 @@ class MessageWindowRepositoryTest {
                 assertTrue(dao.messages.value.isEmpty())
             }
         }
+        // Closed by the removal: nothing goes out before a read.
+        messages.refreshLatest(channel)
         messages.send(channel, "hello")
         api.createFailure = {
             dao.messages.value = emptyList()

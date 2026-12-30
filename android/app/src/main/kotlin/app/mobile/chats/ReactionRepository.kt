@@ -90,8 +90,7 @@ class ReactionRepository @Inject constructor(
             readDoubts(channelId)
             return
         }
-        val accesses = conversations.accesses(channelId)
-        val sentAt = ledger.sending(toggle) ?: return
+        ledger.sending(toggle) ?: return
         val notice = try {
             // Null: the sign-in of the tap is over, and there is nobody to tell.
             val answer = signIns.boundOr(null, toggle.signIn) { reactionsApi { send(toggle) } }
@@ -100,7 +99,7 @@ class ReactionRepository @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            fail(toggle, sentAt, error, isOld = accesses != conversations.accesses(channelId))
+            fail(toggle, error)
         }
         notice?.let { noticesFlow.emit(ReactionNotice(channelId, it)) }
         messages.saveReactions()
@@ -126,8 +125,8 @@ class ReactionRepository @Inject constructor(
         return answer.reactions.filter { it.count > 0 }.map { Reaction(it.emoji, it.count, it.mine) }
     }
 
-    /** What to tell, or null. [isOld]: the server let the reader into the channel since the request went out. */
-    private suspend fun fail(toggle: ReactionToggle, sentAt: Long, error: Exception, isOld: Boolean): ReactionNotice.Kind? {
+    /** What to tell, or null. */
+    private suspend fun fail(toggle: ReactionToggle, error: Exception): ReactionNotice.Kind? {
         val refusal = (error as? HttpException)?.let(UploadApiException::of)
         val status = refusal?.status
         val code = refusal?.code.orEmpty()
@@ -142,27 +141,16 @@ class ReactionRepository @Inject constructor(
                 ReactionNotice.Kind.FORBIDDEN.takeIf { isWaitedFor }
             }
             refusal?.isChannelRefusal == true -> {
-                // Refused already by a page: the taps went with it.
-                if (ledger.next(toggle.channelId) !== toggle) return null
-                val isDecided = !isOld && messages.noteRefused(toggle.channelId, sentAt)
-                if (isDecided) askAccess(toggle.channelId) else ledger.fail(toggle, unclear = true)
-                ReactionNotice.Kind.FAILED
+                // It counts also when the taps went meanwhile, as those of a channel that a page has closed do.
+                val isWaitedFor = ledger.fail(toggle, unclear = false)
+                messages.noteRefused(toggle.channelId, ChannelAsk.Press, toggle.signIn)
+                ReactionNotice.Kind.FAILED.takeIf { isWaitedFor }
             }
             else -> {
                 // No answer, one that cannot be read, or an error of the server: it may be stored all the same.
                 val isUnclear = status == null || status >= 500 || status == 408
                 ReactionNotice.Kind.FAILED.takeIf { ledger.fail(toggle, isUnclear) }
             }
-        }
-    }
-
-    /** What the server says of a read decides, and whoever watches a refused channel hears of it. */
-    private suspend fun askAccess(channelId: String) {
-        try {
-            messages.refreshLatest(channelId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
         }
     }
 

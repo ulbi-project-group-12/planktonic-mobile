@@ -160,10 +160,13 @@ class Forwards @Inject constructor(
             }
         }
 
+    /** The target was refused as no such channel, while the source could be read: it closes, whatever has become of the sheet. */
+    suspend fun noteTargetGone(signIn: Int, target: String) = messages.noteRefused(target, ChannelAsk.Press, signIn)
+
     /** The server's word on a message of a channel that is listed here: a refusal closes the channel, as that of any read does. */
     suspend fun read(signIn: Int, channelId: String, messageId: String): FoundMessage = found(signIn) { messages.readById(channelId, messageId) }
 
-    /** Where the original is, and whether the reader may see it. The refusal of a channel that no list has is no news. */
+    /** Where the original is, and whether the reader may see it. The refusal of a channel of which nothing is here is no news. */
     suspend fun find(signIn: Int, original: ForwardedOriginal): FoundMessage = found(signIn) {
         val isListed = conversations.listedChannels().any { it.equals(original.channelId, ignoreCase = true) }
         messages.readById(original.channelId, original.messageId, isListed)

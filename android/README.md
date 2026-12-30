@@ -406,13 +406,25 @@ Versions without a path in their filter leave its links to the browser.
   shows at once: messages, the pinned bar, chips, tasks, names, who is typing, the open thread, viewer and dialogs, its rows in
   "Saved", its name in the chat list. In their place are "This channel is not available to you." and "Try again"
   (`ui/feed/ClosedChannel.kt`). The button goes once the loss is certain: the channel was removed and a list read since lacks it.
-  - `ReactionLedger` alone decides, by the moments at which requests were asked, never by the order of the answers: a refusal closes
-    unless a read asked for later has worked, and only a read of the messages asked for after the newest refusal opens. `ClosedChannels`
-    tells the screens. No list opens a channel, but one that names it is a reason to ask at once. Name and content come back together.
+  - `ReactionLedger` alone decides: a refusal counts from the moment it is heard (UL-1077), whatever was read since it was asked for, and
+    only a read of the messages that is asked for after the newest refusal opens. Of two answers nobody knows which one the server gave
+    last, and hiding too much costs one read. `ClosedChannels` tells the screens. No list opens a channel, but one that names it is a reason to ask at once. Name and content come back together.
     Rows of "Saved" that are read while the channel is closed are kept, and show when it opens.
-  - 429, 5xx, 408 and no network close nothing, nor do the codes `message.*`, `pin.*`, `auth.*`, `impersonation.*` and `platform.*`
-    (`isChannelRefusal`). A refusal of pins, members or saved ones closes only their part; the messages are then read once, and that decides.
-    A refused read mark closes; a refused write closes only with `channel.not_found`.
+  - 429, 5xx, 408 and no network close nothing, nor do the codes `message.*`, `pin.*`, `auth.*`, `impersonation.*`, `platform.*`, `workspace.*` and
+    `project.*` (`isChannelRefusal`). Any other one closes, whoever asked: a page, the read mark, pins, saved messages, names, rights, members, a
+    thread, a press. A message, an edit, an upload, an invitation and a forward close only with `channel.not_found`, since their other refusals may be about the
+    right to do it; of a forward its source is read first, to know which channel it was. All of them tell `MessageRepository.noteRefused`, or
+    `ClosedChannels.refuse` where that is out of reach, also when their screen, sheet or workspace has moved on; only another sign-in stops
+    it. One of a channel of which nothing is here closes nothing, unless a list, or the answer to a request that made or found the conversation, lands that names it and was asked for before the refusal: then it
+    closes as of when the refusal was heard. A page asked for later ends that too. The look for the channel, and what is noted when it is not here, are one write of the sign-in, as the storing of a list is, so neither falls between the steps of the other. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in. Nobody asks about
+    a channel while a leave of it is out; one that was refused meanwhile is asked about when the leave ends, however it ends.
+  - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
+    opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the
+    channel for that one read; then no more (`ClosedChannels.mayAsk`), or a part that is refused for good would close it with every connect. A visit, "Try
+    again", and a page that was refused and is let in again give all tries anew, an event about the part or the channel one, beside a try that is out or not counted yet; an older answer gives none, also when it comes after the channel has opened again. A visit is of the feed, or of "About channel" for who is in it. A connect,
+    a return to the app and a repeated catch-up give none. A thread that is given up says that it could not be loaded, with "Try again".
+  - What waits to be sent stays in the queue while the channel is closed (`MessageRepository.drain`): a late refusal closes a good channel
+    for one read, and that must not turn a message into "not sent". The later ones wait with it, also when the channel is open again by the time that is heard. The worker comes again: it goes out once the channel is open, or is "not sent" after the last attempt.
   - A refusal deletes nothing. What waits to be sent, drafts, files and an open edit are hidden, and the words say that they are kept.
     The place in the list and a history window stay in memory, so a reader comes back to the same message. A thread is read again.
   - A loss deletes what is unsent (UL-889). A message, a reply or an edit on which Send, Retry or Save was pressed in this process is told all
@@ -429,7 +441,10 @@ Versions without a path in their filter leave its links to the browser.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
     said yes. So is a removed one that is refused afterwards (a page asked for in between may still bring rows), or in which something unsent
     stays or is written. The sign-out clears them after the rows.
-  - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A deletion that Room
+  - Only `LostChannels` asks again: at once, then after 10 s, doubled up to 10 minutes, one question at a time for all channels. A refusal that is
+    heard while a question is out neither cancels nor repeats it: when that lets the user in, one more is asked, at once, and after a pause when pages
+    are refused again and again. The refusal of a part never makes a pause longer. When another read opens the channel while the question is
+    out, and that ends without a clear answer, its pause holds back no later refusal of a part or a press, and once it is over none at all. A deletion that Room
     refuses is repeated in the same rhythm, and so are the look for what is on the device, when Room fails, and a write of `closed_channels` that failed.
     A removed channel is not asked about, but one that is refused at "Try again" after that is. A list
     that keeps naming a refused channel does not shorten that a second time. "Try again" goes out at once, also in the time of a 429, one at
@@ -645,8 +660,7 @@ Versions without a path in their filter leave its links to the browser.
     and after each write. A read that failed is not repeated by itself, but once more when the catch-up of that connect had missed something
     and has it now (as for who is online). After a 429, also of a pin or unpin, no list is
     asked for before the server's time; a press still goes out.
-  - The moments are those of `ReactionLedger`: after a 403 or 404 of the pins no pin shows until a read asked for later succeeds, and the
-    messages are read, which decides about the channel (UL-1055). A removal or a leave empties the list.
+  - The moments are those of `ReactionLedger`: a 403 or 404 of the pins closes the channel (UL-1055), and no pin shows until a read asked for later succeeds. A removal or a leave empties the list.
   - After a lost answer to a write the next read decides whether it was done, not an event, which may be somebody else's;
     if that read fails too, the reader is told to check.
 - **Saved messages** (UL-606): "Add to saved" and "Remove from saved" in a message's menu (and as TalkBack actions) under the
@@ -662,7 +676,7 @@ Versions without a path in their filter leave its links to the browser.
   - The saves of a channel are read when its feed comes on screen, after a write and once the catch-up of a connect is over;
     the list when it is opened, and then all its pages again. After a 429 only what the reader presses goes out, for the
     server's time or a pause that grows.
-  - After a 403 or 404 nothing of the channel shows, also in the list, until a read asked for later has it. A removal, a
+  - A 403 or 404 closes the channel (UL-1055): nothing of it shows, also in the list, until a read asked for later has it. A removal, a
     leave and a sign-out drop everything, with the writes that wait. A request that is on its way already may still reach
     the server; the next read shows that. A workspace switch drops no press, but a failure of one
     is told only in the feed of its channel or in the list of its workspace; elsewhere the next read shows the truth.
@@ -681,7 +695,7 @@ Versions without a path in their filter leave its links to the browser.
   note the access of the channel in the path, which a refusal of the target would close. `channel.not_found` does not say
   which channel: the source is read once by the message's id, within the same 30 seconds, and nothing of the message shows
   until that read, or a later one, has it. A refused source is closed as by any read, and "Try again" is then the question
-  of UL-1055; after it the message is read before it shows. A refused target is left out until a list asked for later has
+  of UL-1055; after it the message is read before it shows. A refused target is closed too, and left out until a list asked for later has
   it (`ConversationRepository.listAnswers`). Another workspace puts the sheet away with its request, note and keys.
   A copy shows a card with its original (`MessageEntity.forwarded()`), without the name of the channel, as on the web.
   "Open original" asks the server where the message is; the last tap counts, and what cannot be read opens nothing and says
@@ -703,9 +717,9 @@ Versions without a path in their filter leave its links to the browser.
     on is read from the hole. Changes during a read are kept for its page, 200 at most, else the page is read again. After a
     reconnect everything here is read again in pages of 100, then at most 5 pages of what followed; a failure repeats after
     a second, doubled up to a minute, and not before the server's `retryAfterMs`. A page the reader asked for waits for the reader.
-  - A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` also hides the line of that message, any
-    other one everything the channel's reactions hide, until a later history read. A refusal older than a reconnect, an access
-    or a reply heard since is asked for again, three times at most.
+  - A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` also hides the line of that message until a later
+    history read; one that is older than a reconnect, an access or a reply heard since is asked for again, three times at most. Any
+    other one closes the channel (UL-1055), and the thread is read again when that opens.
   - `ThreadViewModel` holds it while a screen shows it, also over a rotation, and starts it anew after a change of the workspace. At the
     end the thread follows new replies; elsewhere a button counts them (`ThreadFollow`).
 - **Writing in a thread** (UL-989, `ui/feed/ThreadComposer.kt`). Each thread has one `ThreadComposer` per sign-in with the
