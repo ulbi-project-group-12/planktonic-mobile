@@ -7,10 +7,13 @@ import app.mobile.api.apis.ReactionsApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.apis.SavedMessagesApi
 import app.mobile.api.apis.ThreadsApi
+import app.mobile.api.models.ChannelCreateGroupConversationRequest
 import app.mobile.api.models.ChannelCreateInviteRequest
 import app.mobile.api.models.ChannelListMembers200Response
 import app.mobile.api.models.ChannelMarkReadRequest
+import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.MessagesCreateRequest
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
@@ -18,6 +21,7 @@ import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ChannelMembers
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.CreateGroupResult
 import app.mobile.chats.DrainResult
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
@@ -55,6 +59,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -155,6 +161,9 @@ class RefusalHeardTest {
 
             override suspend fun channelCreateInvite(slug: String, channelId: UUID, channelCreateInviteRequest: ChannelCreateInviteRequest) =
                 serve("invite") { channelsApi.channelCreateInvite(slug, channelId, channelCreateInviteRequest) }
+
+            override suspend fun channelCreateGroupConversation(slug: String, channelCreateGroupConversationRequest: ChannelCreateGroupConversationRequest) =
+                serve("made") { ChannelOpenDirectMessage200Response(CHANNEL) }
         }
 
         /** That of "About" and of a leave. */
@@ -184,6 +193,13 @@ class RefusalHeardTest {
         val membership = GroupMembership(SessionApi(aboutWire), SessionApi(aboutWire), sync, messages, tokens.signIns, StandardTestDispatcher(test.testScheduler))
         val groups = NewGroups(SessionApi(channelsWire), tokens.signIns, closed = closed)
         var thread: OpenThread? = null
+
+        /** A conversation that the server has already: it answers with this channel. */
+        suspend fun make() {
+            val sent = conversations.asking()
+            val made = groups.create("team", listOf("$BOB"), UUID.randomUUID()) as CreateGroupResult.Created
+            conversations.addCreated("team", made.channelId, ConversationKind.GROUP, "Bob", asked = sent, isFound = true)
+        }
 
         val isClosed get() = channel in closed
         fun count(name: String) = asked.count { it == name }
@@ -689,6 +705,74 @@ class RefusalHeardTest {
             assertTrue(conversationDao.rows.value.any { it.id == channel })
             assertEquals("later: $isLater", !isLater, isClosed)
         }
+    }
+
+    /** The later page is still out when the older list brings the channel: it opens it, with its tasks, and the question is not needed for that. */
+    @Test
+    fun aRefusalThatWaitedForAListIsAsOldAsItWasHeard() {
+        val bringers = mapOf<String, suspend World.() -> Unit>("list" to { conversations.refresh("team") }, "made" to { make() })
+        for ((kind, bring) in bringers) world(isShown = false) {
+            api.server[1] = api.server[1].copy(tasks = listOf(MessagesList200ResponseMessagesInnerTasksInner("CORE-1", "CORE", "TODO", "v1")))
+            workspaces.refresh()
+            val answer = hold(kind)
+            begin { bring() }
+            hold("question")
+            fails["rights"] = ::noChannel
+            begin { groups.find("team", channel) }
+            val page = hold("page")
+            begin { messages.refreshLatest(channel) }
+            release(answer)
+            assertTrue(kind, isClosed)
+            release(page)
+            assertFalse(kind, isClosed)
+            val row = dao.messages.value.first { it.seq == 2L }
+            assertEquals(kind, listOf("CORE-1"), messages.plaques.shown(row).map { it.key })
+        }
+    }
+
+    /** The answer to a request that made or found a conversation is a list of one. */
+    @Test
+    fun aRefusalIsNewerThanAnOlderCreation() {
+        for (isLater in listOf(true, false)) world(isShown = false) {
+            workspaces.refresh()
+            val made = hold("made")
+            hold("question")
+            if (!isLater) begin { make() }
+            fails["rights"] = ::noChannel
+            begin { groups.find("team", channel) }
+            if (isLater) begin { make() }
+            release(made)
+            assertTrue(conversationDao.rows.value.any { it.id == channel })
+            assertEquals("later: $isLater", !isLater, isClosed)
+            assertEquals("later: $isLater", if (isLater) 0 else 1, count("question"))
+        }
+    }
+
+    /** Messages around one that was opened are on a screen, but not in Room, and no list has the channel. */
+    @Test
+    fun aRefusalClosesWhatOnlyAScreenHas() = world(isShown = false) {
+        workspaces.refresh()
+        messages.readWindowAround(channel, 2, 3)
+        assertTrue(dao.messages.value.isEmpty())
+        fails["rights"] = ::noChannel
+        hold("question")
+        begin { groups.find("team", channel) }
+        assertTrue(isClosed)
+    }
+
+    /** The removal is the newer news: an older list is no reason to ask about the channel. */
+    @Test
+    fun aRemovalEndsARefusalThatWaitsForAList() = world(isShown = false) {
+        workspaces.refresh()
+        val list = hold("list")
+        begin { conversations.refresh("team") }
+        fails["rights"] = ::noChannel
+        begin { groups.find("team", channel) }
+        begin { sync.onEvent("channel:removed", buildJsonObject { put("channelIds", JsonArray(listOf(JsonPrimitive(channel)))) }) }
+        release(list)
+        assertTrue(conversationDao.rows.value.isEmpty())
+        assertTrue(closed.closings.value.isEmpty())
+        assertEquals(0, count("question"))
     }
 
     /** Nobody knows then whether something of the channel is here. */
@@ -1349,7 +1433,8 @@ class RefusalHeardTest {
 
     /**
      * No list has the channel at first. Lists take their time to come and to be stored, and meanwhile it is refused to whoever asks for it by
-     * its id, or read. Listed, it is closed unless a page or a list was asked for after the newest refusal; and never for ever.
+     * its id, or read. A request that makes or finds a conversation answers with it too. Listed, it is closed unless a page, a list or such a
+     * request was asked for after the newest refusal; open once a page asked for after it was let in; and never closed for ever.
      */
     @Test
     fun inAnyOrderWithListsBeingStoredNoRefusalIsLost() {
@@ -1380,22 +1465,30 @@ class RefusalHeardTest {
                     refusedAt = ++clock
                     if (storing > 0) during++
                 }
-                if (error == null && name in listOf("page", "question", "list")) newerAt = maxOf(newerAt, token as Int)
+                if (error == null && name in listOf("page", "question", "list", "made")) newerAt = maxOf(newerAt, token as Int)
             }
             val kinds = listOf("page", "question", "rights")
+            var openedAt = 0
             // Only the first list that lands can find a refusal without a channel, so one is out from the start.
             scope.launch { runCatching { conversations.refresh("team") } }
             repeat(12) { step ->
-                when (random.nextInt(9)) {
+                when (random.nextInt(10)) {
                     0, 1 -> { log += "out"; for (kind in kinds) fails[kind] = ::noChannel }
                     2 -> { log += "in"; fails.clear() }
                     3 -> { log += "list"; scope.launch { runCatching { conversations.refresh("team") } } }
                     4, 5 -> { log += "find"; scope.launch { runCatching { groups.find("team", channel) } } }
                     6, 7 -> { log += "message"; scope.launch { runCatching { messages.readById(channel, root, isListed = false) } } }
-                    else -> { log += "page"; scope.launch { runCatching { messages.refreshLatest(channel) } } }
+                    8 -> { log += "made"; scope.launch { runCatching { make() } } }
+                    else -> {
+                        log += "page"
+                        // A refusal that waits for a store to end counts from then.
+                        val at = if (storing == 0) ++clock else 0
+                        scope.launch { runCatching { messages.refreshLatest(channel) }.onSuccess { openedAt = maxOf(openedAt, at) } }
+                    }
                 }
                 later(random.nextLong(0, 600))
                 val isListed = conversationDao.rows.value.any { it.id == channel }
+                if (openedAt > refusedAt) assertFalse("seed $seed/$pauses step $step\n${log.joinToString("\n")}", isClosed)
                 if (storing == 0 && isListed && refusedAt > newerAt) {
                     assertTrue("seed $seed/$pauses step $step\n${log.joinToString("\n")}", isClosed)
                     closings++

@@ -362,10 +362,10 @@ class TaskPlaques @Inject constructor() {
     /** The rows of the channel are read again: something of it may have been made without a word. */
     fun doubt(channelId: String) = change { setOf(channelId.lowercase()) }
 
-    /** The server refused the channels, or does not list them: nothing of them shows until a page asked for from now on. */
-    fun refuse(channelIds: Collection<String>) = change {
+    /** The server refused the channels, or does not list them: nothing of them shows until a page asked for from now on, or since [heardAt]. */
+    fun refuse(channelIds: Collection<String>, heardAt: Long? = null) = change {
         for (id in channelIds.map { it.lowercase() }) {
-            refusals[id] = ++moment
+            refusals[id] = maxOf(heardAt ?: ++moment, refusals[id] ?: 0)
             asked -= id
             pages.values.removeAll { it.channelId == id }
             added.values.removeAll { it.channelId == id }

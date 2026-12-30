@@ -339,7 +339,7 @@ class MessageRepository @Inject constructor(
     init {
         plaques.onDoubt = ::doubt
         closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> noteRefused(channelId, ask, signIn, onlyIfHere) }
-        closedChannels.onRefusedInWrite = ::refuseInWrite
+        closedChannels.onRefusedInWrite = { channelId, refusal -> refuseInWrite(channelId, refusal.ask, refusal) }
     }
 
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
@@ -836,15 +836,16 @@ class MessageRepository @Inject constructor(
      */
     suspend fun noteRefused(channelId: String, ask: ChannelAsk, signIn: Int? = null, onlyIfHere: Boolean = false): Unit = withContext(NonCancellable) {
         signIns.boundOr(Unit, signIn) {
-            write { if (!onlyIfHere || isHere(channelId) || !reactions.noteUnlisted(channelId.lowercase(), ask)) refuseInWrite(channelId, ask) }
+            write { if (!onlyIfHere || isHere(channelId) || !reactions.noteUnlisted(channelId.lowercase(), ask, plaques.asking())) refuseInWrite(channelId, ask) }
             // While Room fails they are hidden all the same, and this or the next write tries again.
             saveReactions()
         }
     }
 
-    private fun refuseInWrite(channelId: String, ask: ChannelAsk) {
-        val isNews = reactions.refuse(channelId.lowercase(), ask)
-        plaques.refuse(listOf(channelId))
+    /** [heard]: when that was, if not now. */
+    private fun refuseInWrite(channelId: String, ask: ChannelAsk, heard: ClosedChannels.Unlisted? = null) {
+        val isNews = reactions.refuse(channelId.lowercase(), ask, heard?.at)
+        plaques.refuse(listOf(channelId), heard?.tasksAt)
         if (isNews) doubt(channelId)
     }
 

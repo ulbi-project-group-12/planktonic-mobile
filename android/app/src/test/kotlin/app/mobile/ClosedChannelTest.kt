@@ -575,6 +575,22 @@ class ClosedChannelTest {
         assertTrue("a" in ClosedChannels(preferences.file("closed")))
     }
 
+    /** One that is told only now is as old as it was heard. */
+    @Test
+    fun anOlderRefusalMovesNoNewerOneBack() {
+        val closed = ClosedChannels(FakePreferences().file("closed"))
+        val ledger = ReactionLedger(closing = closed)
+        val heardAt = ledger.nextMoment()
+        val between = ledger.asking("a")
+        ledger.refuse("a", ChannelAsk.Page)
+        val newer = closed.closings.value.getValue("a")
+        ledger.refuse("a", ChannelAsk.Page, heardAt)
+        assertEquals(newer.at, closed.closings.value.getValue("a").at)
+        assertEquals(newer.pagesAt, closed.closings.value.getValue("a").pagesAt)
+        ledger.take("a", emptyList(), between)
+        assertTrue("a" in closed)
+    }
+
     @Test
     fun aWriteThatFailedIsRepeatedWithTheNextChange() {
         val preferences = FakePreferences().apply { failing = 1 }

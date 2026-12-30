@@ -626,11 +626,11 @@ class ConversationRepository @Inject constructor(
         OpenResult.Opened(channelId)
     }
 
-    /** When a request went out: a removal noticed after it is newer than its answer. */
-    class Asked internal constructor(internal val at: Long)
+    /** When a request went out: a removal noticed after it is newer than its answer, and so is a refusal heard after [refusals]. */
+    class Asked internal constructor(internal val at: Long, internal val refusals: Long)
 
     /** For [addCreated], before the request is sent. */
-    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock) }
+    suspend fun asking(): Asked = unreadLock.withLock { Asked(eventClock, closed.nextMoment()) }
 
     /** A `channel:removed` was heard after the request was [asked], and nothing asked for after it has had the channel. */
     suspend fun isRemovedSince(channelId: String, asked: Asked): Boolean = unreadLock.withLock { isOutSince(channelId, asked) }
@@ -645,6 +645,8 @@ class ConversationRepository @Inject constructor(
      *
      * A list that dropped it meanwhile says the same of a channel that was new. One that may have been there before ([isFound])
      * can be missing from a list that is older than this answer: it is listed again, and a list asked for from now on decides.
+     *
+     * One that was refused after the request was [asked] is listed and closed: its messages are asked for, and that decides.
      */
     suspend fun addCreated(
         slug: String,
@@ -662,6 +664,8 @@ class ConversationRepository @Inject constructor(
                 val rows = dao.workspaceRows(slug)
                 if (rows.none { it.id == channelId }) {
                     if (asked != null && (isOutSince(channelId, asked) || (!isFound && (droppedAt[channelId] ?: -1) > asked.at))) return@withLock false
+                    // As in a list: refused since the request went out, it closes before it shows.
+                    if (asked != null) closed.noteListed(listOf(channelId), asked.refusals)
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)

@@ -415,8 +415,8 @@ Versions without a path in their filter leave its links to the browser.
     thread, a press. A message, an edit, an upload, an invitation and a forward close only with `channel.not_found`, since their other refusals may be about the
     right to do it; of a forward its source is read first, to know which channel it was. All of them tell `MessageRepository.noteRefused`, or
     `ClosedChannels.refuse` where that is out of reach, also when their screen, sheet or workspace has moved on; only another sign-in stops
-    it. One of a channel of which nothing is here closes nothing, unless a list lands that names it and was asked for before the refusal; a page asked for later ends that too. The look for the
-    channel, and what is noted when it is not here, are one write of the sign-in, as the storing of a list is, so neither falls between the steps of the other. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in. Nobody asks about
+    it. One of a channel of which nothing is here closes nothing, unless a list, or the answer to a request that made or found the conversation, lands that names it and was asked for before the refusal: then it
+    closes as of when the refusal was heard. A page asked for later ends that too. The look for the channel, and what is noted when it is not here, are one write of the sign-in, as the storing of a list is, so neither falls between the steps of the other. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in. Nobody asks about
     a channel while a leave of it is out; one that was refused meanwhile is asked about when the leave ends, however it ends.
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
     opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the

@@ -376,20 +376,22 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     /**
      * The server refused [ask] because of the channel, and that is heard now. A page that was asked for later may have been let in:
      * the refusal counts all the same. False when the channel was closed already: only a read asked for from now on opens it.
+     * [heardAt]: it was heard then, see [noteUnlisted], and what was asked for since is newer.
      */
-    fun refuse(channelId: String, ask: ChannelAsk): Boolean = change {
+    fun refuse(channelId: String, ask: ChannelAsk, heardAt: Long? = null): Boolean = change {
         closing.noteRefused(channelId, ask)
+        val at = heardAt ?: ++moment
         val isOfPages = ask == ChannelAsk.Page || ask == ChannelAsk.Mark
         val known = refusals[channelId]?.takeIf { !it.over }
         if (known != null) {
-            known.at = ++moment
-            if (isOfPages) known.pagesAt = known.at else if (known.isRemoval) known.pagesAt = 0
+            known.at = maxOf(known.at, at)
+            if (isOfPages) known.pagesAt = maxOf(known.pagesAt, at) else if (known.isRemoval) known.pagesAt = 0
             // A page asked for between the removal and this may still bring rows: the next process has to know.
             known.isRemoval = false
             return@change false
         }
         forgetChannel(channelId)
-        refusals[channelId] = Refusal(++moment, pagesAt = if (isOfPages) moment else 0)
+        refusals[channelId] = Refusal(at, pagesAt = if (isOfPages) at else 0)
         true
     }
 
@@ -397,9 +399,9 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
      * The server refused [ask] because of the channel, of which Room has nothing: that waits for a list, see [ClosedChannels.noteListed].
      * False when a page of it is out or has come since it was last forgotten: it may be on its way to a screen or to Room, so [refuse] it.
      */
-    fun noteUnlisted(channelId: String, ask: ChannelAsk): Boolean = synchronized(lock) {
+    fun noteUnlisted(channelId: String, ask: ChannelAsk, tasksAt: Long): Boolean = synchronized(lock) {
         if (channelId in loaded || channelId in readsOut.values) return false
-        closing.noteUnlisted(channelId, ask, ++moment)
+        closing.noteUnlisted(channelId, ClosedChannels.Unlisted(ask, at = ++moment, tasksAt))
         true
     }
 
