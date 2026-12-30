@@ -33,18 +33,7 @@ private func pinList(_ seqs: [Int]) -> String {
     #"{"pins":[\#(seqs.map { wirePin(seq: $0) }.joined(separator: ","))]}"#
 }
 
-/// Counts calls from a `@Sendable` server closure.
-private final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.withLock { count } }
-    func next() -> Int {
-        lock.withLock {
-            defer { count += 1 }
-            return count
-        }
-    }
-}
+private typealias Counter = CallCounter
 
 /// What the server's newest page is now; a test changes it to "post" or "edit" meanwhile.
 private actor Latest {
@@ -116,6 +105,23 @@ private func serverWithUnreadChannel() -> ScriptedTransport {
     }
 }
 
+/// A viewer check that lasts until the test lets it go, and is not answered then.
+@MainActor
+private final class SlowViewer: TestAccount {
+    private let (asked, release, cancelled): (Counter, Flag, Flag)
+
+    init(checks: Counter, release: Flag, cancelled: Flag) {
+        (asked, self.release, self.cancelled) = (checks, release, cancelled)
+    }
+
+    override func checkViewer() async -> Bool {
+        _ = asked.next()
+        await release.untilRaised()
+        if Task.isCancelled { await cancelled.raise() }
+        return false
+    }
+}
+
 @MainActor
 struct RealtimeStoreTests {
 
@@ -124,10 +130,11 @@ struct RealtimeStoreTests {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
         await directory.load(workspace: "team")
-        let retries = Counter()
+        let account = TestAccount()
+        let retries = account.retries
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
-            retryAttachments: { _ = retries.next() },
+            account: account,
             token: { "a1" }, refreshToken: {})
 
         await store.connect()
@@ -416,9 +423,9 @@ struct RealtimeStoreTests {
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in try await Task.sleep(for: .milliseconds(1)) },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            clock: TestSocketClock(
+                wait: { _ in try await Task.sleep(for: .milliseconds(1)) },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
             token: { "a1" }, refreshToken: {})
         await store.start()
         #expect(await eventually { await feed.messages.last?.seq == 12 })
@@ -443,14 +450,14 @@ struct RealtimeStoreTests {
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
+            clock: TestSocketClock(
                 // Ends only after the drop, however late this test gets its turn.
-                sleep: { _ in
+                wait: { _ in
                     _ = sleeps.next()
                     await pauseOver.untilRaised()
                     try Task.checkCancellation()
                 },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
             token: { "a1" }, refreshToken: {})
         await store.start()
         // The catch-up failed and its retry is waiting; then the socket drops.
@@ -744,12 +751,7 @@ struct RealtimeStoreTests {
         let cancelled = Flag()
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
-            checkViewer: {
-                _ = checks.next()
-                await release.untilRaised()
-                if Task.isCancelled { await cancelled.raise() }
-                return false
-            },
+            account: SlowViewer(checks: checks, release: release, cancelled: cancelled),
             token: { "a1" }, refreshToken: {})
 
         let connected = Task {
@@ -769,13 +771,14 @@ struct RealtimeStoreTests {
 
     @Test func anUnansweredViewerCheckGivesUpAfterAFewTries() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let checks = Counter()
+        let account = TestAccount(unansweredChecks: .max)
+        let checks = account.checks
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!,
             directory: ChannelDirectory(client: client(server(), tokens), clock: ManualClock()), connector: FakeConnector([]),
-            timing: .init(
-                sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
-            checkViewer: { checks.next() < 0 },
+            clock: TestSocketClock(
+                wait: { _ in }, silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
+            account: account,
             token: { "a1" }, refreshToken: {})
 
         await store.connect()
@@ -790,13 +793,14 @@ struct RealtimeStoreTests {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         let directory = ChannelDirectory(client: client(server(), tokens), clock: ManualClock())
         await directory.load(workspace: "team")
-        let checks = Counter()
+        let account = TestAccount(unansweredChecks: 1)
+        let checks = account.checks
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
-            checkViewer: { checks.next() > 0 },
+            clock: TestSocketClock(
+                wait: { _ in }, silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
+            account: account,
             token: { "a1" }, refreshToken: {})
 
         await store.start()
@@ -804,6 +808,43 @@ struct RealtimeStoreTests {
         #expect(await eventually { await store.state == .connected })
         #expect(await eventually { checks.value == 2 })
         await store.stop()
+    }
+
+    /// Nothing here waits for real time: the tries go on only as the clock is moved.
+    @Test func theStoresRetriesFollowTheGivenClock() async {
+        let failures = Counter()
+        let transport = server { _ in
+            failures.next() < 1
+                ? (503, #"{"code":"unavailable"}"#)
+                : (200, #"{"messages":[\#(wireMessage(seq: 11)),\#(wireMessage(seq: 12, body: "missed"))],"hasMore":false}"#)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens), clock: ManualClock())
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        await feed.loadLatest()
+        let time = ManualClock()
+        let account = TestAccount(unansweredChecks: 1)
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
+            connector: FakeConnector([acceptingSocket()]), clock: HandMovedSocketClock(time: time), account: account,
+            token: { "a1" }, refreshToken: {})
+        await store.start()
+        // The silence of the socket, the next viewer check and the next catch-up.
+        #expect(await eventually { time.waiting == 3 })
+        await quiet(rounds: 10)
+        #expect(store.state == .syncing)
+        #expect(account.checks.value == 1 && failures.value == 1)
+        // The first pause is half a second with this jitter.
+        time.advance(by: .milliseconds(499))
+        await quiet(rounds: 10)
+        #expect(account.checks.value == 1 && failures.value == 1)
+        time.advance(by: .milliseconds(1))
+        #expect(await eventually { await store.state == .connected })
+        #expect(await eventually { account.checks.value == 2 })
+        #expect(feed.messages.last?.seq == 12)
+        await store.stop()
+        #expect(await eventually { time.waiting == 0 })
     }
 
     @Test func malformedFileReadyPayloadsAreIgnored() async {

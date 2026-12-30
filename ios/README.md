@@ -403,6 +403,7 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 - On `auth.email_not_verified` it stops trying.
 - The server pings and the client answers. If nothing arrives for `pingInterval + pingTimeout`, the socket is treated as dead and opened again.
 - Retries back off exponentially with ±50 % jitter (0.5 s doubling to 30 s).
+- The time comes from `SocketClock`, for the event store too, and what the store asks of the session goes through `RealtimeAccount`: protocols, not stored async closures with a default value, which aborted debug builds of Swift 6.3 (UL-769, UL-797).
 
 **Lifecycle**
 

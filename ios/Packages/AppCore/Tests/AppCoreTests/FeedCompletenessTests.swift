@@ -1141,9 +1141,9 @@ struct FeedCompletenessTests {
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in try await Task.sleep(for: .milliseconds(1)) },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            clock: TestSocketClock(
+                wait: { _ in try await Task.sleep(for: .milliseconds(1)) },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
             currentUserID: { ada }, token: { "a1" }, refreshToken: {})
         await server.delete(70)
         await server.fail("/projects", times: 3)
@@ -1552,9 +1552,9 @@ struct FeedCompletenessTests {
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in try await Task.sleep(for: .milliseconds(20)) },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            clock: TestSocketClock(
+                wait: { _ in try await Task.sleep(for: .milliseconds(20)) },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
             currentUserID: { ada }, token: { "a1" }, refreshToken: {})
         let held = await server.hold("aroundSeq=75", failing: true)
         let opening = Task { await feed.beginVisit(unread: directory.unread(for: channel), target: 75) }
@@ -1604,9 +1604,9 @@ struct FeedCompletenessTests {
         RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in try await Task.sleep(for: .milliseconds(20)) },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            clock: TestSocketClock(
+                wait: { _ in try await Task.sleep(for: .milliseconds(20)) },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0.5 }),
             currentUserID: { ada }, token: { "a1" }, refreshToken: {})
     }
 

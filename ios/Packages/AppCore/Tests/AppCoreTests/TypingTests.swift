@@ -91,14 +91,14 @@ private struct App {
     let window = UUID()
     let screen: MessageFeed.ReadingScreen
 
-    init(connector: any WebSocketConnector = FakeConnector([]), timing: RealtimeSocket.Timing = .live) async {
+    init(connector: any WebSocketConnector = FakeConnector([]), socketClock: any SocketClock = SystemSocketClock()) async {
         let site = site
         let transport = ScriptedTransport { path, _, body in await site.answer(path, body) }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         directory = ChannelDirectory(client: client(transport, tokens), clock: clock)
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
-            timing: timing, currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+            clock: socketClock, currentUserID: { ada }, token: { "a1" }, refreshToken: {})
         screen = .init(window: window)
         await directory.load(workspace: "team")
     }

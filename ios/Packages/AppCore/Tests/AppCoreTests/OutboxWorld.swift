@@ -713,7 +713,7 @@ final class Device {
             session.onProfile = { [weak directory] in directory?.askAboutLostChannels() }
             realtime = RealtimeStore(
                 apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
-                currentUserID: { session.user?.id }, loadUser: { await session.refreshProfile() },
+                account: ProfileReload(session: session), currentUserID: { session.user?.id },
                 token: { nil }, refreshToken: {})
         }
 

@@ -123,6 +123,18 @@ private actor Dialer: WebSocketConnector {
     }
 }
 
+/// The second retry of the attachments lasts until the test lets it go.
+@MainActor
+private final class SecondRetryHangs: TestAccount {
+    private let (attachments, mayFinish): (Flag, Flag)
+
+    init(attachments: Flag, mayFinish: Flag) { (self.attachments, self.mayFinish) = (attachments, mayFinish) }
+
+    override func retryAttachments() async {
+        if await attachments.raise() == 2 { await mayFinish.untilRaised() }
+    }
+}
+
 @MainActor
 private struct App {
     let server = Server()
@@ -132,13 +144,12 @@ private struct App {
 
     init(
         workspace: String? = "team", connector: any WebSocketConnector = FakeConnector([]),
-        timing: RealtimeSocket.Timing = .live, retryAttachments: @escaping () async -> Void = {}
+        clock: any SocketClock = SystemSocketClock(), account: (any RealtimeAccount)? = nil
     ) async {
         directory = ChannelDirectory(client: client(server, tokens), clock: ManualClock())
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: connector,
-            timing: timing,
-            currentUserID: { ada }, retryAttachments: retryAttachments, token: { "a1" }, refreshToken: {})
+            clock: clock, account: account, currentUserID: { ada }, token: { "a1" }, refreshToken: {})
         if let workspace { await directory.load(workspace: workspace) }
     }
 
@@ -405,9 +416,9 @@ struct WorkspacePresenceTests {
         let pause = Flag()
         let app = await App(
             connector: FakeConnector([socket]),
-            timing: .init(
-                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
-                random: { 0 }))
+            clock: TestSocketClock(
+                wait: { _ in await pause.untilRaised() }, silence: { _ in try await Task.sleep(for: .seconds(3600)) },
+                jitter: { 0 }))
         await app.store.start()
         await app.answer(0, .online([grace]))
         #expect(app.shown() == [grace])
@@ -424,9 +435,9 @@ struct WorkspacePresenceTests {
         let pause = Flag()
         let app = await App(
             connector: FakeConnector([socket]),
-            timing: .init(
-                sleep: { _ in await pause.raise(); try await Task.sleep(for: .seconds(3600)) },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }))
+            clock: TestSocketClock(
+                wait: { _ in await pause.raise(); try await Task.sleep(for: .seconds(3600)) },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0 }))
         await app.server.hold()
         let listed = await app.server.listsAsked
         await app.store.start()
@@ -463,9 +474,9 @@ struct WorkspacePresenceTests {
         let pause = Flag()
         let app = await App(
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in await pause.untilRaised() }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) },
-                random: { 0 }))
+            clock: TestSocketClock(
+                wait: { _ in await pause.untilRaised() }, silence: { _ in try await Task.sleep(for: .seconds(3600)) },
+                jitter: { 0 }))
         await app.server.refuseLists(true, status: 503)
         await app.store.start()
         await app.answer(0, .status(503))
@@ -541,10 +552,10 @@ struct WorkspacePresenceTests {
         let (sleeps, attachments, mayFinish) = (Flag(), Flag(), Flag())
         let app = await App(
             connector: FakeConnector([acceptingSocket()]),
-            timing: .init(
-                sleep: { _ in await (sleeps.raise() == 1 ? first : second).untilRaised() },
-                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0 }),
-            retryAttachments: { if await attachments.raise() == 2 { await mayFinish.untilRaised() } })
+            clock: TestSocketClock(
+                wait: { _ in await (sleeps.raise() == 1 ? first : second).untilRaised() },
+                silence: { _ in try await Task.sleep(for: .seconds(3600)) }, jitter: { 0 }),
+            account: SecondRetryHangs(attachments: attachments, mayFinish: mayFinish))
         await app.server.refuseLists(true, status: 503)
         await app.store.start()
         await app.answer(0, .status(503))

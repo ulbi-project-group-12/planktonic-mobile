@@ -56,6 +56,24 @@ private final class URLSessionWebSocketConnection: WebSocketConnection, @uncheck
     }
 }
 
+/// The time of the socket and of the event store (UL-797). A protocol rather than stored async closures:
+/// one with a default value, called from another task, aborted the process in debug builds (UL-769).
+public protocol SocketClock: Sendable {
+    /// Waits [seconds] between attempts. Throws once the task is cancelled.
+    func wait(_ seconds: Double) async throws
+    /// Returns after [seconds] of silence: the liveness and handshake deadlines. Throws once the task is cancelled.
+    func silence(_ seconds: Double) async throws
+    /// A number in 0..<1 for the jitter.
+    func jitter() -> Double
+}
+
+public struct SystemSocketClock: SocketClock {
+    public init() {}
+    public func wait(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds)) }
+    public func silence(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds)) }
+    public func jitter() -> Double { Double.random(in: 0..<1) }
+}
+
 /// A Socket.IO client for the api's realtime channel (UL-506, packages/contracts/src/realtime.ts),
 /// written for this app instead of a third-party package: WebSocket transport only, the default
 /// namespace. The server sends the events; the app has one of its own, `typing` (`emit`).
@@ -101,10 +119,10 @@ public actor RealtimeSocket {
             token: @escaping @Sendable () async -> String?,
             refreshToken: @escaping @Sendable () async -> Void,
             status: @escaping @Sendable (Status) async -> Void,
-            lost: @escaping @Sendable () async -> Void = {},
+            lost: @escaping @Sendable () async -> Void,
             connected: @escaping @Sendable () async -> Void,
             event: @escaping @Sendable (SocketEvent) async -> Void,
-            arrived: @escaping @Sendable (SocketEvent) async -> Void = { _ in }
+            arrived: @escaping @Sendable (SocketEvent) async -> Void
         ) {
             self.token = token
             self.refreshToken = refreshToken
@@ -114,30 +132,6 @@ public actor RealtimeSocket {
             self.event = event
             self.arrived = arrived
         }
-    }
-
-    public struct Timing: Sendable {
-        /// Waits [seconds] between attempts.
-        public var sleep: @Sendable (_ seconds: Double) async throws -> Void
-        /// Returns after [seconds] of silence: the liveness and handshake deadlines.
-        public var deadline: @Sendable (_ seconds: Double) async throws -> Void
-        /// A number in 0..<1 for the jitter.
-        public var random: @Sendable () -> Double
-
-        public init(
-            sleep: @escaping @Sendable (Double) async throws -> Void,
-            deadline: @escaping @Sendable (Double) async throws -> Void,
-            random: @escaping @Sendable () -> Double
-        ) {
-            self.sleep = sleep
-            self.deadline = deadline
-            self.random = random
-        }
-
-        public static let live = Timing(
-            sleep: { try await Task.sleep(for: .seconds($0)) },
-            deadline: { try await Task.sleep(for: .seconds($0)) },
-            random: { Double.random(in: 0..<1) })
     }
 
     /// The handshake must complete within this many seconds.
@@ -169,7 +163,7 @@ public actor RealtimeSocket {
     private let url: URL
     private let connector: any WebSocketConnector
     private let hooks: Hooks
-    private let timing: Timing
+    private let clock: any SocketClock
 
     private var loop: Task<Void, Never>?
     /// Applies connects and events in order, apart from the read loop: a long catch-up must not
@@ -187,11 +181,13 @@ public actor RealtimeSocket {
     private var everConnected = false
     public private(set) var status: Status = .stopped
 
-    public init(url: URL, connector: any WebSocketConnector, hooks: Hooks, timing: Timing = .live) {
+    public init(
+        url: URL, connector: any WebSocketConnector, hooks: Hooks, clock: any SocketClock = SystemSocketClock()
+    ) {
         self.url = url
         self.connector = connector
         self.hooks = hooks
-        self.timing = timing
+        self.clock = clock
     }
 
     /// Starts connecting; does nothing while running.
@@ -334,7 +330,7 @@ public actor RealtimeSocket {
                 if !healthy { failures += 1 }
             }
             do {
-                try await timing.sleep(Self.backoff(attempt: max(failures, 1), random: timing.random()))
+                try await clock.wait(Self.backoff(attempt: max(failures, 1), random: clock.jitter()))
             } catch {
                 return
             }
@@ -399,11 +395,11 @@ public actor RealtimeSocket {
     /// The next frame, or `Silence` after [seconds] without one (the socket is then closed, which
     /// also ends the pending receive).
     private func receive(_ connection: any WebSocketConnection, within seconds: Double) async throws -> String {
-        let deadline = timing.deadline
+        let clock = clock
         return try await withThrowingTaskGroup(of: String?.self) { group in
             group.addTask { try await connection.receive() }
             group.addTask {
-                try await deadline(seconds)
+                try await clock.silence(seconds)
                 return nil
             }
             defer { group.cancelAll() }
