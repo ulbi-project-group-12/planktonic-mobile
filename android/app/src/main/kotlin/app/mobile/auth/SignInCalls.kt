@@ -1,11 +1,13 @@
 package app.mobile.auth
 
+import app.mobile.BuildConfig
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
@@ -112,9 +114,45 @@ class SignIns @Inject constructor(private val store: TokenStore) {
 
     /**
      * Starts or ends a session: no answer is written meanwhile, and none of the last session's after.
-     * A cancelled caller leaves no account half purged.
+     * A cancelled caller leaves no account half purged. [block] holds no other [change] and no [SignedIn.write].
      */
-    suspend fun <T> change(block: suspend () -> T): T = lock.withLock { withContext(NonCancellable) { block() } }
+    suspend fun <T> change(block: suspend () -> T): T = lock.alone(block = block)
+}
+
+/** In the context of what runs in [alone] with [lock]; [holds] until that is over. */
+private class Alone(val lock: Mutex) : AbstractCoroutineContextElement(Alone) {
+    @Volatile
+    var holds = true
+
+    companion object Key : CoroutineContext.Key<Alone>
+}
+
+/**
+ * The caller's context, its sign-in included, for work that goes on beside the caller. Make a scope of its own from
+ * this and not from the context itself: work started in a [SignedIn.write] is not in it, and takes the lock in turn.
+ */
+internal suspend fun contextOfOwnWork(): CoroutineContext = currentCoroutineContext().minusKey(Job).minusKey(Alone)
+
+/**
+ * Runs [block] to its end with the lock, which does not let its holder in twice: a [block] in a [block] would wait
+ * for itself for ever, with every other answer and the sign-out behind it. With [failsNested] that fails at once,
+ * as an [Error], since many callers take an exception for a failed request. In a release build it runs under the
+ * lock that is held already (UL-1017).
+ */
+internal suspend fun <T> Mutex.alone(failsNested: Boolean = BuildConfig.DEBUG, block: suspend () -> T): T {
+    val around = currentCoroutineContext()[Alone]
+    if (around?.lock === this && around.holds) {
+        if (failsNested) throw AssertionError("A SignIns.change or SignedIn.write inside another one: it would wait for itself")
+        return block()
+    }
+    return withLock {
+        val alone = Alone(this)
+        try {
+            withContext(NonCancellable + alone) { block() }
+        } finally {
+            alone.holds = false
+        }
+    }
 }
 
 /**
@@ -155,9 +193,9 @@ class SignedIn internal constructor(val signIn: Int, private val store: TokenSto
      * Writes what came of an answer, unless the sign-in is over. An account change waits for [block],
      * and so does a cancellation: it must hold only local work, and no other [write].
      */
-    suspend fun <T> write(block: suspend () -> T): T = lock.withLock {
+    suspend fun <T> write(block: suspend () -> T): T = lock.alone {
         ensureCurrent()
-        withContext(NonCancellable) { block() }
+        block()
     }
 }
 

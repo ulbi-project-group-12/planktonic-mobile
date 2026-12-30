@@ -42,6 +42,9 @@ interface SendScheduler {
  * last pass would be left with no worker at all. An appended worker that finds nothing pending ends
  * at once.
  *
+ * The only pass outside of it is that of a closed channel which opens again ([MessageRepository.sendAtOpening]). This has no "run now":
+ * another request waits behind the one that pauses, and REPLACE would cancel a pass and count the attempts anew.
+ *
  * The replies of a channel have a chain of their own: their worker waits out a pause of the server and a slow disk, and no
  * message waits behind it.
  */

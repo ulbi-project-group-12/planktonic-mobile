@@ -183,6 +183,22 @@ class AuthViewModelTest {
         assertNull(viewModel.destination.value)
     }
 
+    /** UL-1017: the next person does not open what the last one was sent to. */
+    @Test
+    fun whereToContinueGoesWithItsSignIn() = runTest {
+        emailLinkSignIn.answer = { TokenPair(accessToken = "alink", next = "/invite/abc", refreshToken = "rlink") }
+        val viewModel = authViewModel(repository, store, appLinks, SavedStateHandle())
+        viewModel.requestEmailLink("ada@example.com")
+        advanceUntilIdle()
+        viewModel.signInWithEmailCode("012345")
+        advanceUntilIdle()
+        assertEquals(AppDestination.Invite("abc"), viewModel.destination.value)
+
+        store.rotate("rlink", null)
+        advanceUntilIdle()
+        assertNull(viewModel.destination.value)
+    }
+
     /** UL-621: the letter was asked for on the page of an invitation. */
     @Test
     fun anInvitationToAChannelBehindALetterWaitsWhereAnOpenedOneDoes() = runTest {

@@ -42,6 +42,7 @@ import kotlinx.serialization.Contextual
  * @param result
  * @param scope
  * @param status
+ * @param afterSeq
  * @param etaMs
  */
 @Serializable
@@ -77,6 +78,9 @@ data class AiRequest (
 
     @SerialName(value = "status")
     val status: kotlin.String,
+
+    @SerialName(value = "afterSeq")
+    val afterSeq: kotlin.String? = null,
 
     @SerialName(value = "etaMs")
     val etaMs: kotlin.Int? = null

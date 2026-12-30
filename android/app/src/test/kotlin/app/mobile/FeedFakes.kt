@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -237,6 +238,15 @@ class FakeRealtime(initial: ConnectionState = ConnectionState.CONNECTED, private
                 onState(next)
                 shown.value = next
             }
+    }
+
+    /** What was written to the connection, and whether it takes anything now. */
+    val emitted = mutableListOf<String>()
+    var takes = true
+
+    override fun emit(name: String, payload: JsonObject): Boolean {
+        if (takes) emitted += "$name $payload"
+        return takes
     }
 
     init {

@@ -551,6 +551,19 @@ class MessageWindowRepositoryTest {
         }
     }
 
+    /** UL-783: the message is there again, as the next sign-in or a return to the channel read it. */
+    @Test
+    fun anAnswerFromBeforeARemovalOrASignOutChangesNothingReadSince() = runTest {
+        val row = messages.entityFromWire(serverMessage(90))
+        for (removal in listOf<suspend () -> Unit>({ messages.removeChannels(listOf(channel)) }, { messages.onSignOut() })) {
+            val before = messages.removals(channel)
+            removal()
+            dao.upsert(listOf(row))
+            messages.storeWindowAnswer(row.copy(body = "of before", version = row.version + 1), before)
+            assertEquals(listOf(row), dao.messages.value)
+        }
+    }
+
     @Test
     fun aLaterLiveEditDuringAStoredAnswerWins() = runTest {
         api.seed(5)

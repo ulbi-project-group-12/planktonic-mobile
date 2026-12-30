@@ -110,7 +110,7 @@ Versions without a path in their filter leave its links to the browser.
   (`ResetLinkInBrowser`): the default one, else the only one, else the only preinstalled one. If there is no
   such browser, or it did not open, the update screen lists the browsers and the person picks one: any app
   can declare itself a browser, so none gets the token unasked. Not the system chooser: where this app is
-  verified for the link, it may be the only app offered there. A new password on its way is waited for.
+  verified for the link, it may be the only app offered there. A new password on its way is waited for, and the screen says so.
 
 ## Architecture
 
@@ -133,7 +133,13 @@ Versions without a path in their filter leave its links to the browser.
   treats as reuse and answers by ending the session. Calls that waited for a failed refresh fail with
   it. The refresh call has its own client (`auth/SessionClients.kt`): no authenticator, 20 seconds at
   most, and its own OkHttp dispatcher, since the waiting calls may hold every place of the shared one. Sign-out revokes the session (`POST /api/auth/logout`), then clears it locally,
-  even offline or when no answer comes within 10 seconds.
+  even offline or when no answer comes within 10 seconds. While it runs the button waits, also on a recreated
+  screen (`AuthRepository.signingOut`, UL-1017). If Room fails in the erase, the person is on the sign-in screen
+  all the same and `AccountCleanup` repeats it at once and at every start. A notice ("Email confirmed") belongs
+  to the sign-in it was asked in and never shows in another; so do a form and its result. If Room fails when a
+  session is stored (`SessionNotStoredException`), nobody is signed in and the form says "unavailable". What the
+  server took for that session is spent: a password can be sent again, a two-factor ticket leads back to the
+  password, a letter's link or code needs a new letter, and GitHub, Google, Apple and a passkey start again.
 - **One sign-in per piece of work** (UL-783, `auth/SignInCalls.kt`): Hilt provides every API that needs a
   session only as a `SessionApi`, which can be called nowhere but inside `SignIns.bound { }`. The block
   belongs to the sign-in of the moment it starts, so put it around the whole action or job. Its requests go
@@ -142,7 +148,8 @@ Versions without a path in their filter leave its links to the browser.
   `SignInChangedException`, which `boundOr` turns into a quiet result. A token refresh keeps the sign-in.
   Whatever an answer changes on the device goes through `write { }`, which excludes the purge at an account
   change and is not cut by a cancellation. Take a repository's own lock inside `write`, never around it;
-  keep requests and other `write`s out of it. Public routes use the plain `Retrofit`, without a token.
+  keep requests and other `write`s out of it: a `write` or `SignIns.change` inside another one fails at once in
+  a debug build, and in a release runs under the lock that is held already (`Mutex.alone`). Public routes use the plain `Retrofit`, without a token.
 - **Adaptive layout** (UL-536): `ui/main/MainScaffold.kt` is a `NavigationSuiteScaffold` — a bottom
   bar on a phone, a rail from 600dp — chosen from the window size, never the device type, with
   "New message" in the primary action slot. Chats are list-detail with Navigation 3
@@ -388,7 +395,9 @@ Versions without a path in their filter leave its links to the browser.
   `channel.not_found` repeats it; after a 403 it stays and nothing goes (`RealtimeSync.noteFor`). A leave over a note with names keeps them, on the disk too, until the server
   confirms it with a 204: then everything goes. Without a 204, a leave of a channel that is known as lost by the time
   of the deletion is a loss: by such a note no more than was named goes, and after a removal that is done, also one that
-  `channel:removed` brought during the leave, nothing newer. The chat stays open with the rest. What stayed is
+  `channel:removed` brought during the leave, nothing newer. The server may refuse a removed channel once more, to "Try
+  again" or to a request that was on its way: the channel is then asked about, so that it can open, and nothing newer
+  than the removal goes by the answer (UL-1083). The chat stays open with the rest. What stayed is
   asked about again once a list has the channel, it is opened as a direct message, a read of it that was sent after the
   removal succeeds (`ChannelAccess.isRemoved`; no write, tap, push or live event ends that), a leave or a removal of it
   is noted, or after the next start or sign-in. Only a leave, which closes the chat, takes such a file along.
@@ -424,7 +433,14 @@ Versions without a path in their filter leave its links to the browser.
     again", and a page that was refused and is let in again give all tries anew, an event about the part or the channel one, beside a try that is out or not counted yet; an older answer gives none, also when it comes after the channel has opened again. A visit is of the feed, or of "About channel" for who is in it. A connect,
     a return to the app and a repeated catch-up give none. A thread that is given up says that it could not be loaded, with "Try again".
   - What waits to be sent stays in the queue while the channel is closed (`MessageRepository.drain`): a late refusal closes a good channel
-    for one read, and that must not turn a message into "not sent". The later ones wait with it, also when the channel is open again by the time that is heard. The worker comes again: it goes out once the channel is open, or is "not sent" after the last attempt.
+    for one read, and that must not turn a message into "not sent". The later ones wait with it, also when the channel is open again by the time that is heard. They go out at once when a read opens the channel
+    (UL-1079, `RealtimeSync.sendAtOpenings`): one pass of `MessageRepository.sendAtOpening` beside the worker, whose pause may be up to
+    640 s by then. It is no attempt of the worker, gives nothing up and changes nothing that WorkManager has scheduled: what it could not send
+    goes with the worker's next attempt, or is "not sent" after its last one. A channel has one pass at a time, whoever began it: the lock is held for the
+    whole pass with its requests, and is taken before the account's write lock and the one of the messages. Openings during a pass are one
+    more pass, so an opening costs at most one request without success. Nothing goes at an opening while the server's limit (429) runs, while a
+    removal or a leave of the channel is noted, or when the reader comes back after a loss: that is the worker's. A pass ends with its sign-in.
+    Replies that an ended process left on their way go at the opening too, by `ThreadComposers`; one sent while the channel is closed says "not sent".
   - A refusal deletes nothing. What waits to be sent, drafts, files and an open edit are hidden, and the words say that they are kept.
     The place in the list and a history window stay in memory, so a reader comes back to the same message. A thread is read again.
   - A loss deletes what is unsent (UL-889). A message, a reply or an edit on which Send, Retry or Save was pressed in this process is told all
@@ -623,6 +639,17 @@ Versions without a path in their filter leave its links to the browser.
   state themselves (`ui/chats/OnlinePeople.kt`), so somebody who comes or goes recomposes no list and no feed. The app's own
   presence needs nothing: the socket closes in the background, and the server waits 10 seconds before it says "offline",
   as for a closed tab.
+- **Who is typing** (UL-987): a line over the field of a channel names who types there now, two by name and then how many
+  more; a thread has none, as on the web. `chats/TypingRepository.kt` keeps them in memory only: `typing` shows a person for
+  5 seconds, their `message:new` ends it at once. A break of the connection, another workspace, a sign-out, and a channel that is
+  closed, removed, left, archived or missing from the lists empty the line, and nothing of it comes back without a new event.
+  Nothing is heard for a channel that no screen has; a screen that goes is waited for a second, since a rotation, or a
+  thread over the feed, brings the next one. The names are those the feed knows, without a request: somebody unknown is left
+  out, also of the count. The line is always one line high, so the feed does not move, and it reads its state itself, so nothing
+  else recomposes. TalkBack hears only who joined, each person at most once in 10 seconds over all windows. The app's own
+  `typing` goes out when the user's own input makes a draft longer, at most once in 3 seconds for a channel with its threads
+  and windows, and a sent message or reply begins anew. A restored draft, a picked mention, the formatting bar and an edit
+  tell nothing. `Realtime.emit` writes to the connection that is up, now or never: nothing is queued for a reconnect.
 - **A feed that is behind** (UL-893): a read of the newest messages that fails is repeated while the
   connection is up, after 2 seconds and then with a doubled pause of at most a minute, one read at a
   time per channel and four in all; one that is refused (403, 404) waits until it is open again (UL-1055).
@@ -811,6 +838,11 @@ Versions without a path in their filter leave its links to the browser.
   `POST /api/me/push-devices` (UL-496) on every launch while signed in, after every sign-in and on
   every new token (and when the app comes to the front, at most hourly per sign-in); the server drops the device
   with the session, and sign-out also deletes the token (retried at the next launch when offline).
+  A registration ends with its sign-in, so one without an answer never holds up the next one's. The sign-out
+  waits for the deletion for 5 seconds at most, but the deletion keeps its lock to the end (UL-1017). A sign-in
+  meanwhile first sends the token that is about to go, without the lock: a server that did not hear of the
+  sign-out moves it to the new session, so the last person's pushes stop at once. Only after the deletion it
+  registers the new token, never at the same time: the server keeps one token for a session, the last it got.
   Pushes are not shown while signed out.
   On Android 13+ a card above the conversations explains notifications before the system dialog.
   Notifications go to the "Messages" channel, one per conversation; a tap opens that conversation,

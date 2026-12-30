@@ -31,6 +31,7 @@ import org.junit.Assert.assertNull
 import app.mobile.auth.Tokens
 import app.mobile.data.local.CurrentUserDao
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.onEach
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -1571,6 +1572,32 @@ class FeedViewModelTest {
         val item = viewModel.items.value.orEmpty().single()
         assertEquals("mine, edited", item.body)
         assertTrue(item.edited)
+    }
+
+    /** UL-783: it is not only unheard, it does not go on. */
+    @Test
+    fun aChangeWithoutAnAnswerEndsWithItsSignIn() = runTest {
+        api.server += serverMessage(1, author = ME, body = "mine")
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        var out = 0
+        api.changeFailure = {
+            out++
+            try {
+                awaitCancellation()
+            } finally {
+                out--
+            }
+        }
+        viewModel.delete(viewModel.items.value.orEmpty().single())
+        advanceUntilIdle()
+        assertEquals(1, out)
+
+        tokens.save(Tokens("next", "next"))
+        advanceUntilIdle()
+        assertEquals(0, out)
+        assertEquals(null, viewModel.notice.value)
     }
 
     @Test

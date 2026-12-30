@@ -48,6 +48,7 @@
     <string name="reset_done_signed_in">Из аккаунта, для которого была ссылка, выполнен выход на всех устройствах. Войдите в него с новым паролем.</string>
     <string name="reset_done_other_account">Здесь по-прежнему выполнен вход как %1$s: это другой аккаунт.</string>
     <string name="reset_in_browser">Чтобы сбросить пароль, откройте ссылку из письма в браузере.</string>
+    <string name="reset_waiting">Новый пароль отправлен. Ждём ответа сервера…</string>
     <string name="reset_open_in">Открыть в %1$s</string>
     <string name="error_password_reset_unavailable">Сброс пароля сейчас недоступен. Войдите другим способом или обратитесь в поддержку.</string>
     <string name="error_email_invalid">Введите корректный email.</string>
@@ -61,6 +62,7 @@
     <string name="register_password_hint">Не меньше %1$d символов.</string>
 
     <string name="sign_out_action">Выйти</string>
+    <string name="sign_out_progress">Выходим…</string>
 
     <string name="verify_title">Подтвердите email</string>
     <string name="verify_body">Мы отправили письмо на %1$s. Откройте ссылку из него или вставьте сюда ссылку или код.</string>
@@ -305,6 +307,14 @@
     <string name="feed_sending">Отправляется…</string>
     <string name="feed_failed">Не отправлено. Нажмите, чтобы отправить ещё раз.</string>
     <string name="feed_failed_archived">Не отправлено.</string>
+    <string name="typing_one">%1$s печатает…</string>
+    <string name="typing_two">%1$s и %2$s печатают…</string>
+    <plurals name="typing_many">
+        <item quantity="one">%1$s, %2$s и ещё %3$d человек печатают…</item>
+        <item quantity="few">%1$s, %2$s и ещё %3$d человека печатают…</item>
+        <item quantity="many">%1$s, %2$s и ещё %3$d человек печатают…</item>
+        <item quantity="other">%1$s, %2$s и ещё %3$d человека печатают…</item>
+    </plurals>
     <string name="feed_composer_hint">Сообщение</string>
     <!-- The formatting bar; the texts are the web's. -->
     <string name="format_bar">Форматирование</string>

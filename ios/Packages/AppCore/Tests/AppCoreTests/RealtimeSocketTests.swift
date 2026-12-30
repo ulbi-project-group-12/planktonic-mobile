@@ -363,7 +363,8 @@ struct RealtimeSocketTests {
             url: URL(string: "ws://localhost/")!, connector: connector,
             hooks: .init(
                 token: { "t1" }, refreshToken: {}, status: { await recorder.status($0) }, lost: {},
-                connected: { await recorder.connected() }, event: { _ in }, arrived: { _ in }))
+                connected: { await recorder.connected() }, event: { _ in }, arrived: { _ in }),
+            clock: TestSocketClock.neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 1 })
         async let emitted = realtime.emit("typing", Typing()) {
@@ -427,7 +428,8 @@ struct RealtimeSocketTests {
             url: URL(string: "ws://localhost/")!, connector: connector,
             hooks: .init(
                 token: { "t1" }, refreshToken: {}, status: { await recorder.status($0) }, lost: {},
-                connected: { await recorder.connected() }, event: { _ in }, arrived: { _ in }))
+                connected: { await recorder.connected() }, event: { _ in }, arrived: { _ in }),
+            clock: TestSocketClock.neverSilent)
         await realtime.start()
         #expect(await eventually { await recorder.connects == 1 })
         async let hanging = realtime.emit("typing", Typing())
@@ -452,7 +454,8 @@ struct RealtimeSocketTests {
             connector: FakeConnector([acceptingSocket(after: [#"42["a",{}]"#, #"42["b",{}]"#])]),
             hooks: .init(
                 token: { "t1" }, refreshToken: {}, status: { _ in }, lost: {}, connected: { await gate.untilRaised() },
-                event: { await handled.event($0.name) }, arrived: { await arrived.event($0.name) }))
+                event: { await handled.event($0.name) }, arrived: { await arrived.event($0.name) }),
+            clock: TestSocketClock.neverSilent)
         await realtime.start()
         #expect(await eventually { await arrived.events == ["a", "b"] })
         #expect(await handled.events == [])

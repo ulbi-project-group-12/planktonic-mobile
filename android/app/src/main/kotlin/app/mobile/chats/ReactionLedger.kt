@@ -94,6 +94,9 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private class Refusal(var at: Long, var pagesAt: Long = at, var isRemoval: Boolean = false) {
         val since = at
 
+        /** The user was out of the channel: what is written there since is not sent by an opening. */
+        var isLoss = false
+
         /** A read asked for later was answered. */
         var over = false
 
@@ -306,7 +309,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         closing.forgetUnlisted(channelId, askedAt)
         if (refusal?.over == false) {
             refusal.over = true
-            closing.noteLetIn(channelId)
+            closing.noteLetIn(channelId, isReturn = refusal.isLoss)
         }
         for (row in rows) {
             val id = row.id ?: continue
@@ -483,7 +486,7 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     fun forget(channelIds: Collection<String>, isDeleted: Boolean = true) = change {
         for (id in channelIds.map { it.lowercase() }) {
             forgetChannel(id)
-            refusals[id] = Refusal(++moment, isRemoval = isDeleted)
+            refusals[id] = Refusal(++moment, isRemoval = isDeleted).also { it.isLoss = true }
         }
         closing.forgetTries(channelIds.map { it.lowercase() })
     }

@@ -50,6 +50,7 @@
     <string name="reset_done_signed_in">The account of this link was signed out on all its devices. Sign in to it with the new password.</string>
     <string name="reset_done_other_account">You’re still signed in here as %1$s: that is another account.</string>
     <string name="reset_in_browser">To reset your password, open the link from the email in a browser.</string>
+    <string name="reset_waiting">Your new password was sent. Waiting for the server’s answer…</string>
     <string name="reset_open_in">Open in %1$s</string>
     <string name="error_password_reset_unavailable">Password reset isn’t available right now. Try another way to sign in or contact support.</string>
     <string name="error_email_invalid">Enter a valid email.</string>
@@ -63,6 +64,7 @@
     <string name="register_password_hint">At least %1$d characters.</string>
 
     <string name="sign_out_action">Sign out</string>
+    <string name="sign_out_progress">Signing out…</string>
 
     <string name="verify_title">Confirm your email</string>
     <string name="verify_body">We sent a letter to %1$s. Open its link, or paste the link or code here.</string>
@@ -291,6 +293,12 @@
     <string name="feed_sending">Sending…</string>
     <string name="feed_failed">Not sent. Tap to send again.</string>
     <string name="feed_failed_archived">Not sent.</string>
+    <string name="typing_one">%1$s is typing…</string>
+    <string name="typing_two">%1$s and %2$s are typing…</string>
+    <plurals name="typing_many">
+        <item quantity="one">%1$s, %2$s and %3$d other are typing…</item>
+        <item quantity="other">%1$s, %2$s and %3$d others are typing…</item>
+    </plurals>
     <string name="feed_composer_hint">Message</string>
     <!-- The formatting bar; the texts are the web's. -->
     <string name="format_bar">Formatting</string>

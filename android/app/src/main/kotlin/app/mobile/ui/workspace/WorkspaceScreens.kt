@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -242,9 +243,10 @@ fun InviteScreen(invite: InviteState, form: WorkspaceFormState, onAccept: () -> 
 }
 
 @Composable
-private fun JoinDialog(onJoin: (String) -> Boolean, onDismiss: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
-    var invalid by rememberSaveable { mutableStateOf(false) }
+internal fun JoinDialog(onJoin: (String) -> Boolean, onDismiss: () -> Unit) {
+    // Whoever has the link may join: in memory only, and what is said of it goes with it.
+    var link by retain { mutableStateOf("") }
+    var invalid by retain { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.workspace_join)) },

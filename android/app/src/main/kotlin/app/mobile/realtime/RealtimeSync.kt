@@ -23,6 +23,7 @@ import app.mobile.chats.SavedRepository
 import app.mobile.chats.ThreadChange
 import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
+import app.mobile.chats.TypingRepository
 import app.mobile.chats.of
 import app.mobile.data.local.MessageTask
 import app.mobile.di.ApplicationScope
@@ -33,12 +34,14 @@ import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -79,6 +82,7 @@ class RealtimeSync @Inject constructor(
     private val threadWork: ThreadWork? = null,
     private val pins: PinRepository? = null,
     private val saved: SavedRepository? = null,
+    private val typing: TypingRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -175,6 +179,7 @@ class RealtimeSync @Inject constructor(
         // Feeds of every workspace are read, also when its list is old.
         scope.launch { messages.refused.collect { if (it.isNotEmpty()) lostChannels.ask() } }
         scope.launch { followClosed() }
+        scope.launch { sendAtOpenings() }
         scope.launch { answerPresses() }
         scope.launch {
             conversations.storedLists.collect {
@@ -188,6 +193,7 @@ class RealtimeSync @Inject constructor(
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
                     saved?.openWorkspace(workspace?.slug)
+                    typing?.openWorkspace(workspace?.slug)
                     if (workspace == null) return@collectLatest
                     // Its debt could not be paid while another workspace was open.
                     if (owesList(workspace.slug)) settlements.trySend(Unit)
@@ -251,6 +257,23 @@ class RealtimeSync @Inject constructor(
                 false
             }
             if (!isListed) lostChannels.askForList()
+        }
+    }
+
+    /**
+     * What waited for a closed channel goes out when it opens (UL-1079), the messages here and the replies in `ThreadComposers`. One pass of a channel
+     * at a time, and its openings meanwhile are one more; a pass ends with its sign-in, as the worker does.
+     */
+    private suspend fun sendAtOpenings() = signIns.changes.collectLatest { signIn ->
+        if (signIn == null) return@collectLatest
+        val openings = messages.closedChannels.openings
+        coroutineScope {
+            val watched = mutableSetOf<String>()
+            openings.collect { all ->
+                for (channelId in all.keys.filter(watched::add)) {
+                    launch { openings.mapNotNull { it[channelId] }.distinctUntilChanged().collect { messages.sendAtOpening(channelId) } }
+                }
+            }
         }
     }
 
@@ -341,6 +364,7 @@ class RealtimeSync @Inject constructor(
     override fun onState(state: ConnectionState) {
         messages.noteConnection(state)
         threads?.noteConnection(state)
+        typing?.noteConnection(state)
         if (state != ConnectionState.CONNECTED) missed.value = null
         // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
@@ -416,6 +440,8 @@ class RealtimeSync @Inject constructor(
         noteChannelEvent(name, data)
         when (name) {
             MESSAGE_NEW -> data["message"]?.let { element ->
+                // First: whatever becomes of the message here, its author has written it.
+                (element as? JsonObject)?.let { typing?.wrote(uuid(it, "channelId") ?: return@let, uuid(it, "authorId") ?: return@let) }
                 val message = decodeMessage(element)
                 val seq = message.seq.toLongOrNull() ?: return@let
                 val channelId = message.channelId.toString()
@@ -504,6 +530,7 @@ class RealtimeSync @Inject constructor(
                 // A status of a newer server does not say "online".
                 presence?.apply(userId, isOnline = (text(data, "status") ?: return) == ONLINE)
             }
+            TypingRepository.TYPING -> typing?.heard(uuid(data, "channelId") ?: return, uuid(data, "userId") ?: return)
             TASK_CREATED, TASK_UPDATED -> {
                 val slug = text(data, "workspaceSlug") ?: return
                 val task = data["task"] as? JsonObject ?: return
@@ -664,19 +691,22 @@ class RealtimeSync @Inject constructor(
      *
      * | [cause] | no note | names | without names |
      * |---|---|---|---|
-     * | [RemovalCause.LOSS] | names what is [there] | the names | everything: repeats that removal (UL-902, UL-941) |
-     * | [RemovalCause.REFUSAL] | names what is [there] | the names | nothing |
+     * | [RemovalCause.LOSS] | nothing newer than a removal that is done, else names what is [there] | the names | everything: repeats that removal (UL-902, UL-941) |
+     * | [RemovalCause.REFUSAL] | the same | the names | nothing |
      * | [RemovalCause.LEAVE] | nothing newer than a removal that is done, else everything | the names | everything |
      * | [RemovalCause.CONFIRMED_LEAVE] | everything | everything | everything |
      */
     private fun noteFor(cause: RemovalCause, channelId: String, there: Set<String>): PendingRemovals.Note? {
         val signInId = signIns.currentId.orEmpty()
         val noted = removals.of(channelId)?.takeIf { it.signInId == signInId }
+        val nothingNewer = emptySet<String>().takeIf { conversations.isRemoved(channelId) }
         fun note(only: Set<String>?) = removals.note(signInId, listOf(channelId), only).single()
+        // Asked about although it is removed: it was refused once more since, and that is no loss of what came after the removal (UL-1083).
+        fun named() = removals.noteOnDisk(signInId, channelId, nothingNewer ?: there)
         return when (cause) {
-            RemovalCause.LOSS -> noted ?: removals.noteOnDisk(signInId, channelId, there)
-            RemovalCause.REFUSAL -> if (noted == null) removals.noteOnDisk(signInId, channelId, there) else noted.takeIf { it.only != null }
-            RemovalCause.LEAVE -> noted ?: note(only = emptySet<String>().takeIf { conversations.isRemoved(channelId) })
+            RemovalCause.LOSS -> noted ?: named()
+            RemovalCause.REFUSAL -> if (noted == null) named() else noted.takeIf { it.only != null }
+            RemovalCause.LEAVE -> noted ?: note(only = nothingNewer)
             RemovalCause.CONFIRMED_LEAVE -> noted?.takeIf { it.only == null } ?: note(only = null)
         }
     }

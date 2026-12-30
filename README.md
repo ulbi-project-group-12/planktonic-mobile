@@ -41,8 +41,9 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   A generation that stopped with an error leaves no artifact: fix the error first.
 - **Enums in responses are strings** (UL-778): the generated enums are closed, so a value added to
   the API would break every installed app. Compare with the values you know and always decide what
-  an unknown one looks like: a general view, or left out. Requests keep their enums. The rules are
-  in `normalizeSpec` (`scripts/gen-mobile.mjs`).
+  an unknown one looks like: a general view, or left out. Requests keep their enums, and so does
+  a field whose values are what tells the variants of a union apart (the AI limits of a 429). The
+  rules are in `normalizeSpec` (`scripts/gen-mobile.mjs`).
 - **Unions in Kotlin** (`oneOf`, `anyOf`, UL-782): a sealed interface with one wrapper class per
   variant, read in the document's order, plus `Unknown`, which keeps the JSON object no variant
   reads. A `when` over a union always decides what `Unknown` looks like, as for an unknown enum value.

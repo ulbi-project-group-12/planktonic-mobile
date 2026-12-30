@@ -133,6 +133,7 @@ fun ThreadRoute(channelId: String, rootId: String, beside: Boolean, onClose: () 
                 onCancelEdit = viewModel::cancelEdit,
                 onDismissNotice = viewModel::consumeNotice,
                 onDraft = viewModel::noteDraft,
+                onTyped = viewModel::noteTyped,
                 onMention = viewModel::askMentionable,
             ),
         ),

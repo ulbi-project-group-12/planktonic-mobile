@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +53,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -188,9 +191,25 @@ internal fun ProfileMainScreen(
                 val addPasskeyForm by authViewModel.addPasskeyForm.collectAsStateWithLifecycle()
                 PasskeyPromptHost(authViewModel, creating = true)
                 AddPasskeyCard(addPasskeyForm, authViewModel::addPasskey)
-                OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.sign_out_action)) }
+                val signingOut by authViewModel.signingOut.collectAsStateWithLifecycle()
+                SignOutButton(signingOut, onSignOut)
             }
         }
+    }
+}
+
+/** Without an answer of the server a sign-out takes 10 seconds: the button says that it runs, also to TalkBack. */
+@Composable
+private fun SignOutButton(signingOut: Boolean, onSignOut: () -> Unit) {
+    OutlinedButton(
+        onClick = onSignOut,
+        enabled = !signingOut,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        if (signingOut) {
+            CircularProgressIndicator(Modifier.padding(end = 8.dp).size(16.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+        }
+        Text(stringResource(if (signingOut) R.string.sign_out_progress else R.string.sign_out_action))
     }
 }
 

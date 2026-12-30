@@ -30,13 +30,17 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param text
+ * @param clientRequestId
  */
 @Serializable
 
 data class TaskChecklistAddRequest (
 
     @SerialName(value = "text")
-    val text: kotlin.String
+    val text: kotlin.String,
+
+    @SerialName(value = "clientRequestId")
+    val clientRequestId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null
 
 ) {
 

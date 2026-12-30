@@ -17,6 +17,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.auth.contextOfOwnWork
 import app.mobile.auth.leaving
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelHistoryEntity
@@ -48,7 +49,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -375,6 +375,9 @@ class MessageRepository @Inject constructor(
      * block: a caller that leaves between them would take the note along.
      */
     private val runMutex = Mutex()
+
+    /** By channel in lower case, held for a whole pass of [drain] with its requests. The first of the locks: nobody who holds another one asks for it. */
+    private val passes = ConcurrentHashMap<String, Mutex>()
     private val channelRemovals = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     /** By channel, see [writings]. */
@@ -630,7 +633,7 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun SignedIn.schedulePendingAttachmentsRepair(channelId: String) {
         val key = channelId.lowercase()
-        val scope = CoroutineScope(currentCoroutineContext().minusKey(Job))
+        val scope = CoroutineScope(contextOfOwnWork())
         val run = synchronized(repairLock) {
             repairRuns[key]?.let { running ->
                 running.again = true
@@ -1536,16 +1539,34 @@ class MessageRepository @Inject constructor(
      * of what is left stays; the [last] pass gives that up instead. A closed channel stops it too (UL-1077): what is written there waits,
      * since a refusal that comes late closes a channel for no longer than one read. An exception here would fail the
      * worker and all that wait behind it. A pass ends with its sign-in: what is left was written by
-     * the user who signed out, and goes with the account.
+     * the user who signed out, and goes with the account. One pass of a channel at a time: another one waits for its end, and looks
+     * at the queue only then.
      */
-    suspend fun drain(channelId: String, last: Boolean = false): DrainResult = signIns.boundOr(DrainResult.Done) {
-        try {
-            val result = sendPending(channelId)
-            if (result == DrainResult.Retry && last) giveUp(channelId) else result
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (last) giveUp(channelId) else DrainResult.Retry
+    suspend fun drain(channelId: String, last: Boolean = false): DrainResult = pass(channelId, last) { true }
+
+    /**
+     * The closed channel is open again: a pass beside those of the worker, whose pause may be long by now (UL-1079). It is none of the
+     * worker's attempts and gives nothing up: what it cannot send waits for the worker. Nothing goes out while the server's limit
+     * runs, or while a removal or a leave of the channel is not settled.
+     */
+    suspend fun sendAtOpening(channelId: String) {
+        pass(channelId, last = false) { sendLimit.left(clock.elapsedRealtime()) == 0L && pendingRemovals.of(channelId) == null }
+    }
+
+    /** [maySend] is asked before each message, and once more as its request goes out. */
+    private suspend fun pass(channelId: String, last: Boolean, maySend: () -> Boolean): DrainResult = signIns.boundOr(DrainResult.Done) {
+        // What the last attempt gives up is under it too, or it would take the messages of a pass that is sending them.
+        passes.computeIfAbsent(channelId.lowercase()) { Mutex() }.withLock {
+            // The queue is that of the sign-in of now.
+            ensureCurrent()
+            try {
+                val result = sendPending(channelId, maySend)
+                if (result == DrainResult.Retry && last) giveUp(channelId) else result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (last) giveUp(channelId) else DrainResult.Retry
+            }
         }
     }
 
@@ -1557,28 +1578,28 @@ class MessageRepository @Inject constructor(
 
     /**
      * The only way out for a message, asked directly before each attempt to send it: it is still here and waits to be
-     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment. [onClosed]: only its channel holds it back.
+     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment. [onHeld]: only its channel or [maySend] holds it back.
      */
-    private suspend fun mayLeave(message: MessageEntity, onClosed: () -> Unit): Boolean {
+    private suspend fun mayLeave(message: MessageEntity, maySend: () -> Boolean, onHeld: () -> Unit): Boolean {
         val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
-        if (message.channelId in closedChannels) return false.also { onClosed() }
+        if (message.channelId in closedChannels || !maySend()) return false.also { onHeld() }
         return signIns.mayLeave(row.authorId, row.signInId)
     }
 
-    private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
+    private suspend fun SignedIn.sendPending(channelId: String, maySend: () -> Boolean): DrainResult {
         val user = signIns.user.value ?: return DrainResult.Done
         for (message in dao.pending(channelId, user, signIns.currentId ?: return DrainResult.Done)) {
-            if (channelId in closedChannels) return DrainResult.Retry
+            if (channelId in closedChannels || !maySend()) return DrainResult.Retry
             if (message.writtenAfterSeq == MessageEntity.NEVER_SENT) {
                 // On disk before the request, or nothing would tell the next process that one went out.
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
             var isFirst = false
             // Asked on another thread.
-            val wasClosed = AtomicBoolean()
+            val wasHeld = AtomicBoolean()
             try {
                 val askedAt = verified.now
-                val saved = leaving({ mayLeave(message) { wasClosed.set(true) } }) {
+                val saved = leaving({ mayLeave(message, maySend) { wasHeld.set(true) } }) {
                     isFirst = neverSent.remove(message.clientMsgId)
                     messagesApi {
                         messagesCreate(
@@ -1604,8 +1625,9 @@ class MessageRepository @Inject constructor(
             } catch (_: NotSentException) {
                 // Nothing of it went out: the next attempt is the first one again.
                 if (isFirst) neverSent += message.clientMsgId
-                // Also when the channel is open again by now: the later ones wait for this one, and the worker comes again for all.
-                if (wasClosed.get()) return DrainResult.Retry
+                // Also when the channel is open again by now: the later ones wait for this one, and the worker comes again for all. The
+                // row may have the mark of a first request by then: that only says from where to look for it, see [settleKept].
+                if (wasHeld.get()) return DrainResult.Retry
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.

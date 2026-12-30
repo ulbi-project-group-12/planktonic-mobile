@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlin.random.Random
 
 /** CONNECTION_STATES in packages/contracts/src/realtime.ts. */
@@ -28,6 +29,12 @@ enum class ConnectionState {
 /** What screens read: the live connection's state. */
 interface Realtime {
     val state: StateFlow<ConnectionState>
+
+    /**
+     * Writes an event to the connection that is up, now or never: false when there is none that the server has accepted, or
+     * when it does not take it at once. Nothing is kept for later. It never blocks.
+     */
+    fun emit(name: String, payload: JsonObject): Boolean = false
 }
 
 /** One WebSocket. Text frames arrive on [frames]; it is closed (and the channel too) on failure. */
@@ -35,6 +42,9 @@ interface FrameSocket {
     val frames: Channel<String>
 
     fun send(text: String): Boolean
+
+    /** Whether something that [send] took is not written yet: the network does not keep up, or is gone. */
+    val isBehind: Boolean
 
     fun close()
 }
@@ -81,6 +91,15 @@ class RealtimeClient(
 ) : Realtime {
     private val mutableState = MutableStateFlow(ConnectionState.OFFLINE)
     override val state: StateFlow<ConnectionState> = mutableState.asStateFlow()
+
+    /** The socket of this moment, from the server's yes until the connection ends. */
+    @Volatile
+    private var accepted: FrameSocket? = null
+
+    override fun emit(name: String, payload: JsonObject): Boolean {
+        val socket = accepted ?: return false
+        return !socket.isBehind && socket.send(SocketIo.event(name, payload))
+    }
 
     private fun enter(state: ConnectionState) {
         handler.onState(state)
@@ -151,6 +170,7 @@ class RealtimeClient(
                 else -> return Ending.LOST
             }
             onAccepted()
+            accepted = socket
             return coroutineScope {
                 // Events that arrive during the catch-up are applied as they come; the catch-up
                 // merges with them (the newer copy of a message wins).
@@ -170,6 +190,7 @@ class RealtimeClient(
                 ending
             }
         } finally {
+            accepted = null
             socket.close()
         }
     }

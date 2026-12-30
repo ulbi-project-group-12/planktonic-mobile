@@ -87,6 +87,8 @@ const KOTLIN_GENERATOR_IMAGE =
  *    decides what an unknown one looks like. What stays closed:
  *    - request bodies and parameters: the app only sends values it knows;
  *    - one-value enums in the variants of a `oneOf`/`anyOf`: they tell the variants apart;
+ *    - enums of several values that alone tell two variants apart (tellingEnums): such as the two
+ *      daily AI limits of a 429, each with the codes of the caller and of the workspace;
  *    - an enum that is a component of its own (`ErrorCode`, `MobilePlatform`): the type stays as
  *      the list of known values, but a response that refers to it gets a string.
  *    A component used by requests and responses alike counts as a response.
@@ -124,12 +126,44 @@ function isStringEnum(schema) {
 }
 
 /**
+ * The string enums of several values that alone tell two variants of a union apart: both variants
+ * require the field and share none of its values, one requires no field the other lacks, and the
+ * earlier one has several values. Without them one variant would read the other's objects. Where
+ * the earlier one has a single value, that value already tells them apart.
+ *
+ * @param {any} spec @returns {Set<any>} the schemas of those fields
+ */
+function tellingEnums(spec) {
+  const telling = new Set();
+  const within = (/** @type {any} */ a, /** @type {any} */ b) =>
+    (a.required ?? []).every((/** @type {string} */ name) => b.required?.includes(name));
+  for (const node of schemaNodes(spec)) {
+    for (const union of [node.oneOf, node.anyOf].filter(Array.isArray)) {
+      const variants = union.map((/** @type {any} */ schema) => directVariant(spec, schema));
+      variants.forEach((b, j) => {
+        for (const a of variants.slice(0, j)) {
+          if (!within(a, b) && !within(b, a)) continue;
+          for (const name of a?.required ?? []) {
+            const [one, two] = [a.properties?.[name], b?.required?.includes(name) && b.properties?.[name]];
+            if (!isStringEnum(one) || !isStringEnum(two) || one.enum.length === 1) continue;
+            if (one.enum.some((/** @type {any} */ value) => two.enum.includes(value))) continue;
+            telling.add(one).add(two);
+          }
+        }
+      });
+    }
+  }
+  return telling;
+}
+
+/**
  * Rule 6 on the whole document.
  * @param {Record<string, any>} spec @returns {Record<string, any>}
  */
 function openResponseEnums(spec) {
   /** @type {Record<string, any>} */
   const schemas = spec.components?.schemas ?? {};
+  const telling = tellingEnums(spec);
 
   /** The components a node refers to, directly or through other components. */
   const collect = (/** @type {any} */ node, /** @type {Set<string>} */ names) => {
@@ -165,7 +199,7 @@ function openResponseEnums(spec) {
         out[key] = Object.fromEntries(
           Object.entries(value).map(([name, property]) => [
             name,
-            variant && isStringEnum(property) && property.enum.length === 1
+            variant && isStringEnum(property) && (property.enum.length === 1 || telling.has(property))
               ? property
               : open(property),
           ]),

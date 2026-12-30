@@ -37,6 +37,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param clientRequestId
  * @param kind
  * @param scope
+ * @param afterSeq
  * @param question
  */
 @Serializable
@@ -51,6 +52,9 @@ data class AiRequestCreateRequest (
 
     @SerialName(value = "scope")
     val scope: AiScope,
+
+    @SerialName(value = "afterSeq")
+    val afterSeq: app.mobile.json.Nullable<kotlin.String>? = null,
 
     @SerialName(value = "question")
     val question: app.mobile.json.Nullable<kotlin.String>? = null

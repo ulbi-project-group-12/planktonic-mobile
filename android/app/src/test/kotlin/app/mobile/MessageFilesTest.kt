@@ -578,6 +578,22 @@ class MessageFilesTest {
         assertTrue(composer.uploads.of(channel).isEmpty())
     }
 
+    /** The server refuses the channel once more, and the background check asks: that file is newer than the loss (UL-1083). */
+    @Test
+    fun aFileAttachedAfterTheRemovalIsNotTheBackgroundChecks() = runTest {
+        for (cause in listOf(RemovalCause.LOSS, RemovalCause.REFUSAL)) {
+            val composer = composer()
+            val sync = leaving(composer)
+            sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+            composer.viewModel.attach(listOf(picked("$cause.txt")))
+            advanceUntilIdle()
+
+            assertEquals(RemovalResult.CHAT_STAYS, sync.removeMembership(channel, cause) { true })
+
+            assertEquals("$cause", 1, composer.uploads.of(channel).size)
+        }
+    }
+
     /** Leaving a group: a file attached after the server was asked shows that the user is in it. */
     @Test
     fun aFileAttachedSinceTheQuestionKeepsTheChannel() = runTest {
