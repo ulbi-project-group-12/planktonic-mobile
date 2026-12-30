@@ -389,7 +389,7 @@ class LinkedAccounts @Inject constructor(
     }
 
     private suspend fun <T> request(call: suspend () -> T): Answer<T> = try {
-        Answer.Ok(call())
+        Answer.Ok(readAnswer(call))
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (ended: SignInChangedException) {

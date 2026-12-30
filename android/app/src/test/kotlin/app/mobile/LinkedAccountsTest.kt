@@ -16,14 +16,18 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.Tokens
 import java.io.IOException
+import java.net.URISyntaxException
 import java.time.OffsetDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -579,6 +583,24 @@ class LinkedAccountsTest {
 
         assertEquals("octocat", state.github?.login)
         assertFalse(state.loading)
+    }
+
+    @Test
+    fun anAnswerThatCannotBeReadIsAFailedLoad() = runBlocking {
+        val good = """{"email":"octocat@example.com","linkedAt":"2026-12-01T10:00:00Z","login":"octocat","provider":"github"}"""
+        for (body in listOf("[$good]", "[${good.replace("2026-12-01T10", "yesterday")}]")) {
+            val accounts = linkedAccounts(store, list = answering(body).create(LinkedAccountsApi::class.java))
+            accounts.enter()
+            val read = withTimeout(10_000) { accounts.state.first { !it.loading } }
+            assertEquals(body, LinkedAccountsFailure.GENERAL.takeIf { body != "[$good]" }, read.loadFailure)
+        }
+
+        // The address of GitHub's page.
+        api.linkStartAnswer = { throw URISyntaxException("a b", "space") }
+        accounts.enter()
+        accounts.link()
+        assertEquals(LinkedAccountsFailure.GENERAL, state.actionFailure)
+        assertEquals(LinkStep.IDLE, state.step)
     }
 
     @Test

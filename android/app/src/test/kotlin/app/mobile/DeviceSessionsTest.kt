@@ -11,6 +11,9 @@ import app.mobile.auth.DevicesFailure
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionsToEnd
 import app.mobile.auth.Tokens
+import app.mobile.config.AppConfiguration
+import app.mobile.config.AppEnvironment
+import app.mobile.di.AppModule
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -20,13 +23,22 @@ import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.Retrofit
 
 val THIS_PHONE = serverSession("phone", current = true, browser = null, os = "Android 16")
 val OTHER_LAPTOP = serverSession("laptop")
@@ -73,6 +85,15 @@ class FakeSessionsApi(vararg sessions: AuthListSessions200ResponseInner = arrayO
         afterEnd()
         return AuthRevokeOtherSessions200Response(others)
     }
+}
+
+/** The app's Retrofit with [body] as every answer. */
+fun answering(body: String): Retrofit {
+    val client = OkHttpClient.Builder().addInterceptor { chain ->
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("")
+            .body(body.toResponseBody("application/json".toMediaType())).build()
+    }.build()
+    return AppModule.publicRetrofit(AppConfiguration.Ready(AppEnvironment.DEV, "http://localhost"), client)
 }
 
 /** The process's sessions; [scope] runs its work at once, on the caller's thread. */
@@ -248,6 +269,45 @@ class DeviceSessionsTest {
         endOthers()
         assertEquals(listOf(THIS_PHONE.id, OTHER_TABLET.id), shown)
         assertEquals(DevicesFailure.GENERAL, state.endFailure)
+    }
+
+    @Test
+    fun afterALostAnswerTheOthersAreEndedOnlyWhenNoneIsLeft() {
+        devices.enter()
+        server.afterEnd = { throw SocketTimeoutException() }
+        endOthers()
+        assertEquals(listOf(THIS_PHONE.id), shown)
+        assertEquals(SessionsToEnd.Others, state.ended)
+
+        server.sessions = listOf(THIS_PHONE, OTHER_LAPTOP)
+        devices.reload()
+        server.afterEnd = {
+            server.sessions += serverSession("new")
+            throw SocketTimeoutException()
+        }
+        endOthers()
+        assertEquals(listOf(THIS_PHONE.id, idOf("session:new")), shown)
+        assertNull("one is listed", state.ended)
+        assertEquals(DevicesFailure.OFFLINE, state.endFailure)
+
+        // One session is about that one only.
+        server.sessions = listOf(THIS_PHONE, OTHER_LAPTOP)
+        devices.reload()
+        end(OTHER_LAPTOP.id)
+        assertTrue(state.ended is SessionsToEnd.One)
+    }
+
+    /** Over the app's Retrofit and the generated adapters, which throw something else for each of these. */
+    @Test
+    fun anAnswerThatCannotBeReadIsAFailedLoad() = runBlocking {
+        val good = """{"id":"${THIS_PHONE.id}","browser":null,"os":null,"signedInAt":"2026-12-01T10:00:00Z","lastActiveAt":"2026-12-01T10:00:00Z","isCurrent":true}"""
+        for (body in listOf("[$good]", "[${good.replace("2026-12-01T10", "yesterday")}]", "[${good.replace("${THIS_PHONE.id}", "x")}]", "[{}]", "<html>")) {
+            val devices = deviceSessions(store, answering(body).create(SessionsApi::class.java))
+            devices.enter()
+            // Retrofit throws on a thread of its own.
+            val read = withTimeout(10_000) { devices.state.first { !it.loading } }
+            assertEquals(body, DevicesFailure.GENERAL.takeIf { body != "[$good]" }, read.loadFailure)
+        }
     }
 
     @Test

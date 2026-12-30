@@ -881,7 +881,7 @@ Versions without a path in their filter leave its links to the browser.
   sessions, ending one, ending all others. This device's is marked and ends through the sign-out only; a list that
   does not name it is not taken. Nothing is optimistic: a session leaves the list when the server said that it is over
   (also `auth.session_not_found`), and after every answer, or none, the list is read again. After a lost answer that
-  read decides: gone is ended, still there is a failure, and if it fails too the screen says that it is not clear. The
+  read decides: gone is ended (of all others, none left), still there is a failure, and if it fails too the screen says that it is not clear. The
   list is read when the screen opens, on the return to the app and on pull-to-refresh; it is in memory only and goes
   with the visit and with the sign-in.
 - **User-Agent** (UL-715): `app/<version> (Android <major>)` on every request to the api. The api stores the system of

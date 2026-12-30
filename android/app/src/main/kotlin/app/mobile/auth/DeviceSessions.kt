@@ -154,8 +154,12 @@ class DeviceSessions @Inject constructor(
         val read = load()
         write {
             val failure = (answer as? Answer.Failed)?.let {
+                // All others: also none that came meanwhile, or "ended" would stand over a list that shows one.
+                val left = current.value.sessions.orEmpty().any { session ->
+                    if (question == SessionsToEnd.Others) !session.isCurrent else session.id in asked
+                }
                 when {
-                    read && current.value.sessions.orEmpty().none { session -> session.id in asked } -> null
+                    read && !left -> null
                     !read && it.unclear -> DevicesFailure.UNCONFIRMED
                     else -> it.reason
                 }
@@ -233,7 +237,7 @@ class DeviceSessions @Inject constructor(
     }
 
     private suspend fun <T> request(call: suspend () -> T): Answer<T> = try {
-        Answer.Ok(call())
+        Answer.Ok(readAnswer(call))
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (ended: SignInChangedException) {
