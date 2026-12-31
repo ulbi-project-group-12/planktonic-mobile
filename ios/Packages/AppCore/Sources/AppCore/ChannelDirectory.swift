@@ -312,6 +312,7 @@ public final class ChannelDirectory {
             tasks?.retire()
             tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
             presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
+            search?.onRefused = workspaceRefused()
             if followsPresence { presence?.load() }
             loadedSlug = nil
             loadFailure = nil
@@ -490,8 +491,15 @@ public final class ChannelDirectory {
             let listedIDs = Set(listedNow.map { $0.lowercased() })
             outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
             lostChannels.noteMissing(lost.map { $0.lowercased() })
-            tasks?.channelsLost(Set(lost.map { $0.lowercased() }))
-            tasks?.keepProjects(Set(listed.map(\.key)))
+            // Those the reader is in. "My work" has the tasks of these only, while a workspace admin sees the others here
+            // too. In this list `canCreateChannel` says just that, a row in `project_members`; the web reads it so. Channels
+            // that are not read were refused with a 404: after any other failure, or late, no lists come at all.
+            let joined = loadedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
+            tasks?.listed(
+                projects: Set(listed.map(\.key)), joined: Set(joined), channels: listedIDs, lost: Set(lost.map { $0.lowercased() }),
+                askedAt: askedAt,
+                answeredAt: channels.values.map(\.answeredAt).reduce(
+                    max(projectsAnsweredAt, directAnsweredAt, groupsAnsweredAt), max))
             savedMessagesList?.forget(
                 channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
                     switch source {
@@ -578,6 +586,7 @@ public final class ChannelDirectory {
         if let error = result.failure {
             if Self.isRefusal(error) {
                 if load == generation { presence?.listsRefused(askedAt: askedAt) }
+                if let ticket, isCurrent(ticket) { tasks?.myWork.listsRefused(askedAt: askedAt) }
             } else if !Self.isCancellation(error) {
                 rest.oneFailed()
             }
@@ -590,6 +599,7 @@ public final class ChannelDirectory {
     private func failedLate(_ error: any Error, askedAt: Int, _ ticket: RequestTicket?) {
         guard Self.isRefusal(error), let ticket, isCurrent(ticket) else { return }
         presence?.listsRefused(askedAt: askedAt)
+        tasks?.myWork.listsRefused(askedAt: askedAt)
     }
 
     private func noteAnswer() -> Int {
@@ -634,6 +644,7 @@ public final class ChannelDirectory {
             guard let self, sessionClient.signIn == signIn else { return }
             noteRefused(id, askedAt: moment)
         }
+        feed.changes.onWorkspaceRefused = workspaceRefused()
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
@@ -871,8 +882,22 @@ public final class ChannelDirectory {
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
             }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
+        list.onRefused = workspaceRefused()
         savedMessagesList = list
         return list
+    }
+
+    /// For a read of the current workspace that is not a list: refused, it says the same to "My work". It is given
+    /// when it was asked for.
+    private func workspaceRefused() -> @MainActor (Int) -> Void {
+        let ticket = requestTicket()
+        return { [weak self] askedAt in
+            if let ticket { self?.workspaceRefused(to: ticket, askedAt: askedAt) }
+        }
+    }
+
+    func workspaceRefused(to ticket: RequestTicket, askedAt: Int) {
+        if isCurrent(ticket) { tasks?.myWork.listsRefused(askedAt: askedAt) }
     }
 
     /// The unread state of a listed channel; nil until the lists have brought it.
@@ -1387,6 +1412,7 @@ public final class ChannelDirectory {
     /// asked for from now on. The load starts here and at once, which drops every answer asked for earlier.
     func creationRefused(_ projectKey: String, _ refusal: CreationRefusal) async {
         refusedCreations[projectKey] = refusal
+        tasks?.myWork.projectLost(projectKey)
         await reload()
     }
 

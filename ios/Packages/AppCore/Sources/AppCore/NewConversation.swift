@@ -187,6 +187,7 @@ public final class NewConversation: Identifiable {
     /// The list on screen stays when it cannot be read again.
     private func readPeople() async {
         guard isLive else { return }
+        let askedAt = SavedOrder.next()
         do {
             let members = try await ticket.client.workspaceListMembers(path: .init(slug: ticket.slug)).ok.body.json
             guard isLive, let me = currentUserID() else { return }
@@ -196,6 +197,7 @@ public final class NewConversation: Identifiable {
             people = others
             picked.formIntersection(others.map(\.id))
         } catch {
+            if ChannelDirectory.isRefusal(error) { directory.workspaceRefused(to: ticket, askedAt: askedAt) }
             guard isLive, people == nil else { return }
             loadFailure = WorkspaceFailure(error)
         }
@@ -226,6 +228,7 @@ public final class NewConversation: Identifiable {
         failure = nil
         let moves = navigation.moves
         let removals = directory.removalCount
+        let askedAt = SavedOrder.next()
         let channelID: String
         do {
             if let sending {
@@ -239,6 +242,8 @@ public final class NewConversation: Identifiable {
                 ).ok.body.json.channelId
             }
         } catch {
+            // Another 403 or 404 is about the people picked.
+            if error.apiError?.code == "workspace.not_found" { directory.workspaceRefused(to: ticket, askedAt: askedAt) }
             guard let sending else {
                 await directFailed(error)
                 return false

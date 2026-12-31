@@ -6,6 +6,11 @@ public enum AppSection: String, CaseIterable, Hashable, Sendable {
     case chats, tasks, search, profile
 }
 
+/// The two halves of the Tasks section (UL-660).
+public enum TasksSegment: Sendable {
+    case myWork, projects
+}
+
 /// A message to show in its channel's history (a saved message, UL-605): the channel opens around
 /// its seq instead of at the newest end.
 public struct MessageTarget: Equatable, Sendable {
@@ -70,6 +75,8 @@ public final class AppNavigation {
     public var tasksPath: [TaskRoute] = [] {
         didSet { if tasksPath != oldValue { moves += 1 } }
     }
+    /// "My work" or the projects: "My work" at first, then as the reader left it.
+    public var tasksSegment: TasksSegment = .myWork
     /// The project picked in the Tasks section, by workspace slug.
     public var taskProjects: [String: String] = [:]
 
@@ -82,6 +89,8 @@ public final class AppNavigation {
     /// The one way to a task from anywhere in the app.
     public func open(task route: TaskRoute) {
         moves += 1
+        // From elsewhere "back" shows the task's project, not "My work".
+        if section != .tasks { tasksSegment = .projects }
         section = .tasks
         tasksPath = [route]
         madeTask = nil

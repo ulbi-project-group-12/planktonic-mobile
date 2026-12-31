@@ -213,6 +213,8 @@ public final class TaskStore {
     /// The saves that run or failed, and what is typed (`TaskEditing.swift`). It was there before this
     /// store and stays after it.
     let unsaved: UnsavedTasks
+    /// "My work" (UL-660), made and retired with this store.
+    public let myWork: MyWorkStore
 
     @ObservationIgnored private weak var directory: ChannelDirectory?
     @ObservationIgnored private let ticket: ChannelDirectory.RequestTicket
@@ -237,12 +239,14 @@ public final class TaskStore {
         self.ticket = ticket
         self.unsaved = unsaved
         workspaceSlug = ticket.slug
+        myWork = MyWorkStore(directory: directory, ticket: ticket)
         unsaved.store = self
     }
 
     /// Signed out, or another workspace. What is not saved is the directory's to keep or to drop.
     func retire() {
         retired = true
+        myWork.retire()
         unsaved.leave(self)
         lists = [:]
         cards = [:]
@@ -289,8 +293,23 @@ public final class TaskStore {
 
     // MARK: what the directory says is gone
 
-    /// The reader lost these channels (lowercased ids), by an event or by a list that lacks them.
+    /// The lists of the workspace have come: these are all its projects and channels. [joined]: the projects the reader
+    /// is in. [lost]: the channels (lowercased ids) that the ones before had.
+    func listed(
+        projects: Set<String>, joined: Set<String>, channels: Set<String>, lost: Set<String>, askedAt: Int, answeredAt: Int
+    ) {
+        dropSources(of: lost)
+        keepProjects(projects)
+        myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
+    }
+
+    /// The reader lost these channels (lowercased ids), by an event or by leaving them.
     func channelsLost(_ channels: Set<String>) {
+        myWork.channelsLost(channels)
+        dropSources(of: channels)
+    }
+
+    private func dropSources(of channels: Set<String>) {
         guard !channels.isEmpty else { return }
         lossCount += 1
         for channel in channels { channelLosses[channel] = lossCount }
@@ -302,7 +321,7 @@ public final class TaskStore {
 
     /// A read of the projects succeeded and these are all of them. What is kept or asked of another one
     /// goes, and the server is asked again: the event of the removal may have been missed.
-    func keepProjects(_ listed: Set<String>) {
+    private func keepProjects(_ listed: Set<String>) {
         var held = Set(lists.filter { $0.value.items != nil }.keys)
         for (key, card) in cards where card.item != nil {
             held.insert(String(key.prefix { $0 != "-" }))
@@ -317,7 +336,7 @@ public final class TaskStore {
             case .columns(let project), .people(let project): held.insert(project)
             }
         }
-        for project in held.subtracting(listed) { askAnew(project) }
+        for project in held.subtracting(listed) { askAnew(project, byLists: true) }
     }
 
     // MARK: reads
@@ -387,6 +406,7 @@ public final class TaskStore {
 
     /// After a reconnect: what was missed is unknown.
     func refresh() {
+        myWork.refreshIfOpened()
         for key in lists.keys { readList(key) }
         for route in shownRoutes { readCard(route) }
     }
@@ -425,6 +445,7 @@ public final class TaskStore {
             }
             if lists[task.projectKey] != nil { readList(task.projectKey) }
             for route in shownRoutes where route.taskKey == task.key { readCard(route) }
+            myWork.changed()
         case "project:added", "project:removed":
             guard let changed = try? event.argument(Membership.self), changed.workspaceSlug == workspaceSlug else { return }
             let project = changed.projectKey
@@ -433,6 +454,7 @@ public final class TaskStore {
             returns[project, default: 0] += 1
             unsaved.ledger.regained()
             read(project)
+            myWork.refreshIfOpened()
         default:
             break
         }
@@ -443,7 +465,9 @@ public final class TaskStore {
         for route in shownRoutes where route.projectKey == projectKey { readCard(route) }
     }
 
-    private func askAnew(_ projectKey: String) {
+    /// [byLists]: "My work" hears of the lists itself, with when they came.
+    private func askAnew(_ projectKey: String, byLists: Bool = false) {
+        if !byLists { myWork.projectLost(projectKey) }
         drop(projectKey, failure: nil)
         read(projectKey)
     }
@@ -590,6 +614,7 @@ public final class TaskStore {
         guard loss == .taskGone else { return drop(route.projectKey, failure: loss) }
         lossCount += 1
         taskLosses[route.taskKey] = lossCount
+        myWork.taskLost(route.taskKey)
         unsaved.ledger.lose(route.taskKey)
         refuseEdits { loss.takes($0, with: route) }
         lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
@@ -630,7 +655,10 @@ public final class TaskStore {
             guard isSame(projectKey, epoch) else { return }
             let failure = TaskFailure(error)
             // Whether the task itself may be shown is for its own read to say.
-            if failure.isLoss { self[keyPath: choices][projectKey]?.items = nil }
+            if failure.isLoss {
+                self[keyPath: choices][projectKey]?.items = nil
+                myWork.projectLost(projectKey)
+            }
             self[keyPath: choices][projectKey]?.failure = failure
         }
     }
@@ -638,6 +666,7 @@ public final class TaskStore {
     /// Everything kept of a project goes; [failure] says why, nil while it is asked again.
     private func drop(_ projectKey: String, failure: TaskFailure?) {
         epochs[projectKey, default: 0] += 1
+        if failure != nil { myWork.projectLost(projectKey) }
         unsaved.ledger.lose(projectKey)
         refuseEdits { $0.hasPrefix("\(projectKey)-") }
         columns[projectKey] = nil
@@ -1004,6 +1033,7 @@ public final class NewTask: Identifiable {
             failure = .sourceGone
         } else if let status = error.apiError?.status {
             failure = status == 403 ? .forbidden : status == 404 ? .projectGone : .refused
+            if status == 403 || status == 404 { store.myWork.projectLost(projectKey) }
             if status == 404 { store.readList(projectKey) }
         } else {
             failure = .offline

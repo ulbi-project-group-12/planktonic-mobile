@@ -262,7 +262,7 @@ private struct TabShell: View {
                 NavigationStack(path: $navigation.tasksPath) {
                     TasksRootView(
                         workspaces: workspaces, directory: directory, navigation: navigation, pushes: true,
-                        onNewTask: onNewTask
+                        onNewTask: onNewTask, userID: user?.id
                     )
                     .navigationDestination(for: TaskRoute.self) { route in
                         TaskCardView(directory: directory, route: route, navigation: navigation)
@@ -325,7 +325,7 @@ private struct SplitShell: View {
             case .tasks:
                 TasksRootView(
                     workspaces: workspaces, directory: directory, navigation: navigation, pushes: false,
-                    onNewTask: onNewTask)
+                    onNewTask: onNewTask, userID: user?.id)
             case .search:
                 MessageSearchView(directory: directory, navigation: navigation)
             case .profile:

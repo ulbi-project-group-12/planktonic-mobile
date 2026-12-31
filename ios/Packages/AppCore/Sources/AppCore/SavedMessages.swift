@@ -549,6 +549,9 @@ public final class SavedMessagesList {
         self.allSaves = allSaves
     }
 
+    /// The server refused the workspace to a read asked for at this moment.
+    @ObservationIgnored var onRefused: @MainActor (Int) -> Void = { _ in }
+
     public var hasMore: Bool { nextCursor != nil }
 
     /// The first page, replacing what was loaded. Called each time the screen opens. In its own task: another window
@@ -674,7 +677,9 @@ public final class SavedMessagesList {
     /// After a 403 or 404 of the workspace nothing shows that was not read later.
     @discardableResult
     private func refuse(_ error: any Error, readAt: Int) -> Bool {
-        guard !retired, MessageFeed.closesChannel(error), landedAt < readAt else { return false }
+        guard !retired, MessageFeed.closesChannel(error) else { return false }
+        onRefused(readAt)
+        guard landedAt < readAt else { return false }
         (rows, nextCursor, loadedPages) = (nil, nil, 0)
         return true
     }
@@ -879,11 +884,14 @@ public final class SavedMessagesList {
     }
 
     private func loadNames() async {
-        guard
-            let members = try? await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json
-        else { return }
-        guard !retired else { return }
-        names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let askedAt = SavedOrder.next()
+        do {
+            let members = try await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json
+            guard !retired else { return }
+            names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            if ChannelDirectory.isRefusal(error) { onRefused(askedAt) }
+        }
     }
 
     private nonisolated static func item(
