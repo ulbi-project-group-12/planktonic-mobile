@@ -61,6 +61,12 @@ private actor WorkServer {
     /// What the lists of the workspace are refused with.
     var listsRefusal: (Int, String)?
     var directRefusal: (Int, String)?
+    /// The reader sees these as a workspace admin, without being in them.
+    var outside: Set<String> = []
+    /// Of every request with a body.
+    var writes: (Int, String)?
+    /// Of any path, without its query.
+    var others: [String: (Int, String)] = [:]
     /// Of the task list of the project WEB.
     var webTasks = refusal(404)
     private var held: [String: (arrived: Flag, release: Flag)] = [:]
@@ -73,9 +79,11 @@ private actor WorkServer {
         return gate
     }
 
-    func answer(_ path: String) async -> (Int, String) {
+    func answer(_ path: String, isWrite: Bool = false) async -> (Int, String) {
+        if isWrite, let writes { return writes }
         let answer: (Int, String)
         switch path {
+        case _ where others[String(path.prefix { $0 != "?" })] != nil: answer = others[String(path.prefix { $0 != "?" })]!
         case tasksPath: answer = tasks
         case mentionsPath: answer = mentions
         case olderPath: answer = older
@@ -84,7 +92,7 @@ private actor WorkServer {
         case _ where path.hasPrefix(base) && listsRefusal != nil: answer = listsRefusal!
         case "\(base)/projects":
             let rows = projects.enumerated().map {
-                #"{"id":"\#(uuid(800 + $0.offset))","name":"\#($0.element)","key":"\#($0.element)","description":"","canCreateChannel":false}"#
+                #"{"id":"\#(uuid(800 + $0.offset))","name":"\#($0.element)","key":"\#($0.element)","description":"","canCreateChannel":\#(!outside.contains($0.element))}"#
             }
             answer = (200, "[\(rows.joined(separator: ","))]")
         case "\(base)/projects/API/channels": answer = (200, json(channelJSON(third, isArchived: true)))
@@ -121,7 +129,7 @@ private struct WorkWorld {
 
     init() {
         let server = server
-        transport = ScriptedTransport { path, _, _ in await server.answer(path) }
+        transport = ScriptedTransport { path, _, body in await server.answer(path, isWrite: !body.isEmpty) }
         session = client(transport, tokens)
         directory = ChannelDirectory(client: session, clock: listClock)
         realtime = RealtimeStore(
@@ -413,7 +421,7 @@ struct MyWorkTests {
         #expect(await world.reads(tasksPath) == 2)
         #expect(await world.reads(mentionsPath) == 2)
         // An old one of the lists is no answer to these reads: it is asked about each time.
-        store.listsRefused(askedAt: 1)
+        store.listsRefused(askedAt: 0)
         #expect(store.isRefused)
         #expect(await until { !store.isReading })
         #expect(!store.isRefused && store.tasks?.count == 3)
@@ -422,7 +430,7 @@ struct MyWorkTests {
     @Test func aRefusalOlderThanTheListsSaysNothingToAScreenNeverOpened() async throws {
         let world = WorkWorld()
         let store = try await world.store()
-        store.listsRefused(askedAt: 1)
+        store.listsRefused(askedAt: 0)
         #expect(!store.isRefused && !store.isReading)
         #expect(await world.reads(tasksPath) == 0)
     }
@@ -522,6 +530,128 @@ struct MyWorkTests {
         await world.directory.load(workspace: "team")
         #expect(await until { !store.isReading })
         #expect(store.tasks?.map(\.key) == ["WEB-1", "WEB-2"])
+    }
+
+    /// The project list names every project to an admin of the workspace, the tasks are of those they are in.
+    @Test func aProjectThatAnAdminIsNoLongerInTakesItsTasks() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            ($0.outside, $0.channels) = (["WEB"], [])
+            ($0.tasks, $0.mentions) = ((503, "{}"), (503, "{}"))
+        }
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { !store.isReading })
+        #expect(world.directory.projects.map(\.key) == ["WEB", "API"])
+        #expect(await keys(store) == ["API-1"])
+        #expect(store.shownMentions?.isEmpty == true)
+        // Let in again: a later read has the rows.
+        await world.server.update {
+            ($0.outside, $0.channels) = ([], [channel, other])
+            $0.tasks = (200, json(taskJSON("API", 1), taskJSON("WEB", 1)))
+        }
+        #expect(await world.directory.load(workspace: "team"))
+        await store.readTasks().value
+        #expect(await keys(store) == ["API-1", "WEB-1"])
+    }
+
+    /// It was lost after the project list was read: its channels are not found.
+    @Test func aProjectWhoseChannelListIsNotFoundTakesItsTasks() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let gone = refusal(404)
+        await world.server.update {
+            $0.others["\(base)/projects/WEB/channels"] = gone
+            $0.tasks = (503, "{}")
+        }
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { !store.isReading })
+        #expect(await keys(store) == ["API-1"])
+    }
+
+    @Test(arguments: [false, true])
+    func aProjectWhoseChannelListFailsKeepsItsTasks(givenUp: Bool) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let path = "\(base)/projects/WEB/channels"
+        await world.server.update { $0.others[givenUp ? "\(base)/direct-messages" : path] = (503, "{}") }
+        let gate = givenUp ? await world.server.hold(path) : nil
+        let load = Task { await world.directory.load(workspace: "team") }
+        if let gate {
+            await gate.arrived.untilRaised()
+            #expect(await until { world.listClock.waiting == 1 })
+            world.listClock.advance(by: RestOfLists.limit)
+        }
+        #expect(await load.value == false)
+        await gate?.release.raise()
+        #expect(await until { !store.isReading })
+        #expect(await keys(store) == ["API-1", "WEB-1", "WEB-2"])
+    }
+
+    enum Refused: CaseIterable { case columns, people, creation, save, channel }
+
+    /// Whatever the project was asked for, a refusal is of the whole project.
+    @Test(arguments: Refused.allCases, [403, 404])
+    func aRefusalOfAnythingInAProjectTakesItsTasks(what: Refused, status: Int) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let tasks = try #require(world.directory.tasks)
+        let project = "\(base)/projects/WEB"
+        let no = (status, #"{"statusCode":\#(status),"code":"\#(status == 403 ? "task.write_forbidden" : "project.not_found")","message":"No"}"#)
+        await world.server.update {
+            for path in ["columns", "assignees"] { $0.others["\(project)/\(path)"] = no }
+            // What is read again after a refused write fails, and tells nothing.
+            for path in ["tasks", "tasks/WEB-1"] { $0.others["\(project)/\(path)"] = (503, "{}") }
+            $0.writes = no
+            $0.tasks = (503, "{}")
+        }
+        switch what {
+        case .columns: await tasks.readColumns("WEB").value
+        case .people: await tasks.readPeople("WEB").value
+        case .creation:
+            let form = NewTask(store: tasks, projectKey: "WEB", clock: world.clock)
+            form.title = "New"
+            #expect(await form.submit(opening: world.navigation) == false)
+        case .save:
+            let shown = TaskItem(
+                id: uuid(1), key: "WEB-1", number: 1, title: "Fix it", description: "",
+                column: TaskColumn(id: uuid(900), name: "To do", category: "TODO"), authorID: me, authorName: "Ada",
+                assignee: nil, priority: "MEDIUM", dueAt: nil, createdAt: .distantPast, version: 1)
+            let route = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
+            tasks.add(shown, to: "WEB", asked: tasks.unsaved.ledger.tick())
+            await tasks.save(.title("New"), of: route, seen: shown)?.value
+        case .channel: await world.directory.creationRefused("WEB", status == 403 ? .forbidden : .gone)
+        }
+        #expect(await until { !store.isReading })
+        #expect(await keys(store) == ["API-1"])
+    }
+
+    enum Asked: CaseIterable { case saved, search, presence, people }
+
+    /// Reads of the workspace beside the lists.
+    @Test(arguments: Asked.allCases, [403, 404])
+    func aRefusalOfTheWorkspaceToAnotherReadClosesBothHalves(what: Asked, status: Int) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let no = refusal(status)
+        await world.server.update {
+            for path in ["saved-messages", "search/messages", "presence", "members"] { $0.others["\(base)/\(path)"] = no }
+        }
+        switch what {
+        case .saved: await world.directory.savedMessages()?.load()
+        case .search:
+            let search = try #require(world.directory.search)
+            search.text = "hello"
+            await search.submit()?.value
+        case .presence: world.directory.followPresence()
+        case .people:
+            let form = NewConversation(directory: world.directory, currentSlug: { "team" }, currentUserID: { me })
+            await form?.load()
+        }
+        #expect(await until { store.isRefused })
+        #expect(store.tasks == nil && store.mentions == nil)
+        await store.refresh().value
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
     }
 
     @Test func aTaskThatItsOwnReadDidNotFindLeavesTheList() async throws {
@@ -892,6 +1022,48 @@ struct MyWorkTests {
         #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
     }
 
+    /// The same with an older page as the later read.
+    @Test func anOldRefusalDuringAnOlderPageIsAskedAbout() async throws {
+        let world = WorkWorld()
+        let refused = refusal(404)
+        await world.server.update { $0.mentions = (200, pageJSON([mentionJSON(1)], next: "next")) }
+        let store = try await world.store()
+        await store.readMentions().value
+        await world.server.update { $0.tasks = refused }
+        let first = await world.server.hold(tasksPath)
+        let old = store.readTasks()
+        await first.arrived.untilRaised()
+        #expect(await until { world.clock.waiting == 1 })
+        world.clock.advance(by: MyWorkStore.limit)
+        await old.value
+        await world.server.update { $0.tasks = (200, json(taskJSON("WEB", 1))) }
+        let second = await world.server.hold(olderPath)
+        let held = store.showOlder()
+        await second.arrived.untilRaised()
+        await first.release.raise()
+        #expect(await until { store.isRefused })
+        await second.release.raise()
+        await held.value
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && !store.loadingMore)
+        #expect(store.tasks?.count == 1 && store.shownMentions?.count == 1)
+    }
+
+    /// The lists let the reader in again. That "My work" cannot be read has a reason of its own then.
+    @Test func aFailureAfterTheListsAreBackIsNoRefusal() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let refused = refusal(404)
+        await world.server.update { ($0.listsRefusal, $0.tasks, $0.mentions) = (refused, refused, refused) }
+        #expect(await world.directory.load(workspace: "team") == false)
+        #expect(await until { store.isRefused && !store.isReading })
+        await world.server.update { ($0.listsRefusal, $0.tasks, $0.mentions) = (nil, (503, "{}"), (503, "{}")) }
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && store.tasks == nil && store.mentions == nil)
+        #expect(store.tasksFailure != nil && store.mentionsFailure != nil)
+    }
+
     @Test(arguments: [tasksPath, mentionsPath])
     func aHalfThatWasOutDuringTheRefusalIsReadWhenTheOtherIsLetIn(slow: String) async throws {
         let world = WorkWorld()
@@ -1040,6 +1212,8 @@ private actor ChaosServer {
     var deleted: Set<Int> = []
     var version = 1
     var isMember = true
+    /// Of the workspace: sees every project, and the tasks and channels of those they are in.
+    var isAdmin = false
     /// How many of the next answers of "My work", or of all, fail.
     var failing = 0
     var failsLists = false
@@ -1073,14 +1247,15 @@ private actor ChaosServer {
             return (200, pageJSON(inWeb + inAPI + mention(4, direct, "DM"), next: "next"))
         case olderPath: return (200, pageJSON(web && channels.contains(other) ? mention(2, other) : []))
         case "\(base)/projects":
-            let rows = projects.sorted().map {
-                #"{"id":"\#(uuid($0 == "API" ? 800 : 801))","name":"\#($0)","key":"\#($0)","description":"","canCreateChannel":false}"#
+            let rows = (isAdmin ? ["API", "WEB"] : projects.sorted()).map {
+                #"{"id":"\#(uuid($0 == "API" ? 800 : 801))","name":"\#($0)","key":"\#($0)","description":"","canCreateChannel":\#(projects.contains($0))}"#
             }
             return (200, "[\(rows.joined(separator: ","))]")
         case "\(base)/projects/API/channels" where projects.contains("API"): return (200, json(channelJSON(third)))
         case "\(base)/projects/WEB/channels" where web:
             return (200, "[\(channels.sorted().map { channelJSON($0) }.joined(separator: ","))]")
-        case "\(base)/projects/WEB/tasks" where web: return (200, "[]")
+        case _ where isAdmin && path.hasPrefix("\(base)/projects/") && path.hasSuffix("/channels"): return (200, "[]")
+        case "\(base)/projects/WEB/tasks": return web ? (200, "[]") : refusal(isAdmin ? 403 : 404)
         case "\(base)/direct-messages": return (200, directJSON)
         case "\(base)/group-conversations": return (200, groupJSON)
         default: return refusal(404)
@@ -1097,13 +1272,13 @@ private actor ChaosServer {
         }
     }
 
-    /// The path, the status and the visit of the answer that went.
-    func release(_ pick: Int, _ path: String?) -> (path: String, status: Int, visit: Int)? {
+    /// Of the answer that went; [number] is that of its request.
+    func release(_ pick: Int, _ path: String?) -> (path: String, status: Int, visit: Int, number: Int)? {
         guard !held.isEmpty else { return nil }
         let one = held.remove(at: held.firstIndex { $0.path == path } ?? pick % held.count)
         let answer = one.isEarly || one.early.0 == 503 ? one.early : says(one.path, one.number)
         one.end.resume(returning: answer)
-        return (one.path, answer.0, one.visit)
+        return (one.path, answer.0, one.visit, one.number)
     }
 }
 
@@ -1126,6 +1301,9 @@ private final class WorkChaos {
     /// of all ("").
     private var heard: [String: Int] = [:]
     private var seenLists = 0
+    /// The newest request that was refused the workspace, and the newest one that nobody waits for any more.
+    private var refusedNumber = 0
+    private var givenUpNumber = 0
 
     init(seed: UInt64) {
         self.seed = seed
@@ -1198,23 +1376,35 @@ private final class WorkChaos {
 
     private func release(_ path: String? = nil) async {
         let before = await server.asked
+        let isOlderPage = store?.loadingMore == true
         guard let gone = await server.release(pick(1000), path) else { return }
         log.append("\(gone.path.replacingOccurrences(of: base, with: "")) \(gone.status)")
         await quiet()
         guard gone.visit == visit, let store else { return }
-        if gone.status == 404, !gone.path.contains("/projects/") { note([""], before) }
-        if gone.path.hasSuffix("/WEB/tasks"), gone.status == 404, directory.tasks?.lists["WEB"]?.failure?.isLoss == true {
+        if gone.status == 404, !gone.path.contains("/projects/") {
+            note([""], before)
+            refusedNumber = max(refusedNumber, gone.number)
+        }
+        // A read of "My work" was let in, and all refusals are of older questions: nobody is left with "not found".
+        if gone.status == 200, gone.number > max(refusedNumber, givenUpNumber),
+            [tasksPath, mentionsPath].contains(gone.path) || gone.path == olderPath && isOlderPage
+        {
+            #expect(!store.isRefused || store.isReading, text)
+        }
+        if gone.path.hasSuffix("/WEB/tasks"), [403, 404].contains(gone.status), directory.tasks?.lists["WEB"]?.failure?.isLoss == true {
             note(["WEB"], before)
         }
         guard directory.listsAnswered(after: seenLists), store === directory.tasks?.myWork else { return }
         while directory.listsAnswered(after: seenLists) { seenLists += 1 }
-        let (keys, ids) = (directory.projects.map(\.key), directory.filterChannels.values.joined().map(\.id))
+        // The channels of a project can be not found after the project list has named it.
+        let keys = directory.projects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
+        let ids = directory.filterChannels.values.joined().map(\.id)
         note(["API", "WEB"].filter { !keys.contains($0) } + [channel, other, third].filter { !ids.contains($0) }, before)
     }
 
     private func step() async {
         let number = await server.asked
-        switch pick(34) {
+        switch pick(36) {
         case 0:
             let one = [channel, other][pick(2)]
             log.append("- \(one.suffix(2))")
@@ -1243,7 +1433,22 @@ private final class WorkChaos {
         case 7, 8, 9:
             log.append("refresh")
             store?.refresh()
-        case 10: store?.showOlder()
+        case 10, 21:
+            log.append("older")
+            store?.showOlder()
+        case 22 where store?.hasMore == true:
+            // A read that ran out of time is refused in the end, and an older page is asked for before that.
+            log.append("out, older, in")
+            await server.update { $0.isMember = false }
+            store?.readTasks()
+            await quiet()
+            givenUpNumber = await server.asked
+            clock.advance(by: MyWorkStore.limit)
+            await server.update { $0.isMember = true }
+            await quiet()
+            store?.showOlder()
+            await quiet()
+            if pick(2) == 0 { for path in [tasksPath, olderPath] { await release(path) } }
         case 11:
             log.append("task event")
             event("task:updated", #"{"workspaceSlug":"team","task":{"key":"WEB-1","projectKey":"WEB","title":"t","status":"TODO"},"version":2}"#)
@@ -1256,6 +1461,7 @@ private final class WorkChaos {
             await server.update { $0.isMember.toggle() }
         case 14:
             log.append("30 s")
+            givenUpNumber = number
             clock.advance(by: MyWorkStore.limit)
         case 15:
             log.append("reconnect")
@@ -1299,6 +1505,10 @@ private final class WorkChaos {
     }
 
     func run() async {
+        if pick(2) == 0 {
+            log.append("admin")
+            await server.update { $0.isAdmin = true }
+        }
         load()
         await quiet()
         adopt()

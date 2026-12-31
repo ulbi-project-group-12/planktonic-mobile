@@ -199,6 +199,8 @@ public final class MessageSearch {
 
     /// Told of the channels of the hits, also when nobody needs those any more.
     @ObservationIgnored private let seen: @MainActor ([String]) -> Void
+    /// The server refused the workspace to a search asked for at this moment.
+    @ObservationIgnored var onRefused: @MainActor (Int) -> Void = { _ in }
 
     public init(client: Client, workspaceSlug: String, seen: @escaping @MainActor ([String]) -> Void = { _ in }) {
         self.client = client
@@ -387,11 +389,17 @@ public final class MessageSearch {
     private func page(
         _ query: String, cursor: String?, filters: SearchFilters
     ) async throws -> Operations.SearchMessages.Output.Ok.Body.JsonPayload {
-        let page = try await client.searchMessages(
-            path: .init(slug: workspaceSlug), query: Self.requestQuery(query, cursor: cursor, filters: filters)
-        ).ok.body.json
-        seen(page.items.map(\.channel.id))
-        return page
+        let askedAt = SavedOrder.next()
+        do {
+            let page = try await client.searchMessages(
+                path: .init(slug: workspaceSlug), query: Self.requestQuery(query, cursor: cursor, filters: filters)
+            ).ok.body.json
+            seen(page.items.map(\.channel.id))
+            return page
+        } catch {
+            if ChannelDirectory.isRefusal(error) { onRefused(askedAt) }
+            throw error
+        }
     }
 
     private func admits(_ hit: SearchHit) -> Bool {

@@ -293,12 +293,14 @@ public final class TaskStore {
 
     // MARK: what the directory says is gone
 
-    /// The lists of the workspace have come: these are all its projects and channels. [lost]: the channels (lowercased
-    /// ids) that the ones before had.
-    func listed(projects: Set<String>, channels: Set<String>, lost: Set<String>, askedAt: Int, answeredAt: Int) {
+    /// The lists of the workspace have come: these are all its projects and channels. [joined]: the projects the reader
+    /// is in. [lost]: the channels (lowercased ids) that the ones before had.
+    func listed(
+        projects: Set<String>, joined: Set<String>, channels: Set<String>, lost: Set<String>, askedAt: Int, answeredAt: Int
+    ) {
         dropSources(of: lost)
         keepProjects(projects)
-        myWork.listed(projects: projects, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
+        myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
     }
 
     /// The reader lost these channels (lowercased ids), by an event or by leaving them.
@@ -653,7 +655,10 @@ public final class TaskStore {
             guard isSame(projectKey, epoch) else { return }
             let failure = TaskFailure(error)
             // Whether the task itself may be shown is for its own read to say.
-            if failure.isLoss { self[keyPath: choices][projectKey]?.items = nil }
+            if failure.isLoss {
+                self[keyPath: choices][projectKey]?.items = nil
+                myWork.projectLost(projectKey)
+            }
             self[keyPath: choices][projectKey]?.failure = failure
         }
     }
@@ -1028,6 +1033,7 @@ public final class NewTask: Identifiable {
             failure = .sourceGone
         } else if let status = error.apiError?.status {
             failure = status == 403 ? .forbidden : status == 404 ? .projectGone : .refused
+            if status == 403 || status == 404 { store.myWork.projectLost(projectKey) }
             if status == 404 { store.readList(projectKey) }
         } else {
             failure = .offline

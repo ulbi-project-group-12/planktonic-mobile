@@ -187,6 +187,7 @@ public final class NewConversation: Identifiable {
     /// The list on screen stays when it cannot be read again.
     private func readPeople() async {
         guard isLive else { return }
+        let askedAt = SavedOrder.next()
         do {
             let members = try await ticket.client.workspaceListMembers(path: .init(slug: ticket.slug)).ok.body.json
             guard isLive, let me = currentUserID() else { return }
@@ -196,7 +197,9 @@ public final class NewConversation: Identifiable {
             people = others
             picked.formIntersection(others.map(\.id))
         } catch {
-            guard isLive, people == nil else { return }
+            guard isLive else { return }
+            if ChannelDirectory.isRefusal(error) { directory.tasks?.myWork.listsRefused(askedAt: askedAt) }
+            guard people == nil else { return }
             loadFailure = WorkspaceFailure(error)
         }
     }

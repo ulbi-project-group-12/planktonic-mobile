@@ -269,9 +269,10 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   the one a sign-in starts on; the choice is kept in `AppNavigation.tasksSegment`, in memory. Open tasks of the reader
   grouped by project, then the messages that mention them, newest first, with "Show older mentions". `MyWorkStore`
   (`MyWork.swift`) is owned by `TaskStore`, so it ends with the sign-in and the workspace, and hears from it of lost
-  channels, projects and tasks, of task events and reconnects. A 403 or 404 of either read, or of the
-  channel lists, is one of the workspace: both halves go until a read asked later succeeds. Each load of the lists says
-  which projects and channels there are: rows of others go, unless they were asked for after the lists came, and are
+  channels, projects and tasks, of task events and reconnects. A 403 or 404 of either read, of the
+  channel lists, or of another read of the workspace (Saved, search, presence, its people) is one of the workspace: both
+  halves go until a read asked later succeeds. Each load of the lists says which projects the reader is in
+  (`canCreateChannel`: an admin of the workspace sees the others too) and which channels there are: rows of others go, unless they were asked for after the lists came, and are
   read again. A mention of a channel that is closed is not shown. A lost project takes the mentions that are not known
   to be of another one (they do not name their project). A read holds its half for 30 seconds, with all its pages; a refusal
   that comes later still counts. A half that failed has its own "Try again". Mentions are

@@ -309,7 +309,7 @@ public final class MyWorkStore {
     }
 
     /// The directory's lists, asked for at [askedAt], have come, the last of them at [answeredAt]: these are all the
-    /// projects and channels there are. Rows of others go, unless they were asked for later.
+    /// projects the reader is in and all the channels there are. Rows of others go, unless they were asked for later.
     func listed(projects: Set<String>, channels: Set<String>, askedAt: Int, answeredAt: Int) {
         let projects = Set(projects.map { $0.uppercased() })
         let channels = Set(channels.map { $0.lowercased() })
@@ -321,11 +321,12 @@ public final class MyWorkStore {
         listing = (projects, channels, answeredAt)
         listedAskedAt = askedAt
         guard isRefused, askedAt > refusalAskedAt else { return takeLost() }
-        // The reader may be in the workspace, after all. Without a read here there is nothing to hide.
-        if opened { refresh() } else { isRefused = false }
+        // The reader is in the workspace, after all. A read here that fails now has failed for a reason of its own.
+        isRefused = false
+        if opened { refresh() }
     }
 
-    /// The server refused the workspace to the lists asked for at [askedAt].
+    /// The server refused the workspace to the lists, or to another read of it, asked for at [askedAt].
     func listsRefused(askedAt: Int) { refuse(askedAt: askedAt, isOfOwnRead: false) }
 
     /// The reader lost these channels (lowercased ids), by an event.
@@ -581,7 +582,11 @@ public final class MyWorkStore {
         switch result {
         case .success(let page):
             // A loss since took the list this page would go after.
-            guard isCurrentQuestion(askedAt), nextCursor == cursor, let loaded = mentions else { return }
+            guard isCurrentQuestion(askedAt) else {
+                if mentions == nil, isDoubtful(askedAt) { mentionsWanted = true }
+                return
+            }
+            guard nextCursor == cursor, let loaded = mentions else { return }
             var seen = Set(loaded.map(\.id))
             mentions = loaded + kept(page.items.filter { seen.insert($0.id).inserted }, askedAt: askedAt)
             nextCursor = page.nextCursor

@@ -307,6 +307,7 @@ public final class ChannelDirectory {
             tasks?.retire()
             tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
             presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
+            search?.onRefused = workspaceRefused()
             if followsPresence { presence?.load() }
             loadedSlug = nil
             loadFailure = nil
@@ -482,8 +483,12 @@ public final class ChannelDirectory {
             let listedIDs = Set(listedNow.map { $0.lowercased() })
             outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
             lostChannels.noteMissing(lost.map { $0.lowercased() })
+            // Those the reader is in. "My work" has the tasks of these only, while a workspace admin sees the others here
+            // too. In this list `canCreateChannel` says just that, a row in `project_members`; the web reads it so. Channels
+            // that are not read were refused with a 404: after any other failure, or late, no lists come at all.
+            let joined = loadedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
             tasks?.listed(
-                projects: Set(listed.map(\.key)), channels: listedIDs, lost: Set(lost.map { $0.lowercased() }),
+                projects: Set(listed.map(\.key)), joined: Set(joined), channels: listedIDs, lost: Set(lost.map { $0.lowercased() }),
                 askedAt: askedAt,
                 answeredAt: channels.values.map(\.answeredAt).reduce(
                     max(projectsAnsweredAt, directAnsweredAt, groupsAnsweredAt), max))
@@ -868,8 +873,19 @@ public final class ChannelDirectory {
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
             }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
+        list.onRefused = workspaceRefused()
         savedMessagesList = list
         return list
+    }
+
+    /// For a read of the current workspace that is not a list: refused, it says the same to "My work". It is given
+    /// when it was asked for.
+    private func workspaceRefused() -> @MainActor (Int) -> Void {
+        let ticket = requestTicket()
+        return { [weak self] askedAt in
+            guard let self, let ticket, isCurrent(ticket) else { return }
+            tasks?.myWork.listsRefused(askedAt: askedAt)
+        }
     }
 
     /// The unread state of a listed channel; nil until the lists have brought it.
@@ -1370,6 +1386,7 @@ public final class ChannelDirectory {
     /// asked for from now on. The load starts here and at once, which drops every answer asked for earlier.
     func creationRefused(_ projectKey: String, _ refusal: CreationRefusal) async {
         refusedCreations[projectKey] = refusal
+        tasks?.myWork.projectLost(projectKey)
         await reload()
     }
 

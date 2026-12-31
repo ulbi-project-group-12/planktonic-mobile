@@ -319,6 +319,8 @@ extension TaskStore {
                 store.takeAway(route, loss)
                 return store.read(route.projectKey)
             }
+            // Who may read a task may write it: this is of the project.
+            if problem.map(TaskFailure.init) == .forbidden { store?.myWork.projectLost(route.projectKey) }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
                 return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil, asked: asked)
