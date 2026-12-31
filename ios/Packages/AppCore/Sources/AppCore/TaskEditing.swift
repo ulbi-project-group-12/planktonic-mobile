@@ -123,6 +123,9 @@ final class UnsavedTasks {
         return creation
     }
 
+    /// The projects that a new task is on its way to, also one that was sent in an earlier visit.
+    var createsIn: Set<String> { Set(creations.values.compactMap { $0.attempt.underWay?.projectKey }) }
+
     /// Another workspace comes on screen. The card may not have said that it closed.
     func leave(_ left: TaskStore) {
         guard store === left else { return }

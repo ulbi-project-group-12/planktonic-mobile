@@ -511,6 +511,7 @@ public final class TaskStore {
         }
         // Kept from an earlier visit to the workspace, and not read since.
         for key in edits.keys { held.insert(String(key.prefix { $0 != "-" })) }
+        held.formUnion(unsaved.createsIn)
         held.formUnion(unsaved.ledger.shownProjects)
         for read in reading.keys {
             switch read {
@@ -1400,9 +1401,11 @@ public final class NewTask: Identifiable {
     private func create(_ content: NewTaskContent, key: String) async throws -> TaskItem {
         let (client, slug, message) = (store.client, store.workspaceSlug, source?.message.id)
         // Without a message it leaves also after a switch of the workspace: the person pressed it. Not for a project that
-        // was lost before the switch. It is the one that was sent to: the form has none once that is not offered.
+        // was lost before the switch, or since the reader came back: that is known to the store that shows the workspace
+        // now. It is the one that was sent to: the form has none once that is not offered.
         let mayLeave: @Sendable () async -> Bool = { @MainActor in
-            self.store.block(of: content.projectKey) == nil && self.sourceBlock == nil
+            self.store.block(of: content.projectKey) == nil
+                && self.store.unsaved.store?.block(of: content.projectKey) == nil && self.sourceBlock == nil
                 && (self.source == nil || self.store.isLive)
         }
         let post = Departure.$mayLeave.withValue(mayLeave) {

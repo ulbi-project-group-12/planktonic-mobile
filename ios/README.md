@@ -174,8 +174,9 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - A name is one in the whole workspace, whatever the case, archived channels and ones the reader cannot see included. So a
   409 is said at the name, and only after a lost answer the lists are read too. The issues of a 400 go to their field.
 - A 403 takes the "+" away and a 404 the whole project, until lists asked for later say otherwise. If they
-  still allow it, the sheet says that the channel could not be created. Only the chats, the
-  search and the names go by it (`ChannelDirectory.chatProjects`): it is no list of projects, so tasks keep theirs.
+  still allow it, the sheet says that the channel could not be created. The chats, the
+  search and the names go by it (`ChannelDirectory.chatProjects`), and it closes the project's tasks too ("Access refused
+  elsewhere").
 - The wait of a 429 holds for every project and for a sheet opened later. Of two waits the later end counts.
 - "Cancel" drops the text, unless it may have made a channel (the reader closes the sheet to look at the list then) or
   another window still shows the sheet of the project, which has the same text. A
@@ -296,8 +297,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   since who may read tasks may do all of these. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
   `impersonation.`; for the whole workspace too, `ChannelDirectory.isRefusal`), being offline, a timeout or a 5xx.
   Everything has the moment its question was **asked**: after a refusal only an answer to a later question shows
-  anything, and a refusal older than what is on screen only has it read again. An event is no answer: the task it brings shows under its
-  message once a page asked later has the message. What was taken is read once by itself, so
+  anything, and a refusal older than what is on screen only has it read again. An event is no answer: the task it brings
+  shows under a message from before the refusal once a page asked later has the message. A message that comes live after
+  such a page shows its task without another one. What was taken is read once by itself, so
   a stray refusal costs one read; then an event, a reconnect, later lists or the reader ask. A picker refused again
   after that closes the project again and is not asked by itself any more, so nothing goes round. "My work" is asked after
   the project's own reads. Typed text is kept as below. "Create task" in a lost project reads its list first and sends only

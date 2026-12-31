@@ -1077,7 +1077,7 @@ struct TaskPlaquesTests {
     }
 
     /// The token was too old, and the message, its channel or the workspace went while a new one was fetched.
-    @Test(arguments: ["deleted", "removed", "archived", "workspace", "nothing"])
+    @Test(arguments: ["deleted", "removed", "archived", "workspace", "return", "nothing"])
     func theRepeatAfterAnOldTokenChecksTheMessageAgain(loss: String) async throws {
         let world = await PlaqueWorld()
         await world.store.readList("WEB").value
@@ -1096,6 +1096,9 @@ struct TaskPlaquesTests {
             await world.server.update { $0.archived = true }
             await world.directory.load(workspace: "team")
         case "workspace": await world.directory.load(workspace: "other")
+        case "return":
+            await world.directory.load(workspace: "other")
+            await world.directory.load(workspace: "team")
         default: break
         }
         await world.server.release()

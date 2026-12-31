@@ -604,6 +604,38 @@ struct TaskAccessTests {
         #expect(await until { world.isShown(store) && store.block(of: "WEB") == nil })
     }
 
+    /// The same, but the project was read after that question: the late refusal is the older news, and the project is open
+    /// once the workspace is back.
+    @Test(arguments: [listPath, cardPath, columnsPath, peoplePath, "PATCH"])
+    func aProjectRefusalOlderThanAReadDoesNotOutliveTheWorkspaceRefusal(path: String) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.once[path] = refusal(403, "task.read_forbidden")
+            $0.holds = { $0 == path }
+        }
+        let seen = try #require(store.item(web))
+        switch path {
+        case listPath: store.readList("WEB")
+        case cardPath: store.readCard(web)
+        case columnsPath: store.readColumns("WEB")
+        case peoplePath: store.readPeople("WEB")
+        default: store.save(.title("Typed"), of: web, seen: seen)
+        }
+        #expect(await until { await world.server.held.count == 1 })
+        if path == listPath { await store.readCard(web).value } else { await store.readList("WEB").value }
+        await world.breakReads()
+        store.workspaceRefused(askedAt: SavedOrder.next())
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release(path)
+        #expect(await until { store.edit(of: .title, web) == nil && !store.isReading })
+        await quiet()
+        #expect(store.isRefused)
+        await store.myWork.readTasks().value
+        #expect(await world.settled())
+        #expect(!store.isRefused && store.block(of: "WEB") == nil)
+    }
+
     /// The card alone was not found while a save was out, so the other rows stay. Then the project is refused to the save.
     @Test(arguments: [403, 404])
     func aSaveOfATaskThatIsGoneStillClosesTheProject(status: Int) async throws {
@@ -1109,6 +1141,93 @@ struct TaskAccessTests {
         #expect(await world.server.count("POST") == 1 && form.title == "New one")
     }
 
+    // MARK: there and back
+
+    /// What the new visit hears: an event, a refusal of the workspace, or its lists.
+    enum NextVisit: CaseIterable, Sendable { case event, refusal, lists, nothing }
+
+    /// The token is asked for, the reader goes to another workspace and comes back: a new store shows this one now.
+    private func thereAndBack(_ heard: NextVisit, _ world: AccessWorld) async throws -> TaskStore {
+        let old = world.store
+        await world.directory.load(workspace: "other")
+        if heard == .lists { await world.server.update { $0.place = .outside } }
+        await world.directory.load(workspace: "team")
+        let store = world.store
+        #expect(store !== old && store.isLive)
+        switch heard {
+        case .event:
+            await world.server.update { $0.place = .outside }
+            await world.membership("removed")
+        case .refusal:
+            await world.server.update { $0.place = .workspaceGone }
+            store.workspaceRefused(askedAt: SavedOrder.next())
+        case .lists, .nothing: break
+        }
+        #expect(old.block(of: "WEB") == nil)
+        return store
+    }
+
+    private func expireToken(for path: String, _ world: AccessWorld) async {
+        await world.server.update {
+            $0.once[path] = refusal(401, "auth.token_expired")
+            $0.instead["/api/auth/refresh"] = (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            $0.holds = { $0 == "/api/auth/refresh" }
+        }
+    }
+
+    private func releaseToken(_ world: AccessWorld) async {
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release("/api/auth/refresh")
+    }
+
+    @Test(arguments: NextVisit.allCases)
+    func aNewTaskThatWaitsHearsOfALossInTheNextVisit(heard: NextVisit) async throws {
+        let world = AccessWorld()
+        _ = try await world.opened()
+        await expireToken(for: "POST", world)
+        let form = world.form()
+        let press = Task { await form.submit(opening: world.navigation) }
+        #expect(await until { await world.server.held.count == 1 })
+        let store = try await thereAndBack(heard, world)
+        #expect((store.block(of: "WEB") == nil) == (heard == .nothing))
+        await releaseToken(world)
+        #expect(await press.value == false)
+        #expect(await world.server.count("POST") == (heard == .nothing ? 2 : 1) && form.title == "New one")
+    }
+
+    @Test(arguments: NextVisit.allCases)
+    func aSaveThatWaitsHearsOfALossInTheNextVisit(heard: NextVisit) async throws {
+        let world = AccessWorld()
+        let old = try await world.opened()
+        await expireToken(for: "PATCH", world)
+        let seen = try #require(old.item(web))
+        let save = try #require(old.save(.title("Typed"), of: web, seen: seen))
+        #expect(await until { await world.server.held.count == 1 })
+        let store = try await thereAndBack(heard, world)
+        await releaseToken(world)
+        await save.value
+        #expect(await world.settled())
+        #expect(await world.server.count("PATCH") == (heard == .nothing ? 2 : 1))
+        #expect(store.draft(of: .title, web)?.text == (heard == .nothing ? nil : "Typed"))
+    }
+
+    /// Another account opens the same workspace while the token of the first one is asked for.
+    @Test func aNewTaskThatWaitsNeverLeavesForAnotherAccount() async throws {
+        let world = AccessWorld()
+        _ = try await world.opened()
+        await expireToken(for: "POST", world)
+        let form = world.form()
+        let press = Task { await form.submit(opening: world.navigation) }
+        #expect(await until { await world.server.held.count == 1 })
+        world.directory.reset()
+        world.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
+        await world.directory.load(workspace: "team")
+        #expect(world.store.block(of: "WEB") == nil)
+        await releaseToken(world)
+        #expect(await press.value == false)
+        #expect(await world.server.count("POST") == 1)
+    }
+
     // MARK: another visit
 
     @Test(arguments: [true, false])
@@ -1145,7 +1264,9 @@ private final class AccessChaos {
     private var step = 0
 
     /// When the newest question was asked whose refusal, or loss, closed all or the project; and the newest that let in.
-    private var closedAt = 0
+    private var closedAt: Int { max(workspaceClosedAt, projectClosedAt) }
+    private var workspaceClosedAt = 0
+    private var projectClosedAt = 0
     private var workspaceProof = 0
     private var projectProof = 0
     /// The newest good answer of each read.
@@ -1160,9 +1281,13 @@ private final class AccessChaos {
     private var seenTold = 0
     private var typed: String?
     private var words = 0
+    /// When the reader last came back from another workspace: what this one's store before asked for tells nothing.
+    private var visitAt = 0
+    private var presses: [Task<Bool, Never>] = []
 
     private nonisolated static let own = [listPath, cardPath, columnsPath, peoplePath]
-    private nonisolated static let waits = Set(own + [savedPath, minePath, "PATCH"])
+    private nonisolated static let waits = Set(own + [savedPath, minePath, "PATCH", refreshPath])
+    private nonisolated static let refreshPath = "/api/auth/refresh"
 
     init(seed: UInt64) {
         self.seed = seed
@@ -1186,7 +1311,8 @@ private final class AccessChaos {
             for _ in 0..<8 { await Task.yield() }
             try? await Task.sleep(for: .microseconds(100))
             let now = await world.server.asked.count
-            let out = await world.server.held.count { Self.own.contains($0.path) }
+            let visitAt = visitAt
+            let out = await world.server.held.count { Self.own.contains($0.path) && $0.step >= visitAt }
             let isStill = now == last && store.readsOut == out
             (last, same) = (now, isStill ? same + 1 : 0)
         }
@@ -1194,10 +1320,10 @@ private final class AccessChaos {
         for one in await world.server.told.dropFirst(seenTold) {
             seenTold += 1
             switch one.place {
-            case .workspaceGone: closedAt = max(closedAt, one.step)
+            case .workspaceGone: workspaceClosedAt = max(workspaceClosedAt, one.step)
             case _ where !one.isLists: workspaceProof = one.step
             case .member: (workspaceProof, projectProof) = (one.step, one.step)
-            default: (workspaceProof, closedAt) = (one.step, one.step)
+            default: (workspaceProof, projectClosedAt) = (one.step, one.step)
             }
         }
     }
@@ -1237,6 +1363,11 @@ private final class AccessChaos {
         let one = held[index]
         let status = one.answer.0
         log.append("\(step) \(one.path.split(separator: "/").last!) of \(one.step): \(status)")
+        // The new token, or an answer to a store that is gone. A save goes on in the next visit.
+        guard one.path != Self.refreshPath, one.path == "PATCH" || one.step >= visitAt else {
+            await world.server.release(at: index)
+            return await quiet()
+        }
         let (rows, item) = (hasRows, hasItem)
         let isOwn = Self.own.contains(one.path)
         let isOfTask = one.answer.1.contains("task.not_found")
@@ -1245,7 +1376,8 @@ private final class AccessChaos {
         let proof = isOfWorkspace ? workspaceProof : projectProof
         // In one step with the proof, the order of the two is the app's to tell.
         let mayClose = isRefusal && one.step > proof
-        if mayClose { closedAt = max(closedAt, one.step) }
+        if mayClose, isOfWorkspace { workspaceClosedAt = max(workspaceClosedAt, one.step) }
+        if mayClose, !isOfWorkspace { projectClosedAt = max(projectClosedAt, one.step) }
         if isRefusal, one.step >= proof, !isOfWorkspace { closings += 1 }
         // One from before a loss is not used.
         if isOfTask, one.step > closedAt { taskGoneAt = max(taskGoneAt, one.step) }
@@ -1272,7 +1404,23 @@ private final class AccessChaos {
         step += 1
         let step = step
         await world.server.update { $0.step = step }
-        switch pick(34) {
+        switch pick(40) {
+        case 34, 35, 36:
+            guard store.block(of: "WEB") == nil, hasItem else { break }
+            log.append("\(step) a new task waits for a token")
+            await world.server.update { $0.once["POST"] = refusal(401, "auth.token_expired") }
+            let form = world.form()
+            presses.append(Task { await form.submit(opening: world.navigation) })
+        case 37, 38:
+            let place = pick(2) == 0 ? nil : isAdmin ? Place.adminOutside : .outside
+            log.append("\(step) to another workspace and back\(place.map { ", \($0)" } ?? "")")
+            await world.directory.load(workspace: "other")
+            if let place { await world.server.update { $0.place = place } }
+            (visitAt, good, closings, hadRows) = (step, [:], 0, false)
+            await world.directory.load(workspace: "team")
+            store.show(web, in: UUID(), window: UUID())
+            store.open(web)
+            store.readList("WEB")
         case 30, 31:
             log.append("\(step) the next save is refused")
             let answer = refusal(isAdmin ? 403 : 404, isAdmin ? "task.write_forbidden" : "project.not_found")
@@ -1288,7 +1436,7 @@ private final class AccessChaos {
             await world.server.update { $0.place = place }
             if place != .workspaceGone, pick(2) == 0 {
                 log.append("told")
-                (closedAt, closings) = (step, 0)
+                (projectClosedAt, closings) = (step, 0)
                 await world.membership("removed")
             }
         case 2, 3, 4:
@@ -1362,11 +1510,16 @@ private final class AccessChaos {
         for path in Self.own { good[path] = 0 }
         let mayWrite = MainActorBox { [weak self] in
             guard let self else { return true }
-            return self.closedAt <= self.projectProof || self.hasItem
+            // An answer about the workspace opens a project that was not refused by itself.
+            let isIn = self.workspaceClosedAt <= self.workspaceProof && self.projectClosedAt <= self.projectProof
+            return isIn || self.hasItem
         }
         let writes = Writes()
         await world.server.update {
             $0.holds = { AccessChaos.waits.contains($0) }
+            $0.instead[AccessChaos.refreshPath] = (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            // It makes nothing and says nothing of the project.
+            $0.instead["POST"] = refusal(400, "task.invalid")
             $0.onWrite = { step in writes.note(step) }
         }
         var seen = 0
@@ -1408,6 +1561,7 @@ private final class AccessChaos {
         if let typed {
             #expect(store.edit(of: .title, web)?.value == .title(typed) || store.draft(of: .title, web)?.text == typed, text)
         }
+        for press in presses { _ = await press.value }
         let cost = await world.server.asked.count
         #expect(cost <= Self.cap, "\(cost) requests; \(text)")
     }
