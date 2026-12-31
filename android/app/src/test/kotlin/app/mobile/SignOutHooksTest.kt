@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.DeviceSessions
 import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.TwoFactorSettings
 import java.security.Security
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -36,6 +37,7 @@ class SignOutHooksTest {
 
         assertTrue(hooks.all { it is SignOutHook })
         assertTrue("DeviceSessions", hooks.any { it is DeviceSessions })
+        assertTrue("TwoFactorSettings", hooks.any { it is TwoFactorSettings })
         assertTrue("LinkedAccounts", hooks.any { it is LinkedAccounts })
     }
 }

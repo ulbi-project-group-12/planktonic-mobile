@@ -593,7 +593,7 @@ class LinkedAccountsTest {
     fun anUnlinkIsSentOnceAlsoWhenA503AsksForItAgainAtOnce() = runBlocking {
         var linked = true
         val octocat = """{"email":"octocat@example.com","linkedAt":"2026-12-01T10:00:00Z","login":"octocat","provider":"github"}"""
-        RepeatingServer(store, onDelete = { linked = false }) { if (linked) "[$octocat]" else "[]" }.use { proxy ->
+        RepeatingServer(store, onRepeated = { linked = false }) { if (linked) "[$octocat]" else "[]" }.use { proxy ->
             val accounts = LinkedAccounts(
                 SessionApi(api), AppModule.linkedAccountsApi(proxy.regular), AppModule.singleShotLinkedAccountsApi(proxy.singleShot),
                 pending, redirects, store.signIns, "app.example.dev", CoroutineScope(Dispatchers.Unconfined),
