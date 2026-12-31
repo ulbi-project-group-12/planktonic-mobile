@@ -43,7 +43,7 @@ private actor TaskServer {
     var tasks = (200, list(taskJSON(1)))
     var card = (200, taskJSON(1, extra: source))
     var create = (201, taskJSON(2, title: "New one"))
-    var projects = #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":false}]"#
+    var projects = #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":true}]"#
     var channels = #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
     /// Becomes the list once a POST arrives, as if the server had made the task.
     var afterCreate: (Int, String)?
@@ -68,6 +68,8 @@ private actor TaskServer {
             if let afterCreate { tasks = afterCreate }
         case listPath: answer = tasks
         case projectsPath: answer = (200, projects)
+        case "\(projectsPath)/WEB/columns", "\(projectsPath)/WEB/assignees": answer = (200, "[]")
+        case "/api/workspaces/team/presence": answer = (200, #"{"onlineUserIds":[]}"#)
         case "\(projectsPath)/WEB/channels": answer = (200, channels)
         case _ where path.hasPrefix(listPath): answer = card
         case _ where path.hasSuffix("direct-messages"), _ where path.hasSuffix("group-conversations"),
@@ -461,8 +463,13 @@ struct TasksTests {
     func aFailedRetryDoesNotTakeBackARefusal(status: Int, code: String) async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
-        await world.server.update { $0.card = refusal(status, code) }
+        await world.server.update {
+            $0.card = refusal(status, code)
+            // Its rows are read again after a refusal of the project.
+            if code != "task.not_found" { $0.tasks = (timeout, "") }
+        }
         await store.readCard(web).value
+        #expect(await until { !store.isReading })
         let refused = try #require(store.cards["WEB-1"]?.failure)
         // A list asked before the task went: its row is back.
         await world.server.update { $0.card = (timeout, "") }
@@ -552,31 +559,47 @@ struct TasksTests {
         #expect(await world.posts() == 1)
     }
 
-    /// The project was lost while the sheet was open, and its list is asked again. The server decides.
+    /// The project was lost while the sheet was open: nothing is sent until its list lets the reader in.
     @Test(arguments: [true, false])
-    func aPressWaitsForNoList(isMember: Bool) async throws {
+    func aPressInALostProjectReadsItsListFirst(isMember: Bool) async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
         let model = world.sheet(store, title: "New one")
         let gate = await world.server.hold(listPath)
-        if !isMember { await world.server.update { $0.create = refusal(403, "task.write_forbidden") } }
         await world.event("project:removed")
-        #expect(store.lists["WEB"]?.items == nil)
-        #expect(await model.submit(opening: world.navigation) == isMember)
-        #expect(model.failure == (isMember ? nil : .forbidden))
-        #expect(await world.posts() == 1)
+        await gate.arrived.untilRaised()
+        #expect(store.lists["WEB"]?.items == nil && model.block == .projectGone && model.canSubmit)
+        if !isMember { await world.server.update { $0.tasks = refusal(403, "task.read_forbidden") } }
+        let press = Task { await model.submit(opening: world.navigation) }
+        #expect(await until { model.submitting })
+        #expect(await world.posts() == 0)
         await gate.release.raise()
+        #expect(await press.value == isMember)
+        #expect(await world.posts() == (isMember ? 1 : 0))
+        #expect(model.block == (isMember ? nil : .forbidden) && model.title == "New one")
+        guard !isMember else { return }
+        // Let in again: the same text goes.
+        await world.server.update { $0.tasks = (200, list(taskJSON(1))) }
+        #expect(await model.submit(opening: world.navigation))
+        #expect(await world.posts() == 1)
     }
 
-    @Test func aRefusedCreateSaysSoAndReadsNothing() async throws {
+    /// Who may read tasks may make one: the refusal is of the project, and its list is read once.
+    @Test(arguments: [true, false])
+    func aRefusedCreateSaysSoAndReadsTheListOnce(isStray: Bool) async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
-        await world.server.update { $0.create = refusal(403, "task.write_forbidden") }
+        await world.server.update {
+            $0.create = refusal(403, "task.write_forbidden")
+            if !isStray { $0.tasks = refusal(403, "task.read_forbidden") }
+        }
         let before = await world.reads(listPath)
         let model = world.sheet(store, title: "New one")
         #expect(await model.submit(opening: world.navigation) == false)
         #expect(model.failure == .forbidden)
-        #expect(await world.reads(listPath) == before)
+        #expect(await until { !store.isReading })
+        #expect(await world.reads(listPath) == before + 1)
+        #expect((store.rows("WEB") != nil) == isStray && model.block == (isStray ? nil : .forbidden))
     }
 
     @Test func openingATaskSwitchesTheSectionAndAnotherWorkspaceCloses() {

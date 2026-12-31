@@ -323,6 +323,7 @@ public final class NewChannel: Identifiable {
         creation.opener = self
         place = navigation.place
         let removals = directory.removalCount
+        let askedAt = SavedOrder.next()
         do {
             let made = try await create(sent)
             guard directory.isSameSignIn(ticket) else { return }
@@ -331,7 +332,7 @@ public final class NewChannel: Identifiable {
             let isLost = CreateFailure(error, keyUsed: "", naming: "") == .lost
             guard directory.isSameSignIn(ticket) else { return }
             creation.end(isLost: isLost)
-            await failed(error, isLost: isLost)
+            await failed(error, isLost: isLost, askedAt: askedAt)
         }
     }
 
@@ -366,7 +367,7 @@ public final class NewChannel: Identifiable {
         if !navigation.hasLeft(workspace: ticket.slug) { navigation.tell(MadeChannel(id: made.id, name: made.name)) }
     }
 
-    private func failed(_ error: any Error, isLost: Bool) async {
+    private func failed(_ error: any Error, isLost: Bool, askedAt: Int) async {
         switch error.apiError?.status {
         case _ where isLost: break
         case nil: creation.failure = .offline
@@ -377,10 +378,10 @@ public final class NewChannel: Identifiable {
         // `access` says these two, until a list says otherwise.
         case 403:
             creation.failure = .refused
-            if isHere { await directory.creationRefused(projectKey, .forbidden) }
+            if isHere { await directory.creationRefused(projectKey, .forbidden, askedAt: askedAt) }
         case 404:
             creation.failure = .refused
-            if isHere { await directory.creationRefused(projectKey, .gone) }
+            if isHere { await directory.creationRefused(projectKey, .gone, askedAt: askedAt) }
         case 409: creation.failure = .nameTaken
         case 429: directory.channelCreations.rest(for: error.apiError?.limitedFor ?? .zero, clock)
         default: creation.failure = .refused

@@ -620,7 +620,7 @@ struct MyWorkTests {
             let route = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
             tasks.add(shown, to: "WEB", asked: tasks.unsaved.ledger.tick())
             await tasks.save(.title("New"), of: route, seen: shown)?.value
-        case .channel: await world.directory.creationRefused("WEB", status == 403 ? .forbidden : .gone)
+        case .channel: await world.directory.creationRefused("WEB", status == 403 ? .forbidden : .gone, askedAt: SavedOrder.next())
         }
         #expect(await until { !store.isReading })
         #expect(await keys(store) == ["API-1"])
@@ -645,6 +645,12 @@ struct MyWorkTests {
     func aRefusalOfTheWorkspaceToAnotherReadClosesBothHalves(what: Asked, status: Int) async throws {
         let world = WorkWorld()
         let store = try await world.opened()
+        // "Projects" hears the same (UL-1092).
+        let projects = try #require(world.directory.tasks)
+        await world.server.update { $0.webTasks = (200, "[]") }
+        await projects.readList("WEB").value
+        #expect(projects.rows("WEB") != nil)
+        await world.server.update { $0.webTasks = (503, "{}") }
         let no = refusal(status)
         await world.server.update {
             for one in Asked.allCases { $0.others[one.path] = (503, "{}") }
@@ -665,7 +671,9 @@ struct MyWorkTests {
         }
         #expect(await until { store.isRefused })
         #expect(store.tasks == nil && store.mentions == nil)
+        #expect(projects.isRefused && projects.rows("WEB") == nil)
         await store.refresh().value
+        #expect(!projects.isRefused)
         #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
     }
 
@@ -692,6 +700,7 @@ struct MyWorkTests {
         let isWorkspace = answer.code == "workspace.not_found"
         #expect(store.isRefused == isWorkspace)
         #expect((store.tasks == nil) == isWorkspace && (store.mentions == nil) == isWorkspace)
+        #expect(world.directory.tasks?.isRefused == isWorkspace)
     }
 
     @Test func aRefusalForASheetThatWentAwayCountsInItsOwnWorkspaceOnly() async throws {
@@ -873,6 +882,7 @@ struct MyWorkTests {
         #expect(!store.isRefused)
         await gate.release.raise()
         #expect(await until { store.isRefused })
+        #expect(world.directory.tasks?.isRefused == true)
     }
 
     // MARK: the lists of the directory
@@ -1055,6 +1065,7 @@ struct MyWorkTests {
         #expect(!store.isRefused)
         await gate.release.raise()
         #expect(await until { store.isRefused })
+        #expect(world.directory.tasks?.isRefused == true)
         #expect(store.tasks == nil && store.mentions == nil)
     }
 

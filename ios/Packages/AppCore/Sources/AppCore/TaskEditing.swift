@@ -281,6 +281,7 @@ extension TaskStore {
             var problem: (any Error)?
             var current: TaskItem?
             let asked = unsaved.ledger.tick()
+            let askedAt = SavedOrder.next()
             defer { unsaved.ledger.settle() }
             do {
                 let mayLeave: @Sendable () async -> Bool = { [isRepeat] in
@@ -312,15 +313,21 @@ extension TaskStore {
                 case .conflict: return end(edit, of: route, .conflict, showing: theirs, asked: asked)
                 }
             }
+            let loss = problem.map(TaskFailure.init)
+            // The reader was let into the project later than this was asked: the read after it tells.
+            let isOutdated = loss?.isLoss == true && store?.isOutdated(route.projectKey, askedAt: askedAt) == true
             // The server has no such task for the person: nothing of it shows until it is read again.
-            if let loss = problem.map(TaskFailure.init), !edit.refused, loss == .taskGone || loss == .projectGone {
+            if let loss, !edit.refused, loss == .taskGone || loss == .projectGone && !isOutdated {
                 edits[route.taskKey]?[field]?.isSaving = false
                 guard let store else { return refuseEdits { loss.takes($0, with: route) } }
-                store.takeAway(route, loss)
+                store.takeAway(route, loss, askedAt: askedAt)
                 return store.read(route.projectKey)
             }
-            // Who may read a task may write it: this is of the project.
-            if problem.map(TaskFailure.init) == .forbidden { store?.myWork.projectLost(route.projectKey) }
+            // Who may read a task may write it: this is of the project. The value is kept with its reason, in case the
+            // task is back at once. A project not found comes here only when that is the older news.
+            if let loss, loss == .forbidden || loss == .projectGone, !edit.refused {
+                store?.projectRefused(route.projectKey, loss, askedAt: askedAt)
+            }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
                 return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil, asked: asked)
@@ -362,8 +369,8 @@ extension TaskStore {
             store?.settle(route.taskKey, in: route.projectKey)
         }
         switch trouble {
-        case .failed(.notAMember): store?.readPeople(route.projectKey)
-        case .failed(.noSuchColumn): store?.readColumns(route.projectKey)
+        case .failed(.notAMember): store?.askPeople(route.projectKey)
+        case .failed(.noSuchColumn): store?.askColumns(route.projectKey)
         // Nothing reached the server, and the reconnect reads the card.
         case .failed(.offline): return
         default: break
@@ -372,7 +379,7 @@ extension TaskStore {
     }
 
     private func readAfterSave(_ edit: TaskEdit, of route: TaskRoute) {
-        if !edit.refused || isShown(route) { readCard(route) }
+        if !edit.refused || isShown(route) { askCard(route) }
     }
 
     /// The values being saved, over what the server said.

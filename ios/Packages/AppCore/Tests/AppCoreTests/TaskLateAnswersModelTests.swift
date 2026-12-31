@@ -80,8 +80,13 @@ private final class TaskModel {
 
     // What the person may see.
     var visit = 0
+    var hasLists = false
     var away = false
     var projectLoss = 0
+    /// When the newest read was asked that let the person into the project: an older refusal of it takes nothing.
+    var proof = 0
+    /// When this visit asked for its lists, which have the project. Its own reads go out after them.
+    var listed = 0
     var taskLoss = 0
     var isGone = false
     var hasCard = false
@@ -142,8 +147,15 @@ private final class TaskModel {
                 typed ? number(.title(json["title"] as! String))
                 : (json["assigneeId"] as? String).map { number(.assignee(TaskPerson(id: $0, name: ""))) } ?? 0
         case "/api/auth/refresh": kind = .refresh
+        // Only the ones of the visit: later lists have their own test.
+        case "/api/workspaces/team/projects" where hasLists: return (500, "{}")
         case "/api/workspaces/team/projects":
-            return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":false}]"#)
+            hasLists = true
+            return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":true}]"#)
+        // The pickers are always answered, and that lets the person in too.
+        case "\(projectPath)/columns", "\(projectPath)/assignees":
+            if !away { proof = max(proof, now) }
+            return (200, "[]")
         default: return (200, "[]")
         }
         let request = Request(kind, asked: now, visit: visit, value: value, version: version)
@@ -230,6 +242,7 @@ private final class TaskModel {
         visit += 1
         away = false
         (projectLoss, taskLoss, isGone, hasCard, hasRow) = (0, 0, false, false, false)
+        (proof, listed, hasLists) = (0, now, false)
         await directory.load(workspace: "team")
         stores.append(directory.tasks!)
         store.show(web, in: UUID(), window: UUID())
@@ -339,14 +352,20 @@ private final class TaskModel {
         let isLive = !away && request.visit == visit
         let isRefused = refused
         let mayLeave = !isRefused && (!isRepeat || !away)
-        if isLive, request.kind == .list || request.kind == .card { takeRead(request) }
+        let isOfProject = request.answer!.status == 403 || request.lostProject
+        // Asked in one step with the proof: the order of the two is the app's to tell.
+        let isUnclear = isOfProject && request.asked == proof && proof >= projectLoss
+        let isOutdated = isOfProject && request.asked < max(proof, listed)
+        if isLive, request.kind == .list || request.kind == .card, !isUnclear, !isOutdated { takeRead(request) }
         if request.kind == .patch, !isRefused, let told = request.told { learn(told) }
-        if request.kind == .patch, !isRefused, request.answer!.status == 404 {
-            if request.lostProject { loseProject() } else { loseTask() }
+        let isLoss = request.answer!.status == 404 || request.answer!.status == 403 && !away
+        if request.kind == .patch, !isRefused, isLoss, !isUnclear, away || !isOutdated {
+            if isOfProject { loseProject() } else { loseTask() }
         }
         if request.kind == .patch || request.kind == .refresh { isRefreshed = request.kind == .refresh }
         request.resume!.resume(returning: request.answer!)
         try await quiet()
+        if isUnclear, !away, isLive, !isRefused || request.kind != .patch, store.rows("WEB") == nil, store.server(web) == nil { loseProject() }
         if request.kind == .patch || request.kind == .refresh {
             try checkSave(request, before!, isRefused: isRefused, mayLeave: mayLeave)
             // The answer that ended the save is on the card, if the task is on screen.
@@ -368,7 +387,9 @@ private final class TaskModel {
         case (.card, 200) where request.asked >= taskLoss:
             learn(request.told!)
             (isGone, hasCard) = (false, true)
+            proof = max(proof, request.asked)
         case (.list, 200):
+            proof = max(proof, request.asked)
             hasRow = request.told != nil && request.asked >= taskLoss
             if hasRow { learn(request.told!) }
         default: break
@@ -424,8 +445,9 @@ private final class TaskModel {
                     try check(!write.mine && write.written > base.version, "a conflict with nobody")
                 }
             }
-        case 404:
+        case 404 where edit == nil || isRefused:
             try check(next == nil && edit == nil && text == typed, "a save of a lost task")
+        case 404: try check(request.lostProject && kept, "a refusal older than what is shown")
         default:
             try check(next == nil, "sent again")
             if isRefused { return try check(edit == nil && text == typed, "a refused save") }

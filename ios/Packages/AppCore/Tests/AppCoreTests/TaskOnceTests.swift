@@ -1170,9 +1170,14 @@ struct TaskOnceTests {
         let world = await OnceWorld()
         let form = await found(world)
         await world.server.answerCard(status)
+        await world.server.answerList(status)
         #expect(await !form.openEarlier(in: world.navigation))
         #expect(form.notice == .earlierHidden && form.earlierKey == nil && form.failure == nil)
         #expect(form.title == "Later" && form.canSubmit)
+        // The list lets the reader into the project after all.
+        await world.server.answerList(nil)
+        await world.store.readList("WEB").value
+        #expect(form.block == nil && form.canSubmit)
     }
 
     @Test(arguments: [(408, NewTask.Failure.notOpened), (429, .notOpened), (500, .notOpened), (599, .notOpenedOffline), (598, .notOpenedOffline)])
@@ -1209,7 +1214,7 @@ struct TaskOnceTests {
         let form = try await world.messageForm()
         await world.server.next(.refused(403))
         await world.press(form)
-        #expect(form.shownFailure == .forbidden)
+        #expect(await until { form.shownFailure == .forbidden })
         await world.archive()
         #expect(form.block == .channelArchived && form.shownFailure == nil)
     }

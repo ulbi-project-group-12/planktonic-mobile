@@ -99,6 +99,9 @@ public final class MyWorkStore {
     /// For tests.
     @ObservationIgnored var clock: any PauseClock = SystemPauseClock()
     @ObservationIgnored private var retired = false
+    /// For `TaskStore`: a read here, asked for then, was refused the workspace, or let the reader in.
+    @ObservationIgnored var onRefused: ((Int) -> Void)?
+    @ObservationIgnored var onLetIn: ((Int) -> Void)?
     /// A screen has read here: events and reconnects read again.
     @ObservationIgnored private var opened = false
     /// When the last refusal of the workspace was heard, and when its question was asked.
@@ -434,6 +437,7 @@ public final class MyWorkStore {
             if error is URLError {
                 Task { [weak self] in
                     if case .failure(let late) = await request.result, Self.isRefusal(late) {
+                        self?.onRefused?(askedAt)
                         self?.refuse(askedAt: askedAt, isOfOwnRead: false)
                     }
                 }
@@ -446,6 +450,7 @@ public final class MyWorkStore {
     /// new read can be refused in the same way.
     private func refuse(askedAt: Int, isOfOwnRead: Bool = true) {
         guard isLive else { return }
+        if isOfOwnRead { onRefused?(askedAt) }
         let isOld = askedAt < max(landed, listedAskedAt)
         if isOld, !opened { return }
         (refusedAt, refusalAskedAt, landed) = (SavedOrder.next(), askedAt, 0)
@@ -465,6 +470,7 @@ public final class MyWorkStore {
     private func letIn(_ askedAt: Int) {
         landed = max(landed, askedAt)
         isRefused = false
+        onLetIn?(askedAt)
     }
 
     private func performTasks() async {
