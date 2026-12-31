@@ -2133,7 +2133,10 @@ public final class MessageFeed: ComposerDraft {
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelBack() }
         uploads.noteChannelBack()
-        if visits > 0 { refreshRight() }
+        if visits > 0 {
+            refreshRight()
+            Task { await loadNames() }
+        }
         checkEnd()
         // The first page was refused, and a read of something else opened the channel.
         if visits > 0, !loadedOnce, endLoads == 0 { Task { await openAgain() } }
@@ -2929,8 +2932,16 @@ public final class MessageFeed: ComposerDraft {
                 namesRequested = false
                 namesTries.noteRefused()
                 noteRefused(askedAt: askedAt)
+            } else if Self.isCancellation(error) {
+                // The screen has gone, and the names are still owed: the next load asks.
+                namesRequested = false
             }
             return
+        }
+        guard askedAt > refusedAt else {
+            // Of before the last refusal: asked for once more, now or when the channel opens.
+            namesRequested = false
+            return await loadNames()
         }
         knownNames = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         roster = members.map { MentionCandidate(userId: $0.userId, name: $0.name) }

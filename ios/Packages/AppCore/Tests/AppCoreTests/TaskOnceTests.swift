@@ -102,7 +102,7 @@ private actor KeyedServer {
         late = []
     }
 
-    private func refusal(_ status: Int, _ code: String = "", extra: String = "") -> (Int, String) {
+    private func refusal(_ status: Int, _ code: String = "request.failed", extra: String = "") -> (Int, String) {
         (status, #"{"statusCode":\#(status),"code":"\#(code)","message":"No"\#(extra)}"#)
     }
 

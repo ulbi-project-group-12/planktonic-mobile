@@ -230,6 +230,8 @@ struct TaskAccessTests {
             await world.server.update { $0.place = .member }
             await store.readList("WEB").value
             #expect(await until { !store.isRefused && world.isShown(store) && store.failure(web) == nil })
+            // The saved messages are asked for only while the lists let the reader in.
+            await world.directory.reload()
             #expect(await world.settled())
         }
     }
@@ -1290,6 +1292,31 @@ struct TaskAccessTests {
         while await world.server.release(listPath) {}
         while await world.server.release(cardPath) {}
         #expect(await until { store.block(of: "WEB") == nil && world.isShown(store) })
+    }
+
+    /// The answer to a card is dropped for a refusal of its project that is heard late: it is asked for once more.
+    @Test(arguments: [200, 503, 403]) func aCardWhoseAnswerIsDroppedDoesNotLoadForever(status: Int) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.once[listPath] = refusal(403, "task.read_forbidden")
+            $0.holds = { $0 == listPath || $0 == cardPath }
+        }
+        store.readList("WEB")
+        #expect(await until { await world.server.held.count == 1 })
+        if status != 200 { await world.server.update { $0.once[cardPath] = refusal(status, "task.read_forbidden") } }
+        store.workspaceRefused(askedAt: SavedOrder.next())
+        #expect(await until { await world.server.held.contains { $0.path == cardPath } })
+        await world.server.release(listPath)
+        #expect(await until { store.block(of: "WEB") != nil && store.unsaved.closed["WEB"] != nil })
+        await world.directory.reload()
+        #expect(!store.isRefused)
+        await world.server.release(cardPath)
+        await world.server.update { $0.holds = { _ in false } }
+        while await world.server.release(listPath) {}
+        while await world.server.release(cardPath) {}
+        #expect(await until { store.item(web) != nil && !store.isReading })
+        #expect(world.isShown(store))
     }
 
     /// The same for the workspace.

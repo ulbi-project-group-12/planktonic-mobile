@@ -773,6 +773,19 @@ struct ForwardRequestTests {
         #expect(keys[3] != keys[2])
     }
 
+    /// A 403 or 404 without a code is of a proxy: the copy may be there, so a retry has the same key (UL-1099).
+    @Test(arguments: [403, 404]) func anAnswerWithoutACodeKeepsTheKey(status: Int) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (status, "<html></html>"))
+        await model.submit()
+        #expect(model.failure == .unclear && model.hidden == nil)
+        await model.submit()
+        let keys = await world.keys()
+        #expect(keys.count == 2 && keys[0] == keys[1])
+        #expect(!world.directory.isClosed(general))
+    }
+
     /// The client's own retries or the runtime must not send a second POST.
     @Test func onePressIsOneRequest() async throws {
         let world = ForwardWorld()

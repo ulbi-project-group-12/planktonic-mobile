@@ -52,3 +52,10 @@ struct WorkspaceAccess {
         return true
     }
 }
+
+/// The same for a store that has no directory: the search and the saved messages.
+struct RefusalWatch {
+    var isRefused: @MainActor () -> Bool = { false }
+    /// See `ChannelDirectory.maySpeak`.
+    var maySpeak: @MainActor (_ askedAt: Int) -> Bool = { _ in true }
+}

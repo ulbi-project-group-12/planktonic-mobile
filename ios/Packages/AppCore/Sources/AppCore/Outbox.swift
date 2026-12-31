@@ -84,6 +84,8 @@ public final class Outbox {
     @ObservationIgnored var workspaceOf: @MainActor (_ channelID: String) -> String? = { _ in nil }
     /// The same from the records of earlier runs, by lowercased channel id.
     @ObservationIgnored private(set) var storedWorkspaces: [String: String] = [:]
+    /// Channels with a record of an older version, which has none. See `adoptWorkspaces`.
+    @ObservationIgnored private var withoutWorkspace: Set<String> = []
     /// The channels whose sender has stopped for that.
     @ObservationIgnored private var held: Set<String> = []
     @ObservationIgnored private var search: Task<Void, Never>?
@@ -158,7 +160,11 @@ public final class Outbox {
         }
         // Another person's wait for them, unseen (UL-875).
         var replies: [DraftPlace: [StoredMessage]] = [:]
-        for record in own { storedWorkspaces[record.channelId.lowercased()] = record.workspace }
+        // A record of an older version says nothing of it, and takes nothing back.
+        for record in own {
+            let id = record.channelId.lowercased()
+            if let workspace = record.workspace { storedWorkspaces[id] = workspace } else { withoutWorkspace.insert(id) }
+        }
         for record in own.sorted(by: { $0.createdAt < $1.createdAt }) {
             if let rootID = record.rootId {
                 replies[DraftPlace(channelID: record.channelId, rootID: rootID), default: []].append(restored(record))
@@ -339,6 +345,7 @@ public final class Outbox {
     /// [lost]. Replies that an earlier run left "sending" go out only now. Those of another workspace wait for its
     /// lists.
     func noteLists(_ named: Set<String>, archived: Set<String>, lost: Set<String>) {
+        adoptWorkspaces()
         listed.subtract(lost.union(archived))
         listed.formUnion(named.subtracting(archived))
         for id in lost { for composer in (threadComposers[id] ?? [:]).values { composer.noteUnlisted() } }
@@ -346,6 +353,19 @@ public final class Outbox {
             for composer in (threadComposers[id] ?? [:]).values {
                 composer.noteListed(isArchived: archived.contains(id))
             }
+        }
+    }
+
+    /// The lists say where a record of an older version belongs, or a newer one beside it does. The next run may meet a
+    /// refusal before any list, so it is written down.
+    private func adoptWorkspaces() {
+        for id in withoutWorkspace {
+            guard let slug = workspace(of: id) else { continue }
+            storedWorkspaces[id] = slug
+            var isStored = true
+            for entry in entries where entry.channelID.lowercased() == id { isStored = (try? save(entry)) != nil && isStored }
+            for composer in (threadComposers[id] ?? [:]).values { isStored = composer.note(workspace: slug) && isStored }
+            if isStored { withoutWorkspace.remove(id) }
         }
     }
 
@@ -790,6 +810,9 @@ public final class Outbox {
         for channelID in held where !isHeld(channelID) {
             held.remove(channelID)
             startSending(in: channelID)
+        }
+        for (channelID, composers) in threadComposers where !isHeld(channelID) {
+            for composer in composers.values { composer.noteWorkspaceBack() }
         }
     }
 

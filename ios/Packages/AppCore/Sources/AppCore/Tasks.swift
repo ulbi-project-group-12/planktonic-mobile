@@ -804,6 +804,12 @@ public final class TaskStore {
         if isLive, lists[projectKey] != nil { wanted.insert(.list(projectKey)) }
     }
 
+    /// The same of a card that shows nothing, not even a reason: nobody else would ask.
+    private func askAgain(_ route: TaskRoute) {
+        guard isLive, isShown(route), let card = cards[route.taskKey], card.item == nil, card.failure == nil else { return }
+        wanted.insert(.card(route))
+    }
+
     /// The project can be read: what its cards were refused before says nothing now. The shown ones are
     /// read again.
     private func forgetRefusals(_ projectKey: String) {
@@ -825,7 +831,7 @@ public final class TaskStore {
             let answer = try await client.taskGetByKey(
                 path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey)
             ).ok.body.json
-            guard isSame(route.projectKey, epoch) else { return }
+            guard isSame(route.projectKey, epoch) else { return askAgain(route) }
             // A save found the task gone after the question: the shown card is asked again already.
             guard taskLosses[route.taskKey, default: 0] <= losses else { return }
             // It can be older than the answer to a save that went out after it was asked.
@@ -846,7 +852,14 @@ public final class TaskStore {
             letIn(to: route.projectKey, askedAt: askedAt)
             if isShown(route) { readMissingChoices(route.projectKey) }
         } catch {
-            guard isSame(route.projectKey, epoch) else { return refusedLate(route.projectKey, TaskFailure(error), askedAt: askedAt) }
+            guard isSame(route.projectKey, epoch) else {
+                let failure = TaskFailure(error)
+                refusedLate(route.projectKey, failure, askedAt: askedAt)
+                // Asked again after a refusal, the card and the list would drop each other's answers without end.
+                guard failure.isLoss, failure != .taskGone else { return askAgain(route) }
+                if cards[route.taskKey]?.item == nil, cards[route.taskKey]?.failure == nil { cards[route.taskKey]?.failure = failure }
+                return
+            }
             switch TaskFailure(error) {
             case let failure where failure.isLoss && failure != .taskGone && isOutdated(route.projectKey, askedAt: askedAt):
                 wanted.insert(.card(route))

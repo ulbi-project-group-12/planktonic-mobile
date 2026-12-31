@@ -376,7 +376,9 @@ actor OutboxServer {
     func isRefused(_ workspace: String) -> Bool { refusedWorkspaces.contains(workspace) }
     static func home(of channel: String) -> String { World.channels[channel.lowercased()] ?? "team" }
     /// Message and reply requests that came for a refused workspace.
-    private(set) var strayPosts = 0
+    var strayPosts: Int { strays.count }
+    /// Their keys.
+    private(set) var strays: [String] = []
     /// Every request, in order.
     private(set) var lines: [String] = []
     /// The answers about a whole workspace: the number of the request, the workspace, the list, and whether it was refused.
@@ -391,7 +393,11 @@ actor OutboxServer {
     /// The next answers to the requests whose line contains the part, before anything else; `always` stay.
     private var stubs: [(part: String, answer: (Int, String), always: Bool)] = []
     func stub(_ part: String, _ status: Int, _ body: String, always: Bool = false) { stubs.append((part, (status, body), always)) }
+    static let cancelled = -1
     func unstub() { stubs = [] }
+    /// One message is found and none is saved, in every workspace that lets the reader in.
+    func answerSearches() { searchesAnswered = true }
+    private var searchesAnswered = false
     /// Still in the lists, though its messages are refused.
     func refuseMessages(_ refuse: Bool, of channel: String) { if refuse { sealed.insert(channel) } else { sealed.remove(channel) } }
     /// Message requests from now on are handled, and their answers travel until `release`.
@@ -472,8 +478,11 @@ actor OutboxServer {
     private func answer(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
         let line = "\(method) \(path)"
         lines.append(line)
-        if let index = stubs.firstIndex(where: { line.contains($0.part) }) {
-            return stubs[index].always ? stubs[index].answer : stubs.remove(at: index).answer
+        if let index = stubs.firstIndex(where: { line.contains($0.part) || line + "$" == $0.part }) {
+            let answer = stubs[index].always ? stubs[index].answer : stubs.remove(at: index).answer
+            // The screen that waited has gone.
+            if answer.0 == Self.cancelled { throw URLError(.cancelled) }
+            return answer
         }
         let author = token?.hasPrefix("Bearer b") == true ? World.grace : World.ada
         let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
@@ -533,6 +542,10 @@ actor OutboxServer {
             if detailFails { return Self.unavailable }
             if isClosed(parts[4]) { return Self.missing }
             return (200, #"{"id":"\#(parts[4])","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[]}"#)
+        case "workspaces" where searchesAnswered && parts.last == "saved-messages":
+            return (200, #"{"items":[],"nextCursor":null}"#)
+        case "workspaces" where searchesAnswered && parts.count == 5 && parts[3] == "search":
+            return (200, #"{"items":[{"id":"0190f5c4-0000-7000-9000-c10000000001","seq":"1","channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC","projectKey":"BE"},"author":{"id":"\#(World.grace)","name":"Grace"},"createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"text":"secret","fragments":[]}],"nextCursor":null,"approximate":false}"#)
         case "workspaces" where parts.count == 4 && parts.last == "members":
             return (200, #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#)
         case "workspaces" where parts.last == "direct-messages" && method == "POST":
@@ -612,7 +625,7 @@ actor OutboxServer {
         struct Request: Decodable { let clientMsgId: String; let body: String }
         let request = try JSONDecoder().decode(Request.self, from: body)
         replyPosts.append((author, channel, root, request.clientMsgId, request.body))
-        if refusedWorkspaces.contains(Self.home(of: channel)) { strayPosts += 1 }
+        if refusedWorkspaces.contains(Self.home(of: channel)) { strays.append(request.clientMsgId) }
         if !replyAnswers.isEmpty { return replyAnswers.removeFirst() }
         let fault = replyFaults.isEmpty ? nil : replyFaults.removeFirst()
         switch fault {
@@ -645,7 +658,7 @@ actor OutboxServer {
         struct Request: Decodable { let clientMsgId: String; let body: String; let attachmentIds: [String]? }
         let request = try JSONDecoder().decode(Request.self, from: body)
         posts.append((author, channel, request.clientMsgId, request.body))
-        if refusedWorkspaces.contains(Self.home(of: channel)) { strayPosts += 1 }
+        if refusedWorkspaces.contains(Self.home(of: channel)) { strays.append(request.clientMsgId) }
         postedFiles.append(request.attachmentIds)
         atOnce += 1
         mostAtOnce = max(mostAtOnce, atOnce)

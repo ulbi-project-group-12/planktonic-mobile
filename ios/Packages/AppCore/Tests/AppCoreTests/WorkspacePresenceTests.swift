@@ -117,7 +117,7 @@ private actor Server: ClientTransport {
     private static func json(_ status: Int, _ body: String) -> (HTTPResponse, HTTPBody?) {
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, HTTPBody(Data(body.utf8)))
+        return (response, HTTPBody(Data(asOfApi(status, body).utf8)))
     }
 }
 
@@ -734,7 +734,7 @@ struct WorkspacePresenceTests {
         #expect(await eventually { await app.shown() == [] })
     }
 
-    @Test func aLateRefusalChangesNothingAfterANewerAnswer() async {
+    @Test func aLateRefusalClosesUntilOneMoreRead() async {
         let app = await App.connected(online: [grace])
         await loadIsOver(app)
         await app.server.hold(only: "/none")
@@ -743,9 +743,13 @@ struct WorkspacePresenceTests {
         await app.server.fail(["/direct-messages": 404])
         await app.server.releaseFirstList()
         await quiet()
+        // Heard only now, it counts for one read of the lists (UL-1099): what was known before says nothing.
+        #expect(app.shown() == [])
+        await app.server.fail([:])
+        #expect(await app.directory.load(workspace: "team"))
+        await app.answer(1, .online([grace]))
         #expect(app.shown() == [grace])
         #expect(app.directory.loadFailure == nil)
-        #expect(await app.server.asked.count == 1)
     }
 
     @Test func aLateFailureOfAnotherKindChangesNothing() async {
@@ -882,7 +886,7 @@ struct WorkspacePresenceTests {
         #expect(await app.server.asked.count == 2)
     }
 
-    @Test func anOlderRefusalOfTheListsTakesNothingFromANewerSnapshot() async {
+    @Test func aSnapshotAskedForBeforeARefusalWasHeardSaysNothing() async {
         let app = await App()
         var loading = await askLists(app)
         app.directory.followPresence()
@@ -890,12 +894,13 @@ struct WorkspacePresenceTests {
         await app.server.refuseLists(true)
         await release(app, loading)
         await app.answer(0, .online([grace]))
-        #expect(app.shown() == [grace])
+        #expect(app.directory.isRefused && app.shown() == [])
 
+        // Let in again, who is online is asked for by itself.
+        await app.server.refuseLists(false)
         loading = await askLists(app)
-        app.directory.followPresence()
-        await app.answer(1, .online([linus]))
         await release(app, loading)
+        await app.answer(1, .online([linus]))
         #expect(app.shown() == [linus])
     }
 

@@ -286,6 +286,14 @@ public final class ChannelDirectory {
     /// What was asked for before this moment is not shown any more, though the workspace may be open again.
     var lastRefusalAt: Int { workspaceSlug.flatMap { unsavedTasks[$0]?.workspace.refusedAt } ?? 0 }
 
+    /// An answer asked for before the last refusal was heard changes nothing: it shows, takes away and fails nothing. Whoever
+    /// drops it asks once more.
+    func maySpeak(askedAt: Int) -> Bool { askedAt >= lastRefusalAt }
+
+    private var refusalWatch: RefusalWatch {
+        RefusalWatch(isRefused: { [weak self] in self?.isRefused == true }, maySpeak: { [weak self] in self?.maySpeak(askedAt: $0) == true })
+    }
+
     /// The keys of the projects by the last lists: for asking again, not for showing.
     public var projectKeys: [String] { listedProjects.map(\.key) }
 
@@ -357,6 +365,7 @@ public final class ChannelDirectory {
             }
             presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
             search?.onRefused = workspaceRefused()
+            search?.watch = refusalWatch
             if followsPresence { presence?.load() }
             loadedSlug = nil
             loadFailure = nil
@@ -708,7 +717,7 @@ public final class ChannelDirectory {
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
         if disconnected { feed.noteDisconnected() }
-        homes[id] = homes[id] ?? workspaceSlug
+        homes[id] = home(of: id) ?? workspaceSlug
         // Of a refused workspace: its own page opens it, and the next lists have that asked for.
         if isRefused, refused[id] == nil { refused[id] = Refusal(heard: SavedOrder.next()) }
         if refused[id] != nil { feed.startClosed() }
@@ -850,6 +859,10 @@ public final class ChannelDirectory {
         filterChannels.mapValues { $0.filter { !hidesName($0.id) } }
     }
 
+    /// What a search can be narrowed to. Nil while the workspace is refused: that takes no filter away, and the end of it is a
+    /// change also when nothing is on offer then.
+    public var searchOffer: [String: [ChannelSummary]]? { isRefused ? nil : searchableChannels }
+
     /// "Try again" of a screen about a closed channel: only a read of its feed opens it, or of the lists without one.
     func reopen(_ channelID: String) async {
         guard isClosed(channelID) else { return }
@@ -946,7 +959,7 @@ public final class ChannelDirectory {
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
             }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
-        list.onRefused = workspaceRefused()
+        (list.onRefused, list.watch) = (workspaceRefused(), refusalWatch)
         savedMessagesList = list
         return list
     }
@@ -1329,7 +1342,10 @@ public final class ChannelDirectory {
     private var channelsOfNoWorkspace: Set<String> { (outbox?()?.channels ?? []).filter { home(of: $0) == nil } }
 
     /// "Not found" would say nothing of the channel itself then, and it deletes what is unsent there.
-    private func mayBeOfRefusedWorkspace(_ id: String) -> Bool { home(of: id).map(isRefused) ?? isRefused }
+    private func mayBeOfRefusedWorkspace(_ id: String) -> Bool {
+        // Nobody knows its workspace: it may be any of those, also one that is not on screen.
+        home(of: id).map(isRefused) ?? unsavedTasks.values.contains { $0.workspace.hidesLists }
+    }
 
     /// Whether the server lets the reader into the workspace [slug], any of theirs. Nil without a clear answer.
     private func isAdmitted(to slug: String) async -> Bool? {

@@ -157,7 +157,7 @@ private struct MethodTransport: ClientTransport {
         if status == offline { throw URLError(.notConnectedToInternet) }
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, answer.isEmpty ? nil : HTTPBody(Data(answer.utf8)))
+        return (response, answer.isEmpty ? nil : HTTPBody(Data(asOfApi(status, answer).utf8)))
     }
 }
 

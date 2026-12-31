@@ -297,9 +297,9 @@ private struct SearchFiltersSheet: View {
                 _ = search.loadMembers()
             }
             // A project or channel lost while the sheet is open must not come back with Done.
-            .onChange(of: directory.searchableChannels, initial: true) { _, available in
+            .onChange(of: directory.searchOffer, initial: true) { _, offer in
                 // Of a refused workspace nothing is on offer, and what was picked waits for it.
-                if !directory.isRefused { draft.keep(within: available) }
+                if let offer { draft.keep(within: offer) }
             }
         }
         .presentationDetents([.medium, .large])

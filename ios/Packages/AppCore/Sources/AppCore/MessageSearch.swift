@@ -201,6 +201,8 @@ public final class MessageSearch {
     @ObservationIgnored private let seen: @MainActor ([String]) -> Void
     /// The server refused the workspace to a request asked for at this moment.
     @ObservationIgnored var onRefused: @MainActor (Int) -> Void = { _ in }
+    /// While the workspace is refused nothing is asked for: no answer could show. `workspaceIsBack` asks then.
+    @ObservationIgnored var watch = RefusalWatch()
 
     public init(client: Client, workspaceSlug: String, seen: @escaping @MainActor ([String]) -> Void = { _ in }) {
         self.client = client
@@ -264,6 +266,10 @@ public final class MessageSearch {
         membersGeneration += 1
         let started = membersGeneration
         membersTask?.cancel()
+        guard !watch.isRefused() else {
+            membersFailed = true
+            return nil
+        }
         membersFailed = false
         let task = Task<Void, Never> {
             guard !self.retired else { return }
@@ -348,7 +354,7 @@ public final class MessageSearch {
     /// Waits for the first page on its way, whoever started it; tests use it.
     func settle() async { await searchTask?.value }
 
-    private func beginSearch() -> Task<Void, Never> {
+    private func beginSearch() -> Task<Void, Never>? {
         generation += 1
         let started = generation
         searchTask?.cancel()
@@ -360,6 +366,10 @@ public final class MessageSearch {
         loadFailure = nil
         moreFailed = false
         loadingMore = false
+        guard !watch.isRefused() else {
+            loadFailure = .workspaceNotFound
+            return nil
+        }
         loading = true
         let query = query
         let filters = filters

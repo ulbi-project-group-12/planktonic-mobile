@@ -225,7 +225,7 @@ private actor QuietTimeTransport: ClientTransport {
         let (status, answer) = try await backend.answer(method: method, path: path, body: text)
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, HTTPBody(Data(answer.utf8)))
+        return (response, HTTPBody(Data(asOfApi(status, answer).utf8)))
     }
 }
 

@@ -179,7 +179,7 @@ private struct ServerTransport: ClientTransport {
         let (status, answer) = await server.send(request.method.rawValue, request.path ?? "", text)
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, HTTPBody(Data(answer.utf8)))
+        return (response, HTTPBody(Data(asOfApi(status, answer).utf8)))
     }
 }
 

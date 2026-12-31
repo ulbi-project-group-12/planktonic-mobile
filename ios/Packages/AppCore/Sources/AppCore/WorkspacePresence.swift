@@ -53,7 +53,7 @@ final class WorkspacePresence {
     var isReading: Bool { reading != nil }
 
     func isOnline(_ userID: String) -> Bool {
-        directory?.isCurrent(ticket) == true && online?.contains(userID.lowercased()) == true
+        directory?.isCurrent(ticket) == true && directory?.maySpeak(askedAt: snapshotAsked) == true && online?.contains(userID.lowercased()) == true
     }
 
     func load() {
@@ -153,9 +153,11 @@ final class WorkspacePresence {
     func listsLoaded(gone: [String], askedAt: Int, isLive: Bool) {
         admittedAt = max(admittedAt, askedAt)
         peopleGone(gone, askedAt: askedAt)
-        guard let refusedAt, refusedAt < askedAt else { return }
-        self.refusedAt = nil
-        // A read that is out answers for itself.
-        if isLive, reading == nil { load() }
+        // Asked for before the last refusal was heard, it says nothing now.
+        let isOutdated = directory?.isRefused == false && directory?.maySpeak(askedAt: reading?.askedAt ?? snapshotAsked) == false
+        guard isOutdated || refusedAt.map({ $0 < askedAt }) == true else { return }
+        refusedAt = nil
+        // Any other read that is out answers for itself.
+        if isLive, reading == nil || isOutdated { load() }
     }
 }

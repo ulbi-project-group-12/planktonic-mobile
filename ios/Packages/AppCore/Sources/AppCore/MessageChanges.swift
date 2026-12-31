@@ -460,14 +460,15 @@ public final class MessageChanges {
     func renewTries() { tries = RefusedTries() }
 
     private func readModeration() async {
-        let refusalsAtRequest = refusals
+        let (refusalsAtRequest, askedAt) = (refusals, SavedOrder.next())
         var answer: Bool?
         do {
             answer = try await isConversation ? isWorkspaceAdmin() : managesChannel()
         } catch {
             if error.apiError?.status == 404 { answer = false }
         }
-        guard !retired, refusalsAtRequest == refusals, let answer, answer != moderates else { return }
+        // The feed asks anew when it opens after a refusal.
+        guard !retired, refusalsAtRequest == refusals, askedAt > refusedAt, let answer, answer != moderates else { return }
         moderates = answer
     }
 
