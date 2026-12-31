@@ -1442,6 +1442,14 @@ public final class MessageFeed: ComposerDraft {
         if isCheckAsleep { cancelVerification() }
     }
 
+    /// The workspace, refused as a whole, is open again: what waited for that is asked for now, once.
+    func noteWorkspaceBack() {
+        guard !retired, accessRefused else { return }
+        renewTries()
+        endPauseOfChecks()
+        verifyRows()
+    }
+
     private func pauseBeforeCheck() {
         let isRepeated = accessPauseEnd.map { clock.now - $0 < Self.longestEndPause } ?? false
         accessPause = isRepeated ? min(max(accessPause * 2, Self.firstEndPause), Self.longestEndPause) : .zero

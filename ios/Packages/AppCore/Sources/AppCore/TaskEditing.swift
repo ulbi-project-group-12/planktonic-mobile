@@ -85,10 +85,11 @@ final class UnsavedTasks {
     let ledger = TaskLedger()
     /// The new tasks, by the form each is of (UL-1062).
     @ObservationIgnored private var creations: [String: TaskCreation] = [:]
-    /// The refusals that no later answer has taken back, of the projects by key and of the workspace. What waits for a
+    /// The refusals that no later answer has taken back, of the projects by key and of the workspace (the chats go by the
+    /// second one too). What waits for a
     /// token still asks them when the reader has left, and each visit starts with them.
     fileprivate(set) var closed: [String: Closure] = [:]
-    var workspaceClosure: Closure?
+    var workspace = WorkspaceAccess()
     struct Closure {
         /// When the question was asked that the loss is the answer to; for an event, when it came.
         let askedAt: Int
@@ -135,12 +136,14 @@ final class UnsavedTasks {
     }
 
     /// Why nothing may be sent to the project now. Nil: the reader is in it, for all that is known.
-    func block(of projectKey: String) -> TaskFailure? { (workspaceClosure ?? closed[projectKey])?.reason }
+    func block(of projectKey: String) -> TaskFailure? { (workspace.closure ?? closed[projectKey])?.reason }
 
-    /// The late word of an older question changes neither when the project was closed nor why.
-    func shut(_ projectKey: String, reason: TaskFailure, askedAt: Int = SavedOrder.next()) {
-        if let known = closed[projectKey], known.askedAt > askedAt { return }
+    /// The late word of an older question changes neither when the project was closed nor why: false then.
+    @discardableResult
+    func shut(_ projectKey: String, reason: TaskFailure, askedAt: Int = SavedOrder.next()) -> Bool {
+        if let known = closed[projectKey], known.askedAt > askedAt { return false }
         closed[projectKey] = Closure(askedAt: askedAt, reason: reason)
+        return true
     }
 
     /// True when it was closed.
@@ -163,7 +166,7 @@ final class UnsavedTasks {
         drafts = [:]
         sightings = [:]
         ledger.clear()
-        (closed, workspaceClosure) = ([:], nil)
+        (closed, workspace) = ([:], WorkspaceAccess())
         creations = [:]
     }
 }
@@ -358,7 +361,10 @@ extension TaskStore {
             if let loss, edit.refused { store?.refusedLate(route.projectKey, loss, askedAt: askedAt) }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
-                return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil, asked: asked)
+                // Held back by a loss that was heard while another workspace was on screen: the task has not changed.
+                let isLost = problem?.isHeldBack == true && block(of: route.projectKey) != nil
+                let failure = isLost ? .forbidden : problem.map(TaskSaveFailure.init) ?? .unavailable
+                return end(edit, of: route, .failed(failure), showing: nil, asked: asked)
             }
             edits[route.taskKey]?[field] = nil
             if problem == nil { unsaved.mayHaveStored(save, route.taskKey) }

@@ -57,7 +57,9 @@ private struct MessageSearchContent: View {
     }
 
     @ViewBuilder private var content: some View {
-        if search.query.isEmpty {
+        if directory.isRefused {
+            WorkspaceRefusedView { Task { await directory.reload() } }
+        } else if search.query.isEmpty {
             Text("Type a query in the search field and press Enter.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -296,7 +298,8 @@ private struct SearchFiltersSheet: View {
             }
             // A project or channel lost while the sheet is open must not come back with Done.
             .onChange(of: directory.searchableChannels, initial: true) { _, available in
-                draft.keep(within: available)
+                // Of a refused workspace nothing is on offer, and what was picked waits for it.
+                if !directory.isRefused { draft.keep(within: available) }
             }
         }
         .presentationDetents([.medium, .large])

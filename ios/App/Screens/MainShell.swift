@@ -390,6 +390,9 @@ private struct ChannelListColumn: View {
             if workspaces.current == nil {
                 WorkspaceSummary(workspaces: workspaces, onCreate: onCreateWorkspace)
                     .listRowBackground(Color.clear)
+            } else if directory.isRefused, directory.workspaceSlug == workspaces.currentSlug {
+                WorkspaceRefusedView { Task { await reload() } }
+                    .listRowBackground(Color.clear)
             } else {
                 if let failure = directory.visibleLoadFailure {
                     WorkspaceFailureText(failure: failure)
@@ -446,10 +449,7 @@ private struct ChannelListColumn: View {
         .sheet(isPresented: $showsSaved) {
             SavedMessagesSheet(directory: directory, navigation: navigation, user: user).coversFeed(navigation)
         }
-        .refreshable {
-            await workspaces.load()
-            if let slug = workspaces.currentSlug { await directory.load(workspace: slug) }
-        }
+        .refreshable { await reload() }
         .toolbar {
             if showsWorkspaceSwitcher {
                 ToolbarItem(placement: .topBarLeading) {
@@ -465,6 +465,11 @@ private struct ChannelListColumn: View {
                 .disabled(!navigation.canCompose)
             }
         }
+    }
+
+    private func reload() async {
+        await workspaces.load()
+        if let slug = workspaces.currentSlug { await directory.load(workspace: slug) }
     }
 }
 
@@ -589,7 +594,9 @@ private struct ChannelSwitcherSheet: View {
                 }
             }
             .overlay {
-                if entries.isEmpty {
+                if directory.isRefused {
+                    WorkspaceRefusedView { Task { await directory.reload() } }
+                } else if entries.isEmpty {
                     if query.trimmingCharacters(in: .whitespaces).isEmpty {
                         ContentUnavailableView("No channels yet.", systemImage: "number")
                     } else {

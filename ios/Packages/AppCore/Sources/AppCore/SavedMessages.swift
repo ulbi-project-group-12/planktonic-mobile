@@ -684,6 +684,18 @@ public final class SavedMessagesList {
         return true
     }
 
+    /// The server refused the workspace, to whatever request: the same, and an answer on its way is dropped.
+    func workspaceWasRefused() {
+        guard !retired, rows != nil || loading else { return }
+        generation += 1
+        (rows, nextCursor, loadedPages, names, loading) = (nil, nil, 0, [:], false)
+        loadFailure = .workspaceNotFound
+    }
+
+    func workspaceIsBack() {
+        if rows == nil, loadFailure != nil { refetch() }
+    }
+
     /// The channel was refused, or can be read again. A read asked for from now on tells whether its rows may show.
     func noteAccess(_ channelID: String, isOpen: Bool) {
         let id = channelID.lowercased()

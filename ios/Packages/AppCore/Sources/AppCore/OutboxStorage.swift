@@ -66,6 +66,9 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     var refused: Bool? = nil
     /// Its key is taken by another message: a retry would get the same refusal.
     var isFinal: Bool? = nil
+    /// The slug of the channel's workspace (UL-1099): while that is refused, "not found" is no word about the channel.
+    /// Nil when it was not known, and from before.
+    var workspace: String? = nil
 
     func asReply(to rootID: String) -> StoredMessage {
         var record = self

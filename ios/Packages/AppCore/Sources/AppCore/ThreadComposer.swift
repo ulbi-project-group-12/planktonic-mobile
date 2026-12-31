@@ -223,6 +223,11 @@ public final class ThreadComposer: ComposerDraft {
         // The reply whose own 429 has been waited out: a second one in a row stops the thread.
         var limited: String?
         while let reply = unsent.first(where: { $0.delivery == .sending }) {
+            // As in the outbox. `noteListed` goes on.
+            guard outbox?.isHeld(channelID) != true else {
+                isWaiting = true
+                break
+            }
             // The channel was lost, closed or archived after the press.
             guard takesReplies else {
                 failAll()
@@ -238,13 +243,18 @@ public final class ThreadComposer: ComposerDraft {
             }
             let askedAt = SavedOrder.next()
             do {
-                let answer = try await client.threadsCreate(
-                    path: .init(channelId: channelID, messageId: rootID),
-                    body: .json(.init(body: reply.body, clientMsgId: reply.id))
-                ).created.body.json
+                let request = { @Sendable [client, channelID, rootID] in
+                    try await client.threadsCreate(
+                        path: .init(channelId: channelID, messageId: rootID),
+                        body: .json(.init(body: reply.body, clientMsgId: reply.id))
+                    ).created.body.json
+                }
+                let answer = if let outbox { try await outbox.sending(to: channelID, request) } else { try await request() }
                 settle(reply.id, in: outbox)
                 // In the feed of now, which may not be the one it was sent from.
                 if !retired { feed?.showOwn(ThreadReply(answer), rootID: rootID) }
+            } catch where error.isHeldBack {
+                continue
             } catch {
                 if outbox?.noteReplyFailure(error, in: channelID) == true, limited != reply.id {
                     limited = reply.id

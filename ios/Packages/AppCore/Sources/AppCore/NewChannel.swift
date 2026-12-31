@@ -370,6 +370,11 @@ public final class NewChannel: Identifiable {
     private func failed(_ error: any Error, isLost: Bool, askedAt: Int) async {
         switch error.apiError?.status {
         case _ where isLost: break
+        // It says itself that the workspace is refused, and nothing was sent.
+        case nil where error.isHeldBack: break
+        case 404 where ChannelDirectory.namesWorkspace(error):
+            creation.failure = .refused
+            directory.workspaceRefused(to: ticket, askedAt: askedAt)
         case nil: creation.failure = .offline
         case 400:
             let paths = error.apiError?.issuePaths ?? []
@@ -422,7 +427,9 @@ public final class NewChannel: Identifiable {
     /// Sent once, and given up after `deadline`. Cancelled then, it is not sent again after a token refresh.
     private func create(_ text: ChannelCreation.Text) async throws -> ChannelSummary {
         let (client, slug, projectKey) = (ticket.client, ticket.slug, projectKey)
-        let post = Task {
+        // As for a new message: right before each sending.
+        let mayLeave: @Sendable () async -> Bool = { @MainActor [directory, ticket] in !directory.isRefused(ticket) }
+        let post = Departure.$mayLeave.withValue(mayLeave) { Task {
             let made = try await client.channelCreate(
                 path: .init(slug: slug, key: projectKey),
                 body: .json(
@@ -430,7 +437,7 @@ public final class NewChannel: Identifiable {
             ).created.body.json
             return ChannelSummary(
                 id: made.id, name: made.name, access: made._type == "PRIVATE" ? .private : .public)
-        }
+        } }
         defer { post.cancel() }
         return try await clock.result(of: post, within: Self.deadline)
     }

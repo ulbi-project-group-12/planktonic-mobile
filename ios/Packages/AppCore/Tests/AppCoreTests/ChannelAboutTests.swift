@@ -75,6 +75,11 @@ private actor ChannelServer {
         "GET \(membersPath)": asAdmin,
         "GET \(invitesPath)": nonePending,
         "GET \(base)": (200, "{\(theChannel),\"canManageChannel\":true}"),
+        // The reader is in the workspace: asked before a channel is taken for lost.
+        "GET /api/workspaces/team": (
+            200,
+            #"{"id":"0190f5c4-0000-7000-8000-000000000001","name":"Team","slug":"team","role":"MEMBER","canCreateProject":false}"#
+        ),
         "GET \(workspacesPath)": (
             200,
             #"[{"id":"0190f5c4-0000-7000-8000-000000000001","name":"Team","slug":"team"},{"id":"0190f5c4-0000-7000-8000-000000000002","name":"Side","slug":"side"}]"#

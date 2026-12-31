@@ -91,7 +91,7 @@ final class WorkspacePresence {
                 forget()
                 if ChannelDirectory.isRefusal(error) {
                     refusedAt = askedAt
-                    directory?.tasks?.workspaceRefused(askedAt: askedAt)
+                    directory?.workspaceRefused(to: ticket, askedAt: askedAt)
                     // A list asked for later has said that the reader is in.
                     if admittedAt > askedAt { load() }
                 } else if isServerBack {

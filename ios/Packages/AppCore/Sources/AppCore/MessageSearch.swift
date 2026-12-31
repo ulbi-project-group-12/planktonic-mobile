@@ -301,6 +301,26 @@ public final class MessageSearch {
         return applyFilters(next)
     }
 
+    /// The server refused the workspace. What was found goes, and so does an answer on its way. What the reader typed and
+    /// picked stays.
+    func workspaceWasRefused() {
+        guard !retired else { return }
+        generation += 1
+        membersGeneration += 1
+        searchTask?.cancel()
+        moreTask?.cancel()
+        membersTask?.cancel()
+        (hits, nextCursor, approximate, loading, loadingMore, moreFailed) = (nil, nil, false, false, false, false)
+        if membersTask != nil { (members, membersFailed) = ([], true) }
+        if !query.isEmpty { loadFailure = .workspaceNotFound }
+    }
+
+    /// The reader is let in again: what was on screen is asked for anew.
+    func workspaceIsBack() {
+        if membersFailed { loadMembers() }
+        if hits == nil, !loading { retry() }
+    }
+
     /// Ends the search with its session or workspace: cancel everything, clear it, and never
     /// send another request or apply another answer.
     public func retire() {

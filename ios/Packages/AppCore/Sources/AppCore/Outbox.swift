@@ -78,6 +78,14 @@ public final class Outbox {
     /// The server refused a channel to a message, a reply or a search of this sign-in, asked for at that moment. Most of
     /// them need no feed, so the directory hears it (`ChannelDirectory.noteRefused`), which knows whether there is one.
     @ObservationIgnored var onRefused: (@MainActor (_ channelID: String, _ askedAt: Int) -> Void)?
+    /// The server refused the workspace of the channel (UL-1099): nothing leaves for it, and nothing fails. `sendHeld` goes on.
+    @ObservationIgnored var isHeld: @MainActor (_ channelID: String) -> Bool = { _ in false }
+    /// The workspace of a channel, if it is known.
+    @ObservationIgnored var workspaceOf: @MainActor (_ channelID: String) -> String? = { _ in nil }
+    /// The same from the records of earlier runs, by lowercased channel id.
+    @ObservationIgnored private(set) var storedWorkspaces: [String: String] = [:]
+    /// The channels whose sender has stopped for that.
+    @ObservationIgnored private var held: Set<String> = []
     @ObservationIgnored private var search: Task<Void, Never>?
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
     /// restored is sent without the user.
@@ -150,6 +158,7 @@ public final class Outbox {
         }
         // Another person's wait for them, unseen (UL-875).
         var replies: [DraftPlace: [StoredMessage]] = [:]
+        for record in own { storedWorkspaces[record.channelId.lowercased()] = record.workspace }
         for record in own.sorted(by: { $0.createdAt < $1.createdAt }) {
             if let rootID = record.rootId {
                 replies[DraftPlace(channelID: record.channelId, rootID: rootID), default: []].append(restored(record))
@@ -278,6 +287,7 @@ public final class Outbox {
             body: body, createdAt: nextMoment, failed: false
         ).asReply(to: rootID)
         record.drafts = drafts
+        record.workspace = workspace(of: channelID)
         do { try store(record) } catch {
             // Whatever a failed write left must not be sent later: the text is still in the composer.
             try? storage?.delete(record.clientMsgId)
@@ -423,6 +433,10 @@ public final class Outbox {
         return last.map { max(.now, $0.addingTimeInterval(0.001)) } ?? .now
     }
 
+    private func workspace(of channelID: String) -> String? {
+        workspaceOf(channelID) ?? storedWorkspaces[channelID.lowercased()]
+    }
+
     /// The last position the channel is known to have: a message written now is stored after it.
     private func knownSeq(in channelID: String) -> Int64? {
         guard let feed = feeds[channelID]?.feed else { return nil }
@@ -444,6 +458,7 @@ public final class Outbox {
                 searchUntil: entry.searchUntil, keptSince: entry.keptSince
             ).withFiles(entry.message.attachments, refused: entry.message.filesRefused)
         record.drafts = entry.drafts
+        record.workspace = workspace(of: entry.channelID)
         try storage?.save(record)
     }
 
@@ -769,11 +784,33 @@ public final class Outbox {
         return sender
     }
 
+    /// A workspace is open again.
+    func sendHeld() {
+        guard !retired else { return }
+        for channelID in held where !isHeld(channelID) {
+            held.remove(channelID)
+            startSending(in: channelID)
+        }
+    }
+
+    /// Makes a request that may wait for a new token: right before each sending it is asked whether it may still leave.
+    func sending<Answer: Sendable>(
+        to channelID: String, _ request: @Sendable () async throws -> Answer
+    ) async throws -> Answer {
+        try await Departure.$mayLeave.withValue({ @MainActor [weak self] in self?.isHeld(channelID) != true }) {
+            try await request()
+        }
+    }
+
     private func sendAll(in channelID: String) async {
         while waits[channelID] == nil,
             let entry = entries.first(where: { $0.channelID == channelID && $0.message.delivery == .sending })
         {
             let key = entry.message.clientMsgId
+            guard !isHeld(channelID) else {
+                held.insert(channelID)
+                break
+            }
             // The channel was lost after the press.
             if let feed = feeds[channelID]?.feed, !feed.canSend {
                 fail { $0.channelID == channelID }
@@ -798,12 +835,14 @@ public final class Outbox {
             let askedAt = SavedOrder.next()
             do {
                 let files = entry.message.attachments.map(\.fileId)
-                let stored = try await client.messagesCreate(
-                    path: .init(channelId: channelID),
-                    body: .json(
-                        .init(
-                            attachmentIds: files.isEmpty ? nil : files, body: entry.message.body, clientMsgId: key))
-                ).created.body.json
+                let stored = try await sending(to: channelID) { [client] in
+                    try await client.messagesCreate(
+                        path: .init(channelId: channelID),
+                        body: .json(
+                            .init(
+                                attachmentIds: files.isEmpty ? nil : files, body: entry.message.body, clientMsgId: key))
+                    ).created.body.json
+                }
                 guard !retired else {
                     // The session ended meanwhile, and the message must not wait as unsent.
                     storage?.drop(key, signIn: signIn)
@@ -823,6 +862,8 @@ public final class Outbox {
                 }
             } catch {
                 guard !retired else { return }
+                // It has not left: the loop holds it, or sends it if the workspace is back.
+                if error.isHeldBack { continue }
                 noteRefusal(error, askedAt: askedAt, in: channelID)
                 let status = error.apiError?.status
                 let refused = status.map(Self.refusals.contains) ?? false

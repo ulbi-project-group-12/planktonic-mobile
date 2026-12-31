@@ -87,8 +87,10 @@ public struct Conversation: Equatable, Identifiable, Sendable {
 @MainActor
 @Observable
 public final class ChannelDirectory {
-    /// As the last list has them.
-    public private(set) var projects: [ProjectChannels] = []
+    /// As the last lists have them. None of a refused workspace (`isRefused`): whoever shows something goes by these three,
+    /// not by what is kept for the return.
+    public var projects: [ProjectChannels] { isRefused ? [] : listedProjects }
+    private(set) var listedProjects: [ProjectChannels] = []
     /// What a refused creation of a channel (UL-618) says of its project, by key, until a list asked for since.
     private var refusedCreations: [String: CreationRefusal] = [:]
     enum CreationRefusal { case forbidden, gone }
@@ -96,8 +98,16 @@ public final class ChannelDirectory {
     let channelCreations = ChannelCreations()
     /// Project channels the search filter offers, including archived ones, by project id.
     /// Archived channels stay out of `projects` but remain searchable while the user may read them.
-    public private(set) var filterChannels: [String: [ChannelSummary]] = [:]
-    public private(set) var conversations: [Conversation] = []
+    public var filterChannels: [String: [ChannelSummary]] { isRefused ? [:] : listedChannels }
+    private(set) var listedChannels: [String: [ChannelSummary]] = [:]
+    public var conversations: [Conversation] { isRefused ? [] : listedConversations }
+    private var listedConversations: [Conversation] = []
+    /// The workspace of each channel (lowercased id) that was listed or opened in this sign-in.
+    @ObservationIgnored private var homes: [String: String] = [:]
+    /// When a channel of an unknown workspace was last asked for that could be read, so it is not of the refused one.
+    @ObservationIgnored private var apart: [String: Int] = [:]
+    /// The refusal under way is of the workspace: the feeds need not ask for the lists.
+    @ObservationIgnored private var isClosingAll = false
     /// The workspace the lists belong to; nil before the first load.
     public private(set) var workspaceSlug: String?
     /// The workspace whose lists have loaded at least once: until then an empty list means
@@ -118,7 +128,7 @@ public final class ChannelDirectory {
     @ObservationIgnored private var followsPresence = false
     /// What is not saved of each workspace's tasks, by slug, which never changes (UL-636). It outlives the
     /// workspace's store, for the sign-in only.
-    @ObservationIgnored private var unsavedTasks: [String: UnsavedTasks] = [:]
+    private var unsavedTasks: [String: UnsavedTasks] = [:]
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -254,10 +264,42 @@ public final class ChannelDirectory {
                     guard let self, sessionClient.signIn == signIn else { return }
                     noteRefused(channelID, askedAt: moment)
                 }
+                found.isHeld = { [weak self] channelID in
+                    guard let self, sessionClient.signIn == signIn else { return false }
+                    return isInRefusedWorkspace(channelID)
+                }
+                found.workspaceOf = { [weak self] channelID in
+                    guard let self, sessionClient.signIn == signIn else { return nil }
+                    return homes[channelID.lowercased()]
+                }
             }
             return found
         }
     }
+
+    /// The server refused the workspace on screen, and no lists asked for since have come: nothing of it shows, neither
+    /// names nor messages. What was read is kept, and so is what is not sent.
+    public var isRefused: Bool { workspaceSlug.map(isRefused) ?? false }
+
+    private func isRefused(_ slug: String) -> Bool { unsavedTasks[slug]?.workspace.hidesLists == true }
+
+    /// What was asked for before this moment is not shown any more, though the workspace may be open again.
+    var lastRefusalAt: Int { workspaceSlug.flatMap { unsavedTasks[$0]?.workspace.refusedAt } ?? 0 }
+
+    /// The keys of the projects by the last lists: for asking again, not for showing.
+    public var projectKeys: [String] { listedProjects.map(\.key) }
+
+    /// Nothing written in the channel leaves while its workspace is refused, whichever workspace is on screen. One whose
+    /// workspace nobody knows (a record of an older version) may be of the refused one, until the server lets the reader
+    /// read it: `LostChannels` asks.
+    func isInRefusedWorkspace(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        return home(of: id).map(isRefused) ?? (isRefused && apart[id] ?? 0 < lastRefusalAt)
+    }
+
+    func isRefused(_ ticket: RequestTicket) -> Bool { isRefused(ticket.slug) }
+
+    private func home(of id: String) -> String? { homes[id] ?? outbox?()?.storedWorkspaces[id] }
 
     public var isEmpty: Bool {
         chatProjects.allSatisfy(\.channels.isEmpty) && conversations.isEmpty
@@ -294,8 +336,8 @@ public final class ChannelDirectory {
         if workspaceSlug != slug {
             // Never show one workspace's channels under another's name.
             scope += 1
-            projects = []
-            conversations = []
+            listedProjects = []
+            listedConversations = []
             retireSavedState()
             retireFeeds()
             conversationNames = [:]
@@ -305,12 +347,14 @@ public final class ChannelDirectory {
             ledgers = [:]
             dropWantedReload()
             archivedChannels = []
-            filterChannels = [:]
+            listedChannels = [:]
             search?.retire()
             search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
             tasks?.retire()
-            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0, unsaved: unsavedTasks(for: $0)) }
+            tasks = requestTicket().flatMap { ticket in
+                unsavedTasks(for: slug).map { TaskStore(directory: self, ticket: ticket, unsaved: $0) }
+            }
             presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
             search?.onRefused = workspaceRefused()
             if followsPresence { presence?.load() }
@@ -368,7 +412,7 @@ public final class ChannelDirectory {
                                 index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
                                 filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState),
                                 askedAt: askedAt, answeredAt: answeredAt, isRead: true)
-                        } catch let error where error.apiError?.status == 404 {
+                        } catch let error where error.apiError?.status == 404 && !Self.namesWorkspace(error) {
                             // Deleted, or the membership ended, since the project list: skip it.
                             return Self.skipped(index, askedAt, rest.isGivenUp ? askedAt : await self.noteAnswer())
                         } catch let error where rest.isGivenUp && !Self.isRefusal(error) {
@@ -470,13 +514,16 @@ public final class ChannelDirectory {
             answeredGeneration = started
             if uncertain { settleCounts() }
             // A channel that was listed and no longer is was lost while its event was missed.
-            let listedBefore = filterChannels.values.joined().map(\.id) + conversations.map(\.id)
+            let listedBefore = listedChannels.values.joined().map(\.id) + listedConversations.map(\.id)
             let listedNow = Set(channelsForFilter.values.joined().map(\.id) + loadedConversations.map(\.id))
-            filterChannels = channelsForFilter
-            projects = loadedProjects
+            // First: what these lists bring shows only if they let the reader in.
+            let wasRefused = isRefused(slug)
+            let isLetIn = unsavedTasks(for: slug)?.workspace.listed(askedAt: askedAt) ?? true
+            listedChannels = channelsForFilter
+            listedProjects = loadedProjects
             // This load is the newest, so it was asked for after every refusal: see `creationRefused`.
             refusedCreations = [:]
-            conversations = loadedConversations
+            listedConversations = loadedConversations
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
             for (projectID, named) in channelsForFilter {
@@ -489,6 +536,7 @@ public final class ChannelDirectory {
                 listed.enumerated().map { ($1.id, channels[$0]?.answeredAt ?? projectsAnsweredAt) },
                 uniquingKeysWith: { first, _ in first })
             let listedIDs = Set(listedNow.map { $0.lowercased() })
+            for id in listedIDs { homes[id] = slug }
             outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
             lostChannels.noteMissing(lost.map { $0.lowercased() })
             // Those the reader is in. Only their tasks can be read, while a workspace admin sees the others here too. In
@@ -531,7 +579,7 @@ public final class ChannelDirectory {
             for (id, refusal) in refused where listedIDs.contains(id) {
                 if refusal.heard > namedAt[id] ?? 0 {
                     // The refusal came while these lists were on their way.
-                    settleCounts()
+                    if isLetIn { settleCounts() }
                 } else if let feed = feeds[id] {
                     refused[id]?.isNamed = true
                     feed.noteListed()
@@ -539,7 +587,7 @@ public final class ChannelDirectory {
                     refused[id] = nil
                 }
             }
-            search?.keepFilters(within: filterChannels)
+            search?.keepFilters(within: listedChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
             for id in unread.keys {
@@ -551,6 +599,13 @@ public final class ChannelDirectory {
             loadedSlug = slug
             loadFailure = nil
             tellLists(lost: Set(lost.map { $0.lowercased() }))
+            // Not let in: a refusal came while they were on their way, and has had them asked for once more.
+            if isLetIn, wasRefused {
+                outbox?()?.sendHeld()
+                for feed in feeds.values { feed.noteWorkspaceBack() }
+                search?.workspaceIsBack()
+                savedMessagesList?.workspaceIsBack()
+            }
             return true
         } catch {
             guard started == generation else {
@@ -585,8 +640,7 @@ public final class ChannelDirectory {
         }
         if let error = result.failure {
             if Self.isRefusal(error) {
-                if load == generation { presence?.listsRefused(askedAt: askedAt) }
-                if let ticket, isCurrent(ticket) { tasks?.workspaceRefused(askedAt: askedAt) }
+                if let ticket { workspaceRefused(to: ticket, askedAt: askedAt, by: load == generation ? .lists : .other) }
             } else if !Self.isCancellation(error) {
                 rest.oneFailed()
             }
@@ -594,12 +648,10 @@ public final class ChannelDirectory {
         return result
     }
 
-    /// A list that its load no longer waited for has failed. A refusal still counts, by when it was asked for, also
-    /// when newer loads have begun: whatever was asked for later and let the reader in goes before it.
+    /// A list that its load no longer waited for has failed. A refusal still counts, also when newer
+    /// loads have begun or come.
     private func failedLate(_ error: any Error, askedAt: Int, _ ticket: RequestTicket?) {
-        guard Self.isRefusal(error), let ticket, isCurrent(ticket) else { return }
-        presence?.listsRefused(askedAt: askedAt)
-        tasks?.workspaceRefused(askedAt: askedAt)
+        if Self.isRefusal(error), let ticket { workspaceRefused(to: ticket, askedAt: askedAt) }
     }
 
     private func noteAnswer() -> Int {
@@ -618,7 +670,7 @@ public final class ChannelDirectory {
         let feed = MessageFeed(
             client: client, workspaceSlug: workspaceSlug, channelID: id, authorID: authorID,
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
-            conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
+            conversationIsGroup: listedConversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
             saved: savedStore(for: id), outbox: unsent, uploads: uploads,
             tasks: tasks?.unsaved.ledger, clock: clock,
@@ -636,7 +688,7 @@ public final class ChannelDirectory {
             refused[id] = refusal.map { Refusal(heard: $0.heard) }
             guard let refusal else { return }
             // A list that was asked for later has named the channel: one more tells what holds now.
-            if namedAt[id] ?? 0 > refusal.asked { settleCounts() }
+            if namedAt[id] ?? 0 > refusal.asked, !isClosingAll { settleCounts() }
         }
         let signIn = sessionClient.signIn
         feed.onRefusedLate = { [weak self] moment in
@@ -656,6 +708,9 @@ public final class ChannelDirectory {
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
         if disconnected { feed.noteDisconnected() }
+        homes[id] = homes[id] ?? workspaceSlug
+        // Of a refused workspace: its own page opens it, and the next lists have that asked for.
+        if isRefused, refused[id] == nil { refused[id] = Refusal(heard: SavedOrder.next()) }
         if refused[id] != nil { feed.startClosed() }
         feeds[id] = feed
         return feed
@@ -732,6 +787,11 @@ public final class ChannelDirectory {
         [403, 404].contains(error.apiError?.status) && !error.isOfAccount
     }
 
+    /// The refusal of a request about a part of the workspace is of the whole.
+    nonisolated static func namesWorkspace(_ error: any Error) -> Bool {
+        error.apiError?.code == "workspace.not_found"
+    }
+
     /// Known to be online now. False says nothing: the person is offline, or it is not known.
     public func isOnline(_ userID: String) -> Bool { presence?.isOnline(userID) == true }
 
@@ -744,7 +804,9 @@ public final class ChannelDirectory {
     /// The channel is closed to the reader (`MessageFeed.isClosed`): nothing from inside it is shown.
     public func isClosed(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
-        return removed.contains(id) || refused[id] != nil
+        if removed.contains(id) || refused[id] != nil { return true }
+        // A feed that is open has read its channel since.
+        return isRefused && feeds[id] == nil
     }
 
     /// The channel is closed, and no list asked for since the refusal names it: its row, its name and what the
@@ -752,14 +814,14 @@ public final class ChannelDirectory {
     /// read of its own.
     public func hidesName(_ channelID: String) -> Bool {
         let id = channelID.lowercased()
-        return removed.contains(id) || refused[id]?.isNamed == false || isInGoneProject(id)
+        return isRefused || removed.contains(id) || refused[id]?.isNamed == false || isInGoneProject(id)
     }
 
     /// A creation found the project of the channel gone, and no list was read since.
     private func isInGoneProject(_ id: String) -> Bool {
         refusedCreations.contains { key, refusal in
-            refusal == .gone && projects.contains { project in
-                project.key == key && filterChannels[project.id]?.contains { $0.id.lowercased() == id } == true
+            refusal == .gone && listedProjects.contains { project in
+                project.key == key && listedChannels[project.id]?.contains { $0.id.lowercased() == id } == true
             }
         }
     }
@@ -898,8 +960,37 @@ public final class ChannelDirectory {
         }
     }
 
-    func workspaceRefused(to ticket: RequestTicket, askedAt: Int) {
-        if isCurrent(ticket) { tasks?.workspaceRefused(askedAt: askedAt) }
+    /// Who heard of a refused workspace.
+    enum RefusalSource {
+        /// The newest load of the lists: it has failed with this, and is repeated as any other that failed.
+        case lists
+        /// "My work", which has closed itself.
+        case myWork
+        case other
+    }
+
+    /// The server refused the workspace of [ticket] to a request that was asked for at [askedAt], whatever that was for. All
+    /// of it closes at once: the lists, every channel with what stands over it, the tasks, who is online. Nothing is
+    /// deleted, and what is not sent waits (`Outbox.isHeld`). It counts however old its question is; the lists that are read
+    /// next say what is so.
+    func workspaceRefused(to ticket: RequestTicket, askedAt: Int, by source: RefusalSource = .other) {
+        if isSameSignIn(ticket) { workspaceRefused(ticket.slug, askedAt: askedAt, by: source) }
+    }
+
+    /// Whichever visit asked: the moments tell what came later. Of a workspace that is not on screen only that is kept, for
+    /// what waits to be sent there, through any number of switches.
+    private func workspaceRefused(_ slug: String, askedAt: Int, by source: RefusalSource = .other) {
+        guard let word = unsavedTasks(for: slug)?.workspace.refuse(askedAt: askedAt), slug == workspaceSlug else { return }
+        search?.workspaceWasRefused()
+        savedMessagesList?.workspaceWasRefused()
+        isClosingAll = true
+        for feed in feeds.values { feed.noteRefused(askedAt: askedAt) }
+        isClosingAll = false
+        presence?.listsRefused(askedAt: askedAt)
+        tasks?.workspaceRefused(word, askedAt: askedAt, byMyWork: source == .myWork)
+        // Only the lists tell whether the reader is out. If they let the reader in and this goes on being refused, the two
+        // take turns, each time later, once a minute in the end.
+        if source != .lists { settleCounts() }
     }
 
     /// The unread state of a listed channel; nil until the lists have brought it.
@@ -915,7 +1006,7 @@ public final class ChannelDirectory {
     /// The server takes reactions from whoever may write: not in an archive, and not in a direct message
     /// whose other person has left.
     private func allowsReactions(_ id: String) -> Bool {
-        !isArchived(id) && !conversations.contains { $0.id.lowercased() == id && !$0.isGroup && !$0.active }
+        !isArchived(id) && !listedConversations.contains { $0.id.lowercased() == id && !$0.isGroup && !$0.active }
     }
 
     /// Whether the server would pass on that the user types in [feed].
@@ -1072,7 +1163,7 @@ public final class ChannelDirectory {
     /// The feed found a message at [newest] that no event and no count told of, or the server refused
     /// the channel (nil): the lists are asked.
     private func noteDoubt(_ id: String, newest: Int64?) {
-        guard let newest else { return settleCounts() }
+        guard let newest else { return isClosingAll ? () : settleCounts() }
         eventClock += 1
         ledgers[id]?.heard(of: newest, at: eventClock)
         publishUnread(id)
@@ -1098,7 +1189,8 @@ public final class ChannelDirectory {
     /// stretch, a doubtful count, a new conversation. It is asked for again until an answer comes,
     /// each time later. Lists that never loaded have their own retry on the screen.
     private func oweReload(_ slug: String) {
-        guard loadedSlug == slug else { return }
+        // A refused one is asked again too: nothing else would tell that the reader is back.
+        guard loadedSlug == slug || isRefused(slug) else { return }
         growSettlePause()
         wantedReload = (generation, clock.now + settlePause, true)
     }
@@ -1146,8 +1238,8 @@ public final class ChannelDirectory {
     }
 
     private func updateListUnread(channelID id: String, count: Int, mentions: Int) {
-        for projectIndex in projects.indices {
-            var channels = projects[projectIndex].channels
+        for projectIndex in listedProjects.indices {
+            var channels = listedProjects[projectIndex].channels
             var changed = false
             for index in channels.indices where channels[index].id.lowercased() == id {
                 let channel = channels[index]
@@ -1156,12 +1248,12 @@ public final class ChannelDirectory {
                 changed = true
             }
             if changed {
-                projects[projectIndex] = projects[projectIndex].with(channels: channels)
+                listedProjects[projectIndex] = listedProjects[projectIndex].with(channels: channels)
             }
         }
-        for index in conversations.indices where conversations[index].id.lowercased() == id {
-            let conversation = conversations[index]
-            conversations[index] = Conversation(
+        for index in listedConversations.indices where listedConversations[index].id.lowercased() == id {
+            let conversation = listedConversations[index]
+            listedConversations[index] = Conversation(
                 id: conversation.id, people: conversation.people, isGroup: conversation.isGroup,
                 active: conversation.active, unreadCount: count, mentionCount: mentions)
         }
@@ -1184,9 +1276,9 @@ public final class ChannelDirectory {
         tasks?.channelsLost(lost)
         // Before the profile nobody has what is unsent: `askAboutLostChannels` does it then.
         if let outbox = outbox?() { outbox.forget(channels: lost) } else { lostBeforeProfile.formUnion(lost) }
-        filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
+        listedChannels = listedChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
-        search?.keepFilters(within: filterChannels)
+        search?.keepFilters(within: listedChannels)
         shownThreads = shownThreads.filter { !lost.contains($0.value.channelID.lowercased()) }
         for channelID in channels {
             let id = channelID.lowercased()
@@ -1228,8 +1320,28 @@ public final class ChannelDirectory {
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
         } else {
             ids.formUnion(outbox.overdueChannels)
+            if isRefused { ids.formUnion(channelsOfNoWorkspace) }
         }
-        return ids.filter { !outbox.notes.isLeaving($0) }
+        return ids.filter { !outbox.notes.isLeaving($0) && home(of: $0).map(isRefused) != true }
+    }
+
+    /// With something unsent, from an older version of the app.
+    private var channelsOfNoWorkspace: Set<String> { (outbox?()?.channels ?? []).filter { home(of: $0) == nil } }
+
+    /// "Not found" would say nothing of the channel itself then, and it deletes what is unsent there.
+    private func mayBeOfRefusedWorkspace(_ id: String) -> Bool { home(of: id).map(isRefused) ?? isRefused }
+
+    /// Whether the server lets the reader into the workspace [slug], any of theirs. Nil without a clear answer.
+    private func isAdmitted(to slug: String) async -> Bool? {
+        let (askedAt, signIn) = (SavedOrder.next(), sessionClient.signIn)
+        do {
+            _ = try await sessionClient.current.workspaceGetBySlug(path: .init(slug: slug)).ok
+            return true
+        } catch {
+            guard Self.isRefusal(error), sessionClient.signIn == signIn else { return nil }
+            workspaceRefused(slug, askedAt: askedAt)
+            return false
+        }
     }
 
     /// The outbox may send what waited for a list of this run. Only a start leaves such replies: after a sign-in all
@@ -1242,7 +1354,7 @@ public final class ChannelDirectory {
     }
 
     private var listedIDs: Set<String> {
-        Set((filterChannels.values.joined().map(\.id) + conversations.map(\.id)).map { $0.lowercased() })
+        Set((listedChannels.values.joined().map(\.id) + listedConversations.map(\.id)).map { $0.lowercased() })
     }
 
     var questionsHeldUntil: ContinuousClock.Instant? { outbox?()?.questionsHeldUntil }
@@ -1265,8 +1377,21 @@ public final class ChannelDirectory {
         guard let queue = outbox?(), possiblyLost.contains(id) else { return .settled }
         let (asked, note, askedAt) = (membership(of: id), queue.notes.number(of: id), SavedOrder.next())
         let notices = sightings.notices(in: id)
+        // A channel of a workspace that the reader is out of is not found either, and nothing unsent goes for that. The
+        // access comes and goes: only a read between two answers that let the reader in counts.
+        let slug = home(of: id)
+        let wasAdmitted = if let slug { await isAdmitted(to: slug) == true } else { true }
+        guard queue === outbox?() else { return .none }
         let reading = await queue.read(id)
         guard queue === outbox?() else { return .none }
+        if reading == .lost, let slug {
+            let isAdmitted = wasAdmitted ? await isAdmitted(to: slug) == true : false
+            guard queue === outbox?() else { return .none }
+            guard isAdmitted else {
+                noteRefused(id, askedAt: askedAt)
+                return .unclear
+            }
+        }
         // An answer from before the note there is now says nothing about it.
         let isSameNote = queue.notes.number(of: id) == note && !queue.notes.isLeaving(id)
         switch reading {
@@ -1275,10 +1400,12 @@ public final class ChannelDirectory {
         case .limited: return .limited
         case .readable:
             queue.noteReadable([id], askedAt: askedAt)
+            apart[id] = askedAt
+            queue.sendHeld()
             return isSameNote ? .readable : .unclear
         case .lost:
             let isSameMembership = membership(of: id) == asked && sightings.notices(in: id) == notices
-            guard isSameMembership, isSameNote else {
+            guard isSameMembership, isSameNote, !mayBeOfRefusedWorkspace(id) else {
                 noteRefused(id, askedAt: askedAt)
                 return .unclear
             }
@@ -1324,13 +1451,16 @@ public final class ChannelDirectory {
         return RequestTicket(signIn: signIn, scope: scope, slug: workspaceSlug, client: client)
     }
 
-    private func unsavedTasks(for ticket: RequestTicket) -> UnsavedTasks {
-        for (slug, kept) in unsavedTasks where kept.signIn != ticket.signIn {
+    /// Nil when nobody is signed in.
+    private func unsavedTasks(for slug: String) -> UnsavedTasks? {
+        guard let signIn = sessionClient.signIn else { return nil }
+        for (slug, kept) in unsavedTasks where kept.signIn != signIn {
             kept.clear()
             unsavedTasks[slug] = nil
         }
-        let kept = unsavedTasks[ticket.slug] ?? UnsavedTasks(signIn: ticket.signIn)
-        unsavedTasks[ticket.slug] = kept
+        if let kept = unsavedTasks[slug] { return kept }
+        let kept = UnsavedTasks(signIn: signIn)
+        unsavedTasks[slug] = kept
         return kept
     }
 
@@ -1393,9 +1523,10 @@ public final class ChannelDirectory {
         let id = opened.id.lowercased()
         makeAvailable(id)
         removedAt[id] = nil
-        guard conversation(for: id) == nil else { return }
+        homes[id] = workspaceSlug
+        guard !listedConversations.contains(where: { $0.id.lowercased() == id }) else { return }
         let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
-        conversations.append(opened)
+        listedConversations.append(opened)
         conversationNames[id] = names
         conversationMembers[id] = members
         if !opened.isGroup { directPeers[id] = members.first?.userId }
@@ -1424,6 +1555,12 @@ public final class ChannelDirectory {
         await reload()
     }
 
+    /// The project of a channel, by the last lists, also of a refused workspace: for deciding, not for showing.
+    func projectKey(of channelID: String) -> String? {
+        let id = channelID.lowercased()
+        return listedProjects.first { listedChannels[$0.id]?.contains { $0.id.lowercased() == id } == true }?.key
+    }
+
     /// The channels of a project that may be named, archived ones too.
     func knownChannels(of projectKey: String) -> [ChannelSummary] {
         chatProjects.first { $0.key == projectKey }.flatMap { filterChannels[$0.id] } ?? []
@@ -1445,13 +1582,14 @@ public final class ChannelDirectory {
         guard isRemoved(id) ? lastRemoval(of: id) <= removals : !unavailable.contains(id) else { return false }
         // Their first answer will have it.
         guard loadedSlug == workspaceSlug else { return true }
-        guard refusedCreations[projectKey] != .gone, let index = projects.firstIndex(where: { $0.key == projectKey && $0.channelsAreRead })
+        guard refusedCreations[projectKey] != .gone, let index = listedProjects.firstIndex(where: { $0.key == projectKey && $0.channelsAreRead })
         else { return false }
         makeAvailable(id)
-        guard projectChannel(id) == nil else { return true }
-        let project = projects[index]
-        projects[index] = project.with(channels: project.channels + [channel])
-        filterChannels[project.id, default: []].append(channel)
+        homes[id] = workspaceSlug
+        guard !listedIDs.contains(id) else { return true }
+        let project = listedProjects[index]
+        listedProjects[index] = project.with(channels: project.channels + [channel])
+        listedChannels[project.id, default: []].append(channel)
         listSources[id] = .project(project.id)
         return true
     }
@@ -1545,8 +1683,8 @@ public final class ChannelDirectory {
         savedMessagesList?.forget(channels: [channelID])
         forget(channels: [channelID])
         let id = channelID.lowercased()
-        conversations.removeAll { $0.id.lowercased() == id }
-        projects = projects.map { project in
+        listedConversations.removeAll { $0.id.lowercased() == id }
+        listedProjects = listedProjects.map { project in
             guard project.channels.contains(where: { $0.id.lowercased() == id }) else { return project }
             return project.with(channels: project.channels.filter { $0.id.lowercased() != id })
         }
@@ -1565,7 +1703,7 @@ public final class ChannelDirectory {
     func noteChanged(_ channelID: String) { changeCounts[channelID.lowercased(), default: 0] += 1 }
 
     /// Also drops the answer of a list asked for before a leave.
-    func reload() async {
+    public func reload() async {
         if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
@@ -1580,6 +1718,7 @@ public final class ChannelDirectory {
         for kept in groupAttempts.values { kept.attempt.clear() }
         groupAttempts = [:]
         channelCreations.clear()
+        (homes, apart) = ([:], [:])
     }
 
     /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the
@@ -1597,14 +1736,14 @@ public final class ChannelDirectory {
         ledgers = [:]
         dropWantedReload()
         archivedChannels = []
-        filterChannels = [:]
+        listedChannels = [:]
         search?.retire()
         search = nil
         tasks?.retire()
         tasks = nil
         presence = nil
-        projects = []
-        conversations = []
+        listedProjects = []
+        listedConversations = []
         workspaceSlug = nil
         loadedSlug = nil
         loadFailure = nil

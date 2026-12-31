@@ -1261,6 +1261,37 @@ struct TaskAccessTests {
         #expect(await until { store.block(of: "WEB") == nil })
     }
 
+    /// The same for a read of the project's own that is out when a refusal of a closed project is heard late.
+    @Test func aListAskedBeforeALateRefusalWasHeardDoesNotTakeItBack() async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.once[listPath] = refusal(403, "task.read_forbidden")
+            $0.once[cardPath] = refusal(403, "task.read_forbidden")
+            $0.holds = { $0 == listPath || $0 == cardPath }
+        }
+        store.readList("WEB")
+        #expect(await until { await world.server.held.count == 1 })
+        store.readCard(web)
+        #expect(await until { await world.server.held.count == 2 })
+        await world.server.release(listPath)
+        #expect(await until { store.block(of: "WEB") == .forbidden })
+        // Asked now, while the word on the card is still on its way.
+        store.readList("WEB")
+        #expect(await until { await world.server.held.count == 2 })
+        let heard = store.unsaved.closed["WEB"]?.heardAt ?? 0
+        await world.server.release(cardPath)
+        #expect(await until { store.unsaved.closed["WEB"]?.heardAt ?? 0 > heard })
+        await world.server.release(listPath)
+        // The next one, by itself.
+        #expect(await until { await world.server.held.contains { $0.path == listPath } })
+        #expect(store.block(of: "WEB") == .forbidden && world.isHidden(store))
+        await world.server.update { $0.holds = { _ in false } }
+        while await world.server.release(listPath) {}
+        while await world.server.release(cardPath) {}
+        #expect(await until { store.block(of: "WEB") == nil && world.isShown(store) })
+    }
+
     /// The same for the workspace.
     @Test func listsAskedBeforeTheRefusalOfTheWorkspaceWasHeardDoNotTakeItBack() async throws {
         let world = AccessWorld()
@@ -1314,6 +1345,8 @@ struct TaskAccessTests {
         await work.value
         #expect(await world.server.count(path) == 1)
         #expect(!saves || store.edit(of: .title, web)?.value == .title("Typed"))
+        // The task has not changed: the reader is out.
+        #expect(!saves || store.edit(of: .title, web)?.trouble == .failed(.forbidden))
     }
 
     /// Another account opens the same workspace while the token of the first one is asked for.

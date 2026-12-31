@@ -329,7 +329,10 @@ private struct ThreadContent: View {
             ProgressView().accessibilityLabel("Loading thread")
         case .notAvailable?:
             VStack(spacing: 12) {
-                Text(feed.isClosed ? "This channel is not available to you." : "This message is not available.")
+                Text(
+                    !feed.isClosed
+                        ? "This message is not available."
+                        : directory.isRefused ? "Workspace not found" : "This channel is not available to you.")
                     .foregroundStyle(.secondary)
                 if feed.isClosed {
                     // The feed's own button is under this screen on a phone.

@@ -27,8 +27,8 @@ struct TasksRootView: View {
             } else if navigation.tasksSegment == .projects, let slug = workspaces.currentSlug,
                 let store = directory.tasks, store.workspaceSlug == slug, directory.loadedSlug == slug
             {
-                let key = navigation.taskProject(in: slug, of: directory.projects.map(\.key))
-                if store.isRefused {
+                let key = navigation.taskProject(in: slug, of: directory.projectKeys)
+                if store.isRefused || directory.isRefused {
                     // Without the names of the projects. The one that would be here is read, or nothing might tell that
                     // the reader is back.
                     WorkspaceRefusedView {

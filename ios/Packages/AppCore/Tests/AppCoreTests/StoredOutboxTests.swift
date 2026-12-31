@@ -384,6 +384,7 @@ struct StoredOutboxTests {
         let fields = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         #expect(Set(fields.keys) == [
             "version", "clientMsgId", "channelId", "authorId", "signIn", "body", "createdAt", "failed", "afterSeq",
+            "workspace",
         ])
         #expect(try device.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }

@@ -48,8 +48,12 @@ public final class NewConversation: Identifiable {
         case unavailable
     }
 
-    /// The other people of the workspace by name; nil until they are read.
-    public private(set) var people: [Person]?
+    /// The other people of the workspace by name; nil until they are read, and again once the workspace was refused.
+    public var people: [Person]? { readAt > directory.lastRefusalAt ? read : nil }
+    private var read: [Person]?
+    /// When `read` was asked for.
+    private var readAt = 0
+    public var isRefused: Bool { directory.isRefused }
     public private(set) var loadFailure: WorkspaceFailure?
     /// The ids of the people ticked, shown by the search or not.
     public private(set) var picked: Set<String> = []
@@ -110,7 +114,7 @@ public final class NewConversation: Identifiable {
 
     /// No second group while one is being created, also by another sheet of this workspace.
     public var canSubmit: Bool {
-        !submitting && !isCreating && !isDone && (1...Self.maxOthers).contains(picked.count)
+        !submitting && !isCreating && !isDone && !isRefused && people != nil && (1...Self.maxOthers).contains(picked.count)
     }
 
     /// What the button waits for: a group being created, here, in another window, or by an earlier sheet that
@@ -169,6 +173,12 @@ public final class NewConversation: Identifiable {
 
     private var isLive: Bool { !closed && isShown }
 
+    /// "Try again" of a refused workspace: only its lists open it.
+    public func reopen() async {
+        guard isLive else { return }
+        await directory.load(workspace: ticket.slug)
+    }
+
     public func load() async {
         guard isLive, !loading else { return }
         loading = true
@@ -181,7 +191,8 @@ public final class NewConversation: Identifiable {
             loadFailure = .unavailable
             return
         }
-        await readPeople()
+        // Refused, and let in again, while the answer was on its way: it is of before, and nobody else asks.
+        repeat { await readPeople() } while isLive && !isRefused && people == nil && loadFailure == nil
     }
 
     /// The list on screen stays when it cannot be read again.
@@ -194,7 +205,7 @@ public final class NewConversation: Identifiable {
             let others = members.filter { $0.userId.caseInsensitiveCompare(me) != .orderedSame }
                 .map { Person(id: $0.userId, name: $0.name) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            people = others
+            (read, readAt) = (others, askedAt)
             picked.formIntersection(others.map(\.id))
         } catch {
             if ChannelDirectory.isRefusal(error) { directory.workspaceRefused(to: ticket, askedAt: askedAt) }
@@ -232,14 +243,18 @@ public final class NewConversation: Identifiable {
         let channelID: String
         do {
             if let sending {
-                channelID = try await createGroup(chosen.map(\.id), key: sending.key)
+                channelID = try await Departure.$mayLeave.withValue(mayLeave) {
+                    try await createGroup(chosen.map(\.id), key: sending.key)
+                }
                 // With the sheet gone nobody is told: the next press finds the group.
                 isDone = isLive
                 attempt.made(channelID, by: sending, isShown: isLive, now: clock.now)
             } else {
-                channelID = try await ticket.client.channelOpenDirectMessage(
-                    path: .init(slug: ticket.slug), body: .json(.init(userId: first.id))
-                ).ok.body.json.channelId
+                channelID = try await Departure.$mayLeave.withValue(mayLeave) {
+                    try await ticket.client.channelOpenDirectMessage(
+                        path: .init(slug: ticket.slug), body: .json(.init(userId: first.id))
+                    ).ok.body.json.channelId
+                }
             }
         } catch {
             // Another 403 or 404 is about the people picked.
@@ -279,6 +294,11 @@ public final class NewConversation: Identifiable {
         if navigation.moves == moves { navigation.open(channel: channelID) }
         if !isGroup { closing() }
         return true
+    }
+
+    /// Asked right before each sending, which can wait for a new token: nothing leaves for a refused workspace.
+    private var mayLeave: @Sendable () async -> Bool {
+        { @MainActor [directory, ticket] in !directory.isRefused(ticket) }
     }
 
     /// The button of a notice that a group exists already. [closing] takes the sheet away.
@@ -365,6 +385,8 @@ public final class NewConversation: Identifiable {
         }
         guard isShown else { return }
         if outcome == .refused {
+            // The sheet says that the workspace is refused.
+            guard !error.isHeldBack else { return }
             failure = error.neverLeft ? .offline : .groupRefused
             if failure == .groupRefused { await readPeople() }
             return
@@ -375,7 +397,7 @@ public final class NewConversation: Identifiable {
     }
 
     private func directFailed(_ error: any Error) async {
-        guard isShown else { return }
+        guard isShown, !error.isHeldBack else { return }
         let status = error.apiError?.status
         if status == 400 || status == 403 || status == 404 {
             failure = .forbidden

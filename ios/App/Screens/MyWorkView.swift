@@ -32,7 +32,7 @@ struct MyWorkView: View {
 
     var body: some View {
         Group {
-            if store.isRefused {
+            if store.isRefused || directory.isRefused {
                 WorkspaceRefusedView(retry: reload)
             } else {
                 List {
