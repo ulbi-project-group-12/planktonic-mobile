@@ -63,6 +63,7 @@ interface PasskeyApi {
      *  - 200: Access token issued
      *  - 400: Invalid credential fields
      *  - 401: The passkey could not be verified
+     *  - 403: The account is blocked
      *  - 429: Too many passkey attempts
      *  - 503: Passkeys are unavailable
      *

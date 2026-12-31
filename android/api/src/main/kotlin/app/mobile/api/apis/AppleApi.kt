@@ -75,7 +75,7 @@ interface AppleApi {
      * Responses:
      *  - 200: Access token issued
      *  - 400: A body that fails the contract
-     *  - 401: An invalid token or nonce, a deactivated account, or the second factor is due
+     *  - 401: An invalid token or nonce, or the second factor is due
      *  - 403: This Apple account cannot sign in here
      *  - 429: Too many attempts from this client
      *  - 503: Sign in with Apple is unavailable

@@ -74,6 +74,27 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/admin/users/{userId}`.
     /// - Remark: Generated from `#/paths//api/admin/users/{userId}/get(Admin_user)`.
     func adminUser(_ input: Operations.AdminUser.Input) async throws -> Operations.AdminUser.Output
+    /// Ban a user (journaled)
+    ///
+    /// Closes the account: every session ends, sockets close on all replicas, sign-in answers `auth.account_blocked`. Memberships and roles stay. The user gets a letter with the reason. Banning a banned user changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/admin/users/{userId}/ban`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/ban/post(Admin_banUser)`.
+    func adminBanUser(_ input: Operations.AdminBanUser.Input) async throws -> Operations.AdminBanUser.Output
+    /// Sign a user out on every device (journaled)
+    ///
+    /// Ends every session of the user. The account stays active and can sign in again.
+    ///
+    /// - Remark: HTTP `POST /api/admin/users/{userId}/sign-out`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/sign-out/post(Admin_signOutUser)`.
+    func adminSignOutUser(_ input: Operations.AdminSignOutUser.Input) async throws -> Operations.AdminSignOutUser.Output
+    /// Unban a user (journaled)
+    ///
+    /// The user can sign in again, with the memberships and roles from before; ended sessions stay ended. The user gets a letter. Unbanning an active user changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/admin/users/{userId}/unban`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/unban/post(Admin_unbanUser)`.
+    func adminUnbanUser(_ input: Operations.AdminUnbanUser.Input) async throws -> Operations.AdminUnbanUser.Output
     /// List and search workspaces (journaled)
     ///
     /// - Remark: HTTP `GET /api/admin/workspaces`.
@@ -537,7 +558,7 @@ public protocol APIProtocol: Sendable {
     func inviteRevoke(_ input: Operations.InviteRevoke.Input) async throws -> Operations.InviteRevoke.Output
     /// Register this device for push notifications
     ///
-    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke).
+    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke). A token that a newer live sign-in has registered stays with it, and the older session gets 403.
     ///
     /// - Remark: HTTP `POST /api/me/push-devices`.
     /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)`.
@@ -1238,6 +1259,57 @@ extension APIProtocol {
         try await adminUser(Operations.AdminUser.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Ban a user (journaled)
+    ///
+    /// Closes the account: every session ends, sockets close on all replicas, sign-in answers `auth.account_blocked`. Memberships and roles stay. The user gets a letter with the reason. Banning a banned user changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/admin/users/{userId}/ban`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/ban/post(Admin_banUser)`.
+    public func adminBanUser(
+        path: Operations.AdminBanUser.Input.Path,
+        headers: Operations.AdminBanUser.Input.Headers = .init(),
+        body: Operations.AdminBanUser.Input.Body
+    ) async throws -> Operations.AdminBanUser.Output {
+        try await adminBanUser(Operations.AdminBanUser.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Sign a user out on every device (journaled)
+    ///
+    /// Ends every session of the user. The account stays active and can sign in again.
+    ///
+    /// - Remark: HTTP `POST /api/admin/users/{userId}/sign-out`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/sign-out/post(Admin_signOutUser)`.
+    public func adminSignOutUser(
+        path: Operations.AdminSignOutUser.Input.Path,
+        headers: Operations.AdminSignOutUser.Input.Headers = .init(),
+        body: Operations.AdminSignOutUser.Input.Body
+    ) async throws -> Operations.AdminSignOutUser.Output {
+        try await adminSignOutUser(Operations.AdminSignOutUser.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Unban a user (journaled)
+    ///
+    /// The user can sign in again, with the memberships and roles from before; ended sessions stay ended. The user gets a letter. Unbanning an active user changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/admin/users/{userId}/unban`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/unban/post(Admin_unbanUser)`.
+    public func adminUnbanUser(
+        path: Operations.AdminUnbanUser.Input.Path,
+        headers: Operations.AdminUnbanUser.Input.Headers = .init(),
+        body: Operations.AdminUnbanUser.Input.Body
+    ) async throws -> Operations.AdminUnbanUser.Output {
+        try await adminUnbanUser(Operations.AdminUnbanUser.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// List and search workspaces (journaled)
@@ -2301,7 +2373,7 @@ extension APIProtocol {
     }
     /// Register this device for push notifications
     ///
-    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke).
+    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke). A token that a newer live sign-in has registered stays with it, and the older session gets 403.
     ///
     /// - Remark: HTTP `POST /api/me/push-devices`.
     /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)`.

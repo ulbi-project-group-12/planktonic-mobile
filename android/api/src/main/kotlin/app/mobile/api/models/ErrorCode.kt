@@ -136,6 +136,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "auth.invalid_credentials")
     AUTH_PERIOD_INVALID_CREDENTIALS("auth.invalid_credentials"),
 
+    @SerialName(value = "auth.account_blocked")
+    AUTH_PERIOD_ACCOUNT_BLOCKED("auth.account_blocked"),
+
     @SerialName(value = "auth.too_many_login_attempts")
     AUTH_PERIOD_TOO_MANY_LOGIN_ATTEMPTS("auth.too_many_login_attempts"),
 
@@ -366,6 +369,9 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "admin.user_not_found")
     ADMIN_PERIOD_USER_NOT_FOUND("admin.user_not_found"),
+
+    @SerialName(value = "admin.user_protected")
+    ADMIN_PERIOD_USER_PROTECTED("admin.user_protected"),
 
     @SerialName(value = "admin.workspace_not_found")
     ADMIN_PERIOD_WORKSPACE_NOT_FOUND("admin.workspace_not_found"),
