@@ -174,8 +174,9 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - A name is one in the whole workspace, whatever the case, archived channels and ones the reader cannot see included. So a
   409 is said at the name, and only after a lost answer the lists are read too. The issues of a 400 go to their field.
 - A 403 takes the "+" away and a 404 the whole project, until lists asked for later say otherwise. If they
-  still allow it, the sheet says that the channel could not be created. Only the chats, the
-  search and the names go by it (`ChannelDirectory.chatProjects`): it is no list of projects, so tasks keep theirs.
+  still allow it, the sheet says that the channel could not be created. The chats, the
+  search and the names go by it (`ChannelDirectory.chatProjects`), and it closes the project's tasks too ("Access refused
+  elsewhere").
 - The wait of a 429 holds for every project and for a sheet opened later. Of two waits the later end counts.
 - "Cancel" drops the text, unless it may have made a channel (the reader closes the sheet to look at the list then) or
   another window still shows the sheet of the project, which has the same text. A
@@ -289,6 +290,22 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   source message off its cards until they are read again. A list answer never puts an older version over a
   newer row. A list asked before a task's own 404 does not bring its row back: the other rows are taken and the
   list is read once more (UL-1047).
+- **Access refused elsewhere** (UL-1092) closes "Projects" by the signals of "My work", also when its own reads do not go
+  through. The workspace, refused to any call that says so: lists, cards, pickers and the tasks under messages go, and the
+  section says "Workspace not found". One project: lists that lack it, that show a workspace admin outside it
+  (`canCreateChannel`) or whose channel list is a 404, and a refusal of its pickers, a save, a new task or a new channel,
+  since who may read tasks may do all of these. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
+  `impersonation.`; for the whole workspace too, `ChannelDirectory.isRefusal`), being offline, a timeout or a 5xx.
+  Everything has the moment its question was **asked**: after a refusal only an answer to a later question shows
+  anything, and a refusal older than what is on screen only has it read again. An event is no answer: the task it brings
+  shows under a message from before the refusal once a page asked later has the message. A message that comes live after
+  such a page shows its task without another one. What was taken is read once by itself, so
+  a stray refusal costs one read; then an event, a reconnect, later lists or the reader ask. A picker refused again
+  after that closes the project again and is not asked by itself any more, so nothing goes round. "My work" is asked after
+  the project's own reads. Typed text is kept as below. "Create task" in a lost project reads its list first and sends only
+  if that very read succeeds. The refusals belong to the sign-in (`UnsavedTasks`), not to a visit: whatever waits for a token
+  asks them before it leaves, however often the reader switches, and each visit starts with them. Only an answer asked after
+  a refusal was heard takes it back.
 - **Events** are hints: `task:updated` and `task:created` read the loaded list and the open card again, `project:removed`
   and `project:added` the project and the list of projects, a reconnect every list opened so far and the
   cards on screen. The realtime handler starts these
@@ -328,7 +345,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   after a lost answer** (UL-1062; the api and the web: UL-1022), by the rules of a group (UL-1060, above): the POST
   carries a `clientRequestId`, and `CreateAttempt` keeps it until it is known what was made, whatever text or
   project the form holds by then. There is one for each project's list and one for each message, as on the web, in
-  `UnsavedTasks`: for the sign-in, in memory only. A press sends one request, and never waits for a list.
+  `UnsavedTasks`: for the sign-in, in memory only. A press sends one request, and waits for a list only in a
+  project that was lost (UL-1092).
 - After a lost answer the sheet says that the task may exist, and the next press finds it. The 409
   `task.client_request_id_reused` means that an earlier version exists and this one was not made: the sheet offers
   "Open WEB-7", or says that the task cannot be opened (`taskKey: null`). Only a press after that makes a separate

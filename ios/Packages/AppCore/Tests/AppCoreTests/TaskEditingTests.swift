@@ -64,7 +64,7 @@ private actor EditServer {
     var list: (Int, String)?
     var columns = (200, "[\(EditServer.json(todo)),\(EditServer.json(review))]")
     var people = (200, #"[{"id":"\#(ada)","name":"Ada"},{"id":"\#(grace)","name":"Grace"}]"#)
-    var projects = #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":false}]"#
+    var projects = #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":true}]"#
     private var held: [String: [(arrived: Flag, release: Flag)]] = [:]
 
     static func json(_ column: TaskColumn) -> String {
@@ -709,8 +709,9 @@ struct TaskEditingTests {
         #expect(world.store.hasUnsaved("WEB-1"))
         // What never left cannot have changed anything.
         #expect(await world.reads() == reads + (failure == .offline ? 0 : 1))
-        #expect(await world.reads("\(projectPath)/columns") == columns + (failure == .noSuchColumn ? 1 : 0))
-        #expect(await world.reads("\(projectPath)/assignees") == people + (failure == .notAMember ? 1 : 0))
+        // A 403 is of the project, so all of it was read again.
+        #expect(await world.reads("\(projectPath)/columns") == columns + ([.noSuchColumn, .forbidden].contains(failure) ? 1 : 0))
+        #expect(await world.reads("\(projectPath)/assignees") == people + ([.notAMember, .forbidden].contains(failure) ? 1 : 0))
         try world.retry(.priority)
         await world.settled()
         #expect(await world.patches().count == (canRetry ? 2 : 1))
@@ -1765,8 +1766,9 @@ struct TaskEditingTests {
         }
         world.store.open(web)
         await world.quiet()
-        // The last loaded columns stay; the people were refused.
-        #expect(world.store.columns["WEB"]?.items?.count == 2)
+        // The people were refused, and all of the project with them until the card was read again. Refused again, it is
+        // about them alone.
+        #expect(world.store.columns["WEB"]?.items == nil)
         #expect(world.store.columns["WEB"]?.failure == .offline)
         #expect(world.store.people["WEB"]?.items == nil)
         #expect(world.shown != nil)

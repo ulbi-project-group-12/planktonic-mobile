@@ -305,7 +305,8 @@ public final class ChannelPins {
             tries.noteRefused()
             return loseChannel(askedAt: askedAt, toldTo: feed)
         }
-        let isRefusal = ChannelDirectory.isRefusal(error)
+        // Of the account too: this list alone is hidden then.
+        let isRefusal = ChannelDirectory.isRefusal(error) || error.isOfAccount
         guard reading?.askedAt == askedAt else {
             // The later one may have been answered before the access was lost, so the list goes now. One that is out goes
             // on: its success asks for another one.

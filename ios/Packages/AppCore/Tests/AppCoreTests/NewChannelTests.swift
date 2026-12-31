@@ -524,6 +524,17 @@ struct NewChannelTests {
         #expect(sheet.failure == nil)
     }
 
+    /// A 403 of the account says nothing of the project.
+    @Test func aRefusalOfTheAccountTakesNothing() async throws {
+        let world = await ChannelWorld()
+        await world.server.set(listStatus: 500)
+        await world.server.next(.refused(403, #"{"statusCode":403,"code":"auth.email_not_verified","message":"No"}"#))
+        let sheet = try world.sheet("new")
+        await sheet.submit()
+        #expect(sheet.access == .open && sheet.failure == .refused && sheet.canSubmit)
+        #expect(world.directory.tasks?.block(of: "WEB") == nil)
+    }
+
     /// A 404: nothing of the project shows in the chats, and tasks are not told of a project list.
     @Test func aProjectThatIsGoneShowsNothing() async throws {
         let world = await ChannelWorld()

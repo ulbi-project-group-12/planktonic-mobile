@@ -55,6 +55,8 @@ public final class TaskLedger {
     private var known: [String: Known] = [:]
     /// By project key and by task key: a project key has no "-".
     private var losses: [String: Loss] = [:]
+    /// When the workspace was refused last: what was asked before shows nothing.
+    fileprivate private(set) var refusedAt = 0
     @ObservationIgnored private(set) var moment = 0
     @ObservationIgnored private let channels = NSHashTable<ChannelTasks>.weakObjects()
 
@@ -136,6 +138,17 @@ public final class TaskLedger {
         for (channel, ids) in rows { channel.feed?.rereadTasks(of: ids) }
     }
 
+    /// The workspace was refused: no message shows a task until a page asked for later has it.
+    func refuse(rereads: Bool) {
+        refusedAt = tick()
+        if rereads { rereadRefused() }
+    }
+
+    /// Reads the rows again that the refusal of the workspace left without their tasks.
+    func rereadRefused() {
+        for channel in channels.allObjects { channel.feed?.rereadTasks(of: channel.rows(askedBefore: refusedAt)) }
+    }
+
     /// The reader came into a project: messages may have tasks that no page brought before.
     func regained() {
         for channel in channels.allObjects { channel.feed?.rereadAllTasks() }
@@ -177,8 +190,10 @@ final class ChannelTasks {
     private var added: [String: [String: Added]] = [:]
     /// Of a page asked for before it nothing is taken.
     @ObservationIgnored private var readableFrom = 0
-    /// No page came since the refusal.
-    @ObservationIgnored private var awaitsPage = false
+    /// When the newest page was asked for.
+    @ObservationIgnored private var readAt = 0
+    /// Since when the channel is readable, as far as known: the last refusal of it, or of the workspace.
+    private var openFrom: Int { max(readableFrom, ledger.refusedAt) }
     @ObservationIgnored weak var feed: MessageFeed?
     let ledger: TaskLedger
 
@@ -189,7 +204,8 @@ final class ChannelTasks {
 
     func shown(_ messageID: String) -> [MessageTask] {
         let id = messageID.lowercased()
-        guard let page = pages[id] else { return [] }
+        // Also for what an event has added since: only a page says that the reader may see it.
+        guard let page = pages[id], page.asked >= ledger.refusedAt else { return [] }
         var tasks: [String: MessageTask] = [:]
         for task in page.tasks where ledger.shows(task, asked: page.asked) {
             tasks[task.key] = ledger.newest(task, asked: page.asked)
@@ -222,15 +238,20 @@ final class ChannelTasks {
     /// after a refusal, until a page: the message may be one from before, and only a page says what may show.
     @discardableResult
     func begin(_ messageID: String) -> Bool {
-        guard !awaitsPage else { return false }
+        guard readAt >= openFrom else { return false }
         let id = messageID.lowercased()
-        if pages[id] == nil { pages[id] = Page(asked: readableFrom, tasks: []) }
+        if pages[id] == nil { pages[id] = Page(asked: openFrom, tasks: []) }
         return true
     }
 
     /// A history page came, whatever messages it has.
     func noteRead(asked: Int) {
-        if asked >= readableFrom { awaitsPage = false }
+        readAt = max(readAt, asked)
+    }
+
+    /// The message was read before the workspace was refused, and not since.
+    func awaitsPage(_ messageID: String) -> Bool {
+        pages[messageID.lowercased()].map { $0.asked < ledger.refusedAt } ?? false
     }
 
     /// The rows are these now.
@@ -242,7 +263,6 @@ final class ChannelTasks {
     /// The channel was refused, or is not listed: nothing shows until a page asked for later.
     func refuse() {
         readableFrom = ledger.tick()
-        awaitsPage = true
         pages = [:]
         added = [:]
     }
@@ -259,6 +279,10 @@ final class ChannelTasks {
 
     fileprivate var shownProjects: Set<String> {
         Set(pages.keys.flatMap { shown($0).map(\.projectKey) })
+    }
+
+    fileprivate func rows(askedBefore moment: Int) -> Set<String> {
+        Set(pages.filter { id, page in page.asked < moment && !(page.tasks.isEmpty && added[id] == nil) }.keys)
     }
 
     fileprivate func rows(of scope: String) -> Set<String> {

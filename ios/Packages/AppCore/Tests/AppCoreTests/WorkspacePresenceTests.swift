@@ -19,6 +19,8 @@ private actor Server: ClientTransport {
     private(set) var asked: [String] = []
     private(set) var listsAsked = 0
     private var waiting: [Int: CheckedContinuation<Answer, Never>] = [:]
+    private var expected: [Int: (count: Int, end: CheckedContinuation<Void, Never>)] = [:]
+    private var readers = 0
     private var heldLists: [(path: String, continuation: CheckedContinuation<Void, Never>)] = []
     private var projects: [String] = []
     var held: Int { heldLists.count }
@@ -53,8 +55,26 @@ private actor Server: ClientTransport {
 
     /// The reads that reached the server, once there are at least [count].
     func reads(atLeast count: Int) async -> Int {
-        for _ in 0..<4_000 where asked.count < count { try? await Task.sleep(for: .milliseconds(1)) }
+        guard asked.count < count else { return asked.count }
+        readers += 1
+        let id = readers
+        // The read itself ends the wait: the app needs many turns on the main actor for it, which other suites keep busy.
+        // The limit only keeps a broken test from hanging.
+        let limit = Task {
+            try await Task.sleep(for: .seconds(300))
+            expected.removeValue(forKey: id)?.end.resume()
+        }
+        await withCheckedContinuation { expected[id] = (count, $0) }
+        limit.cancel()
         return asked.count
+    }
+
+    private func noteRead(_ path: String) {
+        asked.append(path)
+        for (id, one) in expected where one.count <= asked.count {
+            expected[id] = nil
+            one.end.resume()
+        }
     }
 
     func send(
@@ -63,7 +83,7 @@ private actor Server: ClientTransport {
         let path = request.path ?? ""
         if path.hasSuffix("/presence") {
             let index = asked.count
-            asked.append(path)
+            noteRead(path)
             switch await withCheckedContinuation({ waiting[index] = $0 }) {
             case .online(let ids):
                 return Self.json(200, #"{"onlineUserIds":[\#(ids.sorted().map { "\"\($0)\"" }.joined(separator: ","))]}"#)

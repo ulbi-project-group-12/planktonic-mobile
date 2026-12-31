@@ -64,7 +64,9 @@ final class CreateAttempt<Content: Equatable & Sendable> {
         fileprivate var isTold: Bool
     }
 
-    private(set) var isSending = false
+    /// The content that is on its way.
+    private(set) var underWay: Content?
+    var isSending: Bool { underWay != nil }
     /// Everything sent under the key without a clear answer: any one of it may have been made.
     private(set) var unanswered: [Content] = []
     private var earlier: Earlier?
@@ -124,7 +126,7 @@ final class CreateAttempt<Content: Equatable & Sendable> {
         self.key = key
         untold = nil
         earlier = nil
-        isSending = true
+        underWay = content
         sends += 1
         return Sending(key: key, content: content, number: sends)
     }
@@ -162,14 +164,14 @@ final class CreateAttempt<Content: Equatable & Sendable> {
     /// False for an answer from before `clear`.
     private func finish(_ sending: Sending) -> Bool {
         guard isSending, sending.number == sends else { return false }
-        isSending = false
+        underWay = nil
         return true
     }
 
     /// The sign-in is over: nothing of it is kept, and an answer still on its way changes nothing.
     func clear() {
         sends += 1
-        isSending = false
+        underWay = nil
         unanswered = []
         earlier = nil
         key = nil
