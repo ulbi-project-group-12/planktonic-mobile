@@ -565,6 +565,161 @@ class TaskAccessTest {
         }
     }
 
+    /** The press was for the project as it was before. Another one sends. */
+    @Test
+    fun aNewTaskThatWaitedThroughALossIsNotSentByItself() = runTest {
+        val process = process()
+        process.viewModel.pickProject("WEB")
+        advanceUntilIdle()
+        process.viewModel.startNewTask()
+        process.viewModel.updateNewTaskTitle("typed")
+        val token = CompletableDeferred<Unit>()
+        var left = 0
+        process.taskApi.create = { _, key, request ->
+            val asked = askedNow()
+            token.await()
+            asked.ensureMayLeave()
+            left++
+            task(project = key, number = 9, title = request.title)
+        }
+        process.viewModel.submitNewTask()
+        runCurrent()
+        tell(process, isWorkspace = false)
+        // Not further: the press has a time limit of its own.
+        runCurrent()
+        assertShown(process, web, core)
+        token.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(0, left)
+        assertEquals("typed", process.sheet?.title)
+        process.viewModel.submitNewTask()
+        advanceUntilIdle()
+        assertEquals(1, left)
+    }
+
+    /** Which projects the reader was in is what the newest list says, also when an older one answers after it. */
+    @Test
+    fun anOlderListOfTheProjectsChangesNothing() = runTest {
+        val process = TasksProcess(testScheduler)
+        process.signedInto("team")
+        process.currentWorkspace.set("team")
+        advanceUntilIdle()
+        val older = process.tasks.asking()
+        process.tasks.keepProjects("team", setOf("WEB", "CORE"))
+        process.tasks.keepProjects("team", setOf("CORE"), older)
+        assertNull(process.now.block("WEB"))
+        process.tasks.keepProjects("team", setOf("CORE"))
+        assertEquals(TaskFailure.PROJECT_GONE, process.now.block("WEB"))
+    }
+
+    /** The access is back by one read, and the list's own failed just then: the next list of the projects has it asked again. */
+    @Test
+    fun whatIsEmptyByItsOwnFailureIsReadWithTheNextProjects() = runTest {
+        val process = process()
+        val list = process.taskApi.list
+        process.taskApi.list = { _, _ -> throw httpError(503) }
+        tell(process, isWorkspace = false)
+        advanceUntilIdle()
+        assertNotNull("the card let the reader in", process.now.item(web))
+        assertNull(process.now.rows("WEB"))
+        process.taskApi.list = list
+        refresh(process)
+        advanceUntilIdle()
+        assertNotNull(process.now.rows("WEB"))
+    }
+
+    /** An event names no reason, and the reads that would have say nothing about the reader. */
+    @Test
+    fun aClosedProjectSaysSoWhenItsReadsFailOtherwise() = runTest {
+        val process = process()
+        process.taskApi.list = { _, _ -> throw httpError(503) }
+        process.taskApi.byKey = { _, _, _ -> throw httpError(503) }
+        process.tasks.projectRemoved("team", "WEB")
+        advanceUntilIdle()
+        assertHidden(process, web)
+        assertEquals(TaskFailure.PROJECT_GONE, process.now.lists["WEB"]?.failure)
+        assertEquals(TaskFailure.PROJECT_GONE, process.now.cards[web.taskKey]?.failure)
+    }
+
+    /** Each save is asked for by the reader, so what a refusal takes is read again after the tenth as after the first. */
+    @Test
+    fun everyRefusedSaveHasTheProjectReadAgain() = runTest {
+        val process = process()
+        process.taskApi.update = { _, _, _ -> refuse(403, "task.write_forbidden") }
+        repeat(10) {
+            save(process)
+            advanceUntilIdle()
+            assertNotNull("save $it", process.now.rows("WEB"))
+        }
+    }
+
+    @Test
+    fun moreRefusalsOfAClosedProjectAskNothing() = runTest {
+        val process = process()
+        process.taskApi.list = { _, _ -> throw httpError(503) }
+        process.taskApi.byKey = { _, _, _ -> throw httpError(503) }
+        tell(process, isWorkspace = false)
+        advanceUntilIdle()
+        val before = process.requests
+        repeat(3) { tell(process, isWorkspace = false); advanceUntilIdle() }
+        assertEquals(before, process.requests)
+    }
+
+    /** The reads that go by themselves are spent, the last is out since before a refusal, and then the access is back. */
+    @Test
+    fun anAnswerThatIsWorthNothingIsNotWaitedFor() = runTest {
+        for (refusals in 1..8) {
+            val process = process()
+            val answers = mutableListOf<CompletableDeferred<Unit>>()
+            process.taskApi.list = { _, key -> CompletableDeferred<Unit>().also(answers::add).await(); listOf(task(project = key)) }
+            process.taskApi.byKey = { _, _, _ -> throw httpError(503) }
+            repeat(refusals) {
+                // Asked before the refusal of the round before, so it opens nothing; the read after it goes out.
+                if (it > 1) answers.last().complete(Unit)
+                runCurrent()
+                tell(process, isWorkspace = false)
+                runCurrent()
+            }
+            process.tasks.keepProjects("team", setOf("WEB", "CORE"))
+            repeat(3) { runCurrent(); answers.forEach { it.complete(Unit) } }
+            advanceUntilIdle()
+            assertNotNull("$refusals refusals", process.now.rows("WEB"))
+        }
+    }
+
+    /** The save was out when the project closed: that it is refused as well is one more refusal, for what was asked meanwhile. */
+    @Test
+    fun aLateRefusalOfASaveCounts() = runTest {
+        val process = process()
+        val save = CompletableDeferred<Unit>()
+        process.taskApi.update = { _, _, _ -> save.await(); refuse(403, "task.write_forbidden") }
+        save(process)
+        runCurrent()
+        val held = hold(process)
+        tell(process, isWorkspace = false)
+        runCurrent()
+        val never = CompletableDeferred<Unit>()
+        save.complete(Unit)
+        runCurrent()
+        process.taskApi.list = { _, _ -> never.await(); emptyList() }
+        process.taskApi.byKey = { _, _, _ -> never.await(); task() }
+        held.complete(Unit)
+        runCurrent()
+        assertHidden(process, web)
+    }
+
+    @Test
+    fun theTextOfASaveRefusedWithItsProjectStays() = runTest {
+        val process = process()
+        var sent = 0
+        process.taskApi.update = { _, _, _ -> sent++; refuse(404, "project.not_found") }
+        save(process, TaskFieldValue.Title("typed"))
+        advanceUntilIdle()
+        assertShown(process, web, core)
+        assertEquals("typed", process.now.drafts["WEB-1"]?.get(TaskField.TITLE)?.text)
+        assertEquals("only the reader sends it again", 1, sent)
+    }
+
     @Test
     fun aRefusalOfTheMessageATaskIsMadeFromHidesNothing() = runTest {
         val process = process()
