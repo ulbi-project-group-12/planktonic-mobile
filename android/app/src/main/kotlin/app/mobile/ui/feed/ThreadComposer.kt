@@ -761,7 +761,7 @@ class ThreadComposers @Inject constructor(
                 over.forEach { drafts.replyIsOver(it.channelId, it.slot, it.id) }
                 unsent.groupBy { it.channelId to it.slot }.forEach { (thread, rows) -> of(thread.first, thread.second)?.restore(rows) }
                 heard.clear()
-                composers.values.filter { it.isHeld && it.channelId in overdue && !isOpen(it.channelId) }.forEach { it.giveUpHeld() }
+                composers.values.filter { it.isHeld && it.channelId in overdue && !isOpen(it.channelId) && !waits(it.channelId) }.forEach { it.giveUpHeld() }
                 restoredFor.value = restored.signIn
             }
         }
@@ -775,6 +775,9 @@ class ThreadComposers @Inject constructor(
 
     /** A list of this process names it, and nothing was refused since. */
     private fun isOpen(channelId: String) = conversations.isNamed(channelId) && channelId !in messages.closedChannels
+
+    /** Its whole workspace is refused (UL-1100): no last attempt gives a reply up, and it goes when the workspace is open again. */
+    private fun waits(channelId: String) = messages.closedChannels.workspaceOf(channelId) != null
 
     override suspend fun sendReplies(channelId: String, last: Boolean): DrainResult = signIns.boundOr(DrainResult.Done) {
         withContext(Dispatchers.Main.immediate) {
@@ -794,6 +797,7 @@ class ThreadComposers @Inject constructor(
                 }
                 val isReady = isConfirmed && isOpen(channelId)
                 if (!isReady && !last) return@withContext DrainResult.Retry
+                if (!isReady && waits(channelId)) return@withContext DrainResult.Done
                 if (restoredFor.value != signIn) overdue += channelId.lowercase()
                 all().filter { it.isHeld }.forEach { if (isReady) it.sendHeld() else it.giveUpHeld() }
             }

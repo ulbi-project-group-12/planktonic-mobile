@@ -930,13 +930,15 @@ class MessageRepository @Inject constructor(
 
     /**
      * The channel, which may have nothing here, is of a refused workspace or may be: nobody can place it, or Room cannot say. Not one that a page
-     * has let in since. Changes nothing, unlike [isHeld].
+     * has let in since. Changes nothing, unlike [isHeld]. [workspaceId]: the server's id of its workspace, if that is known. It counts also when only
+     * the id is left of a refused workspace: without it nobody is suspected then, since the channel may be of a workspace that was joined just now.
      */
-    suspend fun isOfRefused(channelId: String): Boolean {
-        if (closedChannels.workspaces.value.isEmpty()) return false
+    suspend fun isOfRefused(channelId: String, workspaceId: String? = null): Boolean {
         val id = channelId.lowercase()
+        if (closedChannels.workspaces.value.isEmpty() && closedChannels.refusedSlugOf(workspaceId) == null) return false
         val slug = orNull { dao.workspaceOf(id) } ?: plaques.placeOf(id)
         // Looked at after Room has answered: the workspace may be open by now.
+        if (slug == null) closedChannels.refusedSlugOf(workspaceId)?.let { return reactions.unasked(listOf(id), it).isNotEmpty() }
         return (if (slug == null) closedChannels.workspaces.value.isNotEmpty() else closedChannels.isRefusedWorkspace(slug)) && reactions.unasked(listOf(id), slug).isNotEmpty()
     }
 
@@ -1640,7 +1642,8 @@ class MessageRepository @Inject constructor(
      * One pass over the channel's queue, oldest first. A refusal (400/403/404/409) fails that message
      * for good and the pass goes on; a network error, a 401 the refresh did not cure, a 429, a 5xx,
      * an answer that cannot be read or a failure of Room stops the pass for a later retry, so the order
-     * of what is left stays; the [last] pass gives that up instead. A closed channel stops it too (UL-1077): what is written there waits,
+     * of what is left stays; the [last] pass gives that up instead, unless the whole workspace is refused (UL-1100): what waits for that has
+     * no worker any more, and goes by [sendAtOpening] or [resumeSending]. A closed channel stops it too (UL-1077): what is written there waits,
      * since a refusal that comes late closes a channel for no longer than one read. An exception here would fail the
      * worker and all that wait behind it. A pass ends with its sign-in: what is left was written by
      * the user who signed out, and goes with the account. One pass of a channel at a time: another one waits for its end, and looks
@@ -1650,11 +1653,17 @@ class MessageRepository @Inject constructor(
 
     /**
      * The closed channel is open again: a pass beside those of the worker, whose pause may be long by now (UL-1079). It is none of the
-     * worker's attempts and gives nothing up: what it cannot send waits for the worker. Nothing goes out while the server's limit
+     * worker's attempts and gives nothing up: what it cannot send waits for the worker, which is asked for if there is none any more. Nothing goes out while the server's limit
      * runs, or while a removal or a leave of the channel is not settled.
      */
     suspend fun sendAtOpening(channelId: String) {
-        pass(channelId, last = false) { sendLimit.left(clock.elapsedRealtime()) == 0L && pendingRemovals.of(channelId) == null }
+        val result = pass(channelId, last = false) { sendLimit.left(clock.elapsedRealtime()) == 0L && pendingRemovals.of(channelId) == null }
+        if (result != DrainResult.Retry) return
+        try {
+            scheduler.resume(channelId)
+        } catch (_: Exception) {
+            // [resumeSending] asks for it at the next connect.
+        }
     }
 
     /** [maySend] is asked before each message, and once more as its request goes out. */
@@ -1674,9 +1683,9 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    /** The messages show "not sent", and the user can send them again. */
+    /** The messages show "not sent", and the user can send them again. Those of a refused workspace go on waiting, without a worker. */
     private suspend fun SignedIn.giveUp(channelId: String): DrainResult {
-        write { dao.failPending(channelId) }
+        if (closedChannels.workspaceOf(channelId) == null) write { dao.failPending(channelId) }
         return DrainResult.Done
     }
 

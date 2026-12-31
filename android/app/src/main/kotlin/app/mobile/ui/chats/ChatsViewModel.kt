@@ -261,7 +261,8 @@ class ChatsViewModel @Inject constructor(
         // An open "New message" names nobody of a refused workspace. What was ticked and typed stays, and the people are read again on the return.
         viewModelScope.launch {
             var before = emptySet<String>()
-            closedChannels.workspaces.map { it.keys }.distinctUntilChanged().collect { refused ->
+            // The closings too: a return may follow before this has seen the refusal.
+            combine(closedChannels.workspaces, closedChannels.closingsTold) { refused, closings -> refused.keys to closings }.distinctUntilChanged().collect { (refused, _) ->
                 val slug = form?.slug
                 val isBack = slug in before && slug !in refused
                 before = refused

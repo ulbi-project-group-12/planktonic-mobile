@@ -1057,8 +1057,13 @@ class FeedViewModel @Inject constructor(
         // open again, and nobody of before is offered.
         viewModelScope.launch {
             slug.filterNotNull().collectLatest { current ->
-                messages.closedChannels.workspaces.map { current in it }.distinctUntilChanged().collectLatest { isRefused ->
-                    if (isRefused) return@collectLatest roster.forget()
+                val closed = messages.closedChannels
+                var seen = closed.closingsOf(current)
+                // The closings too: a return may follow before this has seen the refusal.
+                combine(closed.workspaces, closed.closingsTold) { _, _ -> closed.isRefusedWorkspace(current) to closed.closingsOf(current) }.distinctUntilChanged().collectLatest { (isRefused, closings) ->
+                    if (closings != seen) roster.forget()
+                    seen = closings
+                    if (isRefused) return@collectLatest
                     try {
                         messages.refreshMembers(current)
                     } catch (cancelled: CancellationException) {

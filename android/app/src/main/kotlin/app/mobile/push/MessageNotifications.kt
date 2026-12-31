@@ -53,7 +53,7 @@ class ClosedChannelNotifications @Inject constructor(
                 // Each at once: while the next one is looked up the workspace may open, and what is shown from then on stays.
                 for ((channelId, workspaceId) in MessageNotifications.shown(context)) {
                     val isOther = { workspaceId != null && closedChannels.isOtherWorkspaceId(workspaceId) }
-                    if (channelId in closedChannels || messages.isOfRefused(channelId) && !isOther()) MessageNotifications.cancel(context, channelId)
+                    if (channelId in closedChannels || messages.isOfRefused(channelId, workspaceId) && !isOther()) MessageNotifications.cancel(context, channelId)
                 }
             }
         }

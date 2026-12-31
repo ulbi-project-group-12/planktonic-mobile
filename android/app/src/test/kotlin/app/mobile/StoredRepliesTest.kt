@@ -162,6 +162,30 @@ class StoredRepliesTest {
         }
     }
 
+    /** The worker has no attempt left while the workspace is refused, also when the disk was not read by then (UL-1100). */
+    @Test
+    fun theLastAttemptGivesNoReplyUpInARefusedWorkspace() {
+        for ((isDiskSlow, isRefusedLate) in listOf(false to false, true to false, true to true)) world {
+            base.dao.drafts.value = listOf(row("one", 1))
+            val projects = base.workspaceApi.projects
+            base.workspaceApi.projects = { throw httpError(404, "{\"code\":\"workspace.not_found\"}") }
+            if (isDiskSlow) base.dao.draftFailure = IOException("busy")
+            val next = Process(this)
+            if (!isRefusedLate) next.messages.reactions.refuseWorkspace("team", listOf(base.channel))
+            val pass = next.scope.async { next.composers.sendReplies(base.channel, last = true) }
+            settle()
+            assertEquals(DrainResult.Done, pass.getCompleted())
+            if (isRefusedLate) next.messages.reactions.refuseWorkspace("team", listOf(base.channel))
+            base.dao.draftFailure = null
+            settle()
+            base.workspaceApi.projects = projects
+            assertEquals(listOf("one…") to 0, next.lines() to api.created.size)
+            next.list()
+            assertEquals(listOf("one"), bodies())
+            assertTrue(next.unsent().isEmpty())
+        }
+    }
+
     /** Each failure is on the disk at once, and the next process shows it as it was. */
     @Test
     fun aFailedReplyComesBackWithItsKindOfFailure() {

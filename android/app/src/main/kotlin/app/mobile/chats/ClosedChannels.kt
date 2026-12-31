@@ -315,6 +315,14 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     fun closingsOf(slug: String): Int = workspaceClosings[slug] ?: 0
 
+    private val closingsToldState = MutableStateFlow(workspaceClosings)
+
+    /**
+     * [workspaceClosings] as news, told after [workspaces]: a workspace that was closed and opened before anybody looked is the same as before
+     * there, and another one here.
+     */
+    val closingsTold: StateFlow<Map<String, Int>> = closingsToldState.asStateFlow()
+
     /** By slug, when the newest refusal of a workspace was heard in this process, open again or not. */
     @Volatile
     private var workspacesRefusedAt = emptyMap<String, Long>()
@@ -339,7 +347,10 @@ class ClosedChannels(private val file: SecretFile? = null) {
      * By the server's id [id], as a push names it. Also of a workspace that was gone when an earlier process ended: that is not in [workspaces],
      * and ends with the first list that has it. Not of one whose id nobody knew.
      */
-    fun isRefusedWorkspaceId(id: String): Boolean = refusedWorkspaceIds.containsValue(id.lowercase())
+    fun isRefusedWorkspaceId(id: String): Boolean = refusedSlugOf(id) != null
+
+    /** The slug that goes with the server's id [id] of a refused workspace, see [isRefusedWorkspaceId]. */
+    fun refusedSlugOf(id: String?): String? = id?.lowercase()?.let { wanted -> refusedWorkspaceIds.entries.firstOrNull { it.value == wanted }?.key }
 
     /** [id] is certainly none of the refused ones: the ids of all of them are known. */
     fun isOtherWorkspaceId(id: String): Boolean = !isRefusedWorkspaceId(id) && refusedWorkspaceIds.keys.containsAll(workspaces.value.keys)
@@ -370,6 +381,7 @@ class ClosedChannels(private val file: SecretFile? = null) {
         for (slug in workspaces.keys - workspacesState.value.keys) workspaceClosings += slug to closingsOf(slug) + 1
         workspacesRefusedAt += workspaces
         workspacesState.value = workspaces.toMap()
+        closingsToldState.value = workspaceClosings
         closingsState.value = refused.toMap()
         if (idsState.value != ids) idsState.value = ids.toSet()
         // After [ids]: whoever hears of it finds the channel open.

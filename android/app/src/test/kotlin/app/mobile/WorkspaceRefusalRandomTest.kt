@@ -128,7 +128,7 @@ class WorkspaceRefusalRandomTest {
                 }
                 // One that has nothing here and no row has nothing to show.
                 val here = world.slugs.flatMap { world.db.conversationDao().workspaceRows(it) }.map { it.id }.toSet()
-                for (each in world.all) if (world.mustBeClosed(each) && ("$each" in here && world.slugOf(each) !in world.forgotten || world.rows(each).any { it.id != null })) assertTrue("$where\n${world.all.indexOf(each)} shows", "$each" in world.process.closed)
+                for (each in world.all) if (world.mustBeClosed(each) && ("$each" in here && world.slugOf(each) !in world.forgotten || world.rows(each).any { it.id != null && it.body !in world.takenInForgotten })) assertTrue("$where\n${world.all.indexOf(each)} shows", "$each" in world.process.closed)
                 if (world.mustBeClosed(open)) assertEquals(where, emptyList<String>(), world.process.feed.items.value.orEmpty().map { it.body })
                 assertEquals("$where\nleft for a closed workspace", emptyList<String>(), world.leaked)
                 world.check(sent, world.process.messages.lostTexts.all.value.map { it.text }, where)

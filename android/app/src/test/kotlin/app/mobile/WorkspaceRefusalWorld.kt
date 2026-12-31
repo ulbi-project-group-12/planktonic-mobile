@@ -130,6 +130,9 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
     /** When the newest "no such channel" was heard while its workspace was not refused, or nobody knew of which it is: the word on the channel itself, which may take its texts. */
     val lostAloneAt = mutableMapOf<UUID, Int>()
 
+    /** Texts that the server took in a forgotten workspace, where the app knows of no refusal: the reader's own, and theirs to see. */
+    val takenInForgotten = mutableSetOf<String>()
+
     /** Sent to a workspace that had been refused, by what the app had heard. */
     val leaked = mutableListOf<String>()
 
@@ -210,7 +213,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
                         .copy(id = idOf("$channelId $seq"), channelId = channelId).also { fake.server += it }
                 }
                 stored.copy(reactions = null, thread = null, tasks = null)
-            }
+            }.also { if (slugOf(channelId) in forgotten) takenInForgotten += it.body }
         }
     }
 
@@ -278,8 +281,9 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         val projects = ProjectRepository()
         private val tasksApi = FakeTasksApi()
         val tasks = TaskRepository(SessionApi(tasksApi), SessionApi(tasksApi), tokens.signIns, scope, attempts = TaskAttempts { test.testScheduler.currentTime })
+        val scheduler = FakeSendScheduler()
         val messages = MessageRepository(
-            db.messageDao(), SessionApi(messagesApi), SessionApi(workspaceApi), db.currentUserDao(), FakeSendScheduler(), Clock { test.testScheduler.currentTime },
+            db.messageDao(), SessionApi(messagesApi), SessionApi(workspaceApi), db.currentUserDao(), scheduler, Clock { test.testScheduler.currentTime },
             tokens.signIns, departed, removals, plaques = tasks.plaques, closedChannels = closed, tasks = tasks,
         )
         val presence = PresenceRepository(SessionApi(workspaceApi), tokens.signIns, scope, tasks)

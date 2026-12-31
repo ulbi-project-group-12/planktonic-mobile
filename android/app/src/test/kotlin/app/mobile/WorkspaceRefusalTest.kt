@@ -4,6 +4,8 @@ import android.app.Application
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ChannelAsk
 import app.mobile.chats.ClosedChannels
+import app.mobile.chats.DrainResult
+import app.mobile.data.local.MessageStatus
 import app.mobile.chats.ReactionLedger
 import app.mobile.chats.SavedRepository
 import app.mobile.chats.SendResult
@@ -590,11 +592,20 @@ class WorkspaceRefusalTest {
 
     /** The app in front gets pushes and shows them itself. */
     private inner class Shade(private val world: WorkspaceRefusalWorld) {
-        private val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>().also {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>().also {
             org.robolectric.Shadows.shadowOf(it).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
             MessageNotifications.createChannel(it)
         }
         private val manager = context.getSystemService(android.app.NotificationManager::class.java)
+
+        fun shown() = manager.activeNotifications.map { it.tag }.toSet()
+
+        /** One that is there already: of the app, or without a workspace, as FCM's own ones are. */
+        fun show(channel: String, slug: String?) = if (slug == null) {
+            manager.notify(channel, 0, android.app.Notification.Builder(context, MessageNotifications.CHANNEL).setSmallIcon(1).build())
+        } else {
+            MessageNotifications.show(context, "Ada", "secret", mapOf("type" to "message", "channelId" to channel, "workspaceId" to "${idOf(slug)}"))
+        }
 
         /** Shows the push of [channel] of the workspace [slug], in this process. It asks Room, which needs the scheduler of the test. */
         fun shows(slug: String, channel: String = "${idOf("$slug brand new")}"): Boolean {
@@ -1103,6 +1114,117 @@ class WorkspaceRefusalTest {
         isClosed()
     }
 
+    /** The worker has no attempt left while the workspace is refused: the text waits without one, and goes on the return. */
+    @Test
+    fun theLastAttemptGivesNothingUpInARefusedWorkspace() {
+        for (isRestarted in listOf(false, true)) world {
+            disconnect()
+            memberOf -= "team"
+            people("team")
+            later(1)
+            process.messages.send("${team[0]}", "waits")
+            assertEquals("no worker goes on", DrainResult.Done, process.messages.drain("${team[0]}", last = true))
+            suspend fun waiting() = rows(team[0]).filter { it.id == null }.map { it.body to it.status }
+            assertEquals(listOf("waits" to MessageStatus.PENDING), waiting())
+            if (isRestarted) restart()
+            connect()
+            later(60_000)
+            assertEquals(DrainResult.Done, process.messages.drain("${team[0]}", last = true))
+            assertEquals(listOf("waits" to MessageStatus.PENDING), waiting())
+            assertNull(asked["${team[0]} send"])
+            memberOf += "team"
+            later(120_000)
+            assertEquals(1, asked["${team[0]} send"])
+            assertEquals(0, waiting().size)
+        }
+    }
+
+    /** Its worker may have ended while the workspace was refused. */
+    @Test
+    fun whatTheOpeningCannotSendGetsAWorker() = world {
+        disconnect()
+        memberOf -= "team"
+        people("team")
+        later(1)
+        process.messages.send("${team[0]}", "waits")
+        process.messages.drain("${team[0]}", last = true)
+        failing += "${team[0]} send"
+        process.scheduler.resumed.clear()
+        list("team")
+        later(1)
+        assertEquals("not while it is refused", emptyList<String>(), process.scheduler.resumed)
+        memberOf += "team"
+        list("team")
+        later(1)
+        assertEquals(1, asked["${team[0]} send"])
+        assertEquals(listOf("${team[0]}"), process.scheduler.resumed)
+        failing.clear()
+        assertEquals(DrainResult.Done, process.messages.drain("${team[0]}"))
+        assertEquals(2, asked["${team[0]} send"])
+    }
+
+    /** Only the server id is left of it. FCM's own one tells no workspace, and may be of one that was joined just now. */
+    @Test
+    fun aRecordedNotificationOfAWorkspaceThatIsGoneGoesAtTheStart() = world {
+        val shade = Shade(this)
+        dropsLeft = true
+        memberOf -= "team"
+        disconnect()
+        for (table in listOf("messages", "conversations")) db.openHelper.writableDatabase.execSQL("DELETE FROM $table")
+        people("team")
+        later(1)
+        process.workspaces.refresh()
+        process.messages.reactions.forget(team.map { "$it" })
+        restart()
+        later(1)
+        assertEquals(emptySet<String>(), process.closed.workspaces.value.keys)
+        val (ofTeam, ofOther, unknown) = listOf("a", "b", "c").map { "${idOf("brand new $it")}" }
+        shade.show(ofTeam, "team")
+        shade.show(ofOther, "other")
+        shade.show(unknown, null)
+        ClosedChannelNotifications(shade.context, process.closed, process.messages, process.scope).start()
+        later(1)
+        assertEquals(setOf(ofOther, unknown), shade.shown())
+    }
+
+    /** Its page speaks for the channel, also when the notification names the workspace and no list has had the channel. */
+    @Test
+    fun aRecordedNotificationOfAChannelThatItsPageOpenedStays() = world {
+        val shade = Shade(this)
+        disconnect()
+        val (opened, unknown) = listOf("a", "b").map { "${idOf("brand new $it")}" }
+        memberOf -= "team"
+        people("team")
+        later(1)
+        val ledger = process.messages.reactions
+        ledger.refuse(opened, app.mobile.chats.ChannelAsk.Page)
+        ledger.take(opened, emptyList(), ledger.nextMoment())
+        listOf(opened, unknown).forEach { shade.show(it, "team") }
+        ClosedChannelNotifications(shade.context, process.closed, process.messages, process.scope).start()
+        later(1)
+        assertEquals(setOf(opened), shade.shown())
+    }
+
+    /** In one step, so that no screen sees the workspace closed. */
+    @Test
+    fun aReturnThatNobodySawClosedReadsThePeopleAgainToo() = world {
+        disconnect()
+        process.feed.askMentionable()
+        process.chats.startNewMessage()
+        later(1)
+        assertNotNull(process.feed.mentionable.value)
+        assertEquals(1, sheet().members.size)
+        asked.clear()
+        personOf = { "$it renamed" }
+        process.messages.reactions.refuseWorkspace("team", emptyList())
+        process.closed.onWorkspaceListed("team", emptyList(), process.closed.nextMoment())
+        later(1)
+        assertNull(process.feed.mentionable.value)
+        assertTrue("team renamed" in process.feed.memberNames.value.values)
+        assertEquals(listOf("team renamed"), sheet().members.map { it.name })
+        assertEquals("one for each", 2, asked["team members"])
+    }
+
     @Test
     fun theNextProcessShowsNothingBeforeItsOwnRead() = world {
         memberOf -= "team"
@@ -1424,6 +1546,7 @@ class WorkspaceRefusalTest {
     /** Asked for before the refusal, and answered when the workspace is open again. */
     @Test
     fun peopleOfBeforeARefusalAreNotShown() = world {
+        readNoNames()
         disconnect()
         for (failure in listOf(null, { httpError(500) })) {
             val old = CompletableDeferred<Unit>()
@@ -1500,6 +1623,7 @@ class WorkspaceRefusalTest {
     /** Refused and open again before the answer to the press, and the screen has heard of neither: the people are read all the same. */
     @Test
     fun aPressOfBeforeARefusalThatNobodySawReadsThePeopleAgain() = world {
+        readNoNames()
         disconnect()
         process.chats.startNewMessage()
         later(1)
