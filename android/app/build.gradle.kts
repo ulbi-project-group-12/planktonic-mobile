@@ -277,6 +277,8 @@ dependencies {
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)
     implementation(libs.markdown)
+    // Only its QR encoder is used (UL-717); the release build does not shrink, so all of it ships.
+    implementation(libs.zxing.core)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 
