@@ -158,6 +158,8 @@ public enum TaskFailure: Equatable, Sendable {
             return
         }
         switch (api.status, api.code) {
+        // Of the account: it says nothing of the project.
+        case (403, _) where error.isOfAccount: self = .unavailable
         case (403, _): self = .forbidden
         case (404, "task.not_found"?): self = .taskGone
         case (404, _): self = .projectGone
@@ -171,6 +173,14 @@ public enum TaskFailure: Equatable, Sendable {
     /// Whether a loss that an answer about [route] told of is one of the task [key] too.
     func takes(_ key: String, with route: TaskRoute) -> Bool {
         self == .taskGone ? key == route.taskKey : key.hasPrefix("\(route.projectKey)-")
+    }
+}
+
+extension Error {
+    /// A 403 that is about the account, not about what was asked for, as in `MessageFeed.closesChannel`.
+    var isOfAccount: Bool {
+        guard let api = apiError, api.status == 403, let code = api.code else { return false }
+        return ["auth.", "impersonation.", "platform."].contains(where: code.hasPrefix)
     }
 }
 
@@ -245,12 +255,16 @@ public final class TaskStore {
     @ObservationIgnored private var admittedAt = 0
     /// The same for each project, by its own reads.
     @ObservationIgnored private var readAt: [String: Int] = [:]
+    /// The same for its list alone.
+    @ObservationIgnored private(set) var listReadAt: [String: Int] = [:]
     /// The projects the reader is in by the newest lists, and when those were asked for.
     @ObservationIgnored private var listing: (joined: Set<String>, askedAt: Int) = ([], 0)
-    /// Read again by themselves after a refusal: not once more, until the reader, an event or the lists ask.
+    /// Read again by themselves after a refusal: not once more, until `begin`.
     @ObservationIgnored private var rechecked: Set<String> = []
-    /// Found gone, and the lists were asked for it.
+    /// Found gone, and the lists were asked for it: not once more, until `begin`.
     @ObservationIgnored private var askedLists: Set<String> = []
+    /// The lists that `askLists` waits for.
+    @ObservationIgnored private var ownLists = 0
     @ObservationIgnored private var returns: [String: Int] = [:]
     @ObservationIgnored private var reading: [Read: Task<Void, Never>] = [:]
     @ObservationIgnored private var wanted: Set<Read> = []
@@ -284,14 +298,14 @@ public final class TaskStore {
         columns = [:]
         people = [:]
         shown = [:]
-        (isRefused, closed) = (false, [:])
+        // `isRefused` and `closed` stay: a new task that waits for a token still asks them before it leaves.
     }
 
     var isLive: Bool { !retired && directory?.isCurrent(ticket) == true }
     /// Also in another workspace.
     var isSameSignIn: Bool { directory?.isSameSignIn(ticket) == true }
-    /// For tests.
-    var isReading: Bool { !reading.isEmpty }
+    /// For tests. The lists it asked the directory for are its own too.
+    var isReading: Bool { !reading.isEmpty || ownLists > 0 }
     var readsOut: Int { reading.count }
 
     var client: Client { ticket.client }
@@ -342,10 +356,12 @@ public final class TaskStore {
         projects: Set<String>, joined: Set<String>, channels: Set<String>, lost: Set<String>, askedAt: Int, answeredAt: Int
     ) {
         dropSources(of: lost)
+        let before = listing.joined
         listing = (joined, askedAt)
-        rechecked = []
-        askedLists.formIntersection(joined)
-        for project in held().subtracting(joined) where readAt[project, default: 0] < answeredAt {
+        // Those asked for here are a part of the round that asked for them, or it could go on without end.
+        if ownLists == 0 { begin() }
+        // Also one of which nothing is here: a new task can be meant for it.
+        for project in held().union(before).subtracting(joined) where readAt[project, default: 0] < answeredAt {
             askAnew(project, reason: projects.contains(project) ? .forbidden : .projectGone, byLists: true)
         }
         let back = closed.filter { joined.contains($0.key) && $0.value.askedAt < askedAt }.keys
@@ -370,8 +386,8 @@ public final class TaskStore {
             return
         }
         let wasRefused = isRefused
-        // The other lists of one load: all of them are refused.
-        guard !wasRefused || askedAt != refusalAskedAt else { return }
+        // The other lists of one load, all of them refused, or the late word of an older question.
+        guard !wasRefused || askedAt > refusalAskedAt else { return }
         isRefused = true
         refusals += 1
         refusalAskedAt = askedAt
@@ -379,7 +395,7 @@ public final class TaskStore {
         lists = lists.mapValues { _ in ProjectList() }
         cards = cards.mapValues { _ in Card() }
         (columns, people) = ([:], [:])
-        rechecked = []
+        unsaved.ledger.refuse(rereads: !wasRefused)
         if wasRefused {
             // They were asked before this refusal and tell nothing now.
             wanted.formUnion(reading.keys)
@@ -395,6 +411,7 @@ public final class TaskStore {
         admittedAt = max(admittedAt, askedAt)
         guard isRefused, askedAt > refusalAskedAt else { return false }
         isRefused = false
+        unsaved.ledger.rereadRefused()
         for project in Set(lists.keys).union(shownRoutes.map(\.projectKey)) { readMissing(of: project) }
         return true
     }
@@ -436,7 +453,21 @@ public final class TaskStore {
         if reading[.list(projectKey)] == nil, !shownRoutes.contains(where: { $0.projectKey == projectKey }) {
             _ = start(.list(projectKey))
         }
+        readMyWork(after: projectKey)
         if listsFollow { askedLists.insert(projectKey) } else if failure == .projectGone { askLists(for: projectKey) }
+    }
+
+    /// The refusal of a read or a save whose answer is not used, as the workspace was refused, or the project lost, after it was
+    /// asked for. It still says that the reader is out of the project, unless something asked later let them in.
+    func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
+        guard isLive, failure.isLoss, failure != .taskGone, !isOutdated(projectKey, askedAt: askedAt) else { return }
+        shut(projectKey, reason: failure, askedAt: askedAt)
+    }
+
+    /// The late word of an older question changes neither when the project was closed nor why.
+    private func shut(_ projectKey: String, reason: TaskFailure, askedAt: Int) {
+        if let known = closed[projectKey], known.askedAt > askedAt { return }
+        closed[projectKey] = Closure(askedAt: askedAt, reason: reason)
     }
 
     /// Whether the reader was let into the project by an answer to a question asked after [askedAt].
@@ -447,7 +478,6 @@ public final class TaskStore {
     /// A read of the project's own, asked at [askedAt], succeeded.
     private func letIn(to projectKey: String, askedAt: Int) {
         readAt[projectKey] = max(readAt[projectKey, default: 0], askedAt)
-        askedLists.remove(projectKey)
         let wasClosed = closed.removeValue(forKey: projectKey) != nil
         if !letIn(askedAt: askedAt), wasClosed { readMissing(of: projectKey) }
     }
@@ -492,10 +522,18 @@ public final class TaskStore {
 
     // MARK: reads
 
+    /// The reader, an event or lists from elsewhere ask of the project, or of all of them: what is refused from now on
+    /// has one more round of reads that start by themselves.
+    private func begin(_ projectKey: String? = nil) {
+        guard let projectKey else { return (rechecked, askedLists) = ([], []) }
+        rechecked.remove(projectKey)
+        askedLists.remove(projectKey)
+    }
+
     /// Reads a project's list. The returned task ends when an answer that began after this call is in.
     @discardableResult
     public func readList(_ projectKey: String) -> Task<Void, Never> {
-        rechecked.remove(projectKey.uppercased())
+        begin(projectKey.uppercased())
         return askList(projectKey)
     }
 
@@ -512,7 +550,7 @@ public final class TaskStore {
 
     @discardableResult
     public func readCard(_ route: TaskRoute) -> Task<Void, Never> {
-        rechecked.remove(route.projectKey)
+        begin(route.projectKey)
         return askCard(route)
     }
 
@@ -541,7 +579,7 @@ public final class TaskStore {
 
     @discardableResult
     public func readColumns(_ projectKey: String) -> Task<Void, Never> {
-        rechecked.remove(projectKey)
+        begin(projectKey)
         return askColumns(projectKey)
     }
 
@@ -553,7 +591,7 @@ public final class TaskStore {
 
     @discardableResult
     public func readPeople(_ projectKey: String) -> Task<Void, Never> {
-        rechecked.remove(projectKey)
+        begin(projectKey)
         return askPeople(projectKey)
     }
 
@@ -581,7 +619,7 @@ public final class TaskStore {
 
     /// After a reconnect: what was missed is unknown.
     func refresh() {
-        rechecked = []
+        begin()
         myWork.refreshIfOpened()
         readOpen()
     }
@@ -624,8 +662,12 @@ public final class TaskStore {
         case "project:added", "project:removed":
             guard let changed = try? event.argument(Membership.self), changed.workspaceSlug == workspaceSlug else { return }
             let project = changed.projectKey
+            begin(project)
             // Out of the project: its tasks show again only if the server still hands them out.
-            if event.name == "project:removed" { return askAnew(project) }
+            if event.name == "project:removed" {
+                askAnew(project)
+                return readMyWork(after: project)
+            }
             returns[project, default: 0] += 1
             unsaved.ledger.regained()
             read(project)
@@ -640,20 +682,45 @@ public final class TaskStore {
         for route in shownRoutes where route.projectKey == projectKey { askCard(route) }
     }
 
-    /// [byLists]: "My work" hears of the lists itself, with when they came.
+    /// The caller calls `readMyWork`. Not so [byLists]: "My work" hears of them itself, with when they came.
     private func askAnew(
         _ projectKey: String, reason: TaskFailure = .projectGone, askedAt: Int = SavedOrder.next(), byLists: Bool = false
     ) {
-        if !byLists { myWork.projectLost(projectKey) }
+        if !byLists { myWork.projectLost(projectKey, rereads: false) }
         drop(projectKey, failure: nil, reason: reason, askedAt: askedAt)
         read(projectKey)
     }
 
-    /// A project that is gone leaves the picker with the next list of projects. Once, until it is read again: the lists
-    /// can go on naming it.
+    /// The project's own reads may refuse it once more: "My work" is asked after them, or it would be asked twice.
+    private func readMyWork(after projectKey: String) {
+        let reads = reads(of: projectKey)
+        guard !reads.isEmpty else { return myWork.readCut() }
+        Task { [weak self] in
+            for read in reads { await read.value }
+            self?.myWork.readCut()
+        }
+    }
+
+    /// The reads of its list and its cards that are out.
+    private func reads(of projectKey: String) -> [Task<Void, Never>] {
+        reading.compactMap { read, task in
+            switch read {
+            case .list(projectKey): task
+            case .card(let route) where route.projectKey == projectKey: task
+            default: nil
+            }
+        }
+    }
+
+    /// A project that is gone leaves the picker with the next list of projects. Once: the lists can go on naming it, and
+    /// without it they make what is still held of it be read again.
     private func askLists(for projectKey: String) {
         guard let directory, askedLists.insert(projectKey).inserted else { return }
-        Task { await directory.reload() }
+        ownLists += 1
+        Task {
+            await directory.reload()
+            ownLists -= 1
+        }
     }
 
     private func start(_ read: Read) -> Task<Void, Never> {
@@ -723,9 +790,13 @@ public final class TaskStore {
             if listed.count < answer.count { wanted.insert(.list(projectKey)) }
             for key in edits.keys where key.hasPrefix("\(projectKey)-") { settle(key, in: projectKey) }
             forgetRefusals(projectKey)
+            listReadAt[projectKey] = askedAt
             letIn(to: projectKey, askedAt: askedAt)
         } catch {
-            guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
+            guard isSame(projectKey, epoch) else {
+                refusedLate(projectKey, TaskFailure(error), askedAt: askedAt)
+                return askAgain(projectKey)
+            }
             let failure = TaskFailure(error)
             if failure.isLoss {
                 // The card was read later than this was asked.
@@ -787,7 +858,7 @@ public final class TaskStore {
             letIn(to: route.projectKey, askedAt: askedAt)
             if isShown(route) { readMissingChoices(route.projectKey) }
         } catch {
-            guard isSame(route.projectKey, epoch) else { return }
+            guard isSame(route.projectKey, epoch) else { return refusedLate(route.projectKey, TaskFailure(error), askedAt: askedAt) }
             switch TaskFailure(error) {
             case let failure where failure.isLoss && failure != .taskGone && isOutdated(route.projectKey, askedAt: askedAt):
                 wanted.insert(.card(route))
@@ -832,10 +903,21 @@ public final class TaskStore {
         settle(item.key, in: projectKey)
     }
 
-    /// They went with a lost project, or their read failed.
+    /// They went with a lost project, or their read failed. One that was refused again waits for `begin`.
     private func readMissingChoices(_ projectKey: String) {
-        if columns[projectKey] == nil || columns[projectKey]?.failure != nil { askColumns(projectKey) }
-        if people[projectKey] == nil || people[projectKey]?.failure != nil { askPeople(projectKey) }
+        if isMissing(columns[projectKey], projectKey) { askColumns(projectKey) }
+        if isMissing(people[projectKey], projectKey) { askPeople(projectKey) }
+    }
+
+    private func isMissing<Value>(_ choices: TaskChoices<Value>?, _ projectKey: String) -> Bool {
+        choices == nil || choices?.failure != nil && refusedAgain(choices, projectKey) == nil
+    }
+
+    /// What is left of a picker that was refused after its project was read again: else the two pickers and the card
+    /// could close the project in turns without end.
+    private func refusedAgain<Value>(_ choices: TaskChoices<Value>?, _ projectKey: String) -> TaskChoices<Value>? {
+        guard rechecked.contains(projectKey), let failure = choices?.failure, failure.isLoss else { return nil }
+        return TaskChoices(failure: failure)
     }
 
     private func performChoices<Value>(
@@ -851,16 +933,12 @@ public final class TaskStore {
             self[keyPath: choices][projectKey] = TaskChoices(items: items)
             letIn(to: projectKey, askedAt: askedAt)
         } catch {
-            guard isSame(projectKey, epoch) else { return }
+            guard isSame(projectKey, epoch) else { return refusedLate(projectKey, TaskFailure(error), askedAt: askedAt) }
             let failure = TaskFailure(error)
             if failure.isLoss { self[keyPath: choices][projectKey]?.items = nil }
             self[keyPath: choices][projectKey]?.failure = failure
             guard failure.isLoss else { return }
-            // Refused again after the project was read again: it may be of the picker alone, so the list decides. Closing
-            // all each time could go on without end, as the card asks for its pickers.
-            if rechecked.contains(projectKey) { askList(projectKey) } else {
-                projectRefused(projectKey, failure, askedAt: askedAt)
-            }
+            projectRefused(projectKey, failure, askedAt: askedAt)
         }
     }
 
@@ -868,12 +946,12 @@ public final class TaskStore {
     /// that the loss is the answer to.
     private func drop(_ projectKey: String, failure: TaskFailure?, reason: TaskFailure = .projectGone, askedAt: Int) {
         epochs[projectKey, default: 0] += 1
-        closed[projectKey] = Closure(askedAt: askedAt, reason: failure ?? reason)
+        shut(projectKey, reason: failure ?? reason, askedAt: askedAt)
         if failure != nil { myWork.projectLost(projectKey) }
         unsaved.ledger.lose(projectKey)
         refuseEdits { $0.hasPrefix("\(projectKey)-") }
-        columns[projectKey] = nil
-        people[projectKey] = nil
+        columns[projectKey] = refusedAgain(columns[projectKey], projectKey)
+        people[projectKey] = refusedAgain(people[projectKey], projectKey)
         if lists[projectKey] != nil { lists[projectKey] = ProjectList(failure: failure) }
         for key in cards.keys where key.hasPrefix("\(projectKey)-") { cards[key] = Card(failure: failure) }
         if failure == .projectGone { askLists(for: projectKey) }
@@ -1186,9 +1264,12 @@ public final class NewTask: Identifiable {
         if lostPlace != nil, let projectKey = projectKey ?? picked {
             failure = nil
             submitting = true
+            let pressedAt = SavedOrder.next()
             let read = store.readList(projectKey)
             _ = try? await clock.result(of: read, within: Self.deadline)
             submitting = false
+            // Another read may have let the reader in while this one failed.
+            guard store.listReadAt[projectKey, default: 0] > pressedAt else { return false }
             guard isShown(in: navigation), canSubmit, lostPlace == nil else { return false }
         }
         failure = invalid
@@ -1257,10 +1338,9 @@ public final class NewTask: Identifiable {
         } else if error.apiError?.code == "task.source_message_forbidden" {
             failure = .sourceGone
         } else if let status = error.apiError?.status {
-            failure = status == 403 ? .forbidden : status == 404 ? .projectGone : .refused
-            if status == 403 || status == 404 {
-                store.projectRefused(projectKey, status == 403 ? .forbidden : .projectGone, askedAt: askedAt)
-            }
+            let loss: TaskFailure? = status == 404 ? .projectGone : status == 403 && !error.isOfAccount ? .forbidden : nil
+            failure = loss == nil ? .refused : loss == .forbidden ? .forbidden : .projectGone
+            if let loss { store.projectRefused(projectKey, loss, askedAt: askedAt) }
         } else {
             failure = .offline
         }
@@ -1315,7 +1395,8 @@ public final class NewTask: Identifiable {
     /// Nor is it with a message that went meanwhile: that is asked right before each sending.
     private func create(_ content: NewTaskContent, key: String) async throws -> TaskItem {
         let (client, slug, message) = (store.client, store.workspaceSlug, source?.message.id)
-        // Without a message it leaves also after a switch of the workspace: the person pressed it.
+        // Without a message it leaves also after a switch of the workspace: the person pressed it. Not for a project that
+        // was lost before the switch.
         let mayLeave: @Sendable () async -> Bool = { @MainActor in
             self.block == nil && (self.source == nil || self.store.isLive)
         }

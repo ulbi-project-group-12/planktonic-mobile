@@ -636,6 +636,43 @@ struct TaskPlaquesTests {
         #expect(await world.server.count(.page) == pages + 1)
     }
 
+    /// The workspace is refused to a request elsewhere, and the pages do not go through.
+    @Test func aRefusedWorkspaceTakesThePlaquesUntilAPageAskedLater() async {
+        let world = await PlaqueWorld { await $0.make(from: 2) }
+        #expect(world.plaques(2).count == 1)
+        await world.server.hold(.page)
+        let load = Task { await world.feed.loadLatest() }
+        await world.waits(.page)
+        world.store.workspaceRefused(askedAt: SavedOrder.next())
+        #expect(world.plaques(2) == [])
+        // From before the refusal.
+        await world.server.releaseFirst(.page)
+        _ = await load.value
+        #expect(world.plaques(2) == [])
+        await world.waits(.page)
+        await world.server.release()
+        #expect(await until { world.plaques(2) == ["WEB-1 Fix it TODO"] })
+    }
+
+    /// The rows were read once after the refusal, and that failed: they are read when the workspace is back.
+    @Test func thePlaquesAreBackWithTheWorkspace() async {
+        let world = await PlaqueWorld { await $0.make(from: 2) }
+        await world.server.hold(.page)
+        world.store.workspaceRefused(askedAt: SavedOrder.next())
+        await world.waits(.page)
+        // Refused again: the page that is out was asked for before that.
+        world.store.workspaceRefused(askedAt: SavedOrder.next())
+        await world.server.release()
+        await world.settle()
+        #expect(world.plaques(2) == [] && world.store.isRefused)
+        let pages = await world.server.count(.page)
+        await world.store.myWork.readTasks().value
+        #expect(!world.store.isRefused)
+        #expect(await until { world.plaques(2) == ["WEB-1 Fix it TODO"] })
+        await world.settle()
+        #expect(await world.server.count(.page) == pages + 1)
+    }
+
     @Test func aProjectMissingInTheListTakesItsPlaques() async {
         let world = await PlaqueWorld { await $0.make(from: 2) }
         await world.server.update { ($0.isMember, $0.listsProject) = (false, false) }

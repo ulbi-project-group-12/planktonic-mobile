@@ -290,15 +290,17 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   newer row. A list asked before a task's own 404 does not bring its row back: the other rows are taken and the
   list is read once more (UL-1047).
 - **Access refused elsewhere** (UL-1092) closes "Projects" by the signals of "My work", also when its own reads do not go
-  through. The workspace, refused to any call that says so: lists, cards and pickers go, and the section says "Workspace not
-  found". One project: lists that lack it, that show a workspace admin outside it (`canCreateChannel`) or whose channel
-  list is a 404, and a refusal of its pickers, a save, a new task or a new channel, since who may read tasks may do all of
-  these. The refusal of a message a task is made from takes nothing, nor does being offline, a timeout or a 5xx.
+  through. The workspace, refused to any call that says so: lists, cards, pickers and the tasks under messages go, and the
+  section says "Workspace not found". One project: lists that lack it, that show a workspace admin outside it
+  (`canCreateChannel`) or whose channel list is a 404, and a refusal of its pickers, a save, a new task or a new channel,
+  since who may read tasks may do all of these. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
+  `impersonation.`), being offline, a timeout or a 5xx.
   Everything has the moment its question was **asked**: after a refusal only an answer to a later question shows
   anything, and a refusal older than what is on screen only has it read again. What was taken is read once by itself, so
   a stray refusal costs one read; then an event, a reconnect, later lists or the reader ask. A picker refused again
-  after that has the list decide. Typed text is kept as below. "Create task" in a lost project reads its list first and
-  sends only if that lets the reader in.
+  after that closes the project again and is not asked by itself any more, so nothing goes round. "My work" is asked after
+  the project's own reads. Typed text is kept as below. "Create task" in a lost project reads its list first and sends only
+  if that very read succeeds.
 - **Events** are hints: `task:updated` and `task:created` read the loaded list and the open card again, `project:removed`
   and `project:added` the project and the list of projects, a reconnect every list opened so far and the
   cards on screen. The realtime handler starts these

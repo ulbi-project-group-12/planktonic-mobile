@@ -341,10 +341,17 @@ public final class MyWorkStore {
     }
 
     /// The project (uppercased key) is lost or asked about anew, by an event or by a refusal. Said again it changes
-    /// nothing, unless there are new rows that may be of it.
-    func projectLost(_ projectKey: String) {
+    /// nothing, unless there are new rows that may be of it. Without [rereads] the caller calls `readCut`.
+    func projectLost(_ projectKey: String, rereads: Bool = true) {
         lostProjects[projectKey.uppercased()] = SavedOrder.next()
-        takeLost()
+        takeLost(rereads: rereads)
+    }
+
+    /// Asks again what the loss of a project has cut. A read that is out does it: it asks once more by itself if it was
+    /// asked before the loss. Not so an older page.
+    func readCut() {
+        if tasksAreCut, tasksRun == nil { readTasks() }
+        if mentionsAreCut, mentionsRun == nil || loadingMore { readMentions() }
     }
 
     func taskLost(_ taskKey: String) {
@@ -364,19 +371,19 @@ public final class MyWorkStore {
     }
 
     /// Takes the rows that something said since has taken from the reader, and asks what is left.
-    private func takeLost() {
+    private func takeLost(rereads: Bool = true) {
         if let rows = tasks {
             let left = rows.filter { !isLost($0, since: tasksAskedAt) }
             if left.count < rows.count {
                 (tasks, tasksAreCut) = (left, true)
-                readTasks()
+                if rereads { readTasks() }
             }
         }
         if let rows = mentions {
             let left = rows.filter { !isLost($0, since: mentionsAskedAt[$0.id] ?? 0) }
             if left.count < rows.count {
                 (mentions, mentionsAreCut) = (left, true)
-                readMentions()
+                if rereads { readMentions() }
             }
         }
     }

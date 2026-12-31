@@ -98,6 +98,8 @@ private final class TaskModel {
     var isRepeat = false
     /// It was sent again with a new token: another 401 is the last word.
     var isRefreshed = false
+    /// When it was sent first.
+    var firstSent = 0
     /// The newest copy an answer brought that was not dropped.
     var known = (version: 0, value: 0)
 
@@ -158,7 +160,9 @@ private final class TaskModel {
             return (200, "[]")
         default: return (200, "[]")
         }
-        let request = Request(kind, asked: now, visit: visit, value: value, version: version)
+        // Sent again with a new token, a save is still the question of its first sending.
+        if kind == .patch, !isRefreshed { firstSent = now }
+        let request = Request(kind, asked: kind == .patch ? firstSent : now, visit: visit, value: value, version: version)
         requests.append(request)
         log.append("  \(kind) leaves\(kind == .patch ? " \(value) for \(version)" : "")")
         return await withCheckedContinuation { request.resume = $0 }
@@ -329,7 +333,9 @@ private final class TaskModel {
             log.append("\(now) save \(values) over \(seen.version)")
             store.save(fieldValue(values), of: web, seen: seen)
         }
-        if let edit, edit.isSaving, edit.id != before { (mine, refused, isRepeat) = (number(edit.value), false, false) }
+        if let edit, edit.isSaving, edit.id != before {
+            (mine, refused, isRepeat, isRefreshed) = (number(edit.value), false, false, false)
+        }
     }
 
     func currentTask() throws -> TaskItem {
@@ -367,7 +373,10 @@ private final class TaskModel {
         try await quiet()
         if isUnclear, !away, isLive, !isRefused || request.kind != .patch, store.rows("WEB") == nil, store.server(web) == nil { loseProject() }
         if request.kind == .patch || request.kind == .refresh {
-            try checkSave(request, before!, isRefused: isRefused, mayLeave: mayLeave)
+            // The refusal of a project that a later answer let the reader into takes nothing. Nil: the order of the two is
+            // not known here.
+            let stays = isRefused || away || !isOfProject ? false : isUnclear ? nil : isOutdated
+            try checkSave(request, before!, isRefused: isRefused, mayLeave: mayLeave, stays: stays)
             // The answer that ended the save is on the card, if the task is on screen.
             if !away, !isRefused, request.told != nil, edit?.isSaving != true, !isGone, hasRow { hasCard = true }
         } else if isLive, request.kind == .list, request.asked < max(projectLoss, taskLoss), request.told != nil {
@@ -407,7 +416,7 @@ private final class TaskModel {
         if let edit, !edit.isSaving { try check(number(edit.value) != number(server.value(of: field)), "a kept value is shown as the server's") }
     }
 
-    func checkSave(_ request: Request, _ sent: TaskEdit, isRefused: Bool, mayLeave: Bool) throws {
+    func checkSave(_ request: Request, _ sent: TaskEdit, isRefused: Bool, mayLeave: Bool, stays: Bool?) throws {
         let next = requests.first { $0.kind == .patch || $0.kind == .refresh }
         if request.kind == .patch, request.answer!.status == 401 {
             return try check(next?.kind == .refresh, "no refresh")
@@ -445,9 +454,9 @@ private final class TaskModel {
                     try check(!write.mine && write.written > base.version, "a conflict with nobody")
                 }
             }
-        case 404 where edit == nil || isRefused:
-            try check(next == nil && edit == nil && text == typed, "a save of a lost task")
-        case 404: try check(request.lostProject && kept, "a refusal older than what is shown")
+        case 404 where stays ?? (edit != nil):
+            try check(next == nil && kept, "a refusal older than what is shown took the value")
+        case 404: try check(next == nil && edit == nil && text == typed, "a save of a lost task")
         default:
             try check(next == nil, "sent again")
             if isRefused { return try check(edit == nil && text == typed, "a refused save") }

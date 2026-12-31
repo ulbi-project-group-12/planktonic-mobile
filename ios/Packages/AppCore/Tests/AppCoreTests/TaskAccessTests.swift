@@ -18,6 +18,9 @@ private let minePath = "\(base)/my-tasks"
 private let mentionsPath = "\(base)/my-mentions"
 private let savedPath = "\(base)/saved-messages"
 private let web = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
+/// "My work" with the task of the project.
+private let mineRow =
+    #"[{"id":"0190f5c4-0000-7000-a000-000000000001","key":"WEB-1","number":1,"title":"Fix it","status":"TODO","column":{"id":"0190f5c4-0000-7000-b000-000000000001","name":"To do","category":"TODO"},"priority":"MEDIUM","dueAt":null,"project":{"key":"WEB","name":"Web"}}]"#
 private let offline = 598
 
 private func refusal(_ status: Int, _ code: String) -> (Int, String) {
@@ -328,32 +331,328 @@ struct TaskAccessTests {
         }
     }
 
-    /// Only the pickers are refused, always: the tasks stay, and nothing goes round.
-    @Test func aPickerRefusedForeverTakesNoTasks() async throws {
+    /// Only the pickers are refused, always: each refusal closes all until the list is read, and it ends.
+    @Test(arguments: [403, 404])
+    func aPickerRefusedForeverTakesNoTasks(status: Int) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            let no = refusal(status, status == 403 ? "task.read_forbidden" : "project.not_found")
+            for path in [columnsPath, peoplePath] { $0.instead[path] = no }
+            $0.holds = { $0 == listPath || $0 == cardPath }
+        }
+        let before = await world.server.asked.count
+        store.readColumns("WEB")
+        #expect(await until { await world.server.held.count == 2 })
+        #expect(world.isHidden(store) && store.block(of: "WEB") != nil)
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release(listPath)
+        await world.server.release(cardPath)
+        #expect(await until { store.rows("WEB")?.count == 1 && store.item(web) != nil && !store.isReading })
+        #expect(store.columns["WEB"]?.failure?.isLoss == true && store.people["WEB"]?.failure?.isLoss == true)
+        #expect(store.block(of: "WEB") == nil)
+        #expect(await world.server.asked.count <= before + 24)
+    }
+
+    /// The card is refused for good, and the list never: a server that says both makes no loop either.
+    @Test(arguments: [403, 404])
+    func aCardRefusedForeverEnds(status: Int) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.instead[cardPath] = refusal(status, status == 403 ? "task.read_forbidden" : "project.not_found")
+        }
+        let before = await world.server.asked.count
+        store.readCard(web)
+        #expect(await until { !store.isReading })
+        #expect(store.item(web) == nil)
+        #expect(await world.server.asked.count <= before + 24)
+    }
+
+    /// Refused once more after its project was read again: nothing shows until the list is read, and it cannot be.
+    @Test(arguments: [503, offline])
+    func aSecondPickerRefusalLeavesNothing(reads: Int) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update { $0.instead[minePath] = (200, mineRow) }
+        await store.myWork.readTasks().value
+        #expect(store.myWork.tasks?.count == 1)
+        await world.server.update {
+            $0.once["PATCH"] = refusal(403, "task.write_forbidden")
+            for path in [columnsPath, peoplePath] { $0.instead[path] = refusal(403, "task.read_forbidden") }
+            $0.holds = { $0 == columnsPath || $0 == peoplePath }
+        }
+        await store.save(.title("Typed"), of: web, seen: try #require(store.item(web)))?.value
+        #expect(await until { await world.server.held.count == 2 && store.rows("WEB") != nil && store.item(web) != nil })
+        #expect(await until { store.myWork.tasks?.count == 1 && !store.myWork.isReading })
+        await world.server.update {
+            $0.place = .adminOutside
+            for path in [listPath, cardPath, minePath] { $0.instead[path] = (reads, "{}") }
+            $0.holds = { _ in false }
+        }
+        let form = world.form()
+        await world.server.release(columnsPath)
+        await world.server.release(peoplePath)
+        #expect(await world.settled())
+        #expect(world.isHidden(store) && store.myWork.tasks?.isEmpty == true && store.block(of: "WEB") == .forbidden)
+        #expect(await form.submit(opening: world.navigation) == false)
+        #expect(await world.server.count("POST") == 0 && form.title == "New one")
+        // Back by an event: the pickers have a round of their own again.
+        await world.mendReads()
+        await world.server.update { $0.place = .member }
+        await world.membership("added")
+        #expect(await until { world.isShown(store) && store.block(of: "WEB") == nil })
+    }
+
+    enum Restart: CaseIterable, Sendable { case card, reconnect, event, lists }
+
+    /// Both pickers were refused again and are left alone. Whoever asks next has them asked as well.
+    @Test(arguments: Restart.allCases)
+    func aRefusedPickerIsAskedAgainWhenSomebodyAsks(how: Restart) async throws {
         let world = AccessWorld()
         let store = try await world.opened()
         await world.server.update {
             for path in [columnsPath, peoplePath] { $0.instead[path] = refusal(403, "task.read_forbidden") }
         }
-        let before = await world.server.asked.count
         store.readColumns("WEB")
-        #expect(await until { store.rows("WEB") == nil })
-        #expect(await until { store.rows("WEB")?.count == 1 && store.item(web) != nil && !store.isReading })
-        #expect(store.columns["WEB"]?.failure == .forbidden)
-        #expect(await world.server.asked.count <= before + 8)
+        #expect(await until { store.item(web) != nil && !store.isReading })
+        await world.mendReads()
+        // By itself the card leaves them.
+        await store.askCard(web).value
+        #expect(await world.settled())
+        #expect(store.columns["WEB"]?.failure == .forbidden && store.people["WEB"]?.failure == .forbidden)
+        switch how {
+        case .card: store.readCard(web)
+        case .reconnect: store.refresh()
+        case .event: await world.membership("added")
+        case .lists:
+            await world.directory.reload()
+            store.askCard(web)
+        }
+        #expect(await until { world.isShown(store) })
     }
 
-    /// Refused again after such a round, and now all of the project is.
-    @Test func aPickerRefusedAgainAsksTheList() async throws {
+    /// Back by lists from elsewhere, and gone once more: the lists are asked for it again.
+    @Test func aProjectGoneTwiceAsksTheListsTwice() async throws {
         let world = AccessWorld()
         let store = try await world.opened()
-        await world.server.update { $0.instead[columnsPath] = refusal(403, "task.read_forbidden") }
+        for _ in 0..<2 {
+            await world.server.update { $0.place = .outside }
+            let before = await world.server.count(projectsPath)
+            await store.askCard(web).value
+            #expect(await world.settled())
+            #expect(await world.server.count(projectsPath) == before + 1)
+            await world.server.update { $0.place = .member }
+            await world.directory.reload()
+            #expect(await until { world.isShown(store) && !store.isReading })
+        }
+    }
+
+    /// The workspace was refused and is back, and so is the project, when an older refusal of it comes.
+    @Test func anOldProjectRefusalAfterTheReturnTakesNothing() async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.once[columnsPath] = refusal(403, "task.read_forbidden")
+            $0.holds = { $0 == columnsPath }
+        }
         store.readColumns("WEB")
-        #expect(await until { store.rows("WEB") == nil })
-        #expect(await until { store.rows("WEB")?.count == 1 && store.item(web) != nil && !store.isReading })
-        await world.server.update { $0.place = .adminOutside }
-        await store.askColumns("WEB").value
-        #expect(await until { world.isHidden(store) && !store.isReading })
+        #expect(await until { await world.server.held.count == 1 })
+        store.workspaceRefused(askedAt: SavedOrder.next())
+        #expect(await until { store.rows("WEB") != nil && store.item(web) != nil && store.readsOut == 1 })
+        await world.server.release(columnsPath)
+        // The picker is asked again, and that answer is still out.
+        #expect(await until { await world.server.count(columnsPath) == 3 })
+        #expect(store.block(of: "WEB") == nil && store.rows("WEB") != nil)
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release(columnsPath)
+        #expect(await until { world.isShown(store) && !store.isReading })
+    }
+
+    /// What is asked for once goes on being asked for only while nothing comes back.
+    @Test func aProjectThatIsGoneMakesNoLoopWhileASaveIsOut() async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update { $0.holds = { $0 == "PATCH" } }
+        let save = store.save(.title("Typed"), of: web, seen: try #require(store.item(web)))
+        #expect(await until { await world.server.held.count == 1 })
+        await world.server.update { $0.place = .outside }
+        let before = await world.server.asked.count
+        await world.directory.reload()
+        #expect(await world.settled())
+        #expect(await world.server.asked.count <= before + 24)
+        #expect(world.isHidden(store))
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release("PATCH")
+        await save?.value
+        #expect(await world.settled())
+        #expect(await world.server.asked.count <= before + 40)
+    }
+
+    @Test func aProjectThatIsGoneMakesNoLoopWhileACardIsOut() async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.place = .outside
+            $0.holds = { $0 == cardPath }
+        }
+        let before = await world.server.asked.count
+        await world.directory.reload()
+        // Each answer about the card comes after the lists that were asked for meanwhile.
+        while await until({ await world.server.held.count == 1 || !store.isReading }), store.isReading {
+            #expect(await until { store.readsOut == 1 })
+            await quiet()
+            await world.server.release(cardPath)
+            try #require(await world.server.asked.count <= before + 24)
+        }
+        #expect(await world.settled())
+        #expect(world.isHidden(store))
+    }
+
+    /// Its own word again at the end of each round of reads would ask "My work" twice.
+    @Test(arguments: [false, true])
+    func aRefusedActAsksMyWorkOnceAfterTheProjectsReads(asksMeanwhile: Bool) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update { $0.instead[minePath] = (200, mineRow) }
+        await store.myWork.readTasks().value
+        let before = await world.server.count(minePath)
+        await world.server.update {
+            $0.place = .adminOutside
+            $0.instead[minePath] = (200, "[]")
+            $0.holds = { $0 == listPath || $0 == cardPath }
+        }
+        await store.save(.title("Typed"), of: web, seen: try #require(store.item(web)))?.value
+        #expect(await until { await world.server.held.count == 2 })
+        #expect(store.myWork.tasks == [])
+        #expect(await world.server.count(minePath) == before)
+        // The reader asks meanwhile: that answer will do.
+        if asksMeanwhile {
+            await world.server.update { $0.holds = { $0 == minePath } }
+            store.myWork.readTasks()
+            #expect(await until { await world.server.count(minePath) == before + 1 })
+        } else {
+            await world.server.update { $0.holds = { _ in false } }
+        }
+        await world.server.release(listPath)
+        await world.server.release(cardPath)
+        #expect(await until { await world.server.count(minePath) == before + 1 && !store.isReading })
+        await quiet()
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release(minePath)
+        #expect(await world.settled())
+        #expect(await world.server.count(minePath) == before + 1)
+    }
+
+    /// Two refusals come in the other order: when the newer one was asked, and why, stays.
+    @Test func anOlderRefusalDoesNotMoveTheClosureBack() async throws {
+        for isOfProject in [false, true] {
+            let world = AccessWorld()
+            let store = try await world.opened()
+            await world.breakReads()
+            let (old, middle, new) = (SavedOrder.next(), SavedOrder.next(), SavedOrder.next())
+            if isOfProject {
+                store.projectRefused("WEB", .forbidden, askedAt: new)
+                store.projectRefused("WEB", .projectGone, askedAt: old, listsFollow: true)
+            } else {
+                store.workspaceRefused(askedAt: new)
+                store.workspaceRefused(askedAt: old)
+            }
+            #expect(await world.settled())
+            #expect(store.block(of: "WEB") == (isOfProject ? .forbidden : .workspaceGone))
+            store.listed(
+                projects: ["WEB"], joined: ["WEB"], channels: [], lost: [], askedAt: middle, answeredAt: SavedOrder.next())
+            #expect(await world.settled())
+            #expect(world.isHidden(store) && store.block(of: "WEB") == (isOfProject ? .forbidden : .workspaceGone))
+        }
+    }
+
+    /// The project is refused to a read that was out when the workspace was refused. The workspace is back by another
+    /// answer, and nothing has said that the project is.
+    @Test(arguments: [listPath, cardPath, columnsPath, peoplePath, "PATCH"])
+    func aProjectRefusalAfterOneOfTheWorkspaceStillCounts(path: String) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.once[path] = refusal(403, "task.read_forbidden")
+            $0.holds = { $0 == path }
+        }
+        let seen = try #require(store.item(web))
+        switch path {
+        case listPath: store.readList("WEB")
+        case cardPath: store.readCard(web)
+        case columnsPath: store.readColumns("WEB")
+        case peoplePath: store.readPeople("WEB")
+        default: store.save(.title("Typed"), of: web, seen: seen)
+        }
+        #expect(await until { await world.server.held.count == 1 })
+        await world.breakReads()
+        store.workspaceRefused(askedAt: SavedOrder.next())
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release(path)
+        #expect(await until { store.edit(of: .title, web) == nil && !store.isReading })
+        await quiet()
+        await store.myWork.readTasks().value
+        #expect(await world.settled())
+        #expect(!store.isRefused && world.isHidden(store) && store.block(of: "WEB") == .forbidden)
+        await world.mendReads()
+        await store.readList("WEB").value
+        #expect(await until { world.isShown(store) && store.block(of: "WEB") == nil })
+    }
+
+    /// Nothing of the project is here, and a new task was meant for it.
+    @Test func aProjectWithNothingHereIsClosedByTheLists() async throws {
+        let world = AccessWorld()
+        #expect(await world.directory.load(workspace: "team"))
+        let form = world.form()
+        #expect(form.block == nil)
+        await world.server.update { $0.place = .outside }
+        await world.directory.reload()
+        #expect(form.block == .projectGone)
+        #expect(await form.submit(opening: world.navigation) == false)
+        #expect(await world.server.count("POST") == 0 && form.title == "New one")
+    }
+
+    /// The reader came into it after the last lists, so the next ones lack it for the first time.
+    @Test(arguments: [listPath, cardPath, columnsPath, peoplePath])
+    func whatWasReadBetweenTheListsGoesWithThem(path: String) async throws {
+        let world = AccessWorld()
+        #expect(await world.directory.load(workspace: "team"))
+        let store = world.store
+        store.listed(projects: [], joined: [], channels: [], lost: [], askedAt: SavedOrder.next(), answeredAt: SavedOrder.next())
+        switch path {
+        case listPath: await store.readList("WEB").value
+        case cardPath: await store.readCard(web).value
+        case columnsPath: await store.readColumns("WEB").value
+        default: await store.readPeople("WEB").value
+        }
+        #expect(store.block(of: "WEB") == nil)
+        await world.breakReads()
+        store.listed(projects: [], joined: [], channels: [], lost: [], askedAt: SavedOrder.next(), answeredAt: SavedOrder.next())
+        #expect(await world.settled())
+        #expect(world.isHidden(store) && store.block(of: "WEB") == .projectGone)
+    }
+
+    /// Of the account, not of the project: nothing goes, and nothing more is asked.
+    @Test(arguments: ["auth.email_not_verified", "platform.blocked", "impersonation.read_only"])
+    func aRefusalOfTheAccountTakesNothing(code: String) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        let paths = [listPath, cardPath, columnsPath, peoplePath, "PATCH", "POST"]
+        await world.server.update { for path in paths { $0.instead[path] = refusal(403, code) } }
+        await store.readList("WEB").value
+        await store.readCard(web).value
+        await store.readColumns("WEB").value
+        await store.readPeople("WEB").value
+        let form = world.form()
+        #expect(await form.submit(opening: world.navigation) == false)
+        #expect(form.failure == .refused && form.block == nil && form.title == "New one")
+        #expect(world.isShown(store) && store.block(of: "WEB") == nil)
+        await store.save(.title("Typed"), of: web, seen: try #require(store.item(web)))?.value
+        #expect(await world.settled())
+        #expect(world.isShown(store) && store.block(of: "WEB") == nil)
+        #expect(store.edit(of: .title, web)?.value == .title("Typed"))
+        #expect(await world.server.count(projectsPath) == 1)
     }
 
     /// The lists are back, and the read of the tasks failed meanwhile: the next lists bring them.
@@ -681,6 +980,8 @@ struct TaskAccessTests {
         #expect(form.block == (place == .workspaceGone ? .workspaceGone : place == .outside ? .projectGone : .forbidden))
         #expect(await form.submit(opening: world.navigation) == false)
         #expect(await world.server.count("POST") == 0 && form.title == "New one")
+        // The lists that a press asked for while the reader was out are an older word than the next press.
+        #expect(await world.settled())
         #expect(world.isHidden(store))
         await world.server.update { $0.place = .member }
         // The press itself finds out that the reader is back.
@@ -697,6 +998,63 @@ struct TaskAccessTests {
         await world.membership("removed")
         #expect(await form.submit(opening: world.navigation) == false)
         #expect(await world.server.count("POST") == 0 && form.block == .projectGone && !form.submitting)
+    }
+
+    /// Pressed in a lost project. The card lets the reader in while the list, which the press asked for, fails or does not
+    /// answer: only the list decides.
+    @Test(arguments: [true, false])
+    func onlyItsOwnListLetsAPressGoOn(answers: Bool) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.instead[listPath] = (503, "{}")
+            $0.holds = { $0 == listPath || $0 == cardPath }
+        }
+        await world.membership("removed")
+        let form = world.form()
+        #expect(form.block == .projectGone)
+        let press = Task { await form.submit(opening: world.navigation) }
+        #expect(await until { await world.server.held.count == 2 && form.submitting })
+        await world.server.update { $0.holds = { $0 == listPath } }
+        await world.server.release(cardPath)
+        #expect(await until { store.block(of: "WEB") == nil && store.item(web) != nil && form.submitting })
+        if answers {
+            await world.server.update { $0.holds = { _ in false } }
+            while await world.server.release(listPath) {}
+        } else {
+            #expect(await until { world.clock.waiting > 0 })
+            world.clock.advance(by: .seconds(31))
+        }
+        #expect(await press.value == false)
+        #expect(await world.server.count("POST") == 0 && form.title == "New one" && !form.submitting)
+        await world.server.update { $0.holds = { _ in false } }
+        while await world.server.release(listPath) {}
+        #expect(await world.settled())
+    }
+
+    /// Pressed, and waiting for a new token when the project is lost; the reader may leave the workspace then.
+    @Test(arguments: [true, false])
+    func aNewTaskThatWaitsForATokenDoesNotLeaveForALostProject(switches: Bool) async throws {
+        let world = AccessWorld()
+        _ = try await world.opened()
+        await world.server.update {
+            $0.once["POST"] = refusal(401, "auth.token_expired")
+            $0.instead["/api/auth/refresh"] = (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            $0.holds = { $0 == "/api/auth/refresh" }
+        }
+        let form = world.form()
+        let press = Task { await form.submit(opening: world.navigation) }
+        #expect(await until { await world.server.held.count == 1 })
+        await world.server.update { $0.place = .outside }
+        await world.membership("removed")
+        // The lists of the other workspace wait for the token too.
+        let away = switches ? Task { _ = await world.directory.load(workspace: "other") } : nil
+        if switches { #expect(await until { world.directory.workspaceSlug == "other" }) }
+        await world.server.update { $0.holds = { _ in false } }
+        await world.server.release("/api/auth/refresh")
+        #expect(await press.value == false)
+        await away?.value
+        #expect(await world.server.count("POST") == 1 && form.title == "New one")
     }
 
     // MARK: another visit
@@ -829,8 +1187,7 @@ private final class AccessChaos {
         let proof = isOfWorkspace ? workspaceProof : projectProof
         // In one step with the proof, the order of the two is the app's to tell.
         let mayClose = isRefusal && one.step > proof
-        let isPicker = one.path == columnsPath || one.path == peoplePath
-        if mayClose, !isPicker { closedAt = max(closedAt, one.step) }
+        if mayClose { closedAt = max(closedAt, one.step) }
         listAnswered = one.path == listPath
         if status == 200 {
             if isOwn {
@@ -843,12 +1200,6 @@ private final class AccessChaos {
         let shown = max(good[listPath] ?? 0, closedAt)
         await world.server.release(at: index)
         await quiet()
-        // A picker that was refused before does not close all by itself: the list is asked, and decides.
-        if mayClose, isPicker {
-            let isAsked = await world.server.held.contains { $0.path == listPath }
-            if hasRows || hasItem, !isAsked { Issue.record("a refused picker asks nothing; \(text)") }
-            if !hasRows, !hasItem { closedAt = max(closedAt, one.step) }
-        }
         // A refusal can ask for the lists, which say what is true now.
         if !isRefusal || one.step < shown && one.step < proof, await world.server.place == .member {
             #expect(!rows || hasRows, "the rows went; \(text)")
@@ -926,6 +1277,9 @@ private final class AccessChaos {
         await quiet()
     }
 
+    /// Of all requests that one seed may cost: 60 steps, and the end. Twice what the worst of 5,000 seeds needs.
+    private static let cap = 300
+
     func run() async throws {
         _ = try await world.opened()
         for path in Self.own { good[path] = 0 }
@@ -971,6 +1325,8 @@ private final class AccessChaos {
         if let typed {
             #expect(store.edit(of: .title, web)?.value == .title(typed) || store.draft(of: .title, web)?.text == typed, text)
         }
+        let cost = await world.server.asked.count
+        #expect(cost <= Self.cap, "\(cost) requests; \(text)")
     }
 
     /// All answers go, and what they ask for too.

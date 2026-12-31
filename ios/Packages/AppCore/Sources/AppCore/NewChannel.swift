@@ -375,6 +375,7 @@ public final class NewChannel: Identifiable {
             let paths = error.apiError?.issuePaths ?? []
             creation.failure =
                 paths.contains("name") ? .nameRefused : paths.contains("description") ? .descriptionRefused : .refused
+        case 403 where error.isOfAccount: creation.failure = .refused
         // `access` says these two, until a list says otherwise.
         case 403:
             creation.failure = .refused

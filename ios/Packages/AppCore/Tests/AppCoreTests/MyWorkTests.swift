@@ -751,6 +751,26 @@ struct MyWorkTests {
         #expect(store.tasks?.map(\.key) == ["API-1", "WEB-2"])
     }
 
+    /// An older page is on its way when the project is lost: it does not bring back what was cut, so the pages are read.
+    @Test func aLossDuringAnOlderPageReadsThePagesAgain() async throws {
+        let world = WorkWorld()
+        await world.server.update {
+            $0.mentions = (200, pageJSON([mentionJSON(1)], next: "next"))
+            $0.older = (200, pageJSON([]))
+        }
+        let store = try await world.opened()
+        let before = await world.reads(mentionsPath)
+        let gate = await world.server.hold(olderPath)
+        let held = store.showOlder()
+        await gate.arrived.untilRaised()
+        await world.event("project:removed", #"{"workspaceSlug":"team","projectKey":"WEB"}"#)
+        #expect(store.mentions == [])
+        await gate.release.raise()
+        await held.value
+        #expect(await until { !store.isReading && store.shownMentions?.count == 1 })
+        #expect(await world.reads(mentionsPath) == before + 1)
+    }
+
     @Test(arguments: [false, true])
     func mentionsAskedBeforeAProjectWasLostAreNotUsed(older: Bool) async throws {
         let world = WorkWorld()

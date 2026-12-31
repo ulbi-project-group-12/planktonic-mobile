@@ -328,6 +328,7 @@ extension TaskStore {
             if let loss, loss == .forbidden || loss == .projectGone, !edit.refused {
                 store?.projectRefused(route.projectKey, loss, askedAt: askedAt)
             }
+            if let loss, edit.refused { store?.refusedLate(route.projectKey, loss, askedAt: askedAt) }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
                 return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil, asked: asked)
