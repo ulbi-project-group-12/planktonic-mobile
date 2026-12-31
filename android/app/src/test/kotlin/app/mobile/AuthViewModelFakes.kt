@@ -34,7 +34,7 @@ fun authViewModel(
         FakeGitHubNativeApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, repository, "app.example.dev",
     ),
     redirects: OAuthRedirects = OAuthRedirects(),
-    passkeys: PasskeyRepository = PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, repository),
+    passkeys: PasskeyRepository = PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, repository, passkeySettings(store, FakePasskeyApi())),
     google: GoogleSignInRepository = GoogleSignInRepository(FakeGoogleApi(), store, repository, ""),
     apple: AppleSignIn = AppleSignIn(
         FakeAppleAndroidApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, repository, "app.example.dev",

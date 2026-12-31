@@ -54,6 +54,7 @@ import app.mobile.auth.User
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.settings.StoredThemeStore
+import app.mobile.ui.profile.PasskeysViewModel
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.profile.ProfileViewModel
 import app.mobile.ui.profile.QuietTimeViewModel
@@ -552,6 +553,7 @@ class SecurityScreenTest {
             override val viewModelStore = ViewModelStore()
             override val defaultViewModelProviderFactory = viewModelFactory {
                 initializer { SecurityViewModel(two) }
+                initializer { PasskeysViewModel(passkeySettings(store, FakePasskeysServer())) }
                 initializer { QuietTimeViewModel(quietTime(store)) }
                 initializer {
                     ProfileViewModel(

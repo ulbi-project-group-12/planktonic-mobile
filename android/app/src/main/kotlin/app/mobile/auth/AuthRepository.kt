@@ -191,6 +191,12 @@ sealed interface AuthResult {
     /** The sign-in that asked is over: there is nobody to tell. */
     data object SignInEnded : AuthResult
 
+    /** Adding a passkey with neither a password nor two-factor: the sign-in is older than ten minutes. */
+    data object PasskeyNeedsSignIn : AuthResult
+
+    /** Adding a passkey: the answer was lost, it may be on the account. */
+    data object PasskeyUnconfirmed : AuthResult
+
     /** The account already has the most passkeys it may hold. */
     data object PasskeyLimit : AuthResult
 

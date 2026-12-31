@@ -164,6 +164,9 @@ class AuthViewModel @Inject constructor(
     /** Adding a passkey; a sign-in with one is [formJob]. */
     private var addPasskeyJob: Job? = null
 
+    /** [addPasskeyJob] once the new passkey is on its way to the server. */
+    private var registerJob: Job? = null
+
     init {
         // First of all: what follows may already have something to say to this sign-in.
         viewModelScope.launch {
@@ -255,13 +258,28 @@ class AuthViewModel @Inject constructor(
         when (prompt) {
             is PasskeyPrompt.SignIn -> formJob = viewModelScope.launch { finish(formState, twoFactorOr { passkeys.signIn(outcome) }) }
             is PasskeyPrompt.Create -> {
-                addPasskeyJob = viewModelScope.launch {
+                val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                     val result = passkeys.register(outcome)
                     finish(addPasskeyState, result)
                     if (result == AuthResult.Success) noticeState.value = Notice.PASSKEY_ADDED
                 }
+                addPasskeyJob = job
+                registerJob = job
+                job.start()
             }
         }
+    }
+
+    /**
+     * The user left the screen that adds passkeys: no prompt comes up over another one, and what was said there is
+     * over. A passkey already made goes on to the server, and its outcome waits for the next visit.
+     */
+    fun leaveAddPasskey() {
+        if (noticeState.value == Notice.PASSKEY_ADDED) noticeState.value = null
+        if (registerJob?.isActive == true) return
+        addPasskeyJob?.cancel()
+        if (passkeyState.value is PasskeyPrompt.Create) passkeyState.value = null
+        addPasskeyState.value = FormState()
     }
 
     private fun startPasskey(state: MutableStateFlow<FormState>, options: suspend () -> PasskeyStart) = viewModelScope.launch {

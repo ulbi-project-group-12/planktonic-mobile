@@ -250,7 +250,7 @@ class SignOutTest {
         )
         val viewModel = authViewModel(
             repository, store, redirects = redirects, github = github, apple = apple,
-            passkeys = PasskeyRepository(passkeyApi, SessionApi(passkeyApi), store.signIns, store, repository),
+            passkeys = PasskeyRepository(passkeyApi, SessionApi(passkeyApi), store.signIns, store, repository, passkeySettings(store, passkeyApi)),
             google = GoogleSignInRepository(FakeGoogleApi(), store, repository, "client"),
         )
         val signedIn = login

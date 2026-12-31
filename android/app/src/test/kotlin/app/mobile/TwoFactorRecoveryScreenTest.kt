@@ -387,7 +387,7 @@ class TwoFactorRecoveryScreenTest {
         val pasted = "https://app.example.com/verify-email?token=secret"
         compose.onNodeWithText("Link or code from the letter").performScrollTo().performTextInput(pasted)
         compose.onNodeWithText(pasted).assertExists()
-        assertTrue("the passkey card's state is saved", false in saved())
+        assertTrue("the registry prints what the page saves", false in saved())
         assertFalse(pasted in saved())
 
         compose.runOnIdle { appLinks.offer("https://app.example.com/reset-password#$LINK_TOKEN") }
