@@ -1,6 +1,7 @@
 package app.mobile
 
 import android.app.Application
+import android.view.WindowManager
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -301,6 +302,23 @@ class TwoFactorRecoveryScreenTest {
     }
 
     @Test
+    fun theWindowIsSecureWhileACodeCanBeTypedAndOnlyThen() {
+        var shown by mutableStateOf(true)
+        fun secure(): Boolean {
+            compose.waitForIdle()
+            return compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        }
+        compose.setContent { AppTheme { if (shown) TwoFactorScreen(FormState(), onSubmit = {}, onBack = {}, access = recovery) } }
+        assertTrue(secure())
+        recovery = RecoveryState(open = true)
+        assertFalse("nothing is typed there", secure())
+        recovery = RecoveryState()
+        assertTrue(secure())
+        shown = false
+        assertFalse(secure())
+    }
+
+    @Test
     fun aTypedSecondFactorIsNotInSavedState() {
         show()
         compose.onNodeWithText("Authentication code").performTextInput("135790")
@@ -361,7 +379,7 @@ class TwoFactorRecoveryScreenTest {
             CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
                 AppTheme {
                     SessionRoot(viewModel, reset) { _, _ ->
-                        ProfileMainScreen(user, "en", viewModel, onSignOut = {}, onEdit = {}, onSettings = {}, onLinkedAccounts = {}, onDevices = {})
+                        ProfileMainScreen(user, "en", viewModel, onSignOut = {}, onEdit = {}, onSettings = {}, onLinkedAccounts = {}, onSecurity = {}, onDevices = {})
                     }
                 }
             }

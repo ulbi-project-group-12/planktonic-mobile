@@ -13,6 +13,7 @@ import app.mobile.api.apis.MeApi
 import app.mobile.api.apis.MobileConfigApi
 import app.mobile.api.apis.PasswordResetApi
 import app.mobile.api.apis.RefreshApi
+import app.mobile.api.apis.ReauthApi
 import app.mobile.api.apis.RegisterApi
 import app.mobile.api.apis.SessionsApi
 import app.mobile.api.apis.TwoFactorApi
@@ -36,6 +37,7 @@ import app.mobile.auth.SignInCalls
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
+import app.mobile.auth.TwoFactorSettings
 import app.mobile.auth.publicClient
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
@@ -321,6 +323,21 @@ object AppModule {
     @SingleShot
     fun singleShotSessionsApi(@SingleShot retrofit: SessionRetrofit): SessionApi<SessionsApi> = retrofit.create(SessionsApi::class.java)
 
+    /** Two-factor of the signed-in account (UL-717); [twoFactorApi] is the sign-in's. */
+    @Provides
+    fun twoFactorSettingsApi(retrofit: SessionRetrofit): SessionApi<TwoFactorApi> = retrofit.create(TwoFactorApi::class.java)
+
+    @Provides
+    @SingleShot
+    fun singleShotTwoFactorApi(@SingleShot retrofit: SessionRetrofit): SessionApi<TwoFactorApi> = retrofit.create(TwoFactorApi::class.java)
+
+    @Provides
+    fun reauthApi(retrofit: SessionRetrofit): SessionApi<ReauthApi> = retrofit.create(ReauthApi::class.java)
+
+    @Provides
+    @SingleShot
+    fun singleShotReauthApi(@SingleShot retrofit: SessionRetrofit): SessionApi<ReauthApi> = retrofit.create(ReauthApi::class.java)
+
     @Provides
     @Singleton
     @GitHubLinkFlowStore
@@ -350,4 +367,8 @@ interface RepositoryModule {
     @Binds
     @IntoSet
     fun deviceSessionsSignOut(devices: DeviceSessions): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun twoFactorSignOut(twoFactor: TwoFactorSettings): SignOutHook
 }

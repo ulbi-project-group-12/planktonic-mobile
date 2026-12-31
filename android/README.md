@@ -101,7 +101,8 @@ Versions without a path in their filter leave its links to the browser.
   rotation. After the process dies the person opens the link from the letter again; the form says so. The
   link is cleared from the activity's intent once read. The system keeps its own copy with the task; the app
   ignores it when a saved activity is restored or the task is reopened from Recents.
-- No `FLAG_SECURE`: no screen of the app sets it, and the passwords are always masked.
+- No `FLAG_SECURE` here: the passwords are always masked. Only a second factor that can be read sets it (`ui/SecureWindow.kt`,
+  UL-717): the second step of the sign-in, and the key, codes and dialogs of the Security screen.
 - Both requests use the public `Retrofit`: no token, and a sign-in that changes meanwhile does not stop them.
 - The link does not say whose it is. After a success the app asks `GET /api/auth/me`. If the server has ended
   the session, its rejected refresh signs the app out, as at any other request; if it stands, it is another
@@ -885,6 +886,19 @@ Versions without a path in their filter leave its links to the browser.
   screen says that it is not clear. An ending goes through the `@SingleShot` client, as unlinking GitHub does: a
   repeat by OkHttp could end a session newer than the tap. The list is read when the screen opens, on the return to
   the app and on pull-to-refresh; it is in memory only and goes with the visit and with the sign-in.
+- **Security** (UL-717, `auth/TwoFactorSettings.kt`, `auth/Reauthentication.kt`, `ui/profile/SecurityScreen.kt`, on the
+  profile tab): two-factor authentication: its status, the setup (key, `otpauth://` link, QR, first code, recovery codes),
+  turning it off and new codes. Every change goes once, through the `@SingleShot` client, one at a time. After a lost
+  answer the status is read: off by then is off; on without the codes says so and leads to new ones. After a lost answer to
+  "new codes" the app says that the old ones may be gone, since no read tells. The key and the codes are in memory only,
+  in classes without a `toString`; the key goes with the setup, codes not yet saved also outlive a visit to another tab,
+  and all of it goes with the sign-in. While they are on screen the window has `FLAG_SECURE`
+  (`ui/SecureWindow.kt`), as have the dialogs and the sign-in's second step, where a code is typed. After the process ended
+  the screen starts from the status.
+- **"Confirm it's you"** (UL-717): `Reauthentication.confirmed` wraps a request that may be refused with
+  `auth.reauth_required`, shows `ReauthDialog` (password, or a code by email) and repeats the request once; a second refusal
+  is a failure. `wanted` says whether the user is still at that step: nothing is asked otherwise. A new user of it injects its own `Reauthentication`, shows the dialog on its screen and calls `cancel` when
+  that is left and `reset` in its `SignOutHook`.
 - **User-Agent** (UL-715): `app/<version> (Android <major>)` on every request to the api. The api stores the system of
   a new session from it, and every device list shows it; sessions from before stay "Unknown device" until the next
   sign-in. The phone's model is not sent, since nothing reads it.

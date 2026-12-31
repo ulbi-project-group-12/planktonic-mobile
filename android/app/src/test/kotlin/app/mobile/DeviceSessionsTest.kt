@@ -305,7 +305,7 @@ class DeviceSessionsTest {
             """{"id":"${idOf("session:$name")}","browser":null,"os":null,"signedInAt":"2026-12-01T10:00:00Z","lastActiveAt":"2026-12-01T10:00:00Z","isCurrent":$current}"""
         for (others in listOf(true, false)) {
             var rows = listOf(json("phone", current = true), json("laptop"))
-            RepeatingServer(store, onDelete = { rows = listOf(rows.first()) }) { "[${rows.joinToString()}]" }.use { proxy ->
+            RepeatingServer(store, onRepeated = { rows = listOf(rows.first()) }) { "[${rows.joinToString()}]" }.use { proxy ->
                 val devices = DeviceSessions(
                     AppModule.sessionsApi(proxy.regular), AppModule.singleShotSessionsApi(proxy.singleShot), store.signIns, CoroutineScope(Dispatchers.Unconfined),
                 )
