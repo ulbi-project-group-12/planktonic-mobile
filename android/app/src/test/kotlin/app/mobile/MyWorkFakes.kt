@@ -116,7 +116,7 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
             failures[name]?.removeFirstOrNull()?.let { throw it }
             answer()
         }
-        if (name in held) request.gate.await()
+        if (name in held) request.gate.await() else request.gate.complete(Unit)
         pause()
         onAnswer(name, at, result)
         return result.getOrThrow()

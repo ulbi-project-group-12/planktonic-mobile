@@ -335,4 +335,32 @@ class MyTasksTest {
         assertEquals("a read that was asked for later has them", 2, count("mine"))
         assertEquals(listOf("CORE-1", "WEB-1", "WEB-2"), keys())
     }
+
+    @Test
+    fun `an answer from before a project was missed brings no rows of it once it is back`() = myWorkWorld(connected = false) {
+        held += "mine"
+        appear()
+        joined -= "CORE"
+        readChats()
+        joined += "CORE"
+        readChats()
+        releaseFirst("mine")
+        assertEquals(listOf("WEB-1", "WEB-2"), keys())
+        release("mine")
+        assertEquals(listOf("CORE-1", "WEB-1", "WEB-2"), keys())
+    }
+
+    @Test
+    fun `an answer from before a task was gone does not bring it back`() = myWorkWorld {
+        appear()
+        held += "mine"
+        tasks.readMine("team")
+        now()
+        tasksOf.removeAll { it.key == "WEB-1" }
+        tasks.readCard("team", TaskRoute("WEB", "WEB-1"))
+        now()
+        assertEquals(listOf("CORE-1", "WEB-2"), keys())
+        releaseFirst("mine")
+        assertEquals(listOf("CORE-1", "WEB-2"), keys())
+    }
 }

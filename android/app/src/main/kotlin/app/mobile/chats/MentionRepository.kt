@@ -12,6 +12,7 @@ import app.mobile.auth.SignedIn
 import app.mobile.data.local.ConversationKind
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.tasks.TaskPlaques
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
 import app.mobile.tasks.isRefusal
@@ -76,8 +77,8 @@ data class MentionListState(
  * here, swapped in at once.
  *
  * A row shows only while the page that brought it was asked for after the last loss of its channel, of the channel's project and of the workspace was
- * heard. The moments of [ReactionLedger] tell of the channel and the workspace, those of [TaskRepository.asking] of the project and of a list that lacks
- * the channel. A row that was lost is thrown away and comes back by a later read only. A page let in after that, while the channel itself is still
+ * heard: by the moments of [TaskRepository.asking] for the channel, which [TaskPlaques] keeps for every refusal, and the project, by those of
+ * [ReactionLedger] for the workspace. A row that was lost is thrown away and comes back by a later read only. A page let in after that, while the channel itself is still
  * closed, is kept and does not show: the list is no read of the channel's messages, which alone opens it.
  */
 @Singleton
@@ -89,8 +90,8 @@ class MentionRepository @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     private val tasks: TaskRepository? = null,
 ) : SignOutHook {
-    /** [at] and [tasksAt]: when its page was asked for, by the ledger and by the tasks. */
-    private class Row(val at: Long, val tasksAt: Long, val mention: MyMention)
+    /** [askedAt]: when its page was, by [TaskRepository.asking]. */
+    private class Row(val askedAt: Long, val mention: MyMention)
 
     private class Reading(val at: Long, val isOlder: Boolean)
 
@@ -209,9 +210,9 @@ class MentionRepository @Inject constructor(
 
     private fun isLost(list: Listing, row: Row): Boolean {
         val channelId = row.mention.channelId
-        if (row.at <= ledger.refusedAt(channelId) || row.tasksAt <= plaques.refusedAt(channelId)) return true
+        if (row.askedAt <= plaques.refusedAt(channelId)) return true
         val isOfProject = row.mention.kind != ConversationKind.DIRECT && row.mention.kind != ConversationKind.GROUP
-        return isOfProject && row.tasksAt <= (tasks?.lostAt(list.slug, list.projects[channelId]) ?: 0)
+        return isOfProject && row.askedAt <= (tasks?.lostAt(list.slug, list.projects[channelId]) ?: 0)
     }
 
     private fun checkPlaces() {
@@ -374,10 +375,9 @@ class MentionRepository @Inject constructor(
                     val rows = mutableListOf<Row>()
                     var read = 0
                     do {
-                        val at = ledger.nextMoment()
-                        val tasksAt = tasks?.asking() ?: 0
+                        val askedAt = plaques.asking()
                         val page = hearingWorkspace(tasks, list.slug) { mentionsApi { mentionListMine(list.slug, cursor, PAGE_LIMIT) } }
-                        page.items.mapNotNullTo(rows) { item -> mentionOf(item)?.let { Row(at, tasksAt, it) } }
+                        page.items.mapNotNullTo(rows) { item -> mentionOf(item)?.let { Row(askedAt, it) } }
                         cursor = page.nextCursor
                         read += 1
                     } while (cursor != null && read < pages && synchronized(lock) { list.reading === reading })

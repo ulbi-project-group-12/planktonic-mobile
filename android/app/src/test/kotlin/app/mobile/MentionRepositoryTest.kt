@@ -367,4 +367,50 @@ class MentionRepositoryTest {
         releaseFirst("mentions")
         assertEquals(emptyList<Int>(), numbers())
     }
+
+    @Test
+    fun `an older answer never replaces a newer one`() = myWorkWorld {
+        held += "mentions"
+        appear()
+        change(1, isHeard = false) { it.copy(text = "changed 1") }
+        connect()
+        assertEquals(2, count("mentions"))
+        asked.last { it.name == "mentions" }.gate.complete(Unit)
+        now()
+        assertEquals("changed 1", list!!.mentions!!.last().excerpt)
+        releaseFirst("mentions")
+        assertEquals("changed 1", list!!.mentions!!.last().excerpt)
+    }
+
+    @Test
+    fun `an answer from before the refusal of the workspace shows nothing once it is open`() = myWorkWorld {
+        held += "mentions"
+        appear()
+        isMember = false
+        readChats()
+        assertTrue(list!!.isClosed)
+        isMember = true
+        readChats()
+        assertFalse(list!!.isClosed)
+        assertEquals("the read that follows the opening", 2, count("mentions"))
+        releaseFirst("mentions")
+        assertNull(numbers())
+        release("mentions")
+        assertEquals(listOf(3, 2, 1), numbers())
+    }
+
+    @Test
+    fun `a list alone does not open a closed channel`() = myWorkWorld {
+        appear()
+        hidden += "general"
+        held += "page general"
+        scope.launchCatching { messages.refreshLatest("${idOf("general")}") }
+        now()
+        releaseFirst("page general")
+        hidden -= "general"
+        mentioned.openList("team")
+        now()
+        assertEquals("the server lists it again, and its messages were not read yet", listOf(3, 2), numbers())
+        assertTrue(list!!.hidesClosed)
+    }
 }
