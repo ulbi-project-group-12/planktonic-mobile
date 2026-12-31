@@ -121,6 +121,63 @@ class ReauthenticationTest {
         assertEquals("done", outcome)
     }
 
+    /** The waits and the letter are the account's, not the dialog's. */
+    @Test
+    fun aLateAnswerOfAClosedDialogReachesTheOneOpenNow() {
+        server.hasPassword = false
+        var gate = CompletableDeferred<Unit>()
+        server.after = { if (it == "letter") gate.await() }
+        act()
+        reauth.sendCode()
+        reauth.cancel()
+        act()
+        assertNull(state!!.letter)
+        gate.complete(Unit)
+        assertEquals(ReauthLetter.SENT, state!!.letter)
+        assertEquals(clock.elapsed + 60_000, state!!.resendAt)
+
+        gate = CompletableDeferred()
+        server.before = {
+            if (it == "proof") {
+                gate.await()
+                throw refusal(429, "auth.too_many_reauth_attempts", 600)
+            }
+        }
+        reauth.confirmCode(LETTER_CODE)
+        reauth.cancel()
+        act()
+        gate.complete(Unit)
+        assertEquals(clock.elapsed + 600_000, state!!.retryAt)
+        assertNull("the failure was the other one's", state!!.failure)
+        assertFalse(state!!.busy)
+        reauth.confirmCode(LETTER_CODE)
+        assertEquals("nothing is sent before its end", 1, server.sent("proof"))
+    }
+
+    @Test
+    fun aLetterThatIsUsedOrTooOldIsNotOfferedInTheOpenDialog() {
+        server.hasPassword = false
+        act()
+        reauth.sendCode()
+        val gate = CompletableDeferred<Unit>()
+        server.after = { if (it == "proof") gate.await() }
+        reauth.confirmCode(LETTER_CODE)
+        reauth.cancel()
+        act { throw refusal(403, "auth.reauth_required") }
+        assertEquals(ReauthLetter.SENT, state!!.letter)
+        gate.complete(Unit)
+        assertNull("used", state!!.letter)
+        reauth.cancel()
+
+        clock.elapsed += 60_000
+        act { throw refusal(403, "auth.reauth_required") }
+        reauth.sendCode()
+        clock.elapsed += 10 * 60_000
+        server.before = { throw UnknownHostException() }
+        reauth.sendCode()
+        assertNull("too old, and no other was sent", state!!.letter)
+    }
+
     @Test
     fun aWrongPasswordKeepsTheDialogOpen() {
         act()

@@ -49,6 +49,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
+import app.mobile.auth.TwoFactorQuestion
 import app.mobile.auth.User
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
@@ -79,6 +80,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /** The "Security" screen (UL-717): the setup, the codes, the two questions and "Confirm it's you". */
 @RunWith(RobolectricTestRunner::class)
@@ -91,8 +93,8 @@ class SecurityScreenTest {
     private val store = MemoryTokenStore(Tokens("a1", "r1"))
     private val server = FakeSecurityServer()
     private val clock = ElapsedClock()
-    private val two = twoFactorSettings(store, server, clock)
-    private val registry = SaveableStateRegistry(restoredValues = null) { true }
+    private var two = twoFactorSettings(store, server, clock)
+    private var registry = SaveableStateRegistry(restoredValues = null) { true }
     private var shown by mutableStateOf(true)
     private var dark = false
 
@@ -250,6 +252,55 @@ class SecurityScreenTest {
         }
         compose.waitForIdle()
         assertFalse("after a sign-out", secure)
+    }
+
+    /** A dialog has a window of its own, and what is typed there can be read. */
+    @Test
+    fun theDialogsWithACodeAreSecureToo() {
+        fun secureDialog() = ShadowDialog.getLatestDialog().run { isShowing && window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 }
+        server.turnOn()
+        show()
+        tap("New recovery codes")
+        assertTrue(secureDialog())
+        assertFalse(secure)
+        tapInDialog("Cancel")
+        server.enabled = false
+        two.reload()
+        compose.waitForIdle()
+        tap("Enable two-factor authentication")
+        tap("I have an app")
+        compose.onNodeWithText("Confirm it’s you").assertExists()
+        assertTrue(secureDialog())
+    }
+
+    @Test
+    fun aTickRestoredAfterTheProcessEndedDoesNotCountForNewCodes() {
+        toCodes()
+        // The rule's own content has other keys than the one set after a rotation.
+        rotate()
+        compose.onNode(isToggleable()).performScrollTo().performClick()
+        button("Done").assertIsEnabled()
+        rotate()
+        button("Done").assertIsEnabled()
+        compose.onNode(isToggleable()).performScrollTo().performClick()
+        back()
+        compose.onNodeWithText("Save the codes first").assertExists()
+        rotate()
+        compose.onNodeWithText("Save the codes first").assertExists()
+        tapInDialog("Back to the codes")
+        compose.onNode(isToggleable()).performScrollTo().performClick()
+
+        registry = SaveableStateRegistry(compose.runOnUiThread { registry.performSave() }) { true }
+        two = twoFactorSettings(store, server, clock)
+        compose.runOnUiThread { compose.activity.setContent { Screen() } }
+        compose.waitForIdle()
+        tap("New recovery codes")
+        two.answer(TwoFactorQuestion.NEW_CODES, ACCOUNT_PASSWORD, APP_CODE)
+        compose.waitForIdle()
+        compose.onNodeWithText(server.codes[0]).assertExists()
+        compose.onNodeWithText("Save the codes first").assertDoesNotExist()
+        compose.onNode(isToggleable()).assertIsOff()
+        button("Done").performScrollTo().assertIsNotEnabled()
     }
 
     @Test

@@ -179,8 +179,8 @@ class TwoFactorSettings @Inject constructor(
         val reply = reply { reauthentication.confirmed(this, { openAt(SetupStep.INTRO) }) { changeApi { authTwoFactorSetupStart() } } }
         finish {
             when {
-                // Closed meanwhile.
-                it.step != SetupStep.INTRO -> it
+                // Closed meanwhile. A wait holds for the next setup too.
+                it.step != SetupStep.INTRO -> it.copy(setupRetryAt = (reply as? Reply.Failed)?.let(::retryAt) ?: it.setupRetryAt)
                 reply is Reply.Ok -> reply.value?.let { key -> it.copy(step = SetupStep.CONNECT, key = SetupKey(key.secret, key.otpauthUrl)) } ?: it
                 else -> it.refused(reply as Reply.Failed)
             }
@@ -329,9 +329,13 @@ class TwoFactorSettings @Inject constructor(
         return copy(status = status, step = null, key = null, failure = null, missing = missing ?: MissingCodes.TURNED_ON)
     }
 
+    /** When a 429 lets the next request through; null for any other failure. */
+    private fun retryAt(reply: Reply.Failed): Long? =
+        if (reply.status == 429) clock.elapsedRealtime() + (reply.retryAfterMs ?: Reauthentication.DEFAULT_WAIT_MS) else null
+
     /** [read]: the status was read after it, and the request had not worked; null when that was not asked. */
     private fun TwoFactorState.refused(reply: Reply.Failed, read: Boolean? = null): TwoFactorState {
-        val retryAt = if (reply.status == 429) clock.elapsedRealtime() + (reply.retryAfterMs ?: Reauthentication.DEFAULT_WAIT_MS) else null
+        val retryAt = retryAt(reply)
         val waiting = if (step != null) copy(setupRetryAt = retryAt ?: setupRetryAt) else copy(manageRetryAt = retryAt ?: manageRetryAt)
         fun because(failure: TwoFactorFailure) = waiting.copy(failure = failure)
         return when {

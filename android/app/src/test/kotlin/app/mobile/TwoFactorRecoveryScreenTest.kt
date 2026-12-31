@@ -1,6 +1,7 @@
 package app.mobile
 
 import android.app.Application
+import android.view.WindowManager
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -298,6 +299,23 @@ class TwoFactorRecoveryScreenTest {
         is List<*> -> saved.flatMap(::flat)
         is State<*> -> flat(saved.value)
         else -> listOf(saved)
+    }
+
+    @Test
+    fun theWindowIsSecureWhileACodeCanBeTypedAndOnlyThen() {
+        var shown by mutableStateOf(true)
+        fun secure(): Boolean {
+            compose.waitForIdle()
+            return compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        }
+        compose.setContent { AppTheme { if (shown) TwoFactorScreen(FormState(), onSubmit = {}, onBack = {}, access = recovery) } }
+        assertTrue(secure())
+        recovery = RecoveryState(open = true)
+        assertFalse("nothing is typed there", secure())
+        recovery = RecoveryState()
+        assertTrue(secure())
+        shown = false
+        assertFalse(secure())
     }
 
     @Test

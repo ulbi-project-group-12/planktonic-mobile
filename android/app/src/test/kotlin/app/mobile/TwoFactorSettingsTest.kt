@@ -502,6 +502,35 @@ class TwoFactorSettingsTest {
     }
 
     @Test
+    fun aSetupsWaitIsKeptWhenTheStepWasClosed() {
+        for (leave in listOf(two::back, two::leave)) {
+            two.enter()
+            two.openSetup()
+            val gate = CompletableDeferred<Unit>()
+            server.before = {
+                if (it == "setup") {
+                    gate.await()
+                    throw refusal(429, "auth.too_many_two_factor_attempts", 600)
+                }
+            }
+            two.start()
+            leave()
+            gate.complete(Unit)
+            assertNull("no error of a closed step", state.failure)
+            assertNull(state.step)
+            two.enter()
+            two.openSetup()
+            assertEquals(clock.elapsed + 600_000, state.setupRetryAt)
+            assertNull(state.manageRetryAt)
+            val sent = server.sent("setup")
+            two.start()
+            assertEquals("nothing is sent before its end", sent, server.sent("setup"))
+            two.leave()
+            clock.elapsed += 600_000
+        }
+    }
+
+    @Test
     fun aRefusedCodeWhoseScreenWasLeftAsksNothing() {
         toCode()
         server.recent = false
@@ -743,6 +772,22 @@ class TwoFactorSettingsTest {
         nextAccount()
         assertNull(two.reauthentication.state.value)
         assertEquals("the first setup and the refused one", 2, server.sent("setup"))
+    }
+
+    /** A code of the last account that is still out keeps nothing open for the next one. */
+    @Test
+    fun aSignOutEndsTheWaitForTheCodes() = runTest {
+        toCode()
+        val gate = CompletableDeferred<Unit>()
+        server.before = { if (it == "confirm") gate.await() }
+        two.confirm(APP_CODE)
+        nextAccount()
+        toCode()
+        server.turnOn()
+        two.reload()
+        assertNull(state.step)
+        assertEquals(MissingCodes.TURNED_ON, state.missing)
+        gate.complete(Unit)
     }
 
     @Test

@@ -1,7 +1,6 @@
 package app.mobile.ui.profile
 
 import android.content.Context
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -81,6 +80,8 @@ import app.mobile.auth.TwoFactorSettings
 import app.mobile.auth.TwoFactorState
 import app.mobile.auth.TwoFactorTask
 import app.mobile.auth.twoFactorCodeOf
+import app.mobile.ui.SecureDialog
+import app.mobile.ui.SecureWindow
 import app.mobile.ui.auth.PasswordField
 import app.mobile.ui.feed.rememberSecondsUntil
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -120,16 +121,6 @@ internal fun SecurityScreen(twoFactor: TwoFactorSettings, onBack: () -> Unit) {
     }
     state.question?.let { QuestionDialog(it, state, twoFactor) }
     ReauthDialog(twoFactor.reauthentication)
-}
-
-/** No screenshots, and an empty card among the recent apps, for as long as this is in the composition. Nothing else sets the flag. */
-@Composable
-private fun SecureWindow() {
-    val window = LocalActivity.current?.window ?: return
-    DisposableEffect(window) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
-    }
 }
 
 /** The button that had the focus went with its page: the heading of the new one takes it, for TalkBack and a keyboard. */
@@ -233,6 +224,7 @@ private fun QuestionDialog(question: TwoFactorQuestion, state: TwoFactorState, t
     val code = twoFactorCodeOf(typed)
     AlertDialog(
         onDismissRequest = twoFactor::dismissQuestion,
+        properties = SecureDialog,
         title = { Text(stringResource(if (turnsOff) R.string.security_turn_off_title else R.string.security_new_codes_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

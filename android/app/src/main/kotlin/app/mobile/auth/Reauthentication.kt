@@ -104,7 +104,7 @@ class Reauthentication @Inject constructor(
             if (!wanted()) return@write false
             asked?.complete(false)
             asked = answer
-            current.value = kept.copy(letter = kept.letter.takeIf { clock.elapsedRealtime() < letterGoodUntil })
+            current.value = kept.copy(letter = goodLetter())
             true
         }
         if (!asks) return false
@@ -135,7 +135,9 @@ class Reauthentication @Inject constructor(
                 if (reply.status == 429) noteLetter(kept.letter ?: ReauthLetter.MAYBE_SENT, reply.retryAfterMs ?: DEFAULT_WAIT_MS)
                 if (reply.unclear && reply.code != MAIL_UNAVAILABLE) noteLetter(ReauthLetter.MAYBE_SENT, null)
             }
-            if (asked === answer) change { it.copy(busy = false, letter = kept.letter, resendAt = kept.resendAt, failure = (reply as? Reply.Failed)?.let(::failureOf)) }
+            // The letter and the wait are the account's: a dialog opened since shows them too. The rest is this one's.
+            change { it.copy(letter = goodLetter(), resendAt = kept.resendAt) }
+            if (asked === answer) change { it.copy(busy = false, failure = (reply as? Reply.Failed)?.let(::failureOf)) }
         }
         if (reply is Reply.Failed && reply.code == OTHER_METHOD) readMethod(answer)
     }
@@ -176,9 +178,11 @@ class Reauthentication @Inject constructor(
         val closed = write {
             if (confirmed) kept = kept.copy(letter = null)
             if (reply is Reply.Failed && reply.status == 429) kept = kept.copy(retryAt = clock.elapsedRealtime() + (reply.retryAfterMs ?: DEFAULT_WAIT_MS))
+            // As in [sendCode].
+            change { it.copy(letter = goodLetter(), retryAt = kept.retryAt) }
             if (asked !== answer) return@write null
             if (confirmed) return@write close()
-            change { it.copy(busy = false, retryAt = kept.retryAt, failure = failureOf(reply as Reply.Failed)) }
+            change { it.copy(busy = false, failure = failureOf(reply as Reply.Failed)) }
             null
         }
         closed?.complete(true)
@@ -205,6 +209,8 @@ class Reauthentication @Inject constructor(
             }
         }
     }
+
+    private fun goodLetter() = kept.letter.takeIf { clock.elapsedRealtime() < letterGoodUntil }
 
     private fun noteLetter(letter: ReauthLetter, waitMs: Long?) {
         val now = clock.elapsedRealtime()

@@ -61,6 +61,7 @@ import app.mobile.auth.PasskeyPrompt
 import app.mobile.auth.PasskeyPrompts
 import app.mobile.auth.Session
 import app.mobile.auth.User
+import app.mobile.ui.SecureWindow
 import app.mobile.ui.chats.ChannelInfoRoute
 import app.mobile.ui.chats.ChannelInviteHost
 import app.mobile.ui.chats.ChatsViewModel
@@ -547,6 +548,8 @@ fun TwoFactorScreen(
         TwoFactorRecoveryScreen(access, onRequest = onRequestRecovery, onBack = onCloseRecovery)
         return
     }
+    // The typed code is readable, and a recovery code is good until it is used.
+    SecureWindow()
     FormColumn {
         Text(stringResource(R.string.two_factor_title), style = MaterialTheme.typography.headlineMedium)
         Text(

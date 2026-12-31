@@ -174,8 +174,9 @@ private fun Verify(state: TwoFactorState, twoFactor: TwoFactorSettings) {
 @Composable
 internal fun RecoveryCodesPage(codes: RecoveryCodes, heading: FocusRequester, onClose: () -> Unit) {
     val context = LocalContext.current
-    var saved by rememberSaveable { mutableStateOf(false) }
-    var closing by rememberSaveable { mutableStateOf(false) }
+    // Of these codes only: a tick restored after the process ended would count for the next ones.
+    var saved by retain(codes) { mutableStateOf(false) }
+    var closing by retain(codes) { mutableStateOf(false) }
     val text = { codes.codes.joinToString("\n") }
     SecurityPage(R.string.security_codes_title, heading, onBack = { if (saved) onClose() else closing = true }) {
         if (codes.turnedOn) {

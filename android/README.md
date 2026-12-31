@@ -101,7 +101,8 @@ Versions without a path in their filter leave its links to the browser.
   rotation. After the process dies the person opens the link from the letter again; the form says so. The
   link is cleared from the activity's intent once read. The system keeps its own copy with the task; the app
   ignores it when a saved activity is restored or the task is reopened from Recents.
-- No `FLAG_SECURE`: no screen of the app sets it, and the passwords are always masked.
+- No `FLAG_SECURE` here: the passwords are always masked. Only a second factor that can be read sets it (`ui/SecureWindow.kt`,
+  UL-717): the second step of the sign-in, and the key, codes and dialogs of the Security screen.
 - Both requests use the public `Retrofit`: no token, and a sign-in that changes meanwhile does not stop them.
 - The link does not say whose it is. After a success the app asks `GET /api/auth/me`. If the server has ended
   the session, its rejected refresh signs the app out, as at any other request; if it stands, it is another
@@ -891,7 +892,8 @@ Versions without a path in their filter leave its links to the browser.
   answer the status is read: off by then is off; on without the codes says so and leads to new ones. After a lost answer to
   "new codes" the app says that the old ones may be gone, since no read tells. The key and the codes are in memory only,
   in classes without a `toString`; the key goes with the setup, codes not yet saved also outlive a visit to another tab,
-  and all of it goes with the sign-in. While they are on screen the window has `FLAG_SECURE`. After the process ended
+  and all of it goes with the sign-in. While they are on screen the window has `FLAG_SECURE`
+  (`ui/SecureWindow.kt`), as have the dialogs and the sign-in's second step, where a code is typed. After the process ended
   the screen starts from the status.
 - **"Confirm it's you"** (UL-717): `Reauthentication.confirmed` wraps a request that may be refused with
   `auth.reauth_required`, shows `ReauthDialog` (password, or a code by email) and repeats the request once; a second refusal

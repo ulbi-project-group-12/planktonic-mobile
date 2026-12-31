@@ -32,6 +32,7 @@ import app.mobile.auth.ReauthLetter
 import app.mobile.auth.ReauthMethod
 import app.mobile.auth.ReauthState
 import app.mobile.auth.Reauthentication
+import app.mobile.ui.SecureDialog
 import app.mobile.ui.auth.PasswordField
 import app.mobile.ui.feed.rememberSecondsUntil
 
@@ -48,6 +49,7 @@ internal fun ReauthDialog(reauthentication: Reauthentication) {
     val typed = if (byPassword) password.isNotEmpty() else state.letter != null && code.length == CODE_LENGTH
     AlertDialog(
         onDismissRequest = reauthentication::cancel,
+        properties = SecureDialog,
         title = { Text(stringResource(R.string.reauth_title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
