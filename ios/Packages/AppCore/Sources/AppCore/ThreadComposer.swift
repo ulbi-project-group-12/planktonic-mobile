@@ -133,12 +133,16 @@ public final class ThreadComposer: ComposerDraft {
         return (try? outbox.store(record)) != nil
     }
 
-    /// Of the records that say nothing of it. False: the device could not take one.
+    /// Of the records that say nothing of it. False: the device could not take one, which still says nothing then.
     func note(workspace: String) -> Bool {
-        records.filter { $0.value.workspace == nil }.keys.reduce(true) { isStored, id in
+        var isStored = true
+        for id in records.filter({ $0.value.workspace == nil }).keys {
             records[id]?.workspace = workspace
-            return save(id) && isStored
+            guard !save(id) else { continue }
+            records[id]?.workspace = nil
+            isStored = false
         }
+        return isStored
     }
 
     public func canRetry(_ id: String) -> Bool { records[id]?.isFinal != true }

@@ -11,7 +11,7 @@ struct WorkspaceAccess {
     private var refusal: UnsavedTasks.Closure?
     /// When the newest questions were asked whose answers let the reader in: any of them, and all the lists.
     private var answeredAt = 0
-    private var listedAt = 0
+    private(set) var listedAt = 0
 
     /// Nil: the reader is in it, for all that is known.
     var closure: UnsavedTasks.Closure? { refusal.flatMap { $0.heardAt > answeredAt ? $0 : nil } }
@@ -45,7 +45,7 @@ struct WorkspaceAccess {
         return wasClosed && closure == nil
     }
 
-    /// All the lists asked for at [askedAt] have come. False: they say nothing of now.
+    /// All the lists asked for at [askedAt] have come. False: they are from before the last refusal, and open nothing.
     mutating func listed(askedAt: Int) -> Bool {
         guard askedAt > refusedAt else { return false }
         listedAt = max(listedAt, askedAt)

@@ -237,6 +237,7 @@ public final class MessageFeed: ComposerDraft {
     /// The channel roster in the server's order, for suggestion labels and ordering.
     private var roster: [MentionCandidate] = []
     private var namesRequested = false
+    private var namesAreOut = false
     private var namesTries = RefusedTries()
     /// Bumped when the shown history is replaced: an older page asked for before is dropped.
     private var historyGeneration = 0
@@ -2172,6 +2173,15 @@ public final class MessageFeed: ComposerDraft {
         close()
     }
 
+    /// The same for the whole workspace: who is in the channel is for a later read to say as well. One that is out asks once
+    /// more by itself. A conversation has its people from the lists.
+    func noteWorkspaceRefused(askedAt moment: Int) {
+        noteRefused(askedAt: moment)
+        guard !isConversation else { return }
+        (knownNames, roster) = ([:], [])
+        if !namesAreOut { namesRequested = false }
+    }
+
     /// The first refusal of an open channel.
     private func lose() {
         close()
@@ -2920,7 +2930,7 @@ public final class MessageFeed: ComposerDraft {
     /// Asked again by the next load when the channel was closed to this request.
     private func loadNames() async {
         guard !isConversation, !namesRequested, !accessRefused, !namesTries.isUsedUp else { return }
-        namesRequested = true
+        (namesRequested, namesAreOut) = (true, true)
         let askedAt = SavedOrder.next()
         let members: [Operations.ChannelListMembers.Output.Ok.Body.JsonPayload.MembersPayloadPayload]
         do {
@@ -2928,6 +2938,7 @@ public final class MessageFeed: ComposerDraft {
                 path: .init(slug: workspaceSlug, channelId: channelID)
             ).ok.body.json.members
         } catch {
+            namesAreOut = false
             if Self.closesChannel(error) {
                 namesRequested = false
                 namesTries.noteRefused()
@@ -2935,9 +2946,14 @@ public final class MessageFeed: ComposerDraft {
             } else if Self.isCancellation(error) {
                 // The screen has gone, and the names are still owed: the next load asks.
                 namesRequested = false
+            } else if askedAt < refusedAt {
+                // It says nothing of now, as an answer of before the refusal.
+                namesRequested = false
+                await loadNames()
             }
             return
         }
+        namesAreOut = false
         guard askedAt > refusedAt else {
             // Of before the last refusal: asked for once more, now or when the channel opens.
             namesRequested = false

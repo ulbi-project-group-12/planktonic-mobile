@@ -596,7 +596,8 @@ public final class ChannelDirectory {
                     refused[id] = nil
                 }
             }
-            search?.keepFilters(within: listedChannels)
+            // Lists of before a refusal can lack what the next ones have.
+            if isLetIn { search?.keepFilters(within: listedChannels) }
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
             for id in unread.keys {
@@ -609,8 +610,9 @@ public final class ChannelDirectory {
             loadFailure = nil
             tellLists(lost: Set(lost.map { $0.lowercased() }))
             // Not let in: a refusal came while they were on their way, and has had them asked for once more.
+            // What was held is not only of this workspace's refusal: these lists may tell where an old message belongs.
+            if isLetIn { outbox?()?.sendHeld() }
             if isLetIn, wasRefused {
-                outbox?()?.sendHeld()
                 for feed in feeds.values { feed.noteWorkspaceBack() }
                 search?.workspaceIsBack()
                 savedMessagesList?.workspaceIsBack()
@@ -997,7 +999,7 @@ public final class ChannelDirectory {
         search?.workspaceWasRefused()
         savedMessagesList?.workspaceWasRefused()
         isClosingAll = true
-        for feed in feeds.values { feed.noteRefused(askedAt: askedAt) }
+        for feed in feeds.values { feed.noteWorkspaceRefused(askedAt: askedAt) }
         isClosingAll = false
         presence?.listsRefused(askedAt: askedAt)
         tasks?.workspaceRefused(word, askedAt: askedAt, byMyWork: source == .myWork)
@@ -1468,7 +1470,7 @@ public final class ChannelDirectory {
     }
 
     /// Nil when nobody is signed in.
-    private func unsavedTasks(for slug: String) -> UnsavedTasks? {
+    func unsavedTasks(for slug: String) -> UnsavedTasks? {
         guard let signIn = sessionClient.signIn else { return nil }
         for (slug, kept) in unsavedTasks where kept.signIn != signIn {
             kept.clear()

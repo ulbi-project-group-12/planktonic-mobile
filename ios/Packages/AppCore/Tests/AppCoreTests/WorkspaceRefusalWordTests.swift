@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @testable import AppCore
@@ -177,6 +178,180 @@ struct WorkspaceRefusalWordTests {
         })
         #expect(await device.server.strayPosts == 0)
         #expect(await device.server.storedKeys.count == 2)
+    }
+
+    // MARK: the return
+
+    /// A message of unknown home ran out of its pause while another workspace was refused. The lists of its own, which nobody
+    /// ever refused, let it go.
+    @Test func aMessageHeldForAnotherWorkspaceGoesWithTheListsOfItsOwn() async throws {
+        let (device, _, feed) = await world()
+        await device.server.fail(.unavailable)
+        let id = try #require(feed.send("kept").id)
+        #expect(await until { device.app.unsent().first?.delivery == .failed })
+        device.app.life.end()
+        try forgetWorkspace(device)
+        await device.server.refuse("side")
+        // Nothing tells where the channel belongs.
+        await device.server.answerReads((503, "{}"))
+        await device.restart(workspace: "side")
+        #expect(device.app.directory.isRefused)
+        #expect(await until {
+            device.clock.advance(by: .seconds(1))
+            return device.app.unsent().first?.delivery == .sending && device.app.session.outbox?.busyChannels.isEmpty == true
+        })
+        #expect(await !device.server.storedKeys.contains(id))
+        await device.app.directory.load(workspace: "team")
+        #expect(await until { await device.server.storedKeys.contains(id) })
+    }
+
+    /// The device did not take the workspace: the next lists write it down.
+    @Test(arguments: [false, true]) func aWorkspaceThatCouldNotBeStoredIsStoredLater(isReply: Bool) async throws {
+        let (device, _, feed) = await world()
+        if isReply { await device.server.failReplies([.refused]) } else { await device.server.fail(.refused) }
+        _ = isReply ? device.app.reply("kept").id : feed.send("kept").id
+        #expect(await until { device.app.everything(World.general).first?.message.delivery == .failed })
+        device.app.life.end()
+        try forgetWorkspace(device)
+        await device.restart(workspace: "side")
+        #expect(device.files.map(\.workspace) == [nil])
+        device.app.storage.faults.withLock { $0.save = true }
+        await device.app.directory.load(workspace: "team")
+        #expect(device.files.map(\.workspace) == [nil])
+        device.app.storage.faults.withLock { $0.save = false }
+        await device.app.directory.load(workspace: "team")
+        #expect(device.files.map(\.workspace) == ["team"])
+    }
+
+    /// Read before the refusal, they are of before it too.
+    @Test(arguments: [200, 503]) func theNamesOfAFeedThatWereReadAreReadAgain(late: Int) async throws {
+        let device = Device()
+        await device.server.post("row")
+        await device.open()
+        func people(_ name: String) -> String {
+            #"{"canInvite":false,"inviteCandidates":[],"members":[{"userId":"\#(World.grace)","name":"\#(name)","role":"MEMBER","canRemove":false}]}"#
+        }
+        let path = "/channels/\(World.general)/members"
+        await device.server.stub(path, 200, people("Before"))
+        let feed = device.app.feed()
+        await feed.beginVisit(unread: nil)
+        #expect(await until { feed.names[World.grace] == "Before" })
+        let gate = await device.server.gate(path)
+        await device.server.stub(path, late, late == 200 ? people("Old") : "{}")
+        device.app.directory.workspaceRefused(to: device.app.directory.requestTicket()!, askedAt: SavedOrder.next())
+        await device.app.directory.load(workspace: "team")
+        await gate.arrived.untilRaised()
+        #expect(await until { !feed.isClosed })
+        #expect(feed.names[World.grace] == nil && feed.mentionCandidates(keeping: []).isEmpty)
+        // One read is out, and refused once more it stays the one that asks again.
+        await device.server.stub(path, 200, people("Now"))
+        device.app.directory.workspaceRefused(to: device.app.directory.requestTicket()!, askedAt: SavedOrder.next())
+        await device.app.directory.load(workspace: "team")
+        #expect(await until { !feed.isClosed })
+        await feed.loadLatest()
+        #expect(await device.server.lines.count { $0.hasSuffix(path) } == 2)
+        await gate.release.raise()
+        #expect(await until { feed.names[World.grace] == "Now" })
+        #expect(await device.server.lines.count { $0.hasSuffix(path) } == 3)
+    }
+
+    /// Lists of before the refusal lack the project: what is picked waits for the lists after it.
+    @Test func listsOfBeforeTakeNoFilterAway() async throws {
+        let (device, app, _) = await world()
+        let search = try #require(app.directory.search)
+        let project = try #require(app.directory.chatProjects.first)
+        search.applyFilters(SearchFilters(projectID: project.id))
+        let path = "GET /api/workspaces/team/projects$"
+        await device.server.stub(path, 200, "[]")
+        let gate = await device.server.gate("/api/workspaces/team/projects$")
+        let load = Task { await app.directory.load(workspace: "team") }
+        await gate.arrived.untilRaised()
+        app.directory.workspaceRefused(to: app.directory.requestTicket()!, askedAt: SavedOrder.next())
+        await gate.release.raise()
+        _ = await load.value
+        #expect(search.filters.projectID == project.id)
+        await app.directory.load(workspace: "team")
+        #expect(!app.directory.isRefused && search.filters.projectID == project.id)
+        await device.server.stub(path, 200, "[]")
+        await app.directory.load(workspace: "team")
+        #expect(search.filters.projectID == nil)
+    }
+
+    /// They are asked for beside the page, a moment after it began. The refusal is heard in between.
+    @Test func noNamesAreAskedForOnceTheWorkspaceIsRefused() async throws {
+        let (device, app, _) = await world()
+        let (directory, list) = (app.directory, try #require(app.directory.savedMessages()))
+        let before = await device.server.lines.count { $0.hasSuffix("/team/members") }
+        withObservationTracking { _ = list.loading } onChange: {
+            MainActor.assumeIsolated {
+                directory.workspaceRefused(to: directory.requestTicket()!, askedAt: SavedOrder.next())
+            }
+        }
+        await list.load()
+        #expect(directory.isRefused && list.names.isEmpty && list.items == nil)
+        #expect(await device.server.lines.count { $0.hasSuffix("/team/members") } == before)
+    }
+
+    /// The conversation is made, and the workspace is refused before the lists have it: the sheet stays as it is, and no closed
+    /// channel opens.
+    @Test func aConversationMadeBeforeARefusalDoesNotOpen() async throws {
+        let (device, app, _) = await world()
+        let sheet = try #require(NewConversation(
+            directory: app.directory, currentSlug: { "team" }, currentUserID: { World.ada }, clock: device.clock))
+        await sheet.load()
+        sheet.toggle(World.grace)
+        await device.server.stub("POST /api/workspaces/team/direct-messages", 200, #"{"channelId":"\#(World.direct)"}"#)
+        let navigation = AppNavigation()
+        let gate = await device.server.gate("/api/workspaces/team/projects$")
+        let press = Task { await sheet.submit(opening: navigation) }
+        await gate.arrived.untilRaised()
+        await device.server.refuse("team")
+        app.directory.workspaceRefused(to: app.directory.requestTicket()!, askedAt: SavedOrder.next())
+        await gate.release.raise()
+        #expect(await !press.value)
+        #expect(navigation.channelID == nil && sheet.picked == [World.grace] && app.directory.isRefused)
+    }
+
+    /// "About channel" of a group: an answer of before a refusal, which comes when the workspace is open again.
+    @Test(arguments: [200, 404, 503]) func theGroupIsAskedAgainAfterAnOldAnswer(status: Int) async throws {
+        let (device, about) = try await groupAbout()
+        let directory = device.app.directory
+        if status == 404 { await device.server.refuse("team") }
+        if status == 503 { await device.server.stub("/channels/\(World.group)", 503, "{}") }
+        let gate = await device.server.gate("channels/\(World.group)")
+        let reading = Task { await about.load() }
+        await gate.arrived.untilRaised()
+        directory.workspaceRefused(to: device.app.directory.requestTicket()!, askedAt: SavedOrder.next())
+        await device.server.admit("team")
+        #expect(await directory.load(workspace: "team"))
+        let before = await device.server.lines.count
+        await gate.release.raise()
+        await reading.value
+        let again = await device.server.lines.dropFirst(before).filter { $0.contains("team/channels/\(World.group)") }
+        #expect(again.count == 1 && about.participants != nil && !about.loadFailed && !about.isUnavailable)
+    }
+
+    /// The same sheet, open from before the refusal: nobody shows until they are read again, and the screen asks for that.
+    @Test func thePeopleOfAGroupAreReadAgain() async throws {
+        let (device, about) = try await groupAbout()
+        await about.load()
+        #expect(about.participants != nil && !about.needsRead)
+        device.app.directory.workspaceRefused(to: device.app.directory.requestTicket()!, askedAt: SavedOrder.next())
+        #expect(about.participants == nil && !about.needsRead)
+        #expect(await device.app.directory.load(workspace: "team"))
+        #expect(about.participants == nil && about.needsRead && !about.isUnavailable)
+        await device.server.stub("/channels/\(World.group)", 503, "{}")
+        await about.load()
+        #expect(about.participants == nil && about.loadFailed)
+        await about.load()
+        #expect(about.participants != nil && !about.needsRead && !about.loadFailed)
+    }
+
+    private func groupAbout() async throws -> (Device, GroupAbout) {
+        let device = await Device.started()
+        await device.server.makeGroup()
+        await device.app.directory.load(workspace: "team")
+        return (device, try #require(GroupAbout(directory: device.app.directory, channelID: World.group)))
     }
 
     /// The names in a channel whose request ended with its screen: they are owed, and the next visit asks.

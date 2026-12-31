@@ -906,6 +906,8 @@ public final class SavedMessagesList {
     }
 
     private func loadNames() async {
+        // It starts beside a page, and the refusal can be heard before it does.
+        guard !watch.isRefused() else { return }
         let askedAt = SavedOrder.next()
         do {
             let members = try await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json

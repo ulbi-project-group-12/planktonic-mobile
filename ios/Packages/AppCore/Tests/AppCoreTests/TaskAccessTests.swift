@@ -1319,6 +1319,31 @@ struct TaskAccessTests {
         #expect(world.isShown(store))
     }
 
+    /// The list has been let in since the card was asked for: the refusal of the card is the older news, and it is read again.
+    @Test func aCardRefusedBeforeItsListWasLetInIsReadAgain() async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update {
+            $0.once[listPath] = refusal(403, "task.read_forbidden")
+            $0.holds = { $0 == listPath || $0 == cardPath }
+        }
+        store.readList("WEB")
+        #expect(await until { await world.server.held.count == 1 })
+        await world.server.update { $0.once[cardPath] = refusal(403, "task.read_forbidden") }
+        store.workspaceRefused(askedAt: SavedOrder.next())
+        #expect(await until { await world.server.held.contains { $0.path == cardPath } })
+        await world.server.release(listPath)
+        #expect(await until { store.block(of: "WEB") != nil && store.unsaved.closed["WEB"] != nil })
+        await world.directory.reload()
+        await world.server.update { $0.holds = { $0 == cardPath } }
+        while await world.server.release(listPath) {}
+        #expect(await until { store.block(of: "WEB") == nil && store.lists["WEB"]?.items != nil })
+        await world.server.update { $0.holds = { _ in false } }
+        while await world.server.release(cardPath) {}
+        #expect(await until { store.item(web) != nil && !store.isReading })
+        #expect(world.isShown(store))
+    }
+
     /// The same for the workspace.
     @Test func listsAskedBeforeTheRefusalOfTheWorkspaceWasHeardDoNotTakeItBack() async throws {
         let world = AccessWorld()

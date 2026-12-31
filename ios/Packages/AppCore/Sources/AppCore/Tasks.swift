@@ -856,7 +856,10 @@ public final class TaskStore {
                 let failure = TaskFailure(error)
                 refusedLate(route.projectKey, failure, askedAt: askedAt)
                 // Asked again after a refusal, the card and the list would drop each other's answers without end.
-                guard failure.isLoss, failure != .taskGone else { return askAgain(route) }
+                // Not so when the project was let in since: this is the older news.
+                guard failure.isLoss, failure != .taskGone, !isOutdated(route.projectKey, askedAt: askedAt) else {
+                    return askAgain(route)
+                }
                 if cards[route.taskKey]?.item == nil, cards[route.taskKey]?.failure == nil { cards[route.taskKey]?.failure = failure }
                 return
             }

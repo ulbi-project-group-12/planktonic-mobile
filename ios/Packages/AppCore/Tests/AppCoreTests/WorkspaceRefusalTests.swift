@@ -1048,6 +1048,7 @@ extension WorkspaceRefusalTests {
         await visit.value
         #expect(await until { !feed.isClosed })
         #expect(await until { feed.names[World.grace] == "Now" })
+        #expect(await device.server.lines.count { $0.hasSuffix(path) } == 2)
     }
 
     /// The right to delete what others wrote, asked for before.
@@ -1076,9 +1077,10 @@ extension WorkspaceRefusalTests {
 }
 
 extension Device.Run {
-    /// Nobody is sending: what had to wait waits, and the rest is through.
-    fileprivate func sendersEnded() async -> Bool {
+    /// Nobody is sending: what had to wait waits, and the rest is through. The clock ends the pauses before a retry.
+    fileprivate func sendersEnded(_ clock: ManualClock? = nil) async -> Bool {
         await until {
+            clock?.advance(by: .seconds(1))
             guard let outbox = self.session.outbox else { return false }
             return outbox.busyChannels.isEmpty
                 && outbox.threadComposers.values.flatMap(\.values).allSatisfy { $0.sender == nil }
@@ -1125,8 +1127,8 @@ private final class RefusalModel {
     /// Whose members are held.
     var held: Set<Reader> = []
 
-    /// Written while the workspace was known to be refused, and not let go since.
-    var waiting: Set<String> = []
+    /// Written while the workspace was known to be refused, and not let go since: the workspace, and its last refusal then.
+    var waiting: [String: (slug: String, refusedAt: Int)] = [:]
 
     enum Reader: CaseIterable { case sheet, search, saved }
 
@@ -1157,21 +1159,32 @@ private final class RefusalModel {
 
     func step() async {
         let action = Int.random(in: 0..<24, using: &random)
+        if Int.random(in: 0..<4, using: &random) == 0 {
+            // A proxy answers one of the next requests: that is no word of the server.
+            let part = [
+                "POST /api/channels", "/messages", "/replies", "/\(workspace)/projects", "/\(workspace)/direct-messages",
+                "/api/workspaces/\(workspace)$", "/api/workspaces/\(other)$",
+            ].randomElement(using: &random)!
+            let status = [403, 404].randomElement(using: &random)!
+            log.append("html\(status):\(part)")
+            await device.server.stub(part, status, "<html></html>")
+        }
         log.append("\(action)")
         let channel = World.channels.filter { $0.value == workspace }.keys.sorted().randomElement(using: &random)!
         switch action {
         // Of the other workspace too: nobody hears of that, but a question about what is unsent there.
         case 0, 1: await device.server.refuse(action == 0 ? workspace : other)
         case 2, 3: await device.server.admit(action == 2 ? workspace : other)
-        case 4, 5: await load(workspace)
+        case 4, 5:
+            await releaseAll()
+            await load(workspace)
         case 6:
             await releaseAll()
-            if !app.directory.isRefused { waiting = [] }
             if Bool.random(using: &random), !app.directory.isRefused {
                 // Left behind there: refused by itself, or with the workspace.
                 await device.server.fail(.refused)
                 note(app.feed(channel).send("m\(log.count)").id)
-                #expect(await app.sendersEnded(), context)
+                #expect(await app.sendersEnded(device.clock), context)
             }
             workspace = other
             closeScreens()
@@ -1190,15 +1203,17 @@ private final class RefusalModel {
             log.append(slug)
             let ticket = app.ticket()
             // Pressed a moment ago, and not on its way yet.
+            var pressed: String?
             if slug == workspace, let id = app.reply("r\(log.count)", in: channel).id {
                 written.insert(id)
-                waiting.insert(id)
+                pressed = id
             }
             let closed = app.directory.openFeeds.filter(\.isClosed).map(\.channelID).sorted()
             app.directory.workspaceRefused(
                 to: .init(signIn: ticket.signIn, scope: ticket.scope, slug: slug, client: ticket.client),
                 askedAt: isOld ? 0 : SavedOrder.next())
             state[slug] = (true, since)
+            if let pressed { hold(pressed) }
             if slug == other {
                 #expect(app.directory.openFeeds.filter(\.isClosed).map(\.channelID).sorted() == closed, context)
             }
@@ -1245,13 +1260,13 @@ private final class RefusalModel {
             if Bool.random(using: &random) {
                 log.append("restart")
                 // The next run hears of the refusal anew, and may send until then.
-                (state, waiting) = ([:], [])
+                (state, waiting) = ([:], [:])
                 await device.restart(online: false)
                 await app.session.refreshProfile()
             } else {
                 log.append("sign-out")
                 await app.signOut()
-                (state, written, waiting) = ([:], [], [])
+                (state, written, waiting) = ([:], [], [:])
                 await app.signIn("ada")
             }
             await load(workspace)
@@ -1264,7 +1279,11 @@ private final class RefusalModel {
     private func note(_ id: String?) {
         guard let id else { return }
         written.insert(id)
-        if app.directory.isRefused { waiting.insert(id) }
+        if app.directory.isRefused { hold(id) }
+    }
+
+    private func hold(_ id: String) {
+        waiting[id] = (workspace, app.directory.unsavedTasks(for: workspace)?.workspace.refusedAt ?? 0)
     }
 
     private func releaseAll() async {
@@ -1332,13 +1351,13 @@ private final class RefusalModel {
 
     private func check() async {
         await settleScreens()
-        // Open for a moment is enough to let them go, also between two checks: late lists, or those of a pause.
-        if await device.server.word(on: workspace, isRefusal: false, after: state[workspace]?.since ?? 0) != nil { waiting = [] }
         let strays = await device.server.strays
-        #expect(waiting.isDisjoint(with: strays), "sent to a refused workspace, \(context)")
+        // Open for a moment is enough to let them go, also between two checks: but the lists must have reached the app. From
+        // here to the end of the loop nothing is awaited, or they could come in between.
+        waiting = waiting.filter { $0.value.refusedAt >= app.directory.unsavedTasks(for: $0.value.slug)?.workspace.listedAt ?? 0 }
+        #expect(strays.allSatisfy { waiting[$0] == nil }, "sent to a refused workspace, \(context)")
         let isRefused = app.directory.isRefused
-        if !isRefused { waiting = [] }
-        for one in World.channels.keys.flatMap({ app.everything($0) }) where waiting.contains(one.message.clientMsgId) {
+        for one in World.channels.keys.flatMap({ app.everything($0) }) where waiting[one.message.clientMsgId] != nil {
             #expect(one.message.delivery == .sending, "it needs a Retry, \(context)")
         }
         if ticked { #expect(sheet?.picked == [World.grace], context) }
@@ -1350,7 +1369,7 @@ private final class RefusalModel {
             state[workspace] = (isRefused, max(reason ?? since, since))
         }
         // What waits for the workspace does nothing meanwhile.
-        if isRefused, gates.isEmpty { #expect(await app.sendersEnded(), context) }
+        if isRefused, gates.isEmpty { #expect(await app.sendersEnded(device.clock), context) }
         // Lists may have opened it since.
         if app.directory.isRefused {
             #expect(app.namesShown.isEmpty, context)
@@ -1376,7 +1395,11 @@ private final class RefusalModel {
         await device.server.admit(workspace)
         await load(workspace)
         await check()
-        for reader in Reader.allCases { await read(reader, isHeld: false, nil) }
+        // A refusal of before can still be heard now, and then the screens ask for nothing until the lists are in.
+        for round in 0..<5 where round == 0 || !opened.isSuperset(of: Reader.allCases) || sheet?.people?.isEmpty != false {
+            await load(workspace)
+            for reader in Reader.allCases { await read(reader, isHeld: false, nil) }
+        }
         if !ticked, sheet?.people?.isEmpty == false {
             sheet!.toggle(World.grace)
             ticked = true
@@ -1417,7 +1440,7 @@ private final class RefusalModel {
         for slug in ["team", "side"] {
             await device.server.admit(slug)
             if slug != workspace { closeScreens() }
-            waiting = []
+            waiting = [:]
             await load(slug)
             workspace = slug
             await check()

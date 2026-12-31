@@ -282,6 +282,8 @@ public final class NewConversation: Identifiable {
         await directory.load(workspace: ticket.slug)
         // A direct message keeps its sheet until it opens, so closing that one still counts.
         guard !takenAway, isShown, isGroup || !closed else { return false }
+        // Refused meanwhile: a closed channel would open. The lists bring the conversation with the access.
+        guard !directory.isRefused(ticket) else { return false }
         // Removed before its own answer was handled: nothing to open. What was missing or removed
         // before the request is open again: the answer says so.
         if directory.isRemoved(channelID, after: removals) {
@@ -318,10 +320,9 @@ public final class NewConversation: Identifiable {
             let askedAt = SavedOrder.next()
             do {
                 let group = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: id)).ok.body.json
-                guard directory.maySpeak(askedAt: askedAt) else { return }
                 // A feed that was refused opens only by a read of its own.
                 if isLive { await directory.reopen(id) }
-                guard isLive, earlier?.id == id, navigation.moves == moves else { return }
+                guard isLive, directory.maySpeak(askedAt: askedAt), earlier?.id == id, navigation.moves == moves else { return }
                 guard !directory.isRemoved(id, after: removals) else { return attempt.earlierIsGone() }
                 let people = group.groupParticipants ?? []
                 directory.noteOpened(

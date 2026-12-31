@@ -19,9 +19,13 @@ public final class GroupAbout: Identifiable {
     public typealias Unsent = ChannelLeave.Unsent
 
     public let channelID: String
-    /// Nil until they are read, and while the channel is closed.
-    public var participants: [Participant]? { isUnavailable ? nil : people }
+    /// Nil until they are read, also after a refusal of the workspace, and while the channel is closed.
+    public var participants: [Participant]? { isUnavailable || !directory.maySpeak(askedAt: peopleReadAt) ? nil : people }
     private var people: [Participant]?
+    /// When they were asked for.
+    private var peopleReadAt = 0
+    /// The workspace is open again after a refusal, and who is in the group has not been read since.
+    public var needsRead: Bool { !directory.isRefused && !directory.maySpeak(askedAt: peopleReadAt) }
     /// The server refused this screen's own read.
     private var isRefused = false
     /// The channel is closed to the reader: nobody in it is named.
@@ -42,25 +46,38 @@ public final class GroupAbout: Identifiable {
         exit = ChannelLeave(directory: directory, ticket: ticket, channelID: channelID)
     }
 
+    /// An answer asked for before the workspace was refused says nothing. Open again, it is asked for once more, here or by
+    /// the screen.
     public func load() async {
+        while await !read(), needsRead {}
+    }
+
+    /// False when the answer was dropped for that.
+    private func read() async -> Bool {
         loadFailed = false
         let askedAt = SavedOrder.next()
         do {
             let channel = try await ticket.client.channelGetById(
                 path: .init(slug: ticket.slug, channelId: channelID)
             ).ok.body.json
-            guard directory.isSameSignIn(ticket) else { return }
-            isRefused = false
+            guard directory.isSameSignIn(ticket) else { return true }
+            guard directory.maySpeak(askedAt: askedAt) else { return false }
+            (isRefused, peopleReadAt) = (false, askedAt)
             people = (channel.groupParticipants ?? [])
                 .map { Participant(id: $0.userId, name: $0.name, active: $0.active) }
         } catch {
-            guard directory.isSameSignIn(ticket) else { return }
-            guard MessageFeed.closesChannel(error) else { return loadFailed = true }
+            guard directory.isSameSignIn(ticket) else { return true }
+            guard directory.maySpeak(askedAt: askedAt) else { return false }
+            guard MessageFeed.closesChannel(error) else {
+                loadFailed = true
+                return true
+            }
             directory.noteRefused(channelID, askedAt: askedAt)
             // A leave that is out decides first, else the next read of the channel's feed or of the lists.
             loadFailed = directory.isLeaving(channelID) || directory.isClosed(channelID)
             isRefused = !loadFailed
         }
+        return true
     }
 
     /// "Try again" while the channel is closed.

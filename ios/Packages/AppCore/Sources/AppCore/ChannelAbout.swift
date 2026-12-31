@@ -204,6 +204,8 @@ public final class ChannelAbout: Identifiable {
             ).ok.body.json
             guard isUpToDate(asked), maySpeak(askedAt) else { return false }
             let show = { [self, asked, askedAt] in
+                // The invitations have no moment of their own: those of before a refusal go, and wait for their read.
+                if !directory.maySpeak(askedAt: membersReadAt) { (invitations, created) = (nil, nil) }
                 membersReadAt = askedAt
                 (loadFailed, isRefused) = (false, false)
                 membersAsOf = asked

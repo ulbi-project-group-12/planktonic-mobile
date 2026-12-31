@@ -88,6 +88,13 @@ private actor KeyedServer {
         channelGate = gate
         return gate
     }
+    /// The next read of the list of groups.
+    func holdLists() -> (arrived: Flag, release: Flag) {
+        let gate = (arrived: Flag(), release: Flag())
+        listGate = gate
+        return gate
+    }
+    private var listGate: (arrived: Flag, release: Flag)?
     func leave(_ id: String) {
         for index in groups.indices where groups[index].id == id { groups[index].isLeft = true }
     }
@@ -113,6 +120,11 @@ private actor KeyedServer {
             let key = body.firstMatch(of: /"clientRequestId":"([^"]+)"/).map { String($0.1) }
             return await take(Post(slug: slug, author: author, key: key, people: Set(ids)))
         case "group-conversations":
+            if let gate = listGate {
+                listGate = nil
+                await gate.arrived.raise()
+                await gate.release.untilRaised()
+            }
             guard listStatus == 200 else { return (listStatus, "{}") }
             let rows = groups.filter { $0.slug == slug && $0.author == author && !$0.isLeft && !unlisted.contains($0.id) }.map { group in
                 let people = group.people.sorted().map { #"{"userId":"\#($0)","name":"\#(names[$0] ?? "?")","active":true}"# }
@@ -698,6 +710,23 @@ struct GroupOnceTests {
         let picked = sheet.picked
         let gate = await world.server.holdChannel()
         if status != 200 { await world.server.answerChannel(status, code: code) }
+        let press = Task { await sheet.openEarlier(in: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.workspaceRefused(to: try #require(world.directory.requestTicket()), askedAt: SavedOrder.next())
+        await gate.release.raise()
+        await press.value
+        #expect(world.navigation.channelID == nil && world.directory.conversation(for: id) == nil)
+        #expect(sheet.earlierGroupID == id && sheet.picked == picked)
+    }
+
+    /// The same while the closed channel is opened again, after the group's own answer (UL-1099).
+    @Test func aRefusalWhileTheGroupIsReopenedOpensNothing() async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        let picked = sheet.picked
+        world.directory.noteRefused(id, askedAt: SavedOrder.next())
+        #expect(world.directory.isClosed(id))
+        let gate = await world.server.holdLists()
         let press = Task { await sheet.openEarlier(in: world.navigation) }
         await gate.arrived.untilRaised()
         world.directory.workspaceRefused(to: try #require(world.directory.requestTicket()), askedAt: SavedOrder.next())
