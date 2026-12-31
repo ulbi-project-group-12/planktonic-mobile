@@ -93,15 +93,15 @@ internal class TaskAccess(private val now: () -> Long) {
     private val workspace = Gate()
     private val projects = mutableMapOf<String, Gate>()
 
-    /** Those the reader is in, by the last list of them. */
-    var joined: Set<String> = emptySet()
-
     private fun gate(projectKey: String) = projects.getOrPut(projectKey, ::Gate)
 
     val isRefused: Boolean get() = workspace.reason != null
 
     /** Why nothing of the project shows or is sent there, null while it is open. */
     fun block(projectKey: String): TaskFailure? = workspace.reason ?: projects[projectKey]?.reason
+
+    /** The projects that some answer let the reader into and none took since: whichever a newer list lacks is lost. */
+    fun open(): Set<String> = projects.filterValues { it.reason == null }.keys.toSet()
 
     /** The projects that are closed by themselves. */
     fun closed(): Map<String, TaskFailure> = buildMap { projects.forEach { (key, gate) -> gate.reason?.let { put(key, it) } } }

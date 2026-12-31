@@ -857,6 +857,7 @@
     <string name="task_create_submit">Создать задачу</string>
     <string name="task_create_submitting">Создаём…</string>
     <string name="task_create_failed">Не удалось создать задачу</string>
+    <string name="task_create_not_sent">Задача не отправлена. Попробуйте ещё раз.</string>
     <string name="task_create_forbidden">Вы не можете создавать задачи в этом проекте</string>
     <string name="task_create_unknown">Возможно, задача создана до закрытия приложения. Проверьте список: ещё одно нажатие может создать вторую.</string>
     <string name="task_create_may_exist">Возможно, задача уже создана. «Создать задачу» повторит тот же запрос: должна найтись она, а не появиться ещё одна.</string>

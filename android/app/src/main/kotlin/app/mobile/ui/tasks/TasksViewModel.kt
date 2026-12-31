@@ -57,7 +57,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What the Tasks tab shows. `projects` is null until the first project-list answer. */
+/** What the Tasks tab shows. `projects` is null until the first project-list answer, and while the workspace is refused. */
 data class TasksUiState(
     val projects: List<Project>? = null,
     val selectedProject: String? = null,
@@ -154,9 +154,10 @@ class TasksViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, Shown())
 
     val ui: StateFlow<TasksUiState> = combine(shown, pickChanges) { current, _ ->
+        val isRefused = current.tasks.isRefused
         TasksUiState(
-            projects = current.rows ?: if (current.projectsFailed) emptyList() else null,
-            selectedProject = selectedIn(current),
+            projects = if (isRefused) null else current.rows ?: if (current.projectsFailed) emptyList() else null,
+            selectedProject = if (isRefused) null else selectedIn(current),
             tasks = current.tasks,
             projectsFailed = current.projectsFailed,
         )
@@ -184,9 +185,12 @@ class TasksViewModel @Inject constructor(
     val taskProjects: StateFlow<List<Project>?> = shown.map { it.takers() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Their list was read in vain, and there is none from before. */
-    val taskProjectsFailed: StateFlow<Boolean> = shown.map { it.rows == null && it.projectsFailed }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val taskProjectsFailed: StateFlow<Boolean> = shown.map { !it.tasks.isRefused && it.rows == null && it.projectsFailed }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    private fun Shown.takers(): List<Project>? = rows?.filter { it.canCreateChannel }
+    /** The workspace is refused: its projects are not named (UL-1095). */
+    val taskProjectsRefused: StateFlow<Boolean> = shown.map { it.tasks.isRefused }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private fun Shown.takers(): List<Project>? = if (tasks.isRefused) null else rows?.filter { it.canCreateChannel }
 
     private val madeTaskState = MutableStateFlow<TaskRoute?>(null)
 

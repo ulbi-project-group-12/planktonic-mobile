@@ -345,10 +345,13 @@ class TaskRepository @Inject constructor(
         store(signIn, slug).projectAdded(projectKey.uppercase())
     }
 
-    /** `project:removed`: out of the project, its tasks show again only if the server hands them out. */
+    /**
+     * `project:removed`, the newest word there is: out of the project, its tasks show again only if the server hands them
+     * out. Also of a workspace that is not on screen: something may still wait to be sent there.
+     */
     fun projectRemoved(slug: String, projectKey: String) {
-        val signIn = signIns.current ?: return
-        store(signIn, slug).projectRemoved(projectKey.uppercase())
+        val kept = access(slug) ?: return
+        synchronized(kept.lock) { kept.projectRemovedLocked(projectKey.uppercase()) }
     }
 
     /** The moment a request goes out, for whatever its answer may say of the reader's place. */
@@ -484,8 +487,11 @@ class WorkspaceTaskStore internal constructor(
     private val shown = mutableSetOf<TaskRoute>()
     private val access get() = unsaved.access
 
-    /** How often reads of a project, or of the [WORKSPACE], started by themselves after a refusal, until [begin]. */
+    /** How often reads of a project, or of the [WORKSPACE], started by themselves after a refusal, until [begin] or [renewLocked]. */
     private val rounds = mutableMapOf<String, Int>()
+
+    /** The projects that are closed, and one of the store's own reads was refused meanwhile. */
+    private val refusedReads = mutableSetOf<String>()
 
     /** Found gone, and the lists were asked for it: not once more, until [begin]. They can go on naming it. */
     private val askedLists = mutableSetOf<String>()
@@ -657,6 +663,7 @@ class WorkspaceTaskStore internal constructor(
         }
         val asks = reads.isNotEmpty() && mayReadLocked(projectKey)
         if (heard != TaskAccess.Heard.OUTDATED) {
+            if (by != null) refusedReads += projectKey
             if (isAgain && (by is TaskRead.ColumnsRead || by is TaskRead.PeopleRead)) refusedChoices += by
             dropLocked(projectKey, access.block(projectKey).takeIf { isSaid || !asks })
         }
@@ -692,6 +699,14 @@ class WorkspaceTaskStore internal constructor(
         return true
     }
 
+    /**
+     * The access is back, so the next refusal has its reads again. Not when a read of this store was refused in between:
+     * the return starts such reads, and they and it could go on in turns without end.
+     */
+    private fun renewLocked(projectKey: String) {
+        if (!refusedReads.remove(projectKey)) rounds -= projectKey
+    }
+
     private fun reloadListsLocked(scope: String) {
         if (askedLists.add(scope)) projectsReload()
     }
@@ -699,10 +714,14 @@ class WorkspaceTaskStore internal constructor(
     /** The reader is let into [opened], or with null into the workspace. [listed]: the projects of a list that said so. */
     internal fun openedLocked(opened: Set<String>?, listed: Set<String> = emptySet()) {
         showAccessLocked()
+        if (opened == null) rounds -= WORKSPACE
         for (projectKey in openProjectsLocked() + mutableState.value.cards.keys.map { it.substringBefore('-') }) {
             if (access.block(projectKey) != null) continue
             val isBack = opened == null || projectKey in opened
-            if (isBack) forgetRefusalsLocked(projectKey)
+            if (isBack) {
+                renewLocked(projectKey)
+                forgetRefusalsLocked(projectKey)
+            }
             // Also what is empty because its own read failed.
             if (isBack || projectKey in listed) readMissingLocked(projectKey)
         }
@@ -807,12 +826,6 @@ class WorkspaceTaskStore internal constructor(
     fun readProject(projectKey: String) {
         if (state.value.lists.containsKey(projectKey)) readList(projectKey)
         shownRoutes().filter { it.projectKey == projectKey }.forEach(::readCard)
-    }
-
-    /** Out of the project, by an event: the newest word there is. It names no reason, so the reads of now say it. */
-    fun projectRemoved(projectKey: String) {
-        begin(projectKey)
-        synchronized(lock) { unsaved.projectRefusedLocked(projectKey, TaskFailure.PROJECT_GONE, plaques.asking(), isSaid = false, listsFollow = true) }
     }
 
     fun channelsLost(channels: Set<String>) {

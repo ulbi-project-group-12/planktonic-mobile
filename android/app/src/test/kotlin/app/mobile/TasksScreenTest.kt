@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -161,6 +162,7 @@ class TasksScreenTest {
             compose.onNodeWithText("Workspace not found").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
             compose.onNodeWithText("The workspace was deleted, or you no longer have access to it.").assertIsDisplayed()
             compose.onNode(hasText("New task") and hasClickAction()).assertIsNotEnabled()
+            compose.onAllNodes(hasText("Web") or hasText("WEB") or hasContentDescription("Web")).assertCountEquals(0)
             compose.onNodeWithText("Try again").performClick()
         }
         compose.runOnIdle { assertEquals(3, asked) }

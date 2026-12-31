@@ -70,6 +70,7 @@ fun NewTaskSheet(
     projects: List<Project>? = null,
     onProject: (String) -> Unit = {},
     projectsFailed: Boolean = false,
+    projectsRefused: Boolean = false,
     onReadProjects: () -> Unit = {},
     onOpenEarlier: () -> Unit = {},
 ) {
@@ -105,7 +106,7 @@ fun NewTaskSheet(
                         Column(
                             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) { Fields(state, onTitle, onDetails, projects, onProject, projectsFailed, onReadProjects) }
+                        ) { Fields(state, onTitle, onDetails, projects, onProject, projectsFailed, projectsRefused, onReadProjects) }
                     },
                     // Above the button, which stands at the bottom of the sheet: it does not move under the finger.
                     notices = { if (state.hasNotices) Notices(state, onOpenEarlier) },
@@ -128,6 +129,7 @@ private fun ColumnScope.Fields(
     projects: List<Project>?,
     onProject: (String) -> Unit,
     projectsFailed: Boolean,
+    projectsRefused: Boolean,
     onReadProjects: () -> Unit,
 ) {
     if (state.source == TaskSourceState.UNKNOWN) {
@@ -139,11 +141,14 @@ private fun ColumnScope.Fields(
         Text(stringResource(R.string.task_from_message_hidden), style = MaterialTheme.typography.bodyMedium)
         return
     }
-    if (state.source != null && projectsFailed) {
-        Message(stringResource(R.string.task_projects_load_failed))
+    if (state.source != null && (projectsFailed || projectsRefused)) {
+        // The press may have said so already.
+        if (!projectsRefused) Message(stringResource(R.string.task_projects_load_failed))
+        else if (state.failure != NewTaskFailure.WORKSPACE_GONE) Message(stringResource(R.string.task_workspace_not_found))
         TextButton(onClick = onReadProjects) { Text(stringResource(R.string.action_retry)) }
     }
-    if (state.source != null) ProjectField(state.projectKey, projects, enabled = !state.isLocked, onProject)
+    // Of a workspace that is closed not even the picked one is named. It stays picked.
+    if (state.source != null && !projectsRefused) ProjectField(state.projectKey, projects, enabled = !state.isLocked, onProject)
     OutlinedTextField(
         value = state.title,
         onValueChange = onTitle,
@@ -267,6 +272,7 @@ private fun newTaskFailureText(failure: NewTaskFailure): Int = when (failure) {
     NewTaskFailure.FORBIDDEN -> R.string.task_create_forbidden
     NewTaskFailure.PROJECT_GONE -> R.string.task_project_not_found
     NewTaskFailure.WORKSPACE_GONE -> R.string.task_workspace_not_found
+    NewTaskFailure.NOT_SENT -> R.string.task_create_not_sent
     NewTaskFailure.REFUSED -> R.string.task_create_failed
     NewTaskFailure.OFFLINE -> R.string.error_offline
     NewTaskFailure.NOT_OPENED -> R.string.task_create_not_opened

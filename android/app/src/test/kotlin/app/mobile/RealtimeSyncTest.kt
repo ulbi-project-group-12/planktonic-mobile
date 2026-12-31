@@ -26,6 +26,7 @@ import app.mobile.data.local.reactions
 import app.mobile.data.local.tasks
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
+import app.mobile.tasks.TaskFailure
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
 import app.mobile.workspace.PendingInvite
@@ -362,6 +363,7 @@ class RealtimeSyncTest {
         sync.onEvent("project:removed", projectEvent("project:removed", slug = "other"))
         runCurrent()
         assertEquals(afterRemoval, projectReads)
+        assertEquals("known for what waits there", TaskFailure.PROJECT_GONE, tasks.current(tokens.current.signIn, "other").block("WEB"))
     }
 
     @Test

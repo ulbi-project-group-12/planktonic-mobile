@@ -592,6 +592,7 @@ class TaskAccessTest {
         advanceUntilIdle()
         assertEquals(0, left)
         assertEquals("typed", process.sheet?.title)
+        assertEquals("the project is there", NewTaskFailure.NOT_SENT, process.sheet?.failure)
         process.viewModel.submitNewTask()
         advanceUntilIdle()
         assertEquals(1, left)
@@ -600,14 +601,14 @@ class TaskAccessTest {
     /** Which projects the reader was in is what the newest list says, also when an older one answers after it. */
     @Test
     fun anOlderListOfTheProjectsChangesNothing() = runTest {
-        val process = TasksProcess(testScheduler)
-        process.signedInto("team")
-        process.currentWorkspace.set("team")
-        advanceUntilIdle()
+        val process = process()
         val older = process.tasks.asking()
         process.tasks.keepProjects("team", setOf("WEB", "CORE"))
+        val before = process.requests
         process.tasks.keepProjects("team", setOf("CORE"), older)
+        advanceUntilIdle()
         assertNull(process.now.block("WEB"))
+        assertEquals("nor is anything read for it", before, process.requests)
         process.tasks.keepProjects("team", setOf("CORE"))
         assertEquals(TaskFailure.PROJECT_GONE, process.now.block("WEB"))
     }
@@ -718,6 +719,122 @@ class TaskAccessTest {
         assertShown(process, web, core)
         assertEquals("typed", process.now.drafts["WEB-1"]?.get(TaskField.TITLE)?.text)
         assertEquals("only the reader sends it again", 1, sent)
+    }
+
+    /** A create waits for its token in a workspace that was left, and [lose] tells of the project there. How many left. */
+    private suspend fun TestScope.leavesAway(process: TasksProcess, lose: suspend () -> Unit): Int {
+        val token = CompletableDeferred<Unit>()
+        var left = 0
+        process.taskApi.create = { _, key, request ->
+            val asked = askedNow()
+            token.await()
+            asked.ensureMayLeave()
+            left++
+            task(project = key, number = 9, title = request.title)
+        }
+        process.viewModel.pickProject("WEB")
+        runCurrent()
+        process.viewModel.startNewTask()
+        process.viewModel.updateNewTaskTitle("typed")
+        process.viewModel.submitNewTask()
+        runCurrent()
+        process.currentWorkspace.set("other")
+        runCurrent()
+        lose()
+        token.complete(Unit)
+        runCurrent()
+        return left
+    }
+
+    /** A list older than what is shown lacks the project, so it stays open; the next list without it is the newest word. */
+    @Test
+    fun aProjectThatAnOlderListLackedIsStillWatched() = runTest {
+        for (isRemoved in listOf(false, true)) {
+            val process = process()
+            process.tasks.hide("team", web)
+            val older = process.tasks.asking()
+            process.tasks.readList("team", "WEB")
+            advanceUntilIdle()
+            process.tasks.keepProjects("team", setOf("CORE"), older)
+            advanceUntilIdle()
+            assertNull(process.now.block("WEB"))
+            val left = leavesAway(process) { process.tasks.keepProjects("team", if (isRemoved) setOf("CORE") else setOf("CORE", "WEB")) }
+            assertEquals("removed $isRemoved", if (isRemoved) 0 else 1, left)
+        }
+    }
+
+    @Test
+    fun aRemovalHeardAwayHoldsBackWhatWaits() = runTest {
+        val process = process()
+        assertEquals(0, leavesAway(process) { process.tasks.projectRemoved("team", "web") })
+        assertEquals(TaskFailure.PROJECT_GONE, process.tasks.store(process.signIn, "team").block("WEB"))
+        process.currentWorkspace.set("team")
+        advanceUntilIdle()
+        assertNull("the read of the return lets in", process.now.block("WEB"))
+        assertNotNull(process.now.rows("WEB"))
+    }
+
+    /** Refusals by others, each a stray one: the reads that go by themselves are not used up by those that let the reader in. */
+    @Test
+    fun strayRefusalsNeverUseUpTheReads() = runTest {
+        for (isWorkspace in listOf(false, true)) {
+            val process = process()
+            repeat(20) {
+                val before = process.requests
+                tell(process, isWorkspace)
+                advanceUntilIdle()
+                assertShown(process, web, core)
+                assertTrue("refusal $it: ${process.requests - before} requests", process.requests - before <= 6)
+            }
+        }
+    }
+
+    /** The list lets in and the card is refused, again and again: each return is taken back by a read of the app itself. */
+    @Test
+    fun aReturnThatTheAppsOwnReadTakesBackRenewsNothing() = runTest {
+        val process = process()
+        process.taskApi.byKey = { _, _, _ -> if (process.requests > 500) awaitCancellation() else refuse(403, "task.read_forbidden") }
+        val before = process.requests
+        tell(process, isWorkspace = false)
+        advanceUntilIdle()
+        assertTrue("${process.requests - before} requests", process.requests - before < 30)
+    }
+
+    /** Refused from the first list on: that is the reason, not a list that could not be read. */
+    @Test
+    fun aWorkspaceRefusedAtOnceIsNoFailedList() = runTest {
+        val process = TasksProcess(testScheduler)
+        process.signedInto("team")
+        process.currentWorkspace.set("team")
+        process.workspaceApi.projects = { throw workspaceGone() }
+        refresh(process)
+        advanceUntilIdle()
+        assertTrue(process.viewModel.taskProjectsRefused.value)
+        assertFalse(process.viewModel.taskProjectsFailed.value)
+        process.workspaceApi.projects = { throw httpError(503) }
+        refresh(process)
+        advanceUntilIdle()
+        assertTrue("still refused", process.viewModel.taskProjectsRefused.value)
+    }
+
+    /** Neither the tab nor the sheet of a message goes on naming what is in a workspace that is closed. */
+    @Test
+    fun aRefusedWorkspaceNamesNoProjects() = runTest {
+        val process = process()
+        val held = hold(process)
+        assertEquals(2, process.viewModel.ui.value.projects?.size)
+        tell(process, isWorkspace = true)
+        runCurrent()
+        assertNull(process.viewModel.ui.value.projects)
+        assertNull(process.viewModel.ui.value.selectedProject)
+        assertNull(process.viewModel.taskProjects.value)
+        assertTrue(process.viewModel.taskProjectsRefused.value)
+        assertFalse(process.viewModel.taskProjectsFailed.value)
+        held.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, process.viewModel.ui.value.projects?.size)
+        assertEquals(2, process.viewModel.taskProjects.value?.size)
+        assertFalse(process.viewModel.taskProjectsRefused.value)
     }
 
     @Test

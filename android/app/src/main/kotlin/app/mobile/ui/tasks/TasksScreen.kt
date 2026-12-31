@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -153,7 +154,8 @@ fun TaskListPane(
         TopAppBar(title = title)
         // A row of their own: a long project name and a large font leave the workspace switcher its room.
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            ProjectPicker(state.projects, project, onPickProject, Modifier.weight(1f))
+            // A workspace that is closed names nothing of what is in it.
+            if (state.tasks.isRefused) Spacer(Modifier.weight(1f)) else ProjectPicker(state.projects, project, onPickProject, Modifier.weight(1f))
             TextButton(onClick = onNewTask, enabled = list?.items != null, modifier = Modifier.atMostHalf()) {
                 Text(stringResource(R.string.task_create_open), textAlign = TextAlign.Center)
             }

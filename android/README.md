@@ -224,8 +224,8 @@ Versions without a path in their filter leave its links to the browser.
   takes the project or task off the screen until a read asked later succeeds, also a task that an older list
   answer still has.
   - A refusal counts whoever hears it (UL-1095). A 404 or 403 of the workspace (its lists, people, presence, saved messages, the
-    choice of it) closes all its projects; a project's channel list, a new channel, a save, a new task and the pickers close that
-    project, and so does a project list that lacks it or says that the reader is not in it (`canCreateChannel`). Requests about
+    choice of it) closes all its projects, and neither the tab nor the sheet of a message names them any more; a project's channel list, a new channel, a save, a new task and the pickers close that
+    project, and so does a project list that lacks it or says that the reader is not in it (`canCreateChannel`), and `project:removed` of any workspace. Requests about
     other people count only with `workspace.not_found`. A 403 with a code of the account (`auth.`, `platform.`, `impersonation.`),
     a refusal of the message a task is made from, no connection, a 5xx and a time limit close nothing. All of them end in
     `TaskRepository.workspaceRefused` and `projectRefused`; a new request about a workspace goes through `hearingWorkspace`.
@@ -234,7 +234,7 @@ Versions without a path in their filter leave its links to the browser.
     closes, and each one heard makes what is out by then worthless. Only a list, a card or a project list asked for after the
     last refusal was heard opens. `WorkspaceTasks.block` says whether and why a project is closed.
   - What is refused is read again by itself a few times at most (`WorkspaceTaskStore.begin`): then only the reader, an event, a
-    reconnect or the next project list asks. A new task is not sent for a closed project, also after a wait for a token or from
+    reconnect or the next project list asks. A return renews them, unless one of these reads was itself refused in between. A new task is not sent for a closed project, also after a wait for a token or from
     another workspace; a press there reads the list first and sends only if that let the reader in. Typed texts stay.
   This is the deliberate exception
   to Room as the source of truth: the API hands out one unpaged project list whose membership and versions

@@ -224,6 +224,12 @@ class UnsavedTasks internal constructor(
         return heard
     }
 
+    /** See [TaskRepository.projectRemoved]. The event names no reason, so the reads of now say it. */
+    internal fun projectRemovedLocked(projectKey: String) {
+        store?.begin(projectKey)
+        projectRefusedLocked(projectKey, TaskFailure.PROJECT_GONE, plaques.asking(), isSaid = false, listsFollow = true)
+    }
+
     /** An answer about the tasks of the project that was asked for at [askedAt]: the reader is in it, and in the workspace. */
     internal fun admitLocked(projectKey: String, askedAt: Long) {
         val isWorkspaceBack = access.admitWorkspace(askedAt)
@@ -240,9 +246,7 @@ class UnsavedTasks internal constructor(
         if (isWorkspaceBack) plaques.regain(place.slug)
         // Kept from an earlier visit to the workspace, and not read since, too.
         val held = store?.heldLocked().orEmpty() + (edits.keys + drafts.keys).map { it.substringBefore('-') }
-        val former = access.joined
-        access.joined = joined
-        for (projectKey in held + former - joined) {
+        for (projectKey in held + access.open() - joined) {
             val loss = if (projectKey in listed) TaskFailure.FORBIDDEN else TaskFailure.PROJECT_GONE
             projectRefusedLocked(projectKey, loss, askedAt, isSaid = false, listsFollow = true, plaquesKnow = projectKey !in listed && projectKey !in held)
         }

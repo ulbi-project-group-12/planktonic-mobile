@@ -66,6 +66,9 @@ enum class NewTaskFailure {
 
     /** The whole workspace. */
     WORKSPACE_GONE,
+
+    /** The project was lost and is back since the press: nothing left, and another press sends it. */
+    NOT_SENT,
     REFUSED,
     OFFLINE,
 
@@ -354,7 +357,7 @@ class NewTaskController(
         // What became of the message is for its channel to say.
         if (isOfSource) tasks.plaques.doubt(source.channelId)
         val failure = when {
-            error is NotSentException -> if (isBarred(isRepeat)) NewTaskFailure.SOURCE_GONE else lossFailure(store.block(projectKey)) ?: NewTaskFailure.PROJECT_GONE
+            error is NotSentException -> if (isBarred(isRepeat)) NewTaskFailure.SOURCE_GONE else lossFailure(store.block(projectKey)) ?: NewTaskFailure.NOT_SENT
             isOfSource -> NewTaskFailure.SOURCE_GONE
             status == null -> NewTaskFailure.OFFLINE
             // The project is closed by it, and read again: see [TaskRepository.projectRefused].

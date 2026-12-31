@@ -145,6 +145,7 @@ class TaskAccessRandomTest {
             val leaving = askedNow()
             delay(random.nextLong(0, 40))
             leaving.ensureMayLeave()
+            if (closed(key)) fail("a new task left for $key")
             call("create $key", refusalOf(key)) { enter(key); json(key, it) }
         }
         var listed = 0L
@@ -156,7 +157,9 @@ class TaskAccessRandomTest {
                     listed = asked
                     workspace.admit(asked)
                     for ((key, gate) in gates) {
-                        if (list.any { it.key == key && it.canCreateChannel }) gate.admit(asked) else if (gate.refuse(asked, tasks.asking())) losses++
+                        if (list.any { it.key == key && it.canCreateChannel }) gate.admit(asked)
+                        // One that the reader was never let into has nothing to lose: the app may not note it.
+                        else if ((gate.admitted > 0 || gate.isClosed) && gate.refuse(asked, tasks.asking())) losses++
                     }
                 }
             }) { enter(); keys.filter { isAdmin || it in joined }.map { project(it).copy(canCreateChannel = it in joined) } }
@@ -244,6 +247,12 @@ class TaskAccessRandomTest {
                 21 -> if (random.nextInt(3) == 0) {
                     activate("other")
                     advanceTimeBy(random.nextLong(0, 80))
+                    if (key !in joined && random.nextBoolean()) {
+                        gates.getValue(key).refuse(tasks.asking(), tasks.asking())
+                        losses++
+                        tasks.projectRemoved("team", key)
+                        advanceTimeBy(random.nextLong(0, 80))
+                    }
                     activate("team")
                 }
             }
