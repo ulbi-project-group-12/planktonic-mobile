@@ -98,7 +98,8 @@ public enum AuthFailure: Error, Equatable, Sendable {
     case githubUnavailable
     /// The user declined on GitHub's page.
     case githubDeclined
-    /// The account behind the GitHub identity is deactivated (401 of `native/complete`).
+    /// The account is blocked (403 `auth.account_blocked`), or the one behind the GitHub identity is
+    /// deactivated (401 of `native/complete`).
     case accountDeactivated
 
     /// Maps an error of the client to a failure, by status and `code` (packages/contracts/src/auth).
@@ -119,6 +120,7 @@ public enum AuthFailure: Error, Equatable, Sendable {
         case (410, _): self = .linkExpired
         case (400, "auth.email_link_invalid"?): self = .emailLinkInvalid
         case (400, "auth.github_state_invalid"?): self = .githubStateInvalid
+        case (403, "auth.account_blocked"?): self = .accountDeactivated
         case (403, let code?) where code.hasPrefix("auth.github_"): self = .githubRefused(code: code)
         case (502, "auth.github_upstream"?): self = .githubUpstream
         case (400, _): self = .invalid(code: api.issueCode ?? api.code)

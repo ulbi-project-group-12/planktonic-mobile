@@ -571,7 +571,7 @@ struct FailureText: View {
         case .githubDeclined:
             return "GitHub sign-in was cancelled."
         case .accountDeactivated:
-            return "This account is deactivated."
+            return "This account is blocked. Contact support."
         }
     }
 

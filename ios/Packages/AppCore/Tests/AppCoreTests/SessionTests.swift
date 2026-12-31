@@ -378,6 +378,10 @@ struct SessionStoreTests {
             (401, #"{"statusCode":401,"message":"Invalid email or password","error":"Unauthorized"}"#, .invalidCredentials),
             (401, #"{"statusCode":401,"code":"auth.two_factor_required","message":"Two-factor authentication required","error":"Unauthorized","twoFactorTicket":"tk"}"#, .twoFactorRequired(ticket: "tk")),
             (429, #"{"statusCode":429,"code":"auth.too_many_login_attempts","retryAfterSeconds":9}"#, .rateLimited(retryAfterSeconds: 9)),
+            (403, #"{"statusCode":403,"code":"auth.account_blocked","message":"x"}"#, .accountDeactivated),
+            // Another 403, or one without a code, is shown as before.
+            (403, #"{"statusCode":403,"code":"auth.other","message":"x"}"#, .unavailable),
+            (403, #"{"statusCode":403,"message":"x"}"#, .unavailable),
         ]
         for (status, body, expected) in answers {
             let transport = ScriptedTransport { _, _, _ in (status, body) }
