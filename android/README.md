@@ -932,7 +932,8 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   Leaving the screen drops a prompt on its way, not a passkey already on its way to the server, and not the request
   for the options, whose 429 is still waited out. The server cannot take
   the passkey out of the device's password manager, so the screen says to delete it there too. At 20 passkeys (the api's
-  limit) adding is off. Dates are read as text: one that cannot be read hides its line, not the list.
+  limit) adding is off. While the add card asks for a
+  code the window is secure (no screenshots): a recovery code is typed in the open. Dates are read as text: one that cannot be read hides its line, not the list.
 - **Google sign-in** (UL-529): Credential Manager's "Sign in with Google"
   (`GetSignInWithGoogleOption`, `com.google.android.libraries.identity.googleid`) with a single-use
   nonce from `POST /api/auth/google/nonce`; the ID token goes to `POST /api/auth/google` (UL-526).

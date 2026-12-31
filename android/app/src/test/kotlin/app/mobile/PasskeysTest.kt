@@ -1,5 +1,10 @@
 package app.mobile
 
+import app.mobile.auth.PasskeySettings
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import app.mobile.di.AppModule
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
@@ -45,6 +50,8 @@ import org.junit.Before
 import org.junit.Test
 
 private const val SEEDS = 100
+private const val ONE_PASSKEY =
+    """{"passkeys":[{"id":"x","name":"X","createdAt":null,"lastUsedAt":null}],"reauthentication":{"password":false,"code":false}}"""
 private const val ATTESTATION = """{"id":"aWQ","rawId":"aWQ","type":"public-key","response":{"clientDataJSON":"Y2Q","attestationObject":"YW8"}}"""
 
 private fun json(text: String) = Json.parseToJsonElement(text) as JsonObject
@@ -262,6 +269,21 @@ class PasskeysTest {
     }
 
     @Test
+    fun aReadThatSupersedesTheRemovalsOwnLeavesNoStaleDoubt() {
+        settings.enter()
+        val held = CompletableDeferred<Unit>()
+        var reads = 0
+        server.after = {
+            if (it == "delete") throw SocketTimeoutException()
+            if (it == "list" && reads++ == 0) held.await()
+        }
+        remove("laptop")
+        settings.addEnded()
+        held.complete(Unit)
+        assertNull(state.unconfirmed)
+    }
+
+    @Test
     fun aListAskedBeforeTheRemovalDoesNotTellThatThePasskeyIsGone() {
         settings.enter()
         server.rows = server.rows.drop(1)
@@ -341,6 +363,47 @@ class PasskeysTest {
         viewModel.signOut()
         advanceUntilIdle()
         assertEquals(2, cancelled)
+    }
+
+    @Test
+    fun aRefusalOfTheNewPasskeyItselfIsWaitedOut() = runTest {
+        settings.enter()
+        server.before = { if (it == "register") throw refusal(429, "auth.too_many_two_factor_attempts", 60) }
+        assertEquals(AuthResult.RateLimited(60), passkeys.register(PasskeyOutcome.Answered("""{"id":"aWQ"}""")))
+        assertEquals(clock.elapsed + 60_000, state.addRetryAt)
+        assertEquals(clock.elapsed + 60_000, state.removeRetryAt)
+    }
+
+    @Test
+    fun removalIsSentOnceThroughOkHttp() {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        RepeatingServer(store, repeated = "POST") { ONE_PASSKEY }.use { server ->
+            val settings = PasskeySettings(AppModule.passkeyApi(server.regular), AppModule.singleShotPasskeyApi(server.singleShot), store.signIns, ElapsedClock(), CoroutineScope(Dispatchers.Unconfined))
+            fun await(wanted: (PasskeysState) -> Boolean) = runBlocking { withTimeout(10_000) { settings.state.first(wanted) } }
+            settings.enter()
+            await { it.passkeys != null }
+            settings.ask(settings.state.value.passkeys!![0])
+            settings.remove(settings.state.value.question!!, "", "")
+            val end = await { it.removing == null && it.question == null }
+            assertEquals("x", end.unconfirmed?.id)
+            assertEquals(1, server.requests.count { it.startsWith("POST") })
+        }
+    }
+
+    @Test
+    fun addingIsSentOnceThroughOkHttp() {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        RepeatingServer(store, repeated = "POST") { ONE_PASSKEY }.use { server ->
+            val api = AppModule.singleShotPasskeyApi(server.singleShot)
+            val settings = PasskeySettings(AppModule.passkeyApi(server.regular), api, store.signIns, ElapsedClock(), CoroutineScope(Dispatchers.Unconfined))
+            val passkeys = PasskeyRepository(FakePasskeyApi(), api, store.signIns, store, repository(store), settings)
+            fun posts() = server.requests.count { it.startsWith("POST") }
+            runBlocking { withTimeout(20_000) { passkeys.registrationOptions("p", "123456") } }
+            assertEquals(1, posts())
+            val result = runBlocking { withTimeout(20_000) { passkeys.register(PasskeyOutcome.Answered("""{"id":"aWQ"}""")) } }
+            assertEquals(2, posts())
+            assertEquals(AuthResult.PasskeyUnconfirmed, result)
+        }
     }
 
     @Test

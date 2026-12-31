@@ -171,6 +171,11 @@ class AuthViewModel @Inject constructor(
     /** Counts the attempts to add one, and the screen being left: an older answer to the options shows nothing. */
     private var addAttempt = 0
 
+    private val addOptionsState = MutableStateFlow(0)
+
+    /** Counts the options that have arrived: the server has used the code sent for them. */
+    val addOptions: StateFlow<Int> = addOptionsState.asStateFlow()
+
     /** Set once the new passkey is on its way to the server. */
     private var registerJob: Job? = null
 
@@ -298,6 +303,7 @@ class AuthViewModel @Inject constructor(
     ) = viewModelScope.launch(parent) {
         val start = options()
         if (!wanted()) return@launch
+        if (start is PasskeyStart.Prompt && start.prompt is PasskeyPrompt.Create) addOptionsState.value += 1
         when (start) {
             is PasskeyStart.Prompt -> passkeyState.value = start.prompt
             is PasskeyStart.Failed -> finish(state, start.result)

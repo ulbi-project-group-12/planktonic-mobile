@@ -199,6 +199,10 @@ class PasskeyRepository @Inject constructor(
         }
         return signIns.boundOr(AuthResult.SignInEnded) {
             val reply = reply { api { register(buildJsonObject { put("credential", credential) }) } }
+            if (reply is Reply.Failed && reply.status == 429) {
+                val waitMs = reply.retryAfterMs ?: Reauthentication.DEFAULT_WAIT_MS
+                settings.addRefused(this, waitMs, shared = reply.code == PasskeySettings.SHARED_LIMIT)
+            }
             settings.addEnded()
             when {
                 reply !is Reply.Failed -> AuthResult.Success

@@ -306,6 +306,58 @@ class PasskeysSectionTest {
         compose.onNodeWithText("may or may not have been added", substring = true).assertExists()
     }
 
+    private fun secure() = compose.runOnUiThread { compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 }
+
+    @Test
+    fun aTypedCodeOfAddingIsNotInAScreenshot() {
+        server.flags = PasskeyFlags(password = true, code = true)
+        show()
+        assertFalse(secure())
+        tap("Add a passkey")
+        text("Two-factor or recovery code").performTextInput("ABCD-1234")
+        compose.onNodeWithText("ABCD-1234").assertExists()
+        assertTrue("a recovery code must not be in a screenshot", secure())
+        compose.runOnUiThread { shown = false }
+        compose.waitForIdle()
+        assertFalse("the flag goes with the card", secure())
+    }
+
+    @Test
+    fun theSetupSecretStaysProtectedWhenItTakesThePlaceOfTheCard() {
+        security.recent = true
+        server.flags = PasskeyFlags(password = true, code = true)
+        show()
+        tap("Add a passkey")
+        tap("Enable two-factor authentication")
+        tap("I have an app")
+        compose.onNodeWithText("Two-factor or recovery code").assertDoesNotExist()
+        compose.onNodeWithText(security.pending!!.chunked(4).joinToString(" ")).assertExists()
+        assertTrue(secure())
+    }
+
+    @Test
+    fun aCardThatAsksNoCodeLeavesScreenshotsAlone() {
+        server.flags = PasskeyFlags(password = true, code = false)
+        show()
+        tap("Add a passkey")
+        assertFalse(secure())
+    }
+
+    @Test
+    fun aCodeSpentOnAClosedPromptIsNotLeftInTheField() {
+        server.flags = PasskeyFlags(password = true, code = true)
+        show()
+        tap("Add a passkey")
+        text("Password").performTextInput(ACCOUNT_PASSWORD)
+        text("Two-factor or recovery code").performTextInput(APP_CODE)
+        compose.runOnUiThread {
+            auth.addPasskey(ACCOUNT_PASSWORD, APP_CODE)
+            auth.onPasskeyAnswered(PasskeyOutcome.Cancelled)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(APP_CODE).assertDoesNotExist()
+    }
+
     @Test
     fun talkBacksFocusGoesToTheHeadingAfterARemoval() {
         show()

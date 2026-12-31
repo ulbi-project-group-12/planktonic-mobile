@@ -59,6 +59,7 @@ import app.mobile.auth.PasskeysState
 import app.mobile.auth.SavedPasskey
 import app.mobile.auth.twoFactorCodeOf
 import app.mobile.ui.SecureDialog
+import app.mobile.ui.SecureWindow
 import app.mobile.ui.auth.AuthViewModel
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.Notice
@@ -210,7 +211,8 @@ private fun AddPasskey(authViewModel: AuthViewModel, state: PasskeysState, full:
         // The attempt that reached the limit may have lost its answer: that is still to be said.
         AddResult(form, state.addRetryAt, rememberSecondsUntil(state.addRetryAt))
     } else if (open) {
-        AddCard(form, state.proof, state.addRetryAt, added, authViewModel::addPasskey)
+        val options by authViewModel.addOptions.collectAsStateWithLifecycle()
+        AddCard(form, state.proof, state.addRetryAt, added, options, authViewModel::addPasskey)
     } else {
         WaitButton(R.string.passkey_add, form.busy, enabled = !form.busy) { open = true }
         // Also of an attempt whose fields went with an earlier visit.
@@ -222,14 +224,17 @@ private fun AddPasskey(authViewModel: AuthViewModel, state: PasskeysState, full:
 }
 
 @Composable
-private fun AddCard(form: FormState, proof: PasskeyFlags?, retryAt: Long?, added: Boolean, onAdd: (String, String) -> Unit) {
+private fun AddCard(form: FormState, proof: PasskeyFlags?, retryAt: Long?, added: Boolean, options: Int, onAdd: (String, String) -> Unit) {
     // Not saved with the instance state: a password stays in memory only.
     var password by remember(added) { mutableStateOf("") }
-    var code by remember(added) { mutableStateOf("") }
+    // A code is good for one request.
+    var code by remember(added, options) { mutableStateOf("") }
     val needsPassword = proof?.password != false
     val needsCode = proof?.code != false
     val left = rememberSecondsUntil(retryAt)
     val ready = proof == null || ((!needsPassword || password.isNotEmpty()) && (!needsCode || code.isNotBlank()))
+    // A recovery code is typed in the open.
+    if (needsCode) SecureWindow()
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (needsPassword) PasswordField(password, R.string.field_password, if (needsCode) ImeAction.Next else ImeAction.Done, ContentType.Password) { password = it }
