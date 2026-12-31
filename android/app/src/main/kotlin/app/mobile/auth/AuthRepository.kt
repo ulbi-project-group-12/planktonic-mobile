@@ -628,6 +628,9 @@ class AuthRepository @Inject constructor(
     companion object {
         private const val LOGOUT_TIMEOUT_MS = 10_000L
 
+        /** Every sign-in way answers a blocked account with 403 and this code (UL-565). */
+        internal const val ACCOUNT_BLOCKED = "auth.account_blocked"
+
         /** In all: the server sends the letter before it answers, for up to 10 seconds. */
         private const val RECOVERY_TIMEOUT_MS = 20_000L
 
@@ -666,6 +669,7 @@ class AuthRepository @Inject constructor(
                 status == 401 && code == "auth.two_factor_invalid" -> AuthResult.TwoFactorInvalid
                 status == 401 && code == "auth.two_factor_challenge_invalid" -> AuthResult.TwoFactorExpired
                 status == 401 -> AuthResult.InvalidCredentials
+                status == 403 && code == ACCOUNT_BLOCKED -> AuthResult.AccountDeactivated
                 status == 429 -> AuthResult.RateLimited(retryAfterSeconds(json))
                 status == 409 && code == "auth.email_taken" -> AuthResult.EmailTaken
                 status == 409 -> AuthResult.LinkUsed

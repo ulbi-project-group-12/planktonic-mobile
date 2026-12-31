@@ -190,6 +190,7 @@ fun externalErrorResult(status: Int, body: String?, unavailable: AuthResult): Au
         // Also a one-time code that is spent or a verifier that does not match (Apple on Android).
         status == 401 && code == "auth.external_token_invalid" -> AuthResult.ExternalTokenInvalid
         status == 401 -> AuthResult.AccountDeactivated
+        status == 403 && code == AuthRepository.ACCOUNT_BLOCKED -> AuthResult.AccountDeactivated
         status == 403 && code != null -> AuthResult.ExternalRefused(code)
         status == 503 -> unavailable
         else -> AuthRepository.errorResult(status, body)

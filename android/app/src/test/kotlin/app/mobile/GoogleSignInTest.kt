@@ -112,6 +112,7 @@ class GoogleSignInTest {
         )
         assertEquals(AuthResult.AccountDeactivated, refusal(401, """{"code":"auth.unauthorized"}"""))
         assertEquals(AuthResult.ExternalRefused("auth.external_unlinked"), refusal(403, """{"code":"auth.external_unlinked"}"""))
+        assertEquals(AuthResult.AccountDeactivated, refusal(403, """{"code":"auth.account_blocked"}"""))
         assertEquals(AuthResult.GoogleUnavailable, refusal(503, "{}"))
         assertEquals(AuthResult.RateLimited(12), refusal(429, """{"code":"auth.too_many_external_requests","retryAfterSeconds":12}"""))
         assertNull(store.tokens.value)

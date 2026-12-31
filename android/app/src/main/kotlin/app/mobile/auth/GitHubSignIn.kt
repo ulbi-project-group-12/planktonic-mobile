@@ -263,6 +263,7 @@ class GitHubSignIn @Inject constructor(
         fun githubErrorResult(status: Int, body: String?): AuthResult {
             val code = errorCode(body)
             return when {
+                status == 403 && code == AuthRepository.ACCOUNT_BLOCKED -> AuthResult.AccountDeactivated
                 status == 403 && code != null -> AuthResult.GitHubRefused(code)
                 status == 400 && code == "auth.github_state_invalid" -> AuthResult.GitHubExpired
                 status == 401 -> AuthResult.AccountDeactivated
