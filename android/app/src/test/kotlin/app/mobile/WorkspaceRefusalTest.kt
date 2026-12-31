@@ -585,6 +585,281 @@ class WorkspaceRefusalTest {
         assertEquals(setOf("no channel"), shown())
     }
 
+    /** The app in front gets pushes and shows them itself. */
+    private inner class Shade(private val world: WorkspaceRefusalWorld) {
+        private val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>().also {
+            org.robolectric.Shadows.shadowOf(it).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            MessageNotifications.createChannel(it)
+        }
+        private val manager = context.getSystemService(android.app.NotificationManager::class.java)
+
+        /** Shows the push of [channel] of the workspace [slug], in this process. It asks Room, which needs the scheduler of the test. */
+        fun shows(slug: String, channel: String = "${idOf("$slug brand new")}"): Boolean {
+            val process = world.process
+            val service = org.robolectric.Robolectric.buildService(app.mobile.push.PushService::class.java).get().apply {
+                tokens = world.tokens
+                access = process.access
+                closedChannels = process.closed
+                workspaces = process.workspaces
+                conversations = process.conversations
+            }
+            manager.cancelAll()
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+            val push = kotlin.concurrent.thread {
+                runCatching {
+                    service.onMessageReceived(
+                        com.google.firebase.messaging.RemoteMessage(
+                            androidx.core.os.bundleOf(
+                                "type" to "message", "workspaceId" to "${idOf(slug)}", "channelId" to channel,
+                                "gcm.n.e" to "1", "gcm.notification.title" to "Ada", "gcm.notification.body" to "secret",
+                            ),
+                        ),
+                    )
+                }.onFailure(failure::set)
+            }
+            while (push.isAlive) {
+                world.later(0)
+                Thread.sleep(1)
+            }
+            failure.get()?.let { throw it }
+            return manager.activeNotifications.any { it.tag == channel }
+        }
+    }
+
+    /** Whether the row of the workspace is still in Room or not, the channel is known or not, and the process is the same or the next. */
+    @Test
+    fun noPushOfARefusedWorkspaceShowsUntilItsReturn() {
+        for (dropsRow in listOf(false, true)) world {
+            val shade = Shade(this)
+            dropsLeft = dropsRow
+            assertTrue(shade.shows("team"))
+            memberOf -= "team"
+            people("team")
+            later(1)
+            assertFalse("$dropsRow at once", shade.shows("team"))
+            fun check(moment: String) {
+                val what = "row dropped $dropsRow, $moment"
+                assertFalse("$what, new channel", shade.shows("team"))
+                assertFalse("$what, known channel", shade.shows("team", "${team[0]}"))
+                assertTrue("$what, the other workspace", shade.shows("other"))
+                assertTrue("$what, one that was joined just now", shade.shows("joined"))
+            }
+            process.workspaces.refresh()
+            later(1)
+            assertEquals(!dropsRow, process.workspaces.idOf("team") != null)
+            check("same process")
+            disconnect()
+            restart()
+            later(1)
+            check("next process")
+            restart()
+            later(1)
+            check("the one after that")
+
+            memberOf += "team"
+            connect()
+            process.workspaces.refresh()
+            list("team")
+            later(1)
+            assertTrue("row dropped $dropsRow, after the return", shade.shows("team"))
+            restart()
+            later(1)
+            assertTrue("row dropped $dropsRow, a process after the return", shade.shows("team"))
+        }
+    }
+
+    /** The next process knows of it only that it is refused, and nothing of it is here. The server's list has it again before anybody reads its chats. */
+    @Test
+    fun theServersListEndsWhatIsLeftOfAWorkspaceThatWasGone() = world {
+        val shade = Shade(this)
+        dropsLeft = true
+        memberOf -= "team"
+        disconnect()
+        for (table in listOf("messages", "conversations")) db.openHelper.writableDatabase.execSQL("DELETE FROM $table")
+        people("team")
+        later(1)
+        process.workspaces.refresh()
+        process.messages.reactions.forget(team.map { "$it" })
+        restart()
+        later(1)
+        assertFalse(process.closed.isRefusedWorkspace("team"))
+        assertFalse(shade.shows("team"))
+        memberOf += "team"
+        process.workspaces.refresh()
+        assertTrue(shade.shows("team"))
+        restart()
+        assertTrue(shade.shows("team"))
+    }
+
+    /** The server's list lacks it first, which is no refusal, and that comes when its row is gone. */
+    @Test
+    fun noPushShowsOfAWorkspaceThatIsRefusedAfterItsRowWent() = world {
+        val shade = Shade(this)
+        dropsLeft = true
+        memberOf -= "team"
+        process.workspaces.refresh()
+        assertNull(process.workspaces.idOf("team"))
+        assertTrue(shade.shows("team"))
+        people("team")
+        later(1)
+        assertFalse(shade.shows("team"))
+        disconnect()
+        restart()
+        assertFalse(shade.shows("team"))
+    }
+
+    /** Room could not say the id at the refusal, or a build before had not kept it: the row says it before it goes. */
+    @Test
+    fun theIdOfARefusedWorkspaceIsKeptBeforeItsRowGoes() = world {
+        val shade = Shade(this)
+        disconnect()
+        dropsLeft = true
+        memberOf -= "team"
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("ALTER TABLE workspaces RENAME TO workspaces_away")
+        people("team")
+        later(1)
+        sql.execSQL("ALTER TABLE workspaces_away RENAME TO workspaces")
+        assertTrue(process.closed.isRefusedWorkspace("team"))
+        assertFalse("by its row", shade.shows("team"))
+        process.workspaces.refresh()
+        assertFalse("without it", shade.shows("team"))
+        restart()
+        assertFalse(shade.shows("team"))
+    }
+
+    /** Then nobody can say which workspace a push is of, and it is shown, but for one that is refused by its id. */
+    @Test
+    fun aFailingDatabaseCostsNoPushButThatOfARefusedWorkspace() = world {
+        val shade = Shade(this)
+        memberOf -= "team"
+        people("team")
+        later(1)
+        disconnect()
+        db.openHelper.writableDatabase.execSQL("ALTER TABLE workspaces RENAME TO workspaces_away")
+        assertFalse(shade.shows("team"))
+        assertTrue(shade.shows("other"))
+    }
+
+    /** An id is kept also of a workspace that was left for good, so there is an end to them. */
+    @Test
+    fun theFileKeepsTheIdsOfTheLastRefusedWorkspaces() {
+        val file = FakePreferences().file("closed")
+        val ledger = ReactionLedger(closing = ClosedChannels(file))
+        for (number in 0..ClosedChannels.IDS_KEPT) ledger.refuseWorkspace("w$number", emptyList(), "id$number")
+        ledger.refuseWorkspace("w1", emptyList())
+        ledger.workspacesListed(emptySet(), ledger.nextMoment())
+        val next = ClosedChannels(file)
+        assertEquals(emptySet<String>(), next.workspaces.value.keys)
+        assertEquals((2..ClosedChannels.IDS_KEPT).map { "w$it" } + "w1", next.refusedWorkspaceIds.keys.toList())
+        assertTrue(next.isRefusedWorkspaceId("ID1"))
+        assertFalse(next.isRefusedWorkspaceId("id0"))
+    }
+
+    @Test
+    fun theNextAccountGetsThePushesOfAWorkspaceThatTheLastOneLost() = world {
+        val shade = Shade(this)
+        dropsLeft = true
+        memberOf -= "team"
+        people("team")
+        later(1)
+        process.workspaces.refresh()
+        assertFalse(shade.shows("team"))
+        signOutAndIn()
+        assertTrue(shade.shows("team"))
+        disconnect()
+        restart()
+        assertTrue(shade.shows("team"))
+    }
+
+    /** One of the channels is looked up while the workspace opens again, and a new push of another is shown meanwhile. */
+    @Test
+    fun aNotificationOfAfterTheReturnStays() {
+        for (isOfFcm in listOf(false, true)) staysAfterTheReturn(isOfFcm)
+    }
+
+    private fun staysAfterTheReturn(isOfFcm: Boolean) = runTest {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        MessageNotifications.createChannel(context)
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        manager.cancelAll()
+        // FCM's own has only the channel.
+        fun show(id: String) =
+            if (isOfFcm) manager.notify(id, 0, android.app.Notification.Builder(context, MessageNotifications.CHANNEL).setSmallIcon(1).build())
+            else MessageNotifications.show(context, "Ada", "hi", mapOf("type" to "message", "workspaceId" to "${idOf("team")}", "channelId" to id))
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val closed = ClosedChannels()
+        val dao = FakeMessageDao()
+        val messages = app.mobile.chats.MessageRepository(
+            dao, SessionApi(FakeMessagesApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), FakeSendScheduler(), app.mobile.data.Clock { 0L }, signedInStore().signIns, closedChannels = closed,
+        )
+        val ids = listOf("${idOf("one")}", "${idOf("two")}")
+        ids.forEach(::show)
+        val gate = CompletableDeferred<Unit>()
+        var lookups = 0
+        dao.beforeWorkspaceOf = { if (++lookups == 2) gate.await() }
+        ClosedChannelNotifications(context, closed, messages, scope).start()
+        messages.reactions.refuseWorkspace("team", emptyList())
+        testScheduler.runCurrent()
+        messages.reactions.listed("team", emptyList(), messages.reactions.nextMoment())
+        ids.forEach(::show)
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, lookups)
+        assertEquals(ids.toSet(), manager.activeNotifications.map { it.tag }.toSet())
+        scope.cancel()
+    }
+
+    /**
+     * The app is in the background, so FCM shows the push itself and tells nobody: that goes when the refusal is heard again. The app's own ones
+     * of another workspace stay, also of a channel that no list has had.
+     */
+    @Test
+    fun whatFcmShowsAfterTheRefusalGoesWhenItIsHeardAgain() {
+        for (dropsRow in listOf(false, true)) world {
+            val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+            org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            MessageNotifications.createChannel(context)
+            val manager = context.getSystemService(android.app.NotificationManager::class.java)
+            manager.cancelAll()
+            fun ofFcm(id: String) = manager.notify(id, 0, android.app.Notification.Builder(context, MessageNotifications.CHANNEL).setSmallIcon(1).setContentText("secret").build())
+            fun ofApp(slug: String, id: String) = MessageNotifications.show(context, "Ada", "hi", mapOf("type" to "message", "workspaceId" to "${idOf(slug)}", "channelId" to id))
+            fun shown() = manager.activeNotifications.map { it.tag }.toSet()
+            ClosedChannelNotifications(context, process.closed, process.messages, process.scope).start()
+            dropsLeft = dropsRow
+            memberOf -= "team"
+            people("team")
+            later(1)
+            process.workspaces.refresh()
+            disconnect()
+            val new = "${idOf("team brand new")}"
+            val known = "${team[0]}"
+            val newOfOther = "${idOf("other brand new")}"
+            ofFcm(new)
+            ofFcm(known)
+            ofFcm("${other[0]}")
+            ofApp("other", newOfOther)
+            later(1)
+            assertEquals("nothing was heard", 4, shown().size)
+            people("team")
+            later(1)
+            assertEquals("$dropsRow", setOf("${other[0]}", newOfOther), shown())
+
+            // A list of the other one is no word on it, and neither is the return.
+            ofFcm(new)
+            list("other")
+            later(1)
+            assertTrue(new in shown())
+            memberOf += "team"
+            process.workspaces.refresh()
+            list("team")
+            later(1)
+            assertFalse(process.closed.isRefusedWorkspace("team"))
+            assertEquals(setOf("${other[0]}", newOfOther, new), shown())
+        }
+    }
+
     /** Nothing of it is here: the file does not grow with each workspace that was left. */
     @Test
     fun theFileForgetsAWorkspaceThatIsGone() {

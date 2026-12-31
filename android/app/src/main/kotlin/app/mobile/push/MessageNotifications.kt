@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.mobile.MainActivity
@@ -16,8 +17,6 @@ import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,7 +29,8 @@ class ShownNotifications @Inject constructor(@param:ApplicationContext private v
 /**
  * What was shown of a channel goes once it is closed to the reader (UL-1055): its name and its text. With a refused workspace so does that of a
  * channel which is not among the closed ones, since no list has had it (UL-1100): FCM shows a push itself in the background, and tells no more than
- * the channel. One that nobody can place may be of the refused workspace and goes too, at the refusal and at the start of a process that has one.
+ * the channel. One that nobody can place may be of the refused workspace and goes too, unless the app showed it itself and knows better.
+ * At each refusal, also of a workspace that is closed already, since FCM may have shown one meanwhile, and at the start of a process that has one.
  */
 @Singleton
 class ClosedChannelNotifications @Inject constructor(
@@ -43,17 +43,18 @@ class ClosedChannelNotifications @Inject constructor(
         scope.launch {
             var known = emptySet<String>()
             closedChannels.ids.collect { ids ->
-                (ids - known).forEach { MessageNotifications.cancel(context, it) }
+                (ids - known).forEach { if (it in closedChannels) MessageNotifications.cancel(context, it) }
                 known = ids
             }
         }
         scope.launch {
-            var known = emptyMap<String, Int>()
-            // By how often each was closed: one that opened and closed again unseen is news too.
-            closedChannels.workspaces.map { it.keys.associateWith(closedChannels::closingsOf) }.distinctUntilChanged().collect { refused ->
-                val isNews = refused.any { (slug, closings) -> known[slug] != closings }
-                known = refused
-                if (isNews) MessageNotifications.channels(context).filter { messages.isOfRefused(it) }.forEach { MessageNotifications.cancel(context, it) }
+            // With when the newest refusal was heard, so one that is heard again is news too.
+            closedChannels.workspaces.collect {
+                // Each at once: while the next one is looked up the workspace may open, and what is shown from then on stays.
+                for ((channelId, workspaceId) in MessageNotifications.shown(context)) {
+                    val isOther = { workspaceId != null && closedChannels.isOtherWorkspaceId(workspaceId) }
+                    if (channelId in closedChannels || messages.isOfRefused(channelId) && !isOther()) MessageNotifications.cancel(context, channelId)
+                }
             }
         }
     }
@@ -98,6 +99,7 @@ object MessageNotifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(open)
+            .addExtras(Bundle().apply { putString(PushExtras.WORKSPACE_ID, target?.workspaceId) })
             .apply { if (unreadCount != null) setNumber(unreadCount) }
             .build()
         manager.notify(target?.channelId, NOTIFICATION_ID, notification)
@@ -110,9 +112,9 @@ object MessageNotifications {
     /** The one of a conversation, whoever showed it. */
     fun cancel(context: Context, channelId: String?) = NotificationManagerCompat.from(context).cancel(channelId, NOTIFICATION_ID)
 
-    /** The conversations that have one now, FCM's own included. */
-    fun channels(context: Context): List<String> = context.getSystemService(NotificationManager::class.java).activeNotifications
-        .filter { it.id == NOTIFICATION_ID }.mapNotNull { it.tag?.takeIf(PushExtras::isId) }
+    /** The conversations that have one now, with the server id of the workspace, which FCM's own ones lack. */
+    fun shown(context: Context): List<Pair<String, String?>> = context.getSystemService(NotificationManager::class.java).activeNotifications
+        .filter { it.id == NOTIFICATION_ID && it.tag?.let(PushExtras::isId) == true }.map { it.tag to it.notification.extras.getString(PushExtras.WORKSPACE_ID) }
 
     /** Every shown one, FCM's own included: they name people and quote messages. */
     fun clear(context: Context) = NotificationManagerCompat.from(context).cancelAll()

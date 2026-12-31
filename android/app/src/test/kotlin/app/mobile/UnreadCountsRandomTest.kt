@@ -64,6 +64,8 @@ class UnreadCountsRandomTest {
             /** Takes its time now and then: the connection may be lost while a reload asks which workspace is open. */
             override fun observeAll() = stored.observeAll().onEach { if (random.nextInt(3) == 0) delay(random.nextLong(2_000)) }
 
+            override suspend fun ids() = stored.ids()
+
             override suspend fun clear() = stored.clear()
 
             override suspend fun upsert(workspaces: List<WorkspaceEntity>) = stored.upsert(workspaces)

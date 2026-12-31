@@ -345,6 +345,7 @@ class MessageRepository @Inject constructor(
         closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> noteRefused(channelId, ask, signIn, onlyIfHere) }
         closedChannels.onRefusedInWrite = { channelId, refusal -> refuseInWrite(channelId, refusal.ask, refusal) }
         closedChannels.onWorkspaces = { slugs, askedAt -> reactions.workspacesListed(slugs, askedAt) }
+        closedChannels.onWorkspaceIds = { ids -> reactions.noteWorkspaceIds(ids) }
         closedChannels.onWorkspaceListed = { slug, channelIds, askedAt -> reactions.listed(slug, channelIds.map { it.lowercase() }, askedAt) }
         tasks?.onWorkspaceRefused = ::refuseWorkspaceInWrite
     }
@@ -870,7 +871,8 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun refuseWorkspaceInWrite(slug: String) {
         val listed = channelsOf(slug)
-        reactions.refuseWorkspace(slug, plaques.channelsOf(slug) + listed.orEmpty()).forEach(::doubt)
+        val serverId = orNull { dao.workspaceIdOf(slug) }
+        reactions.refuseWorkspace(slug, plaques.channelsOf(slug) + listed.orEmpty(), serverId).forEach(::doubt)
         val isWhole = closeStrangers(slug)
         // Those that were read are known without Room, and the list shows nothing of the workspace. No other one is sent to, see [isHeld].
         unlistedState.update { if (listed == null || !isWhole) it + slug else it - slug }
@@ -934,7 +936,8 @@ class MessageRepository @Inject constructor(
         if (closedChannels.workspaces.value.isEmpty()) return false
         val id = channelId.lowercase()
         val slug = orNull { dao.workspaceOf(id) } ?: plaques.placeOf(id)
-        return (slug == null || closedChannels.isRefusedWorkspace(slug)) && reactions.unasked(listOf(id), slug).isNotEmpty()
+        // Looked at after Room has answered: the workspace may be open by now.
+        return (if (slug == null) closedChannels.workspaces.value.isNotEmpty() else closedChannels.isRefusedWorkspace(slug)) && reactions.unasked(listOf(id), slug).isNotEmpty()
     }
 
     /** Those of a refused workspace that were not closed with it, but for what a page has let in since. */

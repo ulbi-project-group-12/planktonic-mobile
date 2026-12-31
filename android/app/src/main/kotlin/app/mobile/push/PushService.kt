@@ -46,10 +46,12 @@ class PushService : FirebaseMessagingService() {
         channelId?.let(access::notePush)
         // Nothing of it shows until it is read again (UL-1055).
         // Nor of a refused workspace, whose channel may be new here (UL-1100). A push is no read. Looked up also when none is refused: one may be
-        // by the time this is shown. A database that fails must not cost the notification.
+        // by the time this is shown. Its row may be gone, so its id is asked for too. One that is unknown both ways is no refused one: it may have been
+        // joined just now. A database that fails must not cost the notification, but for that of a workspace that is refused by its id.
         val slug = target
             ?.let { runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { workspaces.slugOf(it.workspaceId) } } }.getOrNull() }
-        fun isClosed() = channelId != null && channelId in closedChannels || slug != null && closedChannels.isRefusedWorkspace(slug)
+        fun isClosed() = channelId != null && channelId in closedChannels || slug != null && closedChannels.isRefusedWorkspace(slug) ||
+            target != null && closedChannels.isRefusedWorkspaceId(target.workspaceId)
         if (isClosed()) return
         val notification = message.notification ?: return
         // Some launchers aggregate Notification.number over the active notifications. Ours are

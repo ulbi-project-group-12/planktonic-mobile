@@ -121,6 +121,34 @@ class MessageNotificationsTest {
         assertEquals(listOf(idOf("other new").toString()), context.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag })
     }
 
+    @Test
+    fun aPushWhoseWorkspaceIsRefusedMeanwhileIsNotShownWithoutItsRowEither() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        MessageNotifications.createChannel(context)
+        val closed = ClosedChannels()
+        val ledger = ReactionLedger(closing = closed)
+        val rows = FakeWorkspaceDao()
+        rows.rows.value = listOf("other").map { app.mobile.data.local.WorkspaceEntity(it, idOf(it).toString(), it, 0) }
+        val conversationDao = FakeConversationDao().apply { beforeUnreadCount = { ledger.refuseWorkspace("team", emptyList(), "${idOf("team")}") } }
+        val signIns = signedInStore().signIns
+        val service = Robolectric.buildService(PushService::class.java).get()
+        service.tokens = signedInStore()
+        service.access = ChannelAccess()
+        service.closedChannels = closed
+        service.workspaces = app.mobile.workspace.WorkspaceRepository(
+            rows, MemoryCurrentWorkspaceStore("other"), app.mobile.workspace.PendingInvite(), SessionApi(FakeWorkspaceApi()), SessionApi(FakeInviteApi()), signIns,
+        )
+        service.conversations = app.mobile.chats.ConversationRepository(
+            conversationDao, SessionApi(FakeChannelsApi()), SessionApi(FakeWorkspaceApi()), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signIns,
+        )
+        for (slug in listOf("team", "other")) service.onMessageReceived(
+            RemoteMessage(bundleOf("type" to "message", "workspaceId" to idOf(slug).toString(), "channelId" to idOf("$slug new").toString(), "gcm.n.e" to "1", "gcm.notification.title" to "Ada", "gcm.notification.body" to "hi")),
+        )
+        assertEquals(setOf("team"), closed.workspaces.value.keys)
+        assertEquals(listOf(idOf("other new").toString()), context.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag })
+    }
+
     /** They name it and quote it (UL-1055). */
     @Test
     fun nothingOfAClosedChannelStaysOrComes() {

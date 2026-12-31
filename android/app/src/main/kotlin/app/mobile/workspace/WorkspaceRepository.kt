@@ -139,9 +139,21 @@ class WorkspaceRepository @Inject constructor(
     }
 
     private suspend fun store(list: List<WorkspaceList200ResponseInner>) {
+        noteIds()
         dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
         val slug = currentStore.slug.value
         if (slug == null || list.none { it.slug == slug }) choose(list.firstOrNull()?.slug)
+    }
+
+    /** Before a row goes: a push names a refused workspace by its id only (UL-1100). A failure must not cost the list. */
+    private suspend fun noteIds() {
+        val closed = closed ?: return
+        try {
+            closed.onWorkspaceIds(dao.ids().associate { it.slug to it.id })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
     }
 
     /**
