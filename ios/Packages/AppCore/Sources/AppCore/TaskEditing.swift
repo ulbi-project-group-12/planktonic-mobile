@@ -85,6 +85,17 @@ final class UnsavedTasks {
     let ledger = TaskLedger()
     /// The new tasks, by the form each is of (UL-1062).
     @ObservationIgnored private var creations: [String: TaskCreation] = [:]
+    /// The refusals that no later answer has taken back, of the projects by key and of the workspace. What waits for a
+    /// token still asks them when the reader has left, and each visit starts with them.
+    fileprivate(set) var closed: [String: Closure] = [:]
+    var workspaceClosure: Closure?
+    struct Closure {
+        /// When the question was asked that the loss is the answer to; for an event, when it came.
+        let askedAt: Int
+        /// Only what is asked after this takes it back.
+        let heardAt = SavedOrder.next()
+        let reason: TaskFailure
+    }
     /// The one that shows the workspace now; nil in another workspace.
     @ObservationIgnored weak var store: TaskStore?
 
@@ -123,6 +134,21 @@ final class UnsavedTasks {
         return creation
     }
 
+    /// Why nothing may be sent to the project now. Nil: the reader is in it, for all that is known.
+    func block(of projectKey: String) -> TaskFailure? { (workspaceClosure ?? closed[projectKey])?.reason }
+
+    /// The late word of an older question changes neither when the project was closed nor why.
+    func shut(_ projectKey: String, reason: TaskFailure, askedAt: Int = SavedOrder.next()) {
+        if let known = closed[projectKey], known.askedAt > askedAt { return }
+        closed[projectKey] = Closure(askedAt: askedAt, reason: reason)
+    }
+
+    /// True when it was closed.
+    func open(_ projectKey: String) -> Bool { closed.removeValue(forKey: projectKey) != nil }
+
+    /// The projects that a new task is on its way to, also one that was sent in an earlier visit.
+    var createsIn: Set<String> { Set(creations.values.compactMap { $0.attempt.underWay?.projectKey }) }
+
     /// Another workspace comes on screen. The card may not have said that it closed.
     func leave(_ left: TaskStore) {
         guard store === left else { return }
@@ -137,6 +163,7 @@ final class UnsavedTasks {
         drafts = [:]
         sightings = [:]
         ledger.clear()
+        (closed, workspaceClosure) = ([:], nil)
         creations = [:]
     }
 }
@@ -281,6 +308,7 @@ extension TaskStore {
             var problem: (any Error)?
             var current: TaskItem?
             let asked = unsaved.ledger.tick()
+            let askedAt = SavedOrder.next()
             defer { unsaved.ledger.settle() }
             do {
                 let mayLeave: @Sendable () async -> Bool = { [isRepeat] in
@@ -312,15 +340,22 @@ extension TaskStore {
                 case .conflict: return end(edit, of: route, .conflict, showing: theirs, asked: asked)
                 }
             }
+            let loss = problem.map(TaskFailure.init)
+            // The reader was let into the project later than this was asked: the read after it tells.
+            let isOutdated = loss?.isLoss == true && store?.isOutdated(route.projectKey, askedAt: askedAt) == true
             // The server has no such task for the person: nothing of it shows until it is read again.
-            if let loss = problem.map(TaskFailure.init), !edit.refused, loss == .taskGone || loss == .projectGone {
+            if let loss, !edit.refused, loss == .taskGone || loss == .projectGone && !isOutdated {
                 edits[route.taskKey]?[field]?.isSaving = false
                 guard let store else { return refuseEdits { loss.takes($0, with: route) } }
-                store.takeAway(route, loss)
+                store.takeAway(route, loss, askedAt: askedAt)
                 return store.read(route.projectKey)
             }
-            // Who may read a task may write it: this is of the project.
-            if problem.map(TaskFailure.init) == .forbidden { store?.myWork.projectLost(route.projectKey) }
+            // Who may read a task may write it: this is of the project. The value is kept with its reason, in case the
+            // task is back at once. A project not found comes here only when that is the older news.
+            if let loss, loss == .forbidden || loss == .projectGone, !edit.refused {
+                store?.projectRefused(route.projectKey, loss, askedAt: askedAt)
+            }
+            if let loss, edit.refused { store?.refusedLate(route.projectKey, loss, askedAt: askedAt) }
             guard let current else {
                 if problem?.mayHaveLanded == true { unsaved.mayHaveStored(save, route.taskKey) }
                 return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil, asked: asked)
@@ -343,7 +378,7 @@ extension TaskStore {
     /// Asked as the PATCH goes out. What was picked goes with a task that was taken away. A repeat after a
     /// conflict is not the person's own act: it does not go out behind their back.
     private func mayLeave(_ id: UUID, _ field: TaskField, of route: TaskRoute, isRepeat: Bool) -> Bool {
-        guard let edit = edit(of: field, route), edit.id == id, !edit.refused else { return false }
+        guard let edit = edit(of: field, route), edit.id == id, !edit.refused, block(of: route.projectKey) == nil else { return false }
         return !isRepeat || unsaved.store != nil
     }
 
@@ -362,8 +397,8 @@ extension TaskStore {
             store?.settle(route.taskKey, in: route.projectKey)
         }
         switch trouble {
-        case .failed(.notAMember): store?.readPeople(route.projectKey)
-        case .failed(.noSuchColumn): store?.readColumns(route.projectKey)
+        case .failed(.notAMember): store?.askPeople(route.projectKey)
+        case .failed(.noSuchColumn): store?.askColumns(route.projectKey)
         // Nothing reached the server, and the reconnect reads the card.
         case .failed(.offline): return
         default: break
@@ -372,7 +407,7 @@ extension TaskStore {
     }
 
     private func readAfterSave(_ edit: TaskEdit, of route: TaskRoute) {
-        if !edit.refused || isShown(route) { readCard(route) }
+        if !edit.refused || isShown(route) { askCard(route) }
     }
 
     /// The values being saved, over what the server said.

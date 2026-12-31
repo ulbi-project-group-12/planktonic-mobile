@@ -228,7 +228,10 @@ private struct ChannelEvent: Decodable {
     let workspaceSlug: String
     let channelId: String
 }
-private struct ProjectEvent: Decodable { let workspaceSlug: String }
+private struct ProjectEvent: Decodable {
+    let workspaceSlug: String
+    let projectKey: String
+}
 /// The app sends it without `userId`.
 private struct TypingEvent: Decodable {
     let channelId: String
@@ -764,8 +767,11 @@ public final class RealtimeStore {
         case "project:added", "project:removed":
             directory.tasks?.handle(event)
             // The list of projects follows too, also for a project without channels.
-            guard let changed = try? event.argument(ProjectEvent.self), changed.workspaceSlug == directory.workspaceSlug
-            else { return }
+            guard let changed = try? event.argument(ProjectEvent.self) else { return }
+            guard changed.workspaceSlug == directory.workspaceSlug else {
+                if event.name == "project:removed" { directory.projectRemoved(changed.projectKey, elsewhere: changed.workspaceSlug) }
+                return
+            }
             directory.noteProjectsChanged()
         default:
             break

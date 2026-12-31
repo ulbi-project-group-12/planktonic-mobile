@@ -1,6 +1,24 @@
 import AppCore
 import SwiftUI
 
+/// The workspace was refused: nothing of it shows, in "My work" and in "Projects".
+struct WorkspaceRefusedView: View {
+    let retry: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Text("Workspace not found")
+        } description: {
+            Text("The workspace was deleted, or you no longer have access to it.")
+        } actions: {
+            Button("Try again", action: retry)
+        }
+        .onAppear {
+            AccessibilityNotification.Announcement(String(localized: "Workspace not found")).post()
+        }
+    }
+}
+
 /// "My work" (UL-660): the reader's open tasks by project, then the messages that mention them.
 struct MyWorkView: View {
     let store: MyWorkStore
@@ -15,14 +33,7 @@ struct MyWorkView: View {
     var body: some View {
         Group {
             if store.isRefused {
-                ContentUnavailableView {
-                    Text("Workspace not found")
-                } description: {
-                    Text("The workspace was deleted, or you no longer have access to it.")
-                } actions: {
-                    Button("Try again") { reload() }
-                }
-                .onAppear { announce(String(localized: "Workspace not found")) }
+                WorkspaceRefusedView(retry: reload)
             } else {
                 List {
                     tasksSections

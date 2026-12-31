@@ -930,6 +930,17 @@ struct ChannelPinsOrderTests {
         await world.expectQuiet()
     }
 
+    /// Not of the workspace (`ChannelDirectory.isRefusal`), but this list may not be shown on.
+    @Test func aRefusalOfTheAccountHidesTheList() async {
+        let world = await PinWorld()
+        await world.server.fail(.answer(403, "auth.email_not_verified"))
+        world.pins.refetch()
+        await world.expectOut("list")
+        #expect(world.shown == [3])
+        await world.answer()
+        #expect(world.pins.pins == nil && world.directory.tasks?.isRefused != true)
+    }
+
     /// The feed heard of the refusal and asks for itself: until it is let in, the pins ask for nothing.
     @Test func aRefusalTheFeedTookWaitsForItsAnswer() async {
         let world = await PinWorld()

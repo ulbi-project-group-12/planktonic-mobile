@@ -27,7 +27,19 @@ struct TasksRootView: View {
             } else if navigation.tasksSegment == .projects, let slug = workspaces.currentSlug,
                 let store = directory.tasks, store.workspaceSlug == slug, directory.loadedSlug == slug
             {
-                if let key = navigation.taskProject(in: slug, of: directory.projects.map(\.key)) {
+                let key = navigation.taskProject(in: slug, of: directory.projects.map(\.key))
+                if store.isRefused {
+                    // Without the names of the projects. The one that would be here is read, or nothing might tell that
+                    // the reader is back.
+                    WorkspaceRefusedView {
+                        Task {
+                            await reload()
+                            store.reopen(key)
+                        }
+                    }
+                    .task { store.reopen(key) }
+                    .navigationTitle(AppSection.tasks.title)
+                } else if let key {
                     TaskListView(store: store, navigation: navigation, projectKey: key, pushes: pushes)
                         // Its own scroll position and states for each project of each workspace.
                         .id("\(slug)/\(key)")
@@ -301,7 +313,8 @@ private struct TaskFailureView: View {
                 Button("Back to tasks", action: back)
             }
         }
-        .onAppear {
+        // It takes the place of what the reader was on, and its reason can change under them.
+        .onChange(of: failure, initial: true) {
             AccessibilityNotification.Announcement(String(localized: title)).post()
         }
     }
@@ -311,6 +324,7 @@ private struct TaskFailureView: View {
         case .forbidden: "You can\u{2019}t see the tasks of this project"
         case .projectGone: "Project not found"
         case .taskGone: "Task not found"
+        case .workspaceGone: "Workspace not found"
         case .offline, .unavailable: whole == .list ? "Couldn\u{2019}t load tasks" : "Couldn\u{2019}t load the task"
         }
     }
@@ -320,6 +334,7 @@ private struct TaskFailureView: View {
         case .forbidden: "Only project members can open its tasks. Ask a project admin to add you."
         case .projectGone: "The project was deleted or you no longer have access to it."
         case .taskGone: "The task was deleted or the key is wrong."
+        case .workspaceGone: "The workspace was deleted, or you no longer have access to it."
         case .offline: "No connection. Check the network and try again."
         case .unavailable: "The server cannot do this right now. Try again later."
         }
@@ -349,10 +364,14 @@ struct TaskCardView: View {
         }
         .navigationTitle(route.taskKey)
         .navigationBarTitleDisplayMode(.inline)
+        // A refusal takes the sheet along; it does not come back by itself with the task.
+        .onChange(of: directory.tasks?.item(route) == nil) { _, isGone in
+            if isGone { dueTask = nil }
+        }
     }
 
     @ViewBuilder private func content(_ store: TaskStore) -> some View {
-        let failure = store.cards[route.taskKey]?.failure
+        let failure = store.failure(route)
         if let task = store.item(route) {
             List {
                 if failure != nil {
@@ -675,6 +694,7 @@ struct NewTaskSheet: View {
         case .descriptionTooLong: "Description must be \(NewTask.descriptionMax) characters or fewer"
         case .forbidden: "You cannot create or edit tasks in this project."
         case .projectGone: "Project not found"
+        case .workspaceGone: "Workspace not found"
         case .refused: "Couldn\u{2019}t create the task"
         case .offline, .notOpenedOffline: "No connection. Check the network and try again."
         case .notOpened: "Couldn\u{2019}t open the task. Try again."
