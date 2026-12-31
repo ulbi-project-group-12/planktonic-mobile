@@ -420,9 +420,11 @@ struct MyWorkTests {
     }
 
     @Test func aRefusalOlderThanTheListsSaysNothingToAScreenNeverOpened() async throws {
-        let store = try await WorkWorld().store()
+        let world = WorkWorld()
+        let store = try await world.store()
         store.listsRefused(askedAt: 1)
         #expect(!store.isRefused && !store.isReading)
+        #expect(await world.reads(tasksPath) == 0)
     }
 
     @Test func aRemovedChannelTakesItsMentionsAndALaterListDoesNotBringThemBack() async throws {
