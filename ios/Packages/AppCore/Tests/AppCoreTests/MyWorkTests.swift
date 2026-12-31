@@ -626,32 +626,99 @@ struct MyWorkTests {
         #expect(await keys(store) == ["API-1"])
     }
 
-    enum Asked: CaseIterable { case saved, search, presence, people }
+    enum Asked: CaseIterable {
+        case saved, savedNames, search, authors, presence, people, role
 
-    /// Reads of the workspace beside the lists.
+        var path: String {
+            switch self {
+            case .saved: "\(base)/saved-messages"
+            case .search: "\(base)/search/messages"
+            case .presence: "\(base)/presence"
+            case .savedNames, .authors, .people: "\(base)/members"
+            case .role: base
+            }
+        }
+    }
+
+    /// Reads of the workspace beside the lists. What else they read fails, and tells nothing.
     @Test(arguments: Asked.allCases, [403, 404])
     func aRefusalOfTheWorkspaceToAnotherReadClosesBothHalves(what: Asked, status: Int) async throws {
         let world = WorkWorld()
         let store = try await world.opened()
         let no = refusal(status)
         await world.server.update {
-            for path in ["saved-messages", "search/messages", "presence", "members"] { $0.others["\(base)/\(path)"] = no }
+            for one in Asked.allCases { $0.others[one.path] = (503, "{}") }
+            $0.others[what.path] = no
         }
         switch what {
-        case .saved: await world.directory.savedMessages()?.load()
+        case .saved, .savedNames: await world.directory.savedMessages()?.load()
         case .search:
             let search = try #require(world.directory.search)
             search.text = "hello"
             await search.submit()?.value
+        case .authors: await world.directory.search?.loadMembers()?.value
         case .presence: world.directory.followPresence()
         case .people:
             let form = NewConversation(directory: world.directory, currentSlug: { "team" }, currentUserID: { me })
             await form?.load()
+        case .role: world.directory.feed(for: direct, authorID: me)?.changes.refreshModeration()
         }
         #expect(await until { store.isRefused })
         #expect(store.tasks == nil && store.mentions == nil)
         await store.refresh().value
         #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+    }
+
+    /// Only the workspace's own code is of the reader; the others are of the people picked.
+    @Test(
+        arguments: [1, 2],
+        [(404, "workspace.not_found"), (404, "workspace.member_not_found"), (403, "channel.dm_self")])
+    func aRefusedNewConversationClosesBothHalvesOnlyForTheWorkspace(others: Int, answer: (status: Int, code: String)) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let people = (1...2).map { #"{"userId":"\#(uuid($0))","role":"MEMBER","name":"P\#($0)"}"# }
+        await world.server.update { $0.others[Asked.people.path] = (200, "[\(people.joined(separator: ","))]") }
+        let form = try #require(
+            NewConversation(directory: world.directory, currentSlug: { "team" }, currentUserID: { me }))
+        await form.load()
+        for person in (form.people ?? []).prefix(others) { form.toggle(person.id) }
+        #expect(form.picked.count == others)
+        await world.server.update {
+            $0.others[Asked.people.path] = (503, "{}")
+            $0.writes = (answer.status, #"{"statusCode":\#(answer.status),"code":"\#(answer.code)","message":"No"}"#)
+        }
+        #expect(await form.submit(opening: world.navigation) == false)
+        #expect(await until { !store.isReading })
+        let isWorkspace = answer.code == "workspace.not_found"
+        #expect(store.isRefused == isWorkspace)
+        #expect((store.tasks == nil) == isWorkspace && (store.mentions == nil) == isWorkspace)
+    }
+
+    @Test func aRefusalForASheetThatWentAwayCountsInItsOwnWorkspaceOnly() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let no = refusal(404)
+        await world.server.update { $0.others[Asked.people.path] = no }
+        let gate = await world.server.hold(Asked.people.path)
+        let form = try #require(
+            NewConversation(directory: world.directory, currentSlug: { "team" }, currentUserID: { me }))
+        let load = Task { await form.load() }
+        await gate.arrived.untilRaised()
+        form.close()
+        await gate.release.raise()
+        await load.value
+        #expect(store.isRefused)
+
+        let ticket = try #require(world.directory.requestTicket())
+        await world.server.update {
+            $0.others["/api/workspaces/other/my-tasks"] = (200, "[]")
+            $0.others["/api/workspaces/other/my-mentions"] = (200, pageJSON([]))
+        }
+        #expect(await world.directory.load(workspace: "other"))
+        let next = try #require(world.directory.tasks).myWork
+        await next.refresh().value
+        world.directory.workspaceRefused(to: ticket, askedAt: SavedOrder.next())
+        #expect(!next.isRefused && next.tasks != nil)
     }
 
     @Test func aTaskThatItsOwnReadDidNotFindLeavesTheList() async throws {

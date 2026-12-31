@@ -124,6 +124,8 @@ public final class MessageChanges {
     @ObservationIgnored private(set) var heard: [String: FeedMessage] = [:]
 
     @ObservationIgnored weak var target: (any ChangeTarget)?
+    /// The server refused the workspace to a read asked for at this moment.
+    @ObservationIgnored var onWorkspaceRefused: @MainActor (Int) -> Void = { _ in }
     private let client: Client
     private var workspaceSlug: String
     private let channelID: String
@@ -492,8 +494,14 @@ public final class MessageChanges {
 
     /// Direct messages and groups have no admins of their own. An unknown role is a "no".
     private func isWorkspaceAdmin() async throws -> Bool {
-        let workspace = try await client.workspaceGetBySlug(path: .init(slug: workspaceSlug)).ok.body.json
-        return ["OWNER", "ADMIN"].contains(workspace.role)
+        let askedAt = SavedOrder.next()
+        do {
+            let workspace = try await client.workspaceGetBySlug(path: .init(slug: workspaceSlug)).ok.body.json
+            return ["OWNER", "ADMIN"].contains(workspace.role)
+        } catch {
+            if ChannelDirectory.isRefusal(error) { onWorkspaceRefused(askedAt) }
+            throw error
+        }
     }
 }
 

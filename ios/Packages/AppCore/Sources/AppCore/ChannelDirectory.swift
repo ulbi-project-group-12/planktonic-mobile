@@ -636,6 +636,7 @@ public final class ChannelDirectory {
             guard let self, sessionClient.signIn == signIn else { return }
             noteRefused(id, askedAt: moment)
         }
+        feed.changes.onWorkspaceRefused = workspaceRefused()
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
@@ -883,9 +884,12 @@ public final class ChannelDirectory {
     private func workspaceRefused() -> @MainActor (Int) -> Void {
         let ticket = requestTicket()
         return { [weak self] askedAt in
-            guard let self, let ticket, isCurrent(ticket) else { return }
-            tasks?.myWork.listsRefused(askedAt: askedAt)
+            if let ticket { self?.workspaceRefused(to: ticket, askedAt: askedAt) }
         }
+    }
+
+    func workspaceRefused(to ticket: RequestTicket, askedAt: Int) {
+        if isCurrent(ticket) { tasks?.myWork.listsRefused(askedAt: askedAt) }
     }
 
     /// The unread state of a listed channel; nil until the lists have brought it.

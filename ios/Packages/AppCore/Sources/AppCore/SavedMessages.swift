@@ -881,11 +881,14 @@ public final class SavedMessagesList {
     }
 
     private func loadNames() async {
-        guard
-            let members = try? await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json
-        else { return }
-        guard !retired else { return }
-        names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let askedAt = SavedOrder.next()
+        do {
+            let members = try await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json
+            guard !retired else { return }
+            names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            if ChannelDirectory.isRefusal(error) { onRefused(askedAt) }
+        }
     }
 
     private nonisolated static func item(

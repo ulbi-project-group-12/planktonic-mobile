@@ -199,7 +199,7 @@ public final class MessageSearch {
 
     /// Told of the channels of the hits, also when nobody needs those any more.
     @ObservationIgnored private let seen: @MainActor ([String]) -> Void
-    /// The server refused the workspace to a search asked for at this moment.
+    /// The server refused the workspace to a request asked for at this moment.
     @ObservationIgnored var onRefused: @MainActor (Int) -> Void = { _ in }
 
     public init(client: Client, workspaceSlug: String, seen: @escaping @MainActor ([String]) -> Void = { _ in }) {
@@ -267,12 +267,14 @@ public final class MessageSearch {
         membersFailed = false
         let task = Task<Void, Never> {
             guard !self.retired else { return }
+            let askedAt = SavedOrder.next()
             do {
                 let answer = try await self.client.workspaceListMembers(path: .init(slug: self.workspaceSlug)).ok.body.json
                 guard started == self.membersGeneration, !self.retired else { return }
                 self.members = answer.map { SearchAuthor(id: $0.userId, name: $0.name) }
                 self.membersFailed = false
             } catch {
+                if ChannelDirectory.isRefusal(error) { self.onRefused(askedAt) }
                 guard started == self.membersGeneration, !self.retired else { return }
                 self.membersFailed = true
             }
