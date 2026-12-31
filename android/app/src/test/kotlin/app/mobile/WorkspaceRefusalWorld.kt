@@ -256,6 +256,14 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: app.mobile.api.models.ChannelCreateRequest): app.mobile.api.models.ChannelUpdate200Response =
             ofWorkspace(slug, "create") { error("not made here") }
 
+        override suspend fun channelListMembers(slug: String, channelId: UUID) = ofChannel(channelId, "names") {
+            val name = personOf(slug)
+            app.mobile.api.models.ChannelListMembers200Response(
+                canInvite = false, inviteCandidates = emptyList(),
+                members = listOf(app.mobile.api.models.ChannelListMembers200ResponseMembersInner(canRemove = false, name = name, role = "MEMBER", userId = idOf("user:$name"))),
+            )
+        }
+
         override suspend fun channelGetById(slug: String, channelId: UUID) = ofChannel(channelId, "details") { channelDetails(id = channelId) }
     }
 

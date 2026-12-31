@@ -99,12 +99,9 @@ fun NewMessageContent(
             )
             when (state) {
                 NewMessageState.Loading -> Centered { CircularProgressIndicator() }
-                NewMessageState.Failed -> Centered {
-                    Text(stringResource(R.string.error_offline), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
-                }
+                NewMessageState.Failed -> CouldNotLoad(onRetry)
                 NewMessageState.WorkspaceGone -> WorkspaceGone(onRetry)
-                is NewMessageState.Ready -> if (state.isRefused) WorkspaceGone(onRetry) else People(state, onToggle, onSearch, onOpenEarlier)
+                is NewMessageState.Ready -> if (state.isRefused) WorkspaceGone(onRetry) else People(state, onToggle, onSearch, onOpenEarlier, onRetry)
             }
         }
         if (state is NewMessageState.Ready && state.members.isNotEmpty() && !state.isRefused) SubmitButton(state, onSubmit)
@@ -129,7 +126,9 @@ private fun ColumnScope.People(
     onToggle: (String) -> Unit,
     onSearch: (String) -> Unit,
     onOpenEarlier: () -> Unit,
+    onRetry: () -> Unit,
 ) {
+    if (state.people != SheetPeople.Read) return PeopleAreMissing(state, onOpenEarlier, onRetry)
     if (state.members.isEmpty()) {
         val nobody = stringResource(R.string.new_message_nobody)
         if (state.hasNotices) Notices(state, onOpenEarlier, hint = nobody) else Centered { Text(nobody, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -152,6 +151,19 @@ private fun ColumnScope.People(
         body = { PeopleList(state, onToggle) },
         notices = { Notices(state, onOpenEarlier, hint = stringResource(R.string.new_message_group_hint, GROUP_MAX_OTHERS)) },
     )
+}
+
+/** The workspace is back from a refusal (UL-1100), and its people are not read yet. What is known of the groups stays. */
+@Composable
+private fun PeopleAreMissing(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, onRetry: () -> Unit) {
+    if (state.people == SheetPeople.Failed && !state.opening) CouldNotLoad(onRetry) else Centered { CircularProgressIndicator() }
+    if (state.hasNotices) Notices(state, onOpenEarlier, hint = null)
+}
+
+@Composable
+private fun CouldNotLoad(onRetry: () -> Unit) = Centered {
+    Text(stringResource(R.string.error_offline), color = MaterialTheme.colorScheme.error)
+    TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
 }
 
 @Composable
@@ -180,7 +192,7 @@ private val NewMessageState.Ready.hasNotices: Boolean get() = hasDoubt || notice
  * of it, with an arrow at the edge while there is more below, and starts from the top with each new text.
  */
 @Composable
-private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, hint: String) {
+private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, hint: String?) {
     val notice = state.notice
     val isDoubt = notice == GroupNotice.MayExist || notice == GroupNotice.EarlierMayExist
     ScrollingNotices(notice, state.failed) {
@@ -202,7 +214,7 @@ private fun Notices(state: NewMessageState.Ready, onOpenEarlier: () -> Unit, hin
         if (notice is GroupNotice.EarlierExists || notice == GroupNotice.JustMade) {
             OutlinedButton(onClick = onOpenEarlier, enabled = state.canOpenEarlier) { Text(stringResource(R.string.new_message_open_group)) }
         }
-        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

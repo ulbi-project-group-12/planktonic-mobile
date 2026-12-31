@@ -17,6 +17,8 @@ import app.mobile.ui.chats.NewChannelForm
 import app.mobile.ui.chats.NewChannelState
 import app.mobile.ui.chats.NewMessageContent
 import app.mobile.ui.chats.NewMessageState
+import app.mobile.ui.chats.GroupNotice
+import app.mobile.ui.chats.SheetPeople
 import app.mobile.ui.chats.ProjectAccess
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -60,6 +62,20 @@ class WorkspaceRefusalUiTest {
         compose.onNodeWithText("Message").assertDoesNotExist()
         compose.onNodeWithText(gone).assertIsDisplayed()
         state = NewMessageState.WorkspaceGone
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(1, presses)
+    }
+
+    /** The workspace is back: neither "nobody here" nor the button, until its people are read. */
+    @Test
+    fun newMessageSaysThatItsPeopleAreMissing() {
+        var state by mutableStateOf(NewMessageState.Ready(emptyList(), picked = setOf("a"), people = SheetPeople.Awaited))
+        compose.setContent { NewMessageContent(state, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = { presses++ }) }
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("Message").assertDoesNotExist()
+        compose.onNodeWithText("There is no one else", substring = true).assertDoesNotExist()
+        state = state.copy(people = SheetPeople.Failed, notice = GroupNotice.EarlierExists(names = null))
+        compose.onNodeWithText("Open conversation").assertIsDisplayed()
         compose.onNodeWithText("Try again").performClick()
         assertEquals(1, presses)
     }

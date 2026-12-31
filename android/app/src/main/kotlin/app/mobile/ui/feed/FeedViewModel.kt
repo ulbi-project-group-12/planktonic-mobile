@@ -1053,14 +1053,18 @@ class FeedViewModel @Inject constructor(
                 if (!offScreen && listed.any { it.equals(channel.value, ignoreCase = true) }) moderation.ask()
             }
         }
-        // Author names follow the workspace; a failure keeps the stored ones.
+        // Author names follow the workspace; a failure keeps the stored ones. After a refusal of it (UL-1100) they are read once it is
+        // open again, and nobody of before is offered.
         viewModelScope.launch {
             slug.filterNotNull().collectLatest { current ->
-                try {
-                    messages.refreshMembers(current)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
+                messages.closedChannels.workspaces.map { current in it }.distinctUntilChanged().collectLatest { isRefused ->
+                    if (isRefused) return@collectLatest roster.forget()
+                    try {
+                        messages.refreshMembers(current)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }

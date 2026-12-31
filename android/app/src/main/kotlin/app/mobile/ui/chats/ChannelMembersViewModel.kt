@@ -314,8 +314,11 @@ class ChannelMembersViewModel @Inject constructor(
     }
 
     private suspend fun ask(isAsked: Boolean): MembersRead {
+        val refusal = closedChannels.lastRefusal(channelId)
         val read = members.read(slug, channelId)
         if (channelId in closedChannels) return read
+        // Refused and open again meanwhile: the answer is of before, and nothing else reads while a change is out.
+        if (closedChannels.lastRefusal(channelId) != refusal) return ask(isAsked)
         rest?.cancel()
         val waitMs = (read as? MembersRead.Failed)?.waitMs ?: (read as? MembersRead.Loaded)?.waitMs
         rest = waitMs?.let { viewModelScope.launch { delay(it) } }

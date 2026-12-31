@@ -13,6 +13,8 @@ import app.mobile.push.ClosedChannelNotifications
 import app.mobile.push.MessageNotifications
 import app.mobile.tasks.isRefusal
 import app.mobile.ui.chats.NewMessageState
+import app.mobile.ui.chats.SheetPeople
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,7 +118,7 @@ class WorkspaceRefusalTest {
         list("team")
         later(1)
         val gate = gates.remove("team groups")!!
-        answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+        answers["team members"] = { answers.clear().let { WorkspaceRefusalWorld.noWorkspace() } }
         people("team")
         later(1)
         isClosed("team")
@@ -413,6 +415,7 @@ class WorkspaceRefusalTest {
             people("team")
             later(1)
         }
+        trouble = WorkspaceRefusalWorld::offline
         process.closed.onWorkspaceListed("team", emptyList(), process.closed.nextMoment())
         later(200_000)
         assertEquals(emptySet<String>(), process.closed.workspaces.value.keys)
@@ -974,7 +977,7 @@ class WorkspaceRefusalTest {
         process.tasks.activate(account, "team")
         process.tasks.readList("team", "TEAM")
         later(1)
-        answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+        answers["team members"] = { answers.clear().let { WorkspaceRefusalWorld.noWorkspace() } }
         people("team")
         later(60_000)
         isClosed()
@@ -1025,10 +1028,10 @@ class WorkspaceRefusalTest {
     @Test
     fun aListThatWasOvertakenTwiceAddsNoRound() = world {
         fun refused() {
-            answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+            // Once: the names are read again as soon as it is open.
+            answers["team members"] = { answers.clear().let { WorkspaceRefusalWorld.noWorkspace() } }
             people("team")
             later(1)
-            answers.clear()
         }
         repeat(2) {
             refused()
@@ -1228,6 +1231,7 @@ class WorkspaceRefusalTest {
     /** The people are read again on the return: a refusal meanwhile is told at once all the same. */
     @Test
     fun newMessageHidesItsPeopleAlsoWhileTheyAreReadAgain() = world {
+        readNoNames()
         process.chats.startNewMessage()
         later(1)
         process.chats.togglePerson((process.chats.newMessage.value as NewMessageState.Ready).members.single().userId)
@@ -1259,10 +1263,14 @@ class WorkspaceRefusalTest {
         assertTrue((process.chats.newMessage.value as NewMessageState.Ready).canSubmit)
     }
 
+    /** The feed reads the same people, for the names of who wrote: not while the reads of "New message" are counted. */
+    private fun WorkspaceRefusalWorld.readNoNames() = process.feed.viewModelScope.cancel()
+
     private fun WorkspaceRefusalWorld.sheet() = process.chats.newMessage.value as NewMessageState.Ready
 
     /** "New message" is open, the workspace is back, and the read of its people waits for the gate. */
     private fun WorkspaceRefusalWorld.peopleAreReadAgain(): CompletableDeferred<Unit> {
+        readNoNames()
         process.chats.startNewMessage()
         later(1)
         process.chats.togglePerson(sheet().members.single().userId)
@@ -1294,26 +1302,109 @@ class WorkspaceRefusalTest {
         assertEquals(1, asked["team members"])
     }
 
-    /** The answer of the read may be older than what the press does, so it is read once more after that. */
+    /** Nobody of before the refusal is named again: not while the people are read, nor when that fails. Who was ticked stays. */
     @Test
-    fun aPressLosesNoReadOfThePeople() {
-        for (isPressLonger in listOf(true, false)) world {
-            val gate = peopleAreReadAgain()
-            val press = CompletableDeferred<Unit>()
-            gates["team open direct"] = press
-            answers["team open direct"] = { httpError(500) }
-            process.chats.submitNewMessage()
-            later(1)
-            gates.remove("team members")
-            for (each in if (isPressLonger) listOf(gate, press) else listOf(press, gate)) {
-                each.complete(Unit)
-                later(1)
-            }
-            assertEquals(listOf("team somebody new"), sheet().members.map { it.name })
-            assertEquals(1, sheet().picked.size)
-            assertFalse(sheet().opening)
-            assertEquals(2, asked["team members"])
-        }
+    fun peopleOfBeforeARefusalStayAwayUntilAReadSucceeds() = world {
+        val gate = peopleAreReadAgain()
+        val picked = sheet().picked
+        assertEquals(emptyList<String>(), sheet().members.map { it.name })
+        assertFalse(sheet().canSubmit)
+        assertEquals(SheetPeople.Awaited, sheet().people)
+        answers["team members"] = { httpError(500) }
+        // The read that is out has its answer already.
+        gate.complete(Unit)
+        later(1)
+        assertEquals(listOf("team somebody new"), sheet().members.map { it.name })
+
+        memberOf -= "team"
+        list("team")
+        later(1)
+        assertEquals("not even in the state", 0, sheet().members.size)
+        memberOf += "team"
+        asked.clear()
+        list("team")
+        later(60_000)
+        assertEquals("a failure asks for nothing by itself", 1, asked["team members"])
+        assertEquals(SheetPeople.Failed, sheet().people)
+        process.chats.searchPeople("some")
+        process.chats.searchPeople("")
+        later(60_000)
+        assertEquals(1, asked["team members"])
+        assertEquals(0 to picked, sheet().members.size to sheet().picked)
+        // Any list is a sign that the server answers.
+        list("team")
+        later(1)
+        assertEquals(2, asked["team members"])
+        assertEquals(0, sheet().members.size)
+        answers.clear()
+        process.chats.retryNewMessage()
+        later(1)
+        assertEquals(3, asked["team members"])
+        assertEquals(listOf("team somebody new") to picked, sheet().members.map { it.name } to sheet().picked)
+        assertTrue(sheet().canSubmit)
+        list("team")
+        later(1)
+        assertEquals("nothing is owed any more", 3, asked["team members"])
+    }
+
+    /** It may take long, and is of before the second refusal anyway. */
+    @Test
+    fun aReadOfThePeopleThatWasRefusedMeanwhileHoldsUpNoOther() = world {
+        val gate = peopleAreReadAgain()
+        gates.remove("team members")
+        memberOf -= "team"
+        list("team")
+        later(1)
+        memberOf += "team"
+        list("team")
+        later(1)
+        assertEquals(listOf("team somebody new"), sheet().members.map { it.name })
+        gate.complete(Unit)
+        later(1)
+        assertEquals(2, asked["team members"])
+    }
+
+    /** The server lets the lists in and refuses the people, time after time. */
+    @Test
+    fun aRefusalOfThePeopleAloneIsNoLoop() = world {
+        process.chats.startNewMessage()
+        later(1)
+        answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+        asked.clear()
+        people("team")
+        later(600_000)
+        assertTrue("$asked", asked.getValue("team members") < 30)
+    }
+
+    /** The names of who wrote are read once when the workspace is open again, and the `@` list is a new one. */
+    @Test
+    fun theNamesAndTheMentionListAreOfAfterTheReturn() = world {
+        disconnect()
+        process.feed.askMentionable()
+        later(1)
+        assertNotNull(process.feed.mentionable.value)
+        memberOf -= "team"
+        asked.clear()
+        list("team")
+        later(1)
+        isClosed("team")
+        assertNull(process.feed.mentionable.value)
+        assertNull("nothing is asked of a refused one", asked["team members"])
+        personOf = { "$it renamed" }
+        memberOf += "team"
+        list("team")
+        later(1)
+        assertEquals(1, asked["team members"])
+        assertNull(process.feed.mentionable.value)
+        assertTrue("team renamed" in process.feed.memberNames.value.values)
+        // Another workspace says nothing about this one.
+        memberOf -= "other"
+        list("other")
+        later(1)
+        memberOf += "other"
+        list("other")
+        later(60_000)
+        assertEquals(1, asked["team members"])
     }
 
     /** Closed and opened again meanwhile: the new sheet has asked for itself. */
@@ -1356,6 +1447,7 @@ class WorkspaceRefusalTest {
 
     @Test
     fun aSheetThatStillLoadsClosesWithTheWorkspace() = world {
+        readNoNames()
         disconnect()
         val old = CompletableDeferred<Unit>()
         gates["team members"] = old
