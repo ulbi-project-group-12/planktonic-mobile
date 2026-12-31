@@ -192,7 +192,7 @@ struct LostChannelsTests {
         let new = try #require(device.app.feed(group).enqueue("new"))
         await device.restart()
         #expect(await until { await device.server.rows.map(\.key) == [new] })
-        #expect(device.app.unsent(group).map(\.delivery) == [.failed])
+        #expect(await until { device.app.unsent(self.group).map(\.delivery) == [.failed] })
     }
 
     // MARK: which answers count

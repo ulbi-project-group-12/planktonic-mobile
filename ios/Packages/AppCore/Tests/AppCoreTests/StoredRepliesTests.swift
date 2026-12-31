@@ -515,7 +515,8 @@ struct StoredRepliesTests {
         await device.restart()
         _ = device.app.reply("three")
         #expect(await until { await self.stored(device) == ["one", "two", "three"] })
-        #expect(shown(device) == ["refused failed"])
+        // The app hears of it after the server has it.
+        #expect(await until { self.shown(device) == ["refused failed"] })
         device.app.directory.retry(device.app.replies()[0].id, of: device.app.feed(), thread: device.app.thread())
         #expect(await until { device.files.isEmpty })
     }
@@ -805,7 +806,7 @@ struct StoredRepliesTests {
         #expect(await until { await self.stored(device).contains("other") })
         await quiet(rounds: 10)
         #expect(await device.server.replyPosts.count { $0.key == id } == before)
-        #expect(shown(device) == ["unwanted failed"])
+        #expect(await until { self.shown(device) == ["unwanted failed"] })
         device.app.directory.retry(id, of: device.app.feed(), thread: device.app.thread())
         #expect(await until { await self.stored(device) == ["other", "unwanted"] })
         #expect(await until { device.files.isEmpty })
@@ -951,7 +952,7 @@ struct StoredRepliesTests {
         #expect(await until { await self.stored(device).contains("new") })
         await quiet(rounds: 10)
         #expect(await device.server.replyPosts.count { $0.key == id } == 1)
-        #expect(shown(device) == ["removed failed"])
+        #expect(await until { self.shown(device) == ["removed failed"] })
     }
 
     /// The app ends during a leave: what was unsent then is not sent by itself, and goes with the loss.

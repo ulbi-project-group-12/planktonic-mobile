@@ -92,7 +92,7 @@ struct OutboxRetryTests {
             #expect(await device.server.posts.count { $0.key == id } == 1)
             await device.restart()
         }
-        #expect(device.app.unsent().map(\.body) == ["unwanted"])
+        #expect(await until { device.app.unsent().map(\.body) == ["unwanted"] })
         device.app.feed().retry(id)
         #expect(await until { device.files.isEmpty })
     }
