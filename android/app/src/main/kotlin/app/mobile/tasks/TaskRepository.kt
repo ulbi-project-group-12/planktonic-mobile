@@ -501,7 +501,7 @@ class WorkspaceTaskStore internal constructor(
     private val reading = mutableMapOf<TaskRead, Job>()
     private val wanted = mutableSetOf<TaskRead>()
 
-    /** The [epoch] in which the request of each read went out: the answer counts in no other. */
+    /** The [epoch] in which the request of each read went out: the answer counts in no other. [ANSWERED] once it was taken in. */
     private val askedIn = mutableMapOf<TaskRead, Int>()
     private val channelLosses = mutableMapOf<String, Int>()
 
@@ -744,7 +744,7 @@ class WorkspaceTaskStore internal constructor(
         )
     }
 
-    /** The read is out, and the project was not lost since it was asked. */
+    /** The read is out, its answer is still to come, and the project was not lost since it was asked. */
     private fun isAnsweringLocked(read: TaskRead) =
         read in reading && (askedIn[read] ?: access.losses(read.projectKey)) == access.losses(read.projectKey)
 
@@ -927,6 +927,7 @@ class WorkspaceTaskStore internal constructor(
                     synchronized(lock) {
                         // While the project is closed they show nothing, and let nobody in: that is for its tasks and the lists to say.
                         if (isSameLocked(projectKey, epoch) && access.block(projectKey) == null) mutableState.value = put(mutableState.value, change)
+                        askedIn[read] = ANSWERED
                         loss?.let { unsaved.projectRefusedLocked(projectKey, it, askedAt, by = read) }
                     }
                 }
@@ -979,6 +980,7 @@ class WorkspaceTaskStore internal constructor(
                     write {
                         synchronized(lock) {
                             val loss = projectLossOf(error)
+                            askedIn[read] = ANSWERED
                             if (loss != null) {
                                 // Also when the answer is not used any more: the reader is out all the same.
                                 unsaved.projectRefusedLocked(projectKey, loss, askedAt, by = read)
@@ -1054,6 +1056,7 @@ class WorkspaceTaskStore internal constructor(
                             if (failure.isLoss) cardRefusals[route.taskKey] = ask
                             cardFailures[route.taskKey] = failure
                             val loss = projectLossOf(error)
+                            askedIn[read] = ANSWERED
                             if (loss != null) {
                                 val value = mutableState.value
                                 if (route.taskKey !in value.cards && !retired) mutableState.value = value.copy(cards = value.cards + (route.taskKey to TaskCardState()))
@@ -1147,5 +1150,8 @@ class WorkspaceTaskStore internal constructor(
 
         /** Of reads that nobody asked for: one that tells, and some for refusals that come while it is out. */
         const val MAX_ROUNDS = 4
+
+        /** No epoch: whatever opens the project now does not wait for this read. */
+        const val ANSWERED = -1
     }
 }

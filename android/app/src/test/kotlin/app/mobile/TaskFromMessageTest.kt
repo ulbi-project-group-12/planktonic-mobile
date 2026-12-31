@@ -125,6 +125,35 @@ class TaskFromMessageTest {
         assertEquals("", process.savedText())
     }
 
+    /** The project went from the choices, and the message is still there: the request is held back by the project it was made for. */
+    @Test
+    fun aWaitingTaskDoesNotLeaveForAProjectThatIsNoLongerOffered() = runTest {
+        for (isLost in listOf(false, true)) {
+            val process = opened(process())
+            val token = CompletableDeferred<Unit>()
+            var left = 0
+            process.taskApi.create = { _, key, request ->
+                val asked = askedNow()
+                token.await()
+                asked.ensureMayLeave()
+                left++
+                task(project = key, title = request.title)
+            }
+            press(process)
+            if (isLost) {
+                process.taskApi.list = { _, _ -> throw httpError(503) }
+                process.workspaceApi.projects = { listOf(project("CORE"), project("WEB").copy(canCreateChannel = false)) }
+                process.conversations.refresh("team")
+                runCurrent()
+                assertEquals(listOf("CORE"), process.viewModel.taskProjects.value?.map { it.key })
+            }
+            token.complete(Unit)
+            runCurrent()
+            assertEquals(if (isLost) 0 else 1, left)
+            if (isLost) assertEquals(listOf("Fix it", null), process.sheet?.run { listOf(title, projectKey) })
+        }
+    }
+
     @Test
     fun anotherProjectCanBePickedAndMustBeWhereThereIsNone() = runTest {
         val process = process()

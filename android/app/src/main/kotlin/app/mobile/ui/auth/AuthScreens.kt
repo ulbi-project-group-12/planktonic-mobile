@@ -83,7 +83,7 @@ import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.saved.SavedRoute
 import app.mobile.ui.tasks.MadeTaskNotice
-import app.mobile.ui.tasks.NewTaskSheet
+import app.mobile.ui.tasks.NewTaskHost
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksListDetail
 import app.mobile.ui.tasks.TasksViewModel
@@ -116,9 +116,6 @@ fun SessionRoot(
             val tasksConnection by tasksViewModel.connection.collectAsStateWithLifecycle()
             val openedTask by tasksViewModel.openedTask.collectAsStateWithLifecycle()
             val newTask by tasksViewModel.newTask.collectAsStateWithLifecycle()
-            val taskProjects by tasksViewModel.taskProjects.collectAsStateWithLifecycle()
-            val taskProjectsFailed by tasksViewModel.taskProjectsFailed.collectAsStateWithLifecycle()
-            val taskProjectsRefused by tasksViewModel.taskProjectsRefused.collectAsStateWithLifecycle()
             val forward by forwardViewModel.state.collectAsStateWithLifecycle()
             val madeTask by tasksViewModel.madeTask.collectAsStateWithLifecycle()
             Box(Modifier.fillMaxSize()) {
@@ -184,21 +181,7 @@ fun SessionRoot(
             NewMessageHost(chatsViewModel)
             NewChannelHost(newChannelViewModel)
             ForwardHost(forwardViewModel)
-            newTask?.let { state ->
-                NewTaskSheet(
-                    state,
-                    onTitle = tasksViewModel::updateNewTaskTitle,
-                    onDetails = tasksViewModel::updateNewTaskDetails,
-                    onSubmit = tasksViewModel::submitNewTask,
-                    onDismiss = tasksViewModel::dismissNewTask,
-                    projects = taskProjects,
-                    onProject = { tasksViewModel.pickNewTaskProject(it) },
-                    projectsFailed = taskProjectsFailed,
-                    projectsRefused = taskProjectsRefused,
-                    onReadProjects = tasksViewModel::refresh,
-                    onOpenEarlier = tasksViewModel::openEarlierTask,
-                )
-            }
+            NewTaskHost(tasksViewModel)
         }
         // Also without a workspace on screen: the link may be of one that was joined since.
         ChannelInviteHost()

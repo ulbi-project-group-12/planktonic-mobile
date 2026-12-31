@@ -45,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mobile.R
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.NewTaskNotice
@@ -54,6 +55,30 @@ import app.mobile.tasks.TaskSourceState
 import app.mobile.ui.BodyWithNotices
 import app.mobile.ui.Notice
 import app.mobile.ui.ScrollingNotices
+
+/** The sheet of a new task while it is open. */
+@Composable
+fun NewTaskHost(viewModel: TasksViewModel) {
+    val state by viewModel.newTask.collectAsStateWithLifecycle()
+    val projects by viewModel.taskProjects.collectAsStateWithLifecycle()
+    val projectsFailed by viewModel.taskProjectsFailed.collectAsStateWithLifecycle()
+    val projectsRefused by viewModel.taskProjectsRefused.collectAsStateWithLifecycle()
+    state?.let { current ->
+        NewTaskSheet(
+            current,
+            onTitle = viewModel::updateNewTaskTitle,
+            onDetails = viewModel::updateNewTaskDetails,
+            onSubmit = viewModel::submitNewTask,
+            onDismiss = viewModel::dismissNewTask,
+            projects = projects,
+            onProject = { viewModel.pickNewTaskProject(it) },
+            projectsFailed = projectsFailed,
+            projectsRefused = projectsRefused,
+            onReadProjects = viewModel::refresh,
+            onOpenEarlier = viewModel::openEarlierTask,
+        )
+    }
+}
 
 /**
  * "New task": title and description only; assignee, priority and due date are UL-995. Also "Task from message" (UL-643),

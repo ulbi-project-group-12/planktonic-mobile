@@ -15,6 +15,13 @@ import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.base
+import app.mobile.data.local.MessageTask
+import app.mobile.data.local.encodeTasks
+import app.mobile.tasks.MessageRef
+import app.mobile.tasks.NewTaskController
+import app.mobile.tasks.NewTaskState
+import app.mobile.tasks.TaskSourceState
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
 import java.net.UnknownHostException
 import java.util.UUID
@@ -58,6 +65,10 @@ class TaskAccessRandomTest {
     }
 
     private val seen = mutableMapOf<String, Int>()
+
+    private fun taskGone() = object : retrofit2.HttpException(retrofit2.Response.error<Any>(404, """{"code":"task.not_found"}""".toResponseBody())) {
+        override val message = "gone"
+    }
 
     private fun scenario(seed: Int) = runTest {
         val random = Random(seed)
@@ -127,10 +138,16 @@ class TaskAccessRandomTest {
             if (!isIn || (key !in joined && !isAdmin)) throw httpError(404, """{"code":"project.not_found"}""")
             if (key !in joined) throw httpError(403, """{"code":"task.read_forbidden"}""")
         }
+        val gone = mutableSetOf<String>()
         fun json(key: String, asked: Long): TaskList200ResponseInner = task(project = key, title = "$asked")
 
-        api.list = { _, key -> call("list $key", ofProject(key)) { enter(key); listOf(json(key, it)) } }
-        api.byKey = { _, key, _ -> call("card $key", ofProject(key)) { enter(key); json(key, it) } }
+        api.list = { _, key -> call("list $key", ofProject(key)) { enter(key); listOf(json(key, it), task(project = key, number = 2, title = "$it")).filter { one -> one.key !in gone } } }
+        api.byKey = { _, key, taskKey ->
+            call("card $key", { asked, answer, isHere ->
+                // The task alone: its row goes, and says nothing of the project.
+                if (answer.exceptionOrNull()?.message == "gone") losses++ else ofProject(key)(asked, answer, isHere)
+            }) { enter(key); if (taskKey in gone) throw taskGone(); json(key, it) }
+        }
         api.columns = { key -> call("columns $key", refusalOf(key)) { enter(key); listOf(column("To do", project = key)) } }
         api.people = { key -> call("people $key", refusalOf(key)) { enter(key); listOf(person("Ada")) } }
         api.update = { _, taskKey, _ ->
@@ -184,8 +201,20 @@ class TaskAccessRandomTest {
         }
         scope.launch { tasks.projectListReloads.collect { refresh() } }
         val shown = mutableMapOf<String, Int>()
+        // A message whose channel's pages have a task of each project, and events that tell of others.
+        val row = reactionRow().copy(id = "m", channelId = "general", tasksJson = null)
+        var pageAsked = 0L
+        tasks.plaques.place("team", listOf("general"))
+        suspend fun readPage() {
+            val page = keys.map { MessageTask("$it-1", it, "page", "TODO") }
+            call("page", { asked, answer, _ -> if (answer.isSuccess) pageAsked = maxOf(pageAsked, asked) }) { asked -> enter(); asked }
+                .let { tasks.plaques.takePage("general", listOf(row.copy(tasksJson = encodeTasks(page))), it) }
+        }
         fun verify() {
             val state = tasks.current(signIn, "team")
+            val plaques = tasks.plaques.shown(row)
+            if (plaques.isNotEmpty() && workspace.mark > 0 && pageAsked <= workspace.mark) fail("$plaques show without a page asked for after ${workspace.mark}")
+            if (plaques.isNotEmpty()) seen.merge("plaques", 1, Int::plus)
             for (key in keys) {
                 val route = TaskRoute(key, "$key-1")
                 val mark = maxOf(workspace.mark, gates.getValue(key).mark)
@@ -213,7 +242,7 @@ class TaskAccessRandomTest {
         repeat(60) {
             val key = keys.random(random)
             val route = TaskRoute(key, "$key-1")
-            val op = random.nextInt(22)
+            val op = random.nextInt(27)
             log += "$currentTime op$op $key in=$isIn joined=$joined $mode"
             when (op) {
                 0, 1 -> tasks.readList("team", key)
@@ -242,6 +271,23 @@ class TaskAccessRandomTest {
                 } else if (key in joined) {
                     tasks.projectAdded("team", key)
                 }
+                22 -> scope.launch { runCatching { readPage() } }
+                23 -> tasks.plaques.hearCreated("team", MessageRef("general", "m"), MessageTask("$key-${random.nextInt(2, 5)}", key, "event", "TODO"), 1)
+                24 -> if (!gone.remove("$key-1")) gone += "$key-1"
+                25, 26 -> {
+                    // The form of a message: its choice can change at any time, the request is for what was pressed.
+                    val form = NewTaskController(
+                        tasks, signIn, "team", key, initialState = NewTaskState("t", projectKey = key, source = TaskSourceState.HERE),
+                        source = MessageRef("general", "m"), sourceNow = { TaskSourceState.HERE },
+                    )
+                    scope.launch { form.submit { _, _ -> } }
+                    scope.launch {
+                        repeat(4) {
+                            delay(random.nextLong(0, 40))
+                            form.pick(listOf(null, "WEB", "CORE").random(random))
+                        }
+                    }
+                }
                 19 -> mode = listOf("online", "offline", "broken", "account").random(random)
                 20 -> { mode = "online"; tasks.refresh("team") }
                 21 -> if (random.nextInt(3) == 0) {
@@ -263,6 +309,7 @@ class TaskAccessRandomTest {
 
         // Everything is quiet, and one reconnect later the app shows what there is, and only that.
         mode = "online"
+        gone.clear()
         advanceUntilIdle()
         verify()
         val before = requests

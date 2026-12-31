@@ -837,6 +837,102 @@ class TaskAccessTest {
         assertFalse(process.viewModel.taskProjectsRefused.value)
     }
 
+    /** The task was lost by itself while its save was out; the project goes with the save's refusal, and so do its other rows. */
+    @Test
+    fun aRefusedSaveOfALostTaskHidesTheOtherRows() = runTest {
+        val process = process()
+        process.taskApi.list = { _, key -> listOf(task(project = key), task(project = key, number = 2)) }
+        process.tasks.readList("team", "WEB")
+        advanceUntilIdle()
+        val answer = CompletableDeferred<Unit>()
+        process.taskApi.update = { _, _, _ -> answer.await(); refuse(403, "task.write_forbidden") }
+        save(process)
+        runCurrent()
+        process.taskApi.byKey = { _, _, _ -> refuse(404, "task.not_found") }
+        process.tasks.readCard("team", web)
+        advanceUntilIdle()
+        assertEquals(listOf("WEB-2"), process.now.rows("WEB")?.map { it.key })
+        hold(process)
+        answer.complete(Unit)
+        runCurrent()
+        assertShown(process, core)
+    }
+
+    /** Asked before the refusal, and failed after it: the read that has to tell goes out all the same. */
+    @Test
+    fun aReadThatFailsAfterALossIsFollowedByOneThatTells() = runTest {
+        for (isWorkspace in listOf(false, true)) {
+            val process = process()
+            val pending = CompletableDeferred<Unit>()
+            val (list, card) = process.taskApi.list to process.taskApi.byKey
+            process.taskApi.list = { _, _ -> pending.await(); throw httpError(503) }
+            process.taskApi.byKey = { _, _, _ -> pending.await(); throw httpError(503) }
+            process.tasks.readList("team", "WEB")
+            process.tasks.readList("team", "CORE")
+            process.tasks.readCard("team", web)
+            runCurrent()
+            tell(process, isWorkspace)
+            process.taskApi.list = list
+            process.taskApi.byKey = card
+            pending.complete(Unit)
+            advanceUntilIdle()
+            assertShown(process, web, core)
+        }
+    }
+
+    /**
+     * A read's answer is dropped while the project is closed, and another read lets the reader in before that one is over,
+     * at each step of it: nobody waits for the dropped answer.
+     */
+    @Test
+    fun whatWasDroppedJustBeforeTheReturnIsAskedAgain() = runTest {
+        for (read in listOf("list", "card", "columns", "people")) for (step in 1..12) {
+            val process = process()
+            val answers = listOf("list", "columns", "people", "card").associateWith { CompletableDeferred<Unit>() }
+            val api = process.taskApi
+            val (list, card) = api.list to api.byKey
+            val (columns, people) = api.columns to api.people
+            var fails: String? = read
+            fun failOnce(name: String) {
+                if (fails == name) { fails = null; throw httpError(503) }
+            }
+            api.list = { slug, key ->
+                answers.getValue("list").await()
+                if (key == "WEB") failOnce("list")
+                list(slug, key)
+            }
+            api.byKey = { slug, key, task ->
+                answers.getValue("card").await()
+                if (key == "WEB") failOnce("card")
+                card(slug, key, task)
+            }
+            api.columns = { answers.getValue("columns").await(); columns(it) }
+            api.people = { answers.getValue("people").await(); people(it) }
+            tell(process, isWorkspace = false)
+            process.tasks.readChoices("team", "WEB")
+            runCurrent()
+            assertHidden(process, web)
+            var left = step
+            process.tokens.onSessionRead = {
+                if (--left == 0) {
+                    answers.getValue(if (read == "card") "list" else "card").complete(Unit)
+                    testScheduler.runCurrent()
+                }
+            }
+            answers.getValue(read).complete(Unit)
+            runCurrent()
+            process.tokens.onSessionRead = {}
+            answers.values.forEach { it.complete(Unit) }
+            advanceUntilIdle()
+            val of = "$read $step"
+            // One whose failure came after the return says so itself.
+            process.now.lists.getValue("WEB").let { assertTrue("$of: the list", it.items != null || (read == "list" && it.failure == TaskFailure.UNAVAILABLE)) }
+            process.now.cards.getValue("WEB-1").let { assertTrue("$of: the card", it.item != null || (read == "card" && it.failure == TaskFailure.UNAVAILABLE)) }
+            assertNotNull("$of: the columns", process.now.columns["WEB"]?.items)
+            assertNotNull("$of: the people", process.now.people["WEB"]?.items)
+        }
+    }
+
     @Test
     fun aRefusalOfTheMessageATaskIsMadeFromHidesNothing() = runTest {
         val process = process()
@@ -969,6 +1065,27 @@ class TaskAccessTest {
             runCurrent()
             assertTrue("$way: read again with the access", "general" in doubts)
         }
+    }
+
+    /** An event is no page: what it tells of waits for one that was asked for after the refusal. */
+    @Test
+    fun aTaskMadeAfterARefusalWaitsForAPage() {
+        val plaques = TaskPlaques()
+        val row = reactionRow().copy(id = "m", channelId = "general", tasksJson = null)
+        val page = listOf(row.copy(tasksJson = encodeTasks(listOf(MessageTask("WEB-1", "WEB", "first", "TODO")))))
+        plaques.place("team", listOf("general"))
+        plaques.takePage("general", page, plaques.asking())
+        val before = plaques.asking()
+        plaques.loseAll("team")
+        val doubts = mutableListOf<String>()
+        plaques.onDoubt = { doubts += it }
+        plaques.hearCreated("team", MessageRef("general", "m"), MessageTask("WEB-2", "WEB", "second", "TODO"), 1)
+        assertEquals(emptyList<MessageTask>(), plaques.shown(row))
+        assertEquals("a page is asked for", listOf("general"), doubts)
+        plaques.takePage("general", page, before)
+        assertEquals(emptyList<MessageTask>(), plaques.shown(row))
+        plaques.takePage("general", page, plaques.asking())
+        assertEquals(listOf("WEB-1"), plaques.shown(row).map { it.key })
     }
 
     /** A row whose workspace is not known may be of the refused one. */
