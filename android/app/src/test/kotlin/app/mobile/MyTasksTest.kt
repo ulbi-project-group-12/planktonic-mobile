@@ -89,6 +89,22 @@ class MyTasksTest {
     }
 
     @Test
+    fun `a failure does not open a refused workspace`() = myWorkWorld {
+        appear()
+        isMember = false
+        tasks.readMine("team")
+        now()
+        isMember = true
+        for (nothing in listOf(httpError(500), bareError(404), httpError(403, """{"code":"auth.email_not_verified"}"""), UnknownHostException())) {
+            fail("mine", nothing)
+            tasks.readMine("team")
+            now()
+            assertTrue("$nothing", tasks.current(signIn, "team").isRefused)
+            assertNull(keys())
+        }
+    }
+
+    @Test
     fun `a refused read closes the workspace`() = myWorkWorld {
         appear()
         isMember = false

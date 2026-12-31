@@ -219,7 +219,7 @@ class MyWorkRandomTest {
     @Test
     fun `what shows was asked for after every loss, and all comes back`() {
         val from = System.getenv("MY_WORK_SEED")?.toInt() ?: 1
-        val count = System.getenv("MY_WORK_SEEDS")?.toInt() ?: 60
+        val count = System.getenv("MY_WORK_SEEDS")?.toInt() ?: 100
         for (seed in from until from + count) scenario(seed)
         println("my work: $seen")
     }
