@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
+import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthLoginRequest
 import app.mobile.api.models.TokenPair
@@ -22,6 +23,7 @@ interface LoginApi {
      *  - 200: Access token issued
      *  - 400: Invalid login fields
      *  - 401: Invalid email or password
+     *  - 403: The account is blocked
      *  - 429: Too many login attempts
      *  - 503: Login is unavailable
      *

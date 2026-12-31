@@ -33,6 +33,7 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param deactivatedAt
+ * @param deactivationReason Why an admin closed the account (UL-565); null while it is active.
  * @param email
  * @param emailVerified
  * @param id
@@ -53,6 +54,10 @@ data class AdminUser200Response (
 
     @Contextual @SerialName(value = "deactivatedAt")
     val deactivatedAt: java.time.OffsetDateTime?,
+
+    /* Why an admin closed the account (UL-565); null while it is active. */
+    @SerialName(value = "deactivationReason")
+    val deactivationReason: kotlin.String?,
 
     @SerialName(value = "email")
     val email: kotlin.String,

@@ -18,12 +18,12 @@ interface PushDevicesApi {
     /**
      * POST api/me/push-devices
      * Register this device for push notifications
-     * Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes &#x60;lastSeenAt&#x60;. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke).
+     * Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes &#x60;lastSeenAt&#x60;. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke). A token that a newer live sign-in has registered stays with it, and the older session gets 403.
      * Responses:
      *  - 200: Device registered
      *  - 400: Invalid platform, token or app version
      *  - 401: Authentication required
-     *  - 403: Not a live session of this app (a web session, the other platform, or just ended)
+     *  - 403: Not a live session of this app (a web session, the other platform, or just ended), or a newer sign-in holds the token
      *
      * @param registerPushDeviceRequest 
      * @return [PushDevice]
