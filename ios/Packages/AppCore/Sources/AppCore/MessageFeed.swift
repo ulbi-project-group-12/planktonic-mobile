@@ -237,7 +237,10 @@ public final class MessageFeed: ComposerDraft {
     /// The channel roster in the server's order, for suggestion labels and ordering.
     private var roster: [MentionCandidate] = []
     private var namesRequested = false
-    private var namesAreOut = false
+    private(set) var namesAreOut = false
+    /// A refusal of the workspace took them, and no read has brought them since: one that fails is asked for again by whatever
+    /// reads next.
+    private var namesTaken = false
     private var namesTries = RefusedTries()
     /// Bumped when the shown history is replaced: an older page asked for before is dropped.
     private var historyGeneration = 0
@@ -1103,7 +1106,9 @@ public final class MessageFeed: ComposerDraft {
     /// the user's rights here maybe.
     func noteListsLoaded() {
         guard visits > 0 else { return unseen.lists = true }
-        if canSend { refreshRight() }
+        guard canSend else { return }
+        refreshRight()
+        if namesTaken { Task { await loadNames() } }
     }
 
     /// Not while the channel is closed: `reopen` asks.
@@ -2178,7 +2183,7 @@ public final class MessageFeed: ComposerDraft {
     func noteWorkspaceRefused(askedAt moment: Int) {
         noteRefused(askedAt: moment)
         guard !isConversation else { return }
-        (knownNames, roster) = ([:], [])
+        (knownNames, roster, namesTaken) = ([:], [], true)
         if !namesAreOut { namesRequested = false }
     }
 
@@ -2950,6 +2955,8 @@ public final class MessageFeed: ComposerDraft {
                 // It says nothing of now, as an answer of before the refusal.
                 namesRequested = false
                 await loadNames()
+            } else if namesTaken {
+                namesRequested = false
             }
             return
         }
@@ -2959,6 +2966,7 @@ public final class MessageFeed: ComposerDraft {
             namesRequested = false
             return await loadNames()
         }
+        namesTaken = false
         knownNames = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         roster = members.map { MentionCandidate(userId: $0.userId, name: $0.name) }
     }

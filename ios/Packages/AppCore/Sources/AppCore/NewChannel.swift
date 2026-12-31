@@ -327,6 +327,12 @@ public final class NewChannel: Identifiable {
         do {
             let made = try await create(sent)
             guard directory.isSameSignIn(ticket) else { return }
+            // Refused since the press, also when that is over: only a list of after it says that the channel is the reader's.
+            // Until then the answer is as good as lost, and `found` names the channel once it is listed.
+            guard !isHere || directory.maySpeak(askedAt: askedAt) || directory.projectChannel(made.id) != nil else {
+                creation.end(isLost: true)
+                return await directory.reload()
+            }
             await opened(made, after: removals)
         } catch {
             let isLost = CreateFailure(error, keyUsed: "", naming: "") == .lost

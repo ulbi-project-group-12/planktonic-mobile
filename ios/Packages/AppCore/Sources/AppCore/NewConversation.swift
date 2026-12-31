@@ -282,8 +282,8 @@ public final class NewConversation: Identifiable {
         await directory.load(workspace: ticket.slug)
         // A direct message keeps its sheet until it opens, so closing that one still counts.
         guard !takenAway, isShown, isGroup || !closed else { return false }
-        // Refused meanwhile: a closed channel would open. The lists bring the conversation with the access.
-        guard !directory.isRefused(ticket) else { return false }
+        // Refused since the press, also when that is over: only a list of after it says that the conversation is the reader's.
+        guard directory.maySpeak(askedAt: askedAt) || directory.conversation(for: channelID) != nil else { return false }
         // Removed before its own answer was handled: nothing to open. What was missing or removed
         // before the request is open again: the answer says so.
         if directory.isRemoved(channelID, after: removals) {

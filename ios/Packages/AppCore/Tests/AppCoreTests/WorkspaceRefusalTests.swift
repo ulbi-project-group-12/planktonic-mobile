@@ -20,7 +20,7 @@ extension Device.Run {
     fileprivate func ticket() -> ChannelDirectory.RequestTicket { directory.requestTicket()! }
 
     /// As a request asked for now and refused at once.
-    fileprivate func hearRefusal() { directory.workspaceRefused(to: ticket(), askedAt: SavedOrder.next()) }
+    func hearRefusal() { directory.workspaceRefused(to: ticket(), askedAt: SavedOrder.next()) }
 }
 
 /// The server refuses a whole workspace (UL-1099): nothing of it shows until its lists, asked for later, have come.
@@ -1078,7 +1078,7 @@ extension WorkspaceRefusalTests {
 
 extension Device.Run {
     /// Nobody is sending: what had to wait waits, and the rest is through. The clock ends the pauses before a retry.
-    fileprivate func sendersEnded(_ clock: ManualClock? = nil) async -> Bool {
+    func sendersEnded(_ clock: ManualClock? = nil) async -> Bool {
         await until {
             clock?.advance(by: .seconds(1))
             guard let outbox = self.session.outbox else { return false }

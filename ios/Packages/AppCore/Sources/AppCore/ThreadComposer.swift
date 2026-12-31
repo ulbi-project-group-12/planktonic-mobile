@@ -214,6 +214,8 @@ public final class ThreadComposer: ComposerDraft {
     /// archive, nor while the channel is closed: `MessageFeed.reopen` tries again.
     func noteListed(isArchived: Bool) {
         if feed == nil { sendsAlone = !isArchived }
+        // What was let go stops at an archive too.
+        if isArchived { isLetGo = false }
         guard isWaiting else { return }
         if isArchived { return failAll() }
         if takesReplies { startSending() }
