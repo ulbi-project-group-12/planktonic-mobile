@@ -231,6 +231,20 @@ class AttachmentUploadsTest {
         }
     }
 
+    /** Of a proxy: the file is there, and only its completion is asked for again. */
+    @Test
+    fun aRefusalWithoutACodeNeedsNoNewUpload() = test { uploads ->
+        api.completeAnswer = { throw bareError(404) }
+        uploads.attach(channel, listOf(text()))
+        runCurrent()
+        assertTrue(uploads.only().state is UploadState.Failed)
+        api.completeAnswer = { api.uploadedFile(it) }
+        uploads.retry(channel, uploads.only().id)
+        runCurrent()
+        assertTrue(uploads.only().state is UploadState.Ready)
+        assertEquals(1, api.uploadRequests.size)
+    }
+
     @Test
     fun aLinkThatRanOutIsReplacedOnceByItself() = test { uploads ->
         storage.answer = { put, _ -> if (put.url.endsWith("/1")) throw StorageRefusedException(403) }

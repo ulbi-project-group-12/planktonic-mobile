@@ -346,15 +346,52 @@ class ChannelMembersTest {
         assertEquals(MembersNotice.INVITE_UNCLEAR, state.notice)
 
         api.roster = { answer() }
-        api.invite = {
-            real(it)
-            throw httpError(502)
+        for (error in listOf(httpError(502), bareError(403))) {
+            api.invite = {
+                real(it)
+                throw error
+            }
+            viewModel.invite(user("Linus").toString(), "Linus")
+            runCurrent()
+            assertNull("$error", state.notice)
+            assertEquals("$error", inviteId("Linus").toString(), state.created?.id)
         }
-        viewModel.invite(user("Linus").toString(), "Linus")
-        runCurrent()
-        assertNull(state.notice)
-        assertEquals(inviteId("Linus").toString(), state.created?.id)
         viewModel.stop()
+    }
+
+    /** The read after a change without an answer was asked for before the channel was refused, and comes when it is open again (UL-1100). */
+    @Test
+    fun theReadAfterALostAnswerIsNotOfBeforeARefusal() = runTest {
+        for (isWorkspace in listOf(true, false)) {
+            api.roster = { answer() }
+            start()
+            api.invite = { throw IOException("lost") }
+            val old = CompletableDeferred<Unit>()
+            var asked = 0
+            api.roster = {
+                val told = answer()
+                if (++asked == 1) old.await()
+                told
+            }
+            viewModel.invite(user("Linus").toString(), "Linus")
+            runCurrent()
+            assertEquals(1, asked)
+            if (isWorkspace) ledger.refuseWorkspace("team", listOf(channelId.toString())) else ledger.refuse(channelId.toString(), ChannelAsk.Page)
+            runCurrent()
+            assertNull(state.roster)
+            people += "Edsger"
+            if (isWorkspace) ledger.listed("team", listOf(channelId.toString()), ledger.nextMoment()) else ledger.take(channelId.toString(), emptyList(), ledger.asking())
+            runCurrent()
+            assertFalse(channelId.toString() in closed)
+            assertNull("nobody of before", state.roster)
+            old.complete(Unit)
+            runCurrent()
+            assertEquals("one new read", 2, asked)
+            assertTrue("Edsger" in names.orEmpty())
+            assertNull(state.busy)
+            people -= "Edsger"
+            viewModel.stop()
+        }
     }
 
     // Revoking and removing.

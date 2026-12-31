@@ -2,6 +2,8 @@ package app.mobile.chats
 
 import app.mobile.auth.GitHubSignIn
 import app.mobile.files.UploadApiException
+import app.mobile.tasks.isBareRefusal
+import app.mobile.tasks.isRefusal
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -21,9 +23,12 @@ import javax.inject.Singleton
 private val NOT_OF_CHANNEL = listOf("message.", "pin.", "auth.", "impersonation.", "platform.", "workspace.", "project.")
 
 /** The server refused the channel itself, by the [status] and [code] of an answer to a request for it. */
-internal fun isChannelRefusal(status: Int, code: String?): Boolean = (status == 403 || status == 404) && NOT_OF_CHANNEL.none { code?.startsWith(it) == true }
+internal fun isChannelRefusal(status: Int, code: String?): Boolean = isRefusal(status, code) && NOT_OF_CHANNEL.none { code?.startsWith(it) == true }
 
 internal val UploadApiException.isChannelRefusal: Boolean get() = isChannelRefusal(status, code)
+
+/** No clear answer: the server may have done it, or was never asked. */
+internal val UploadApiException.isUnclear: Boolean get() = status >= 500 || status == 408 || isBareRefusal(status, code)
 
 /** The code of the answer. The body stays for whoever reads it next. */
 internal fun HttpException.peekCode(): String? = try {
@@ -32,7 +37,7 @@ internal fun HttpException.peekCode(): String? = try {
     null
 }
 
-internal fun HttpException.isChannelRefusal(): Boolean = (code() == 403 || code() == 404) && isChannelRefusal(code(), peekCode())
+internal fun HttpException.isChannelRefusal(): Boolean = isChannelRefusal(code(), peekCode())
 
 /** Of a write, whose other refusals may be about the right to write. The body stays for whoever reads it next. */
 internal fun HttpException.saysNoChannel(): Boolean = code() == 404 && peekCode() == CHANNEL_NOT_FOUND

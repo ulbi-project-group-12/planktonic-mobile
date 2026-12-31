@@ -1328,4 +1328,27 @@ class PresenceRepositoryTest {
         val reached = listOf(known, overAnswer, recoveries, remembered)
         assertTrue("The runs reach too little: $reached", known > 1000 && overAnswer > 50 && recoveries > 50 && remembered > 30)
     }
+
+    /** A 403 about the account says nothing of the workspace (UL-1100): a list or a snapshot that gets it is one that failed. */
+    @Test
+    fun aRefusalOfTheAccountIsNoneOfTheWorkspace() = runPresenceTest {
+        connectedWith(ada)
+        channelsApi.directMessages = { throw httpError(403, """{"code":"auth.email_not_verified"}""") }
+        readLists()
+        assertEquals(setOf(ada), online)
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.directMessages = { listOf(directMessage("Grace")) }
+        channelsApi.channels = { throw httpError(403, """{"code":"auth.email_not_verified"}""") }
+        readLists()
+        assertEquals(setOf(ada), online)
+    }
+
+    @Test
+    fun aSnapshotThatTheAccountMayNotReadIsReadAgain() = runPresenceTest {
+        connect()
+        fail(0, httpError(403, """{"code":"auth.email_not_verified"}"""))
+        presence.recovered("team")
+        test.runCurrent()
+        assertEquals(2, asked.size)
+    }
 }

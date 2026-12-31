@@ -22,6 +22,9 @@ abstract class WorkspaceDao {
     @Query("SELECT * FROM workspaces ORDER BY position")
     abstract fun observeAll(): Flow<List<WorkspaceEntity>>
 
+    @Query("SELECT * FROM workspaces")
+    abstract suspend fun ids(): List<WorkspaceEntity>
+
     @Query("DELETE FROM workspaces")
     abstract suspend fun clear()
 

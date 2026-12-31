@@ -12,10 +12,12 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ClosedChannels
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isBareRefusal
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -114,6 +116,7 @@ class WorkspaceRepository @Inject constructor(
     private val signIns: SignIns,
     private val access: ChannelAccess = ChannelAccess(),
     private val tasks: TaskRepository? = null,
+    private val closed: ClosedChannels? = null,
 ) : SignOutHook {
     val workspaces: Flow<List<Workspace>> =
         dao.observeAll().map { rows -> rows.map { Workspace(it.slug, it.name) } }.distinctUntilChanged()
@@ -127,14 +130,30 @@ class WorkspaceRepository @Inject constructor(
 
     /** Replaces the stored list with the server's; throws when the request fails. */
     suspend fun refresh() = signIns.bound {
+        val askedAt = closed?.nextMoment() ?: 0
         val list = workspaceApi { workspaceList() }
-        write { store(list) }
+        write {
+            store(list)
+            closed?.onWorkspaces(list.map { it.slug }.toSet(), askedAt)
+        }
     }
 
     private suspend fun store(list: List<WorkspaceList200ResponseInner>) {
+        noteIds()
         dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
         val slug = currentStore.slug.value
         if (slug == null || list.none { it.slug == slug }) choose(list.firstOrNull()?.slug)
+    }
+
+    /** Before a row goes: a push names a refused workspace by its id only (UL-1100). A failure must not cost the list. */
+    private suspend fun noteIds() {
+        val closed = closed ?: return
+        try {
+            closed.onWorkspaceIds(dao.ids().associate { it.slug to it.id })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -143,8 +162,10 @@ class WorkspaceRepository @Inject constructor(
      * stored list no workspace is open, and one alone would pass for all of them: then the whole list is stored.
      */
     suspend fun find(slug: String): String? = signIns.bound {
+        val askedAt = closed?.nextMoment() ?: 0
         val list = workspaceApi { workspaceList() }
         write {
+            closed?.onWorkspaces(list.map { it.slug }.toSet(), askedAt)
             // Looked at after the answer: the app's first load may have opened a workspace meanwhile.
             if (workspaces.first().isEmpty()) {
                 store(list)
@@ -267,6 +288,9 @@ class WorkspaceRepository @Inject constructor(
             val code = json?.get("code")?.jsonPrimitive?.contentOrNull
             val issue = ((json?.get("issues") as? JsonArray)?.firstOrNull() as? JsonObject)?.get("code")?.jsonPrimitive?.contentOrNull
             return when (status) {
+                // Not the api's word on the workspace.
+                403 if isBareRefusal(status, code) -> WorkspaceResult.Unavailable
+                404 if isBareRefusal(status, code) -> WorkspaceResult.Unavailable
                 400 -> WorkspaceResult.Invalid(issue ?: code)
                 403 -> WorkspaceResult.Forbidden
                 404 -> WorkspaceResult.NotFound

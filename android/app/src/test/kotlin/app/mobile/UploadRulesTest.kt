@@ -85,7 +85,8 @@ class UploadRulesTest {
     fun onlyWhatARetryCanFixOffersOne() {
         assertEquals(UploadFailureReason.TOO_LARGE, reason(413))
         assertEquals(UploadFailureReason.TYPE, reason(415))
-        assertEquals(UploadFailureReason.FORBIDDEN, reason(403))
+        assertEquals(UploadFailureReason.FORBIDDEN, reason(403, "access.forbidden"))
+        assertEquals("of a proxy", UploadFailureReason.FAILED, reason(403))
         assertEquals(UploadFailureReason.FORBIDDEN, reason(404, "channel.not_found"))
         assertEquals(UploadFailureReason.FAILED, reason(404, "file.not_found"))
         assertEquals(UploadFailureReason.FAILED, reason(500))

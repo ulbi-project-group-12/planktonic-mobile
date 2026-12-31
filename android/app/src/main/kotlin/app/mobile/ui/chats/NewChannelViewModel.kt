@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
 import app.mobile.chats.ChannelOpening
 import app.mobile.chats.Conversation
+import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.CreateChannelResult
 import app.mobile.chats.NewChannels
@@ -73,6 +74,8 @@ data class NewChannelState(
     val projectKey: String,
     val projectName: String? = null,
     val access: ProjectAccess = ProjectAccess.LOADING,
+    /** Why it is [ProjectAccess.GONE]: the server refuses the whole workspace (UL-1100). */
+    val isWorkspaceGone: Boolean = false,
     val isListRead: Boolean = true,
     val name: String = "",
     val description: String = "",
@@ -103,11 +106,16 @@ class NewChannelViewModel @Inject constructor(
     private val signIns: SignIns,
     savedState: SavedStateHandle,
     savedTexts: SavedTexts,
+    private val closedChannels: ClosedChannels = ClosedChannels(),
 ) : ViewModel() {
-    private class Sheet(val key: NewChannelKey, val signIn: Int, var form: ChannelForm) {
+    private inner class Sheet(val key: NewChannelKey, val signIn: Int, var form: ChannelForm) {
         var failure: NewChannelFailure? = null
         var submitting = false
+        /** None in a refused workspace (UL-1100): the sheet names nothing of it and sends nothing there. */
         var projects: List<Project>? = null
+            get() = if (isWorkspaceGone) emptyList() else field
+        val isWorkspaceGone: Boolean get() = closedChannels.isRefusedWorkspace(key.slug)
+
         /** Null until the stored list was read: without it a new channel cannot be told from an older one. */
         var rows: List<Conversation>? = null
         var following: Job? = null
@@ -330,7 +338,7 @@ class NewChannelViewModel @Inject constructor(
 
     /** Neither the channel nor its project was lost since. */
     private fun Made.mayShow(): Boolean =
-        !conversations.isLost(id) && projects.currentForChannels(signIn, key.slug)?.none { it.key == key.projectKey } != true
+        !conversations.isLost(id) && !closedChannels.isRefusedWorkspace(key.slug) && projects.currentForChannels(signIn, key.slug)?.none { it.key == key.projectKey } != true
 
     private fun tell(made: Made) {
         if (made.signIn != signIns.current || made.key.slug != slug.value || !made.mayShow()) return
@@ -339,7 +347,7 @@ class NewChannelViewModel @Inject constructor(
         forgetMade()
         told = made
         telling = viewModelScope.launch {
-            combine(conversations.observe(made.key.slug), projects.observeForChannels(made.signIn, made.key.slug)) { rows, _ ->
+            combine(conversations.observe(made.key.slug), projects.observeForChannels(made.signIn, made.key.slug), closedChannels.workspaces) { rows, _, _ ->
                 rows.firstOrNull { it.id == made.id && !it.archived && made.mayShow() }
             }.collect { row ->
                 // Shown before and lost now: it does not come back later.
@@ -400,7 +408,7 @@ class NewChannelViewModel @Inject constructor(
         sheet = opened
         show(opened)
         opened.following = viewModelScope.launch {
-            combine(projects.observeForChannels(account, key.slug), conversations.observe(key.slug), ::Pair).collect { (list, rows) ->
+            combine(projects.observeForChannels(account, key.slug), conversations.observe(key.slug), closedChannels.workspaces) { list, rows, _ -> list to rows }.collect { (list, rows) ->
                 opened.projects = list
                 opened.rows = rows
                 show(opened)
@@ -422,6 +430,7 @@ class NewChannelViewModel @Inject constructor(
             projectKey = shown.key.projectKey,
             projectName = shown.project?.name,
             access = shown.access,
+            isWorkspaceGone = shown.isWorkspaceGone,
             isListRead = shown.rows != null,
             name = form.name,
             description = form.description,

@@ -12,6 +12,8 @@ import app.mobile.di.SingleShot
 import app.mobile.files.UploadApiException
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.isOfAccount
+import app.mobile.tasks.isBareRefusal
+import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.neverLeft
 import app.mobile.tasks.projectLossOf
 import kotlinx.coroutines.CancellationException
@@ -83,7 +85,8 @@ class NewChannels @Inject constructor(
             throw ended
         } catch (error: HttpException) {
             // Its members may create channels, so whoever may not is not in the project. The caller reads the lists.
-            projectLossOf(error)?.let { loss -> write { tasks?.projectRefused(slug, projectKey, loss, askedAt, listsFollow = true) } }
+            if (error.namesNoWorkspace()) write { tasks?.closeWorkspace(slug, askedAt) }
+            else projectLossOf(error)?.let { loss -> write { tasks?.projectRefused(slug, projectKey, loss, askedAt, listsFollow = true) } }
             refusalOf(error)
         } catch (error: Exception) {
             if (error.neverLeft()) CreateChannelResult.Offline else CreateChannelResult.Unknown
@@ -92,6 +95,9 @@ class NewChannels @Inject constructor(
 
     private fun refusalOf(error: HttpException): CreateChannelResult = when (val status = error.code()) {
         400 -> fieldRefusal(error)
+        // Of a proxy, maybe after the api had the request.
+        403 if isBareRefusal(status, error.peekCode()) -> CreateChannelResult.Unknown
+        404 if isBareRefusal(status, error.peekCode()) -> CreateChannelResult.Unknown
         403 -> if (error.isOfAccount()) CreateChannelResult.Refused else CreateChannelResult.Forbidden
         404 -> CreateChannelResult.Gone
         409 -> CreateChannelResult.NameTaken

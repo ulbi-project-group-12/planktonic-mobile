@@ -154,7 +154,7 @@ class Forwards @Inject constructor(
                 throw ended
             } catch (error: HttpException) {
                 val refusal = UploadApiException.of(error)
-                if (refusal.status == 408 || refusal.status !in 400..499) ForwardAnswer.Lost else ForwardAnswer.Refused(refusal.status, refusal.code, refusal.retryAfterMs)
+                if (refusal.isUnclear || refusal.status !in 400..499) ForwardAnswer.Lost else ForwardAnswer.Refused(refusal.status, refusal.code, refusal.retryAfterMs)
             } catch (error: Exception) {
                 if (error.neverLeft()) ForwardAnswer.Offline else ForwardAnswer.Lost
             }

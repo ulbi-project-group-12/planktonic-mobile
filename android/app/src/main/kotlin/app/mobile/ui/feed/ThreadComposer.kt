@@ -17,6 +17,8 @@ import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.draftKey
 import app.mobile.chats.isChannelRefusal
+import app.mobile.chats.isUnclear
+import app.mobile.chats.peekCode
 import app.mobile.auth.LastSignIn
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
@@ -28,6 +30,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.ReplyFailure
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.tasks.isBareRefusal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -401,12 +404,12 @@ class ThreadComposer internal constructor(
         noteRefusal(refusal, place, ofReply = false, isRead = false)
         if (stored != null) return noteStored(stored)
         val status = refusal?.status
-        val isUnclear = status == null || status == 408 || status >= 500
+        val isUnclear = refusal == null || refusal.isUnclear
         if (writtenState.value.unsent.none { it.clientMsgId == reply.clientMsgId }) {
             if (!isUnclear && !reply.maybeStored) messages.noteNotSent(reply.clientMsgId)
             return
         }
-        val isRefusal = status in REFUSALS
+        val isRefusal = !isUnclear && status in REFUSALS
         // The key was used for another text, the root is a reply itself, or it is deleted.
         val isFinal = status == 409 || status == 404 && refusal?.code == "message.not_found"
         writeUnsent { all ->
@@ -434,7 +437,7 @@ class ThreadComposer internal constructor(
     /** The channel is in the lists, not archived and not closed. Not known, since Room failed, is no. */
     private suspend fun takesReplies(): Boolean = try {
         // The look at Room first: it takes a moment, in which the channel may be closed or left.
-        conversations.observeListed(channelId).first()?.archived == false && !hasLeft() && channelId !in messages.closedChannels
+        conversations.observeListed(channelId).first()?.archived == false && !messages.isHeld(channelId) && !hasLeft() && channelId !in messages.closedChannels
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -532,6 +535,8 @@ class ThreadComposer internal constructor(
         null -> if (error is IOException) ChangeResult.Offline else ChangeResult.Unavailable
         400, 413, 422 -> ChangeResult.Refused
         401 -> ChangeResult.Unauthorized
+        403 if refusal.isUnclear -> ChangeResult.Unavailable
+        404 if refusal.isUnclear -> ChangeResult.Unavailable
         403 -> ChangeResult.Forbidden
         404 -> ChangeResult.Gone
         409 -> ChangeResult.Conflict
@@ -564,7 +569,7 @@ class ThreadComposer internal constructor(
                     try {
                         threads.delete(channelId, rootId, replyId)
                     } catch (error: HttpException) {
-                        isForbidden = error.code() == 403
+                        isForbidden = error.code() == 403 && !isBareRefusal(403, error.peekCode())
                         throw error
                     }
                 }
@@ -756,7 +761,7 @@ class ThreadComposers @Inject constructor(
                 over.forEach { drafts.replyIsOver(it.channelId, it.slot, it.id) }
                 unsent.groupBy { it.channelId to it.slot }.forEach { (thread, rows) -> of(thread.first, thread.second)?.restore(rows) }
                 heard.clear()
-                composers.values.filter { it.isHeld && it.channelId in overdue && !isOpen(it.channelId) }.forEach { it.giveUpHeld() }
+                composers.values.filter { it.isHeld && it.channelId in overdue && !isOpen(it.channelId) && !waits(it.channelId) }.forEach { it.giveUpHeld() }
                 restoredFor.value = restored.signIn
             }
         }
@@ -770,6 +775,9 @@ class ThreadComposers @Inject constructor(
 
     /** A list of this process names it, and nothing was refused since. */
     private fun isOpen(channelId: String) = conversations.isNamed(channelId) && channelId !in messages.closedChannels
+
+    /** Its whole workspace is refused (UL-1100): no last attempt gives a reply up, and it goes when the workspace is open again. */
+    private fun waits(channelId: String) = messages.closedChannels.workspaceOf(channelId) != null
 
     override suspend fun sendReplies(channelId: String, last: Boolean): DrainResult = signIns.boundOr(DrainResult.Done) {
         withContext(Dispatchers.Main.immediate) {
@@ -789,6 +797,7 @@ class ThreadComposers @Inject constructor(
                 }
                 val isReady = isConfirmed && isOpen(channelId)
                 if (!isReady && !last) return@withContext DrainResult.Retry
+                if (!isReady && waits(channelId)) return@withContext DrainResult.Done
                 if (restoredFor.value != signIn) overdue += channelId.lowercase()
                 all().filter { it.isHeld }.forEach { if (isReady) it.sendHeld() else it.giveUpHeld() }
             }

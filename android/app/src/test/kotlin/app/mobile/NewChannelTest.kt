@@ -313,7 +313,7 @@ class NewChannelTest {
 
     @Test
     fun noAnswerAtAllIsALostOne() = runTest {
-        for (error in listOf(httpError(500), httpError(503), httpError(408), null)) {
+        for (error in listOf(httpError(500), httpError(503), httpError(408), bareError(403), bareError(404), null)) {
             val process = typed(process())
             if (error != null) process.fails(error) else process.channelsApi.createChannel = { CompletableDeferred<ChannelUpdate200Response>().await() }
             press(process)

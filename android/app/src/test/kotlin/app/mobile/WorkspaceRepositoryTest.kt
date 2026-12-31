@@ -79,6 +79,18 @@ class WorkspaceRepositoryTest {
         assertEquals("core", current.slug.value)
     }
 
+    @Test
+    fun aRefusalWithoutACodeChangesNoChoice() = runTest {
+        workspaceApi.list = { listOf(workspace("core"), workspace("mobile")) }
+        repository.refresh()
+        repository.select("mobile")
+        for (status in listOf(403, 404)) {
+            workspaceApi.get = { throw bareError(status) }
+            assertEquals(WorkspaceResult.Unavailable, repository.select("mobile"))
+            assertEquals("mobile", current.slug.value)
+        }
+    }
+
     /** Another choice was made while the refused one was asked about, or while the list was read after it. */
     @Test
     fun aLateRefusalChangesNothingOnceTheChoiceIsNotWanted() = runTest {

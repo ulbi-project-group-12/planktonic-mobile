@@ -1000,6 +1000,72 @@ class GroupOnceTest {
         return window
     }
 
+    /** Asked for before the workspace was refused (UL-1100): what was ticked stays, and the people are read again on the return. */
+    @Test
+    fun anAnswerOfBeforeARefusalOfTheWorkspaceKeepsTheSheet() {
+        // Open again before the answer comes, or after it. In the first case the screen hears of neither.
+        for (isShort in listOf(true, false)) once {
+            val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+            val window = unlisted()
+            val picked = window.ready.picked
+            var reads = 0
+            val members = workspaceApi.members
+            workspaceApi.members = { reads++; members(it) }
+            val gate = CompletableDeferred<Unit>()
+            api.byId = {
+                gate.await()
+                server.read(it)
+            }
+            window.openEarlier()
+            ledger.refuseWorkspace("team", emptyList())
+            if (isShort) ledger.listed("team", emptyList(), ledger.nextMoment())
+            scope.runCurrent()
+            gate.complete(Unit)
+            scope.runCurrent()
+            assertNull(window.opened())
+            assertEquals(picked, window.ready.picked)
+            assertFalse(window.ready.opening)
+            if (!isShort) ledger.listed("team", emptyList(), ledger.nextMoment())
+            scope.runCurrent()
+            assertEquals("$isShort", 1, reads)
+            window.openEarlier()
+            assertEquals(server.made.single(), window.opened())
+        }
+    }
+
+    /** Pressed while the people are read again after a refusal: they are read once more when the press has ended. */
+    @Test
+    fun aPressLosesNoReadOfThePeople() {
+        for (isPressLonger in listOf(true, false)) once {
+            val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+            val window = unlisted()
+            val picked = window.ready.picked
+            val everybody = window.ready.members
+            val read = CompletableDeferred<Unit>()
+            val press = CompletableDeferred<Unit>()
+            var reads = 0
+            workspaceApi.beforeMembers = { if (++reads == 1) read.await() }
+            ledger.refuseWorkspace("team", emptyList())
+            scope.runCurrent()
+            ledger.listed("team", emptyList(), ledger.nextMoment())
+            scope.runCurrent()
+            assertEquals(1, reads)
+            api.byId = {
+                press.await()
+                throw httpError(500)
+            }
+            window.openEarlier()
+            for (each in if (isPressLonger) listOf(read, press) else listOf(press, read)) {
+                assertEquals("nobody of before", 0, window.ready.members.size)
+                each.complete(Unit)
+                scope.runCurrent()
+            }
+            assertEquals("$isPressLonger", 2, reads)
+            assertEquals(everybody to picked, window.ready.members to window.ready.picked)
+            assertFalse(window.ready.opening)
+        }
+    }
+
     @Test
     fun aGroupNoListNamesIsAskedForAndOpensWithItsPeople() = once {
         val window = unlisted()

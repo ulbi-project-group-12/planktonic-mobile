@@ -2,6 +2,8 @@ package app.mobile.data
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.chats.Uuid7
+import app.mobile.chats.peekCode
+import app.mobile.tasks.isBareRefusal
 import app.mobile.tasks.neverLeft
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,7 +39,7 @@ sealed interface CreateFailure {
                 val body = error.body()
                 if (body?.text("code") == keyUsed) return KeyUsed(body.text(naming))
             }
-            return if (error.code() in 400..499 && error.code() != 408) Refused else Lost
+            return if (error.code() in 400..499 && error.code() != 408 && !isBareRefusal(error.code(), error.peekCode())) Refused else Lost
         }
 
         /** The body stays for whoever reads it next. */

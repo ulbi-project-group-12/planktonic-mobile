@@ -44,6 +44,7 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.TaskPlaques
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isBareRefusal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -343,6 +344,10 @@ class MessageRepository @Inject constructor(
         plaques.onDoubt = ::doubt
         closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> noteRefused(channelId, ask, signIn, onlyIfHere) }
         closedChannels.onRefusedInWrite = { channelId, refusal -> refuseInWrite(channelId, refusal.ask, refusal) }
+        closedChannels.onWorkspaces = { slugs, askedAt -> reactions.workspacesListed(slugs, askedAt) }
+        closedChannels.onWorkspaceIds = { ids -> reactions.noteWorkspaceIds(ids) }
+        closedChannels.onWorkspaceListed = { slug, channelIds, askedAt -> reactions.listed(slug, channelIds.map { it.lowercase() }, askedAt) }
+        tasks?.onWorkspaceRefused = ::refuseWorkspaceInWrite
     }
 
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
@@ -853,6 +858,104 @@ class MessageRepository @Inject constructor(
         val isNews = reactions.refuse(channelId.lowercase(), ask, heard?.at)
         plaques.refuse(listOf(channelId), heard?.tasksAt)
         if (isNews) doubt(channelId)
+    }
+
+    private val unlistedState = MutableStateFlow(closedChannels.workspaces.value.keys - closedChannels.goneWorkspaces.value)
+
+    /** Refused workspaces of which Room has not said which channels they have: [closeUnlisted] asks again. After a start that is each of them. */
+    val unlisted: StateFlow<Set<String>> = unlistedState.asStateFlow()
+
+    /**
+     * The whole workspace was refused (UL-1100). Nothing is deleted: what is not sent waits in the closed channels. So does a channel here of
+     * which nobody knows the workspace: it may be of this one, and closes as one that was refused by itself, so `LostChannels` asks about it.
+     */
+    private suspend fun refuseWorkspaceInWrite(slug: String) {
+        val listed = channelsOf(slug)
+        val serverId = orNull { dao.workspaceIdOf(slug) }
+        reactions.refuseWorkspace(slug, plaques.channelsOf(slug) + listed.orEmpty(), serverId).forEach(::doubt)
+        val isWhole = closeStrangers(slug)
+        // Those that were read are known without Room, and the list shows nothing of the workspace. No other one is sent to, see [isHeld].
+        unlistedState.update { if (listed == null || !isWhole) it + slug else it - slug }
+    }
+
+    /** By Room, in lower case; null when it fails. */
+    private suspend fun channelsOf(slug: String): List<String>? = orNull { dao.channelsOf(slug).map { it.lowercase() } }
+
+    private suspend fun <T> orNull(read: suspend () -> T): T? = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Closes the channels here that no list has and that were never opened in a workspace. Once for each closing of [slug], whatever their own pages say. False when Room fails. */
+    private suspend fun closeStrangers(slug: String): Boolean {
+        val stored = orNull { dao.storedUnlisted().map { it.lowercase() } }
+        val read = reactions.read()
+        val unlisted = if (read.isEmpty()) emptySet() else orNull { dao.listedOf(read) }?.let { read - it.map(String::lowercase).toSet() }
+        closeStrangers(stored.orEmpty() + unlisted.orEmpty(), slug)
+        return stored != null && unlisted != null
+    }
+
+    private fun closeStrangers(channelIds: Collection<String>, slug: String? = null) =
+        reactions.unasked(channelIds.filterTo(mutableSetOf()) { !plaques.knowsPlace(it) }, slug).forEach { refuseInWrite(it, ChannelAsk.Press) }
+
+    /** The reader opens the channel in the workspace [slug]: until a list has it nothing else tells of which it is (UL-1100). */
+    suspend fun noteOpened(channelId: String, slug: String) = signIns.boundOr(Unit) {
+        write {
+            if (!plaques.knowsPlace(channelId)) plaques.place(orNull { dao.workspaceOf(channelId) } ?: slug, listOf(channelId))
+            plaques.placeOf(channelId)?.takeIf(closedChannels::isRefusedWorkspace)?.let { closeWith(it, listOf(channelId.lowercase())) }
+        }
+    }
+
+    /** Closes the channels of the workspaces in [unlisted], as far as Room can name them by now. */
+    suspend fun closeUnlisted() = signIns.bound {
+        write {
+            for (slug in unlistedState.value) {
+                // Open again: nothing is to be closed.
+                val isOver = !closedChannels.isRefusedWorkspace(slug)
+                if (!isOver) closeWith(slug, channelsOf(slug) ?: continue)
+                if (isOver || closeStrangers(slug)) unlistedState.update { it - slug }
+            }
+        }
+    }
+
+    /**
+     * Some workspace is refused, and nobody knows of which one the channel is: its own "not found" may be only that of the workspace.
+     * Also when Room cannot say.
+     */
+    suspend fun mayBeOfRefused(channelId: String): Boolean =
+        closedChannels.workspaces.value.isNotEmpty() && !plaques.knowsPlace(channelId) && orNull { dao.workspaceOf(channelId) } == null
+
+    /**
+     * The channel, which may have nothing here, is of a refused workspace or may be: nobody can place it, or Room cannot say. Not one that a page
+     * has let in since. Changes nothing, unlike [isHeld]. [workspaceId]: the server's id of its workspace, if that is known. It counts also when only
+     * the id is left of a refused workspace: without it nobody is suspected then, since the channel may be of a workspace that was joined just now.
+     */
+    suspend fun isOfRefused(channelId: String, workspaceId: String? = null): Boolean {
+        val id = channelId.lowercase()
+        if (closedChannels.workspaces.value.isEmpty() && closedChannels.refusedSlugOf(workspaceId) == null) return false
+        val slug = orNull { dao.workspaceOf(id) } ?: plaques.placeOf(id)
+        // Looked at after Room has answered: the workspace may be open by now.
+        if (slug == null) closedChannels.refusedSlugOf(workspaceId)?.let { return reactions.unasked(listOf(id), it).isNotEmpty() }
+        return (if (slug == null) closedChannels.workspaces.value.isNotEmpty() else closedChannels.isRefusedWorkspace(slug)) && reactions.unasked(listOf(id), slug).isNotEmpty()
+    }
+
+    /** Those of a refused workspace that were not closed with it, but for what a page has let in since. */
+    private fun closeWith(slug: String, channelIds: List<String>) {
+        val before = closedChannels.ids.value
+        reactions.listed(slug, channelIds, askedAt = 0)
+        channelIds.filter { it !in before && it in closedChannels }.forEach(::doubt)
+    }
+
+    /** Nothing leaves for the channel: it is closed, or should be with its workspace, or with any if nobody knows its own. Throws when Room cannot say. */
+    suspend fun isHeld(channelId: String): Boolean {
+        val id = channelId.lowercase()
+        if (id in closedChannels || closedChannels.workspaces.value.isEmpty()) return id in closedChannels
+        val slug = dao.workspaceOf(channelId) ?: plaques.placeOf(id)
+        if (slug == null) closeStrangers(listOf(id)) else if (closedChannels.isRefusedWorkspace(slug)) closeWith(slug, listOf(id))
+        return id in closedChannels
     }
 
     /** The same of a write, whose refusal may also be about the right to write: only "no such channel" counts. */
@@ -1539,7 +1642,8 @@ class MessageRepository @Inject constructor(
      * One pass over the channel's queue, oldest first. A refusal (400/403/404/409) fails that message
      * for good and the pass goes on; a network error, a 401 the refresh did not cure, a 429, a 5xx,
      * an answer that cannot be read or a failure of Room stops the pass for a later retry, so the order
-     * of what is left stays; the [last] pass gives that up instead. A closed channel stops it too (UL-1077): what is written there waits,
+     * of what is left stays; the [last] pass gives that up instead, unless the whole workspace is refused (UL-1100): what waits for that has
+     * no worker any more, and goes by [sendAtOpening] or [resumeSending]. A closed channel stops it too (UL-1077): what is written there waits,
      * since a refusal that comes late closes a channel for no longer than one read. An exception here would fail the
      * worker and all that wait behind it. A pass ends with its sign-in: what is left was written by
      * the user who signed out, and goes with the account. One pass of a channel at a time: another one waits for its end, and looks
@@ -1549,11 +1653,17 @@ class MessageRepository @Inject constructor(
 
     /**
      * The closed channel is open again: a pass beside those of the worker, whose pause may be long by now (UL-1079). It is none of the
-     * worker's attempts and gives nothing up: what it cannot send waits for the worker. Nothing goes out while the server's limit
+     * worker's attempts and gives nothing up: what it cannot send waits for the worker, which is asked for if there is none any more. Nothing goes out while the server's limit
      * runs, or while a removal or a leave of the channel is not settled.
      */
     suspend fun sendAtOpening(channelId: String) {
-        pass(channelId, last = false) { sendLimit.left(clock.elapsedRealtime()) == 0L && pendingRemovals.of(channelId) == null }
+        val result = pass(channelId, last = false) { sendLimit.left(clock.elapsedRealtime()) == 0L && pendingRemovals.of(channelId) == null }
+        if (result != DrainResult.Retry) return
+        try {
+            scheduler.resume(channelId)
+        } catch (_: Exception) {
+            // [resumeSending] asks for it at the next connect.
+        }
     }
 
     /** [maySend] is asked before each message, and once more as its request goes out. */
@@ -1573,9 +1683,9 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    /** The messages show "not sent", and the user can send them again. */
+    /** The messages show "not sent", and the user can send them again. Those of a refused workspace go on waiting, without a worker. */
     private suspend fun SignedIn.giveUp(channelId: String): DrainResult {
-        write { dao.failPending(channelId) }
+        if (closedChannels.workspaceOf(channelId) == null) write { dao.failPending(channelId) }
         return DrainResult.Done
     }
 
@@ -1585,14 +1695,14 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun mayLeave(message: MessageEntity, maySend: () -> Boolean, onHeld: () -> Unit): Boolean {
         val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
-        if (message.channelId in closedChannels || !maySend()) return false.also { onHeld() }
+        if (isHeld(message.channelId) || !maySend()) return false.also { onHeld() }
         return signIns.mayLeave(row.authorId, row.signInId)
     }
 
     private suspend fun SignedIn.sendPending(channelId: String, maySend: () -> Boolean): DrainResult {
         val user = signIns.user.value ?: return DrainResult.Done
         for (message in dao.pending(channelId, user, signIns.currentId ?: return DrainResult.Done)) {
-            if (channelId in closedChannels || !maySend()) return DrainResult.Retry
+            if (isHeld(channelId) || !maySend()) return DrainResult.Retry
             if (message.writtenAfterSeq == MessageEntity.NEVER_SENT) {
                 // On disk before the request, or nothing would tell the next process that one went out.
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
@@ -1634,10 +1744,11 @@ class MessageRepository @Inject constructor(
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.
-                if (isFirst && error.code() in 400..499 && error.code() != 408) noteNotSent(message.clientMsgId)
+                val isBare = isBareRefusal(error.code(), error.peekCode())
+                if (isFirst && error.code() in 400..499 && error.code() != 408 && !isBare) noteNotSent(message.clientMsgId)
                 // The replies wait for it too; the next pass is later than that anyway.
                 if (error.code() == 429) sendLimit.note(UploadApiException.of(error).retryAfterMs, clock.elapsedRealtime())
-                if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
+                if (isBare || error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 noteLost(channelId, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
                     write { refuseFiles(message) }
@@ -1781,6 +1892,8 @@ class MessageRepository @Inject constructor(
             } catch (error: HttpException) {
                 noteLost(before.channelId, error)
                 when (error.code()) {
+                    403 if isBareRefusal(error.code(), error.peekCode()) -> WindowChangeResult.Unavailable
+                    404 if isBareRefusal(error.code(), error.peekCode()) -> WindowChangeResult.Unavailable
                     400, 413, 422 -> WindowChangeResult.Refused
                     401 -> WindowChangeResult.Unauthorized
                     403 -> WindowChangeResult.Forbidden
@@ -1942,10 +2055,14 @@ class MessageRepository @Inject constructor(
         schedulePendingAttachmentsRepair(channelId)
     }
 
-    /** Every feed loaded here catches up, and those that could not be loaded; one that fails does not stop the others. */
+    /**
+     * Every feed loaded here catches up, and those that could not be loaded; one that fails does not stop the others. Not those that are
+     * closed with their workspace (UL-1100): its list tells of all, and those it opens are read then, see [catchUpOpened].
+     */
     suspend fun catchUpAll() = signIns.bound {
         var failure: Exception? = null
         for (channelId in dao.loadedChannels() union runMutex.withLock { unopened.toSet() }) {
+            if (closedChannels.workspaceOf(channelId) != null) continue
             try {
                 catchUp(channelId)
             } catch (cancelled: CancellationException) {

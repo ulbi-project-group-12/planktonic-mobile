@@ -138,6 +138,8 @@ enum class TaskFailure {
             is HttpException -> when {
                 // Of the account: it says nothing of the project.
                 error.isOfAccount() -> UNAVAILABLE
+                // Of something before the api, which says nothing at all.
+                isBareRefusal(error.code(), error.peekCode()) -> UNAVAILABLE
                 error.code() == 403 -> FORBIDDEN
                 error.code() == 404 && error.peekCode() == "task.not_found" -> TASK_GONE
                 error.code() == 404 -> PROJECT_GONE
@@ -369,13 +371,22 @@ class TaskRepository @Inject constructor(
         synchronized(kept.lock) { kept.listedLocked(listed, joined.map { it.uppercase() }.toSet(), asked) }
     }
 
+    /** The chats of a refused workspace close too (UL-1100). In the write that has heard it. */
+    internal var onWorkspaceRefused: suspend (slug: String) -> Unit = {}
+
     /**
      * The server refused the workspace to a request that went out at [askedAt], whatever it was for (UL-1095). The one place
-     * where such a word goes: whoever hears it calls this, see [hearingWorkspace].
+     * where such a word goes: whoever hears it calls this in a write, see [hearingWorkspace].
      */
-    fun workspaceRefused(slug: String, askedAt: Long) {
-        val kept = access(slug) ?: return
+    suspend fun closeWorkspace(slug: String, askedAt: Long) {
+        if (workspaceRefused(slug, askedAt)) onWorkspaceRefused(slug)
+    }
+
+    /** The part of the tasks. It closes whenever it was asked for (UL-1100). False without a sign-in. */
+    fun workspaceRefused(slug: String, askedAt: Long): Boolean {
+        val kept = access(slug) ?: return false
         synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) }
+        return true
     }
 
     /** The same for one project, see [projectLossOf]. [listsFollow]: the list of projects is being read, or will be, by the caller. */
@@ -677,16 +688,14 @@ class WorkspaceTaskStore internal constructor(
     internal fun workspaceHeardLocked(heard: TaskAccess.Heard) {
         val open = openProjectsLocked().flatMap(::openReadsLocked)
         val reads = if (heard == TaskAccess.Heard.STILL_CLOSED) open.filter { it in reading } else open
-        if (heard != TaskAccess.Heard.OUTDATED) {
-            val value = mutableState.value
-            mutableState.value = value.copy(
-                lists = value.lists.mapValues { ProjectTasks(failure = TaskFailure.WORKSPACE_GONE) },
-                cards = value.cards.mapValues { TaskCardState(failure = TaskFailure.WORKSPACE_GONE) },
-                columns = emptyMap(),
-                people = emptyMap(),
-            )
-            showAccessLocked()
-        }
+        val value = mutableState.value
+        mutableState.value = value.copy(
+            lists = value.lists.mapValues { ProjectTasks(failure = TaskFailure.WORKSPACE_GONE) },
+            cards = value.cards.mapValues { TaskCardState(failure = TaskFailure.WORKSPACE_GONE) },
+            columns = emptyMap(),
+            people = emptyMap(),
+        )
+        showAccessLocked()
         if (reads.isNotEmpty() && mayReadLocked(WORKSPACE)) reads.forEach(::start)
         // Nothing is open here: some read has to tell all the same.
         if (open.isEmpty() && heard == TaskAccess.Heard.CLOSED) reloadListsLocked(WORKSPACE)

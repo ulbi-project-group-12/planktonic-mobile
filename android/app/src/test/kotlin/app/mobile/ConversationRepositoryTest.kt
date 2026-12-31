@@ -253,8 +253,10 @@ class ConversationRepositoryTest {
         channelsApi.open = { throw IOException("offline") }
         assertEquals(OpenResult.Offline, repository.openDirectMessage("team", ada))
 
-        channelsApi.open = { throw httpError(500) }
-        assertEquals(OpenResult.Unavailable, repository.openDirectMessage("team", ada))
+        for (error in listOf(httpError(500), bareError(403), bareError(404))) {
+            channelsApi.open = { throw error }
+            assertEquals(OpenResult.Unavailable, repository.openDirectMessage("team", ada))
+        }
     }
 
     @Test

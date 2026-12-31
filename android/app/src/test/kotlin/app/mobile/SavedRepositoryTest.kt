@@ -250,7 +250,7 @@ class SavedRepositoryTest {
     @Test
     fun aLostAnswerIsSettledByALaterRead() = savedWorld {
         open()
-        for (isDone in listOf(true, false)) for (failure in listOf(IOException(), httpError(408), httpError(502))) {
+        for (isDone in listOf(true, false)) for (failure in listOf(IOException(), httpError(408), httpError(502), bareError(403), bareError(404))) {
             server.set(2, on = false)
             val told = notices.size
             server.writes += failure to isDone

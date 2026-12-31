@@ -72,6 +72,8 @@ class RealtimeSyncTest {
 
         override fun observeAll() = stored.observeAll().onEach { onWorkspaces() }
 
+        override suspend fun ids() = stored.ids()
+
         override suspend fun clear() = stored.clear()
 
         override suspend fun upsert(workspaces: List<WorkspaceEntity>) = stored.upsert(workspaces)

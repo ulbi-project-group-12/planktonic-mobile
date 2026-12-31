@@ -197,7 +197,7 @@ class ChannelInvites @Inject constructor(
                 refusal.status == 410 -> return AcceptResult.EXPIRED
                 refusal.status == 404 && refusal.code == "invite.not_found" -> otherwise = AcceptResult.UNAVAILABLE
                 // A 408 is a proxy giving up, maybe after the api had the request; a bare 404 may be a proxy's too.
-                refusal.status in 400..499 && refusal.status != 404 && refusal.status != 408 -> return AcceptResult.FAILED
+                refusal.status in 400..499 && refusal.status != 404 && !refusal.isUnclear -> return AcceptResult.FAILED
             }
         } catch (_: Exception) {
         }

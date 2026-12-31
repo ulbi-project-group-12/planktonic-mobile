@@ -232,7 +232,7 @@ internal class TaskRefusal(error: Throwable) {
     private val code = (body?.get("code") as? JsonPrimitive)?.contentOrNull
 
     /** Whether the server may have done what it was asked all the same. */
-    val mayHaveLanded = if (status == null) !error.neverLeft() else status == 408 || status >= 500
+    val mayHaveLanded = if (status == null) !error.neverLeft() else status == 408 || status >= 500 || isBareRefusal(status, code)
 
     /** The task as the server has it, which `task.version_conflict` carries. */
     val current: TaskItem? = body?.get("task")?.takeIf { status == 409 }?.let {
@@ -243,13 +243,11 @@ internal class TaskRefusal(error: Throwable) {
         }
     }
 
-    private val isOfAccount = status == 403 && isOfAccount(code)
-
     /** The server does not have the task, or the project, for the reader. Who may read the tasks of a project may also save them. */
     val loss: TaskFailure? = when {
+        !isRefusal(status, code) -> null
         status == 404 -> if (code == "task.not_found") TaskFailure.TASK_GONE else TaskFailure.PROJECT_GONE
-        status == 403 && !isOfAccount -> TaskFailure.FORBIDDEN
-        else -> null
+        else -> TaskFailure.FORBIDDEN
     }
 
     val failure: TaskSaveFailure = when {
@@ -258,6 +256,7 @@ internal class TaskRefusal(error: Throwable) {
         status == 400 && code == "task.assignee_not_member" -> TaskSaveFailure.NOT_A_MEMBER
         status == 400 && code == "task.column_not_in_project" -> TaskSaveFailure.NO_SUCH_COLUMN
         status == 400 -> TaskSaveFailure.INVALID
+        isBareRefusal(status, code) -> TaskSaveFailure.UNAVAILABLE
         // Of the account, and nothing to repeat now either.
         status == 403 -> TaskSaveFailure.FORBIDDEN
         status == 429 -> TaskSaveFailure.TOO_MANY

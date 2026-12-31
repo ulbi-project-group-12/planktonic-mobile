@@ -157,7 +157,7 @@ class ForwardTest {
 
     @Test
     fun aLostAnswerSaysThatTheMessageMayHaveBeenForwardedAndTheSamePairKeepsItsKey() = forwardTest {
-        for (error in listOf(IOException("reset"), httpError(500), httpError(502), httpError(408), IllegalStateException("not readable"))) {
+        for (error in listOf(IOException("reset"), httpError(500), httpError(502), httpError(408), bareError(403), bareError(404), IllegalStateException("not readable"))) {
             start()
             val before = server.sent.size
             repeat(2) {
@@ -169,7 +169,7 @@ class ForwardTest {
             assertEquals("one key", 1, keys().drop(before).toSet().size)
             assertNull(sheet)
         }
-        assertEquals("one copy a sheet", 5, server.copies.size)
+        assertEquals("one copy a sheet", 7, server.copies.size)
     }
 
     @Test

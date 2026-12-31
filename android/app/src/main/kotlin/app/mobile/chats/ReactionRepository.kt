@@ -148,7 +148,7 @@ class ReactionRepository @Inject constructor(
             }
             else -> {
                 // No answer, one that cannot be read, or an error of the server: it may be stored all the same.
-                val isUnclear = status == null || status >= 500 || status == 408
+                val isUnclear = refusal == null || refusal.isUnclear
                 ReactionNotice.Kind.FAILED.takeIf { ledger.fail(toggle, isUnclear) }
             }
         }

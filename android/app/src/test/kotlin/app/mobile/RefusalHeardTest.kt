@@ -378,6 +378,12 @@ class RefusalHeardTest {
             begin { asker.run(this) }
             assertFalse("$status $code", isClosed)
         }
+        // Of a proxy or a deploy: no word on anything.
+        for (status in listOf(403, 404)) {
+            fails[asker.kind] = { bareError(status) }
+            begin { asker.run(this) }
+            assertFalse("$status without a code", isClosed)
+        }
     }
 
     // Whatever overlaps.
@@ -581,14 +587,14 @@ class RefusalHeardTest {
     /** The leave has no clear answer, and the look for the user finds the channel refused: it does not say that they are out. */
     @Test
     fun aRefusedLookDuringALeaveIsTold() {
-        for (code in listOf("channel.forbidden", null)) world {
+        for (code in listOf("channel.forbidden", "access.forbidden", null)) world {
             fails["leave"] = { httpError(503) }
             fails["participants"] = { httpError(403, code?.let { """{"code":"$it"}""" }.orEmpty()) }
             hold("question")
             var result: LeaveResult? = null
             begin { result = membership.leave("team", channel) }
             assertEquals("the user may be in", LeaveResult.FAILED, result)
-            assertTrue("$code", isClosed)
+            assertEquals("$code", code != null, isClosed)
         }
     }
 

@@ -163,7 +163,7 @@ class ModeratorDeleteTest {
     fun onlyNotFoundIsANoAndEveryOtherFailureIsNoAnswer() = runTest {
         channelsApi.byId = { throw httpError(404) }
         assertEquals(false, conversations.moderates("team", channel))
-        val failures = listOf(httpError(401), httpError(403), httpError(429), httpError(503), IOException("offline"), IllegalStateException("not json"))
+        val failures = listOf(httpError(401), httpError(403), bareError(403), bareError(404), httpError(429), httpError(503), IOException("offline"), IllegalStateException("not json"))
         for (failure in failures) {
             channelsApi.byId = { throw failure }
             assertNull("$failure", conversations.moderates("team", channel))

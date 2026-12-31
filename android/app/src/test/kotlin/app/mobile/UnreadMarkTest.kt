@@ -427,8 +427,9 @@ class UnreadMarkTest {
     @Test
     fun onlyAnAnswerThatMayChangeIsAskedForAgain() = runFailingTest {
         failedMark { httpError(503) }
-        for (code in listOf(500, 401, 408, 429)) {
-            readStateApi.answer = { _, _ -> throw httpError(code) }
+        for (code in listOf(500, 401, 408, 429, 403, 404)) {
+            // A 403 or 404 only of a proxy (UL-1100).
+            readStateApi.answer = { _, _ -> throw if (code in 403..404) bareError(code) else httpError(code) }
             readStateApi.marks.clear()
             // Past the half second between two marks.
             advanceTimeBy(501)

@@ -202,6 +202,20 @@ class MessageRepositoryTest {
         assertEquals(MessageStatus.SENT, stored().single().status)
     }
 
+    /** Of a proxy: the message waits as after a 5xx. */
+    @Test
+    fun aRefusalWithoutACodeFailsNoMessage() = runTest {
+        repository.send(channel, "hello")
+        for (status in listOf(403, 404)) {
+            api.createFailure = { bareError(status) }
+            assertEquals(DrainResult.Retry, repository.drain(channel))
+            assertEquals(MessageStatus.PENDING, stored().single().status)
+        }
+        api.createFailure = null
+        repository.drain(channel)
+        assertEquals(MessageStatus.SENT, stored().single().status)
+    }
+
     @Test
     fun givingUpMarksWhatIsLeftAsNotSent() = runTest {
         repository.send(channel, "hello")

@@ -156,19 +156,21 @@ class ChannelAccessTest {
         val message = UUID.randomUUID()
         val path = "/api/channels/$channel"
         val losses = { runBlocking { access.observeLosses(channel.toString().uppercase()).first() } }
-        for ((answer, isLoss) in mapOf("403 Forbidden" to 1, "404 Not Found" to 1, "409 Conflict" to 0, "500 Internal Server Error" to 0, "200 OK" to 0)) {
-            status = answer
+        val bodies = listOf("{\"code\":\"channel.not_found\"}" to true, "<html>" to false)
+        for ((body, isOfApi) in bodies) for ((refusal, counts) in mapOf("403 Forbidden" to 1, "404 Not Found" to 1, "409 Conflict" to 0, "500 Internal Server Error" to 0, "200 OK" to 0)) {
+            status = refusal
+            answer = body
             val before = losses()
             noted(messages, "GET $path/messages") { messagesList(channel) }
             noted(messages, "PATCH $path/messages/$message") { messagesUpdate(channel, message, MessagesUpdateRequest(body = "hi", version = 1)) }
             noted(session.create(ReadStateApi::class.java), "POST $path/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) }
             noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) }
             noted(channels(session), "GET /api/workspaces/team/channels/${UUID(0, 1)}") { channelGetById("team", UUID(0, 1)) }
-            assertEquals(answer, isLoss * 4, losses() - before)
+            assertEquals("$refusal $body", if (isOfApi) counts * 4 else 0, losses() - before)
         }
     }
 
-    /** A message that is gone says nothing against its channel, whatever is done with it; no other code and no body is taken for that. */
+    /** A message that is gone says nothing against its channel, whatever is done with it; no other code is taken for that. One without a code is not of the api. */
     @Test
     fun aMissingMessageIsNoLoss() {
         val message = UUID.randomUUID()
@@ -183,7 +185,7 @@ class ChannelAccessTest {
             "reaction" to { noted(session.create(ReactionsApi::class.java), "PUT $path/messages/$message/reactions/x") { reactionsAdd(channel, message, "x") } },
             "thread" to { noted(session.create(ThreadsApi::class.java), "GET $path/messages/$message/replies") { threadsList(channel, message) } },
         )
-        val answers = mapOf("message.not_found" to 0, "message.send_forbidden" to 0, "auth.email_not_verified" to 0, "impersonation.forbidden" to 0, "channel.not_found" to 1, "invite.not_found" to 1, null to 1)
+        val answers = mapOf("message.not_found" to 0, "message.send_forbidden" to 0, "auth.email_not_verified" to 0, "impersonation.forbidden" to 0, "channel.not_found" to 1, "invite.not_found" to 1, null to 0)
         val random = Random(1)
         // In any order: each answer counts by itself.
         repeat(200) {

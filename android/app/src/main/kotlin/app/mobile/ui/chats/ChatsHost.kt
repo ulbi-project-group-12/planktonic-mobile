@@ -35,6 +35,7 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
             archived = list?.archived.orEmpty(),
             refreshing = refreshing || list == null,
             syncFailed = syncFailed,
+            isRefused = list?.isRefused == true,
             onRefresh = viewModel::refresh,
             connection = connection,
             onNewChannel = { channels?.start(it) },
@@ -78,7 +79,7 @@ fun NewMessageHost(viewModel: ChatsViewModel) {
             onToggle = viewModel::togglePerson,
             onSearch = viewModel::searchPeople,
             onSubmit = viewModel::submitNewMessage,
-            onRetry = viewModel::startNewMessage,
+            onRetry = viewModel::retryNewMessage,
             onDismiss = viewModel::dismissNewMessage,
             onOpenEarlier = viewModel::openEarlierGroup,
         )

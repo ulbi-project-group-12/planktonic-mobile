@@ -450,6 +450,10 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     /** Test hook when the workspace of a channel is looked up. */
     var beforeWorkspaceOf: suspend () -> Unit = {}
 
+    override suspend fun workspaceIdOf(slug: String): String? = null
+
+    override suspend fun channelsOf(slug: String): List<String> = conversations?.rows?.value.orEmpty().filter { it.workspaceSlug == slug }.map { it.id }
+
     override suspend fun workspaceOf(channelId: String): String? = beforeWorkspaceOf().let { conversations?.rows?.value?.firstOrNull { it.id == channelId }?.workspaceSlug }
 
     override fun observeById(id: String): Flow<MessageEntity?> = messages.map { rows -> rows.firstOrNull { it.id == id } }
@@ -489,6 +493,15 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
 
     /** Thrown when the channels on the device are asked for. */
     var storedChannelsFailure: Exception? = null
+
+    override suspend fun storedUnlisted(): List<String> = storedChannels().let { it - listedOf(it).toSet() }
+
+    var listedFailure: Exception? = null
+
+    override suspend fun listedOf(channelIds: Collection<String>): List<String> {
+        if (channelIds.isNotEmpty()) listedFailure?.let { throw it }
+        return conversations?.rows?.value.orEmpty().map { it.id }.distinct().filter { it in channelIds }
+    }
 
     override suspend fun storedChannels(): List<String> {
         storedChannelsFailure?.let { throw it }

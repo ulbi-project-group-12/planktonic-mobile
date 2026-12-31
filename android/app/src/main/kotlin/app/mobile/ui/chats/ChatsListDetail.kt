@@ -24,6 +24,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.WindowAdaptiveInfo
@@ -38,8 +39,10 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -105,6 +108,8 @@ data class ChatsUi(
     val onCloseLost: (keys: List<String>) -> Unit = {},
     /** The closed channels, listed or not, by id in lower case. */
     val closed: Set<String> = emptySet(),
+    /** The server refuses the workspace (UL-1100): there are no [sections] then. */
+    val isRefused: Boolean = false,
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
 
@@ -248,6 +253,10 @@ fun ChannelListPane(
         PullToRefreshBox(isRefreshing = chats.refreshing, onRefresh = chats.onRefresh, modifier = Modifier.fillMaxSize()) {
             // Always a list, even when empty, so that a pull works on every state.
             LazyColumn(Modifier.fillMaxSize()) {
+                if (chats.isRefused) {
+                    item(key = "refused") { WorkspaceGone(chats.onRefresh) }
+                    return@LazyColumn
+                }
                 if (chats.syncFailed) {
                     item(key = "sync-failed") {
                         Text(
@@ -287,6 +296,25 @@ fun ChannelListPane(
                 }
             }
         }
+    }
+}
+
+/** In place of all that a refused workspace has (UL-1100). */
+@Composable
+internal fun WorkspaceGone(onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            stringResource(R.string.task_workspace_not_found),
+            textAlign = TextAlign.Center,
+            // The list can go while it is read, by an answer to something else.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        Text(stringResource(R.string.task_workspace_not_found_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
     }
 }
 

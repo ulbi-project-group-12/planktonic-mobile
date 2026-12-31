@@ -7,6 +7,7 @@ import app.mobile.auth.SignOutHook
 import app.mobile.di.ApplicationScope
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.refusesWorkspace
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -191,7 +192,7 @@ class PresenceRepository @Inject constructor(
     private fun settle(reading: Reading, answer: Result<Set<String>>): Boolean = synchronized(lock) {
         if (this.reading !== reading) return false
         val ids = answer.getOrElse { failure ->
-            val isRefusal = failure is HttpException && failure.code() in REFUSALS
+            val isRefusal = failure is HttpException && failure.refusesWorkspace()
             val refusal = if (isRefusal) reading.asked else refused
             forget()
             refused = refusal
@@ -212,10 +213,5 @@ class PresenceRepository @Inject constructor(
         news += newer
         mutableOnline.value = ids - newer.keys + newer.filterValues { it.isOnline }.keys
         false
-    }
-
-    internal companion object {
-        /** The server says that the user is not in the workspace. */
-        val REFUSALS = setOf(403, 404)
     }
 }

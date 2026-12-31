@@ -14,6 +14,7 @@ import app.mobile.tasks.MessageRef
 import app.mobile.tasks.NewTaskContent
 import app.mobile.tasks.NewTaskFailure
 import app.mobile.tasks.Place
+import app.mobile.tasks.TaskAccess
 import app.mobile.tasks.TaskFailure
 import app.mobile.tasks.TaskField
 import app.mobile.tasks.TaskFieldValue
@@ -190,6 +191,35 @@ class TaskAccessTest {
         }
     }
 
+    /** A proxy or a deploy answers in place of the api: that is no word on the project. */
+    @Test
+    fun aRefusalWithoutACodeHidesNoProject() = runTest {
+        for (status in listOf(403, 404)) {
+            val by = { bareError(status) }
+            val requests = mapOf<String, suspend (TasksProcess) -> Unit>(
+                "tasks" to { it.taskApi.list = { _, _ -> throw by() }; it.tasks.readList("team", "WEB") },
+                "card" to { it.taskApi.byKey = { _, _, _ -> throw by() }; it.tasks.readCard("team", web) },
+                "channels" to { it.channelsApi.channels = { throw by() }; refresh(it) },
+                "save" to { it.taskApi.update = { _, _, _ -> throw by() }; save(it) },
+                "new task" to {
+                    it.taskApi.create = { _, _, _ -> throw by() }
+                    it.viewModel.pickProject("WEB")
+                    it.viewModel.startNewTask()
+                    it.viewModel.updateNewTaskTitle("typed")
+                    it.viewModel.submitNewTask()
+                },
+            )
+            for ((name, ask) in requests) {
+                val process = process()
+                ask(process)
+                runCurrent()
+                assertShown(process, web, core)
+                assertFalse("$name $status", process.now.isRefused)
+                process.tasks.onSignOut()
+            }
+        }
+    }
+
     // Whoever else hears it
 
     /** The other repositories that ask about the workspace, told to the same [TasksProcess.tasks]. */
@@ -247,6 +277,7 @@ class TaskAccessTest {
             { httpError(500) }, { httpError(503) }, { httpError(429) }, { httpError(408) }, { UnknownHostException() }, { IOException("reset") },
             { SerializationException("unreadable") },
             { httpError(403, """{"code":"auth.email_not_verified"}""") }, { httpError(403, """{"code":"platform.user_blocked"}""") }, { httpError(403, """{"code":"impersonation.read_only"}""") },
+            { httpError(404, """{"code":"auth.session_not_found"}""") }, { bareError(403) }, { bareError(404) }, { httpError(404, "{}") }, { httpError(404, """{"code":""}""") },
         )
         for (name in Others(process(), this).asks.keys) for ((index, failure) in failures.withIndex()) {
             val process = process()
@@ -268,7 +299,7 @@ class TaskAccessTest {
     @Test
     fun aRefusedNewChannelHidesTheProject() = runTest {
         for ((status, code, isShown) in listOf(
-            Triple(403, "channel.create_forbidden", false), Triple(404, "project.not_found", false), Triple(403, "auth.email_not_verified", true), Triple(500, "x", true),
+            Triple(403, "channel.create_forbidden", false), Triple(404, "project.not_found", false), Triple(403, "auth.email_not_verified", true), Triple(500, "x", true), Triple(403, "", true), Triple(404, "", true),
         )) {
             val process = process()
             hold(process)
@@ -324,9 +355,9 @@ class TaskAccessTest {
     private fun tell(process: TasksProcess, isWorkspace: Boolean, askedAt: Long = process.tasks.asking()) =
         if (isWorkspace) process.tasks.workspaceRefused("team", askedAt) else process.tasks.projectRefused("team", "WEB", TaskFailure.PROJECT_GONE, askedAt)
 
-    /** The reader was let in by a request asked for later: nothing goes, and what is open is read once. */
+    /** The reader was let in by a request asked for later. Of a project nothing goes, a workspace closes for one read (UL-1100). */
     @Test
-    fun aRefusalOlderThanWhatIsShownHidesNothing() = runTest {
+    fun aRefusalOlderThanWhatIsShownHidesAWorkspaceOnlyAndReadsOnce() = runTest {
         for (isWorkspace in listOf(false, true)) {
             val process = process()
             val before = process.tasks.asking()
@@ -335,12 +366,49 @@ class TaskAccessTest {
             advanceUntilIdle()
             val (lists, cards) = process.taskApi.listCalls.size to process.taskApi.cardCalls.size
             tell(process, isWorkspace, before)
-            assertShown(process, web, core)
+            if (isWorkspace) assertHidden(process, web) else assertShown(process, web, core)
             advanceUntilIdle()
             assertShown(process, web, core)
             assertEquals(lists + if (isWorkspace) 2 else 1, process.taskApi.listCalls.size)
             assertEquals(cards + 1, process.taskApi.cardCalls.size)
         }
+    }
+
+    /** What was on its way when it was heard, asked for before or after it, opens nothing either. */
+    @Test
+    fun anOlderRefusalClosesAWorkspaceUntilANewerRead() {
+        var moment = 0L
+        val access = TaskAccess { ++moment }
+        val refused = ++moment
+        val list = ++moment
+        val onItsWay = ++moment
+        access.admitWorkspace(list)
+        access.refuseWorkspace(refused)
+        assertEquals(TaskFailure.WORKSPACE_GONE, access.block("WEB"))
+        assertFalse(access.admitWorkspace(onItsWay))
+        assertTrue(access.isRefused)
+        assertTrue(access.admitWorkspace(++moment))
+        assertNull(access.block("WEB"))
+    }
+
+    /** Typed in a card and in the sheet, and not sent yet. */
+    @Test
+    fun aShortClosingTakesNoTypedText() = runTest {
+        val process = process()
+        val before = process.tasks.asking()
+        process.viewModel.pickProject("WEB")
+        process.tasks.readCard("team", web)
+        advanceUntilIdle()
+        process.viewModel.startNewTask()
+        process.viewModel.updateNewTaskTitle("typed")
+        val editor = process.tasks.unsaved(Place(process.signIn, "team"))!!
+        editor.beginTyping(web, TaskField.TITLE, process.now.item(web)!!.base(TaskField.TITLE))
+        editor.type(web, TaskField.TITLE, "in the card")
+        tell(process, isWorkspace = true, before)
+        advanceUntilIdle()
+        assertShown(process, web, core)
+        assertEquals("typed", process.sheet?.title)
+        assertEquals("in the card", process.now.drafts["WEB-1"]?.get(TaskField.TITLE)?.text)
     }
 
     @Test

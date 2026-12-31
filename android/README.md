@@ -224,14 +224,15 @@ Versions without a path in their filter leave its links to the browser.
   takes the project or task off the screen until a read asked later succeeds, also a task that an older list
   answer still has.
   - A refusal counts whoever hears it (UL-1095). A 404 or 403 of the workspace (its lists, people, presence, saved messages, the
-    choice of it) closes all its projects, and neither the tab nor the sheet of a message names them any more; a project's channel list, a new channel, a save, a new task and the pickers close that
+    choice of it) closes all its projects and its chats (UL-1100, below), and neither the tab nor the sheet of a message names them any more; a project's channel list, a new channel, a save, a new task and the pickers close that
     project, and so does a project list that lacks it or says that the reader is not in it (`canCreateChannel`), and `project:removed` of any workspace. Requests about
     other people count only with `workspace.not_found`. A 403 with a code of the account (`auth.`, `platform.`, `impersonation.`),
+    a 403 or 404 without a code (of a proxy or a deploy, since the api gives each a code: `isRefusal` in `tasks/TaskAccess.kt`, the one rule for workspaces, projects and channels),
     a refusal of the message a task is made from, no connection, a 5xx and a time limit close nothing. All of them end in
     `TaskRepository.workspaceRefused` and `projectRefused`; a new request about a workspace goes through `hearingWorkspace`.
   - `tasks/TaskAccess.kt` keeps it for the sign-in, also for a workspace that is not on screen, by the moments of asking and
-    hearing. A refusal asked for before the reader was last let in closes nothing, and what is open is read once. Any other
-    closes, and each one heard makes what is out by then worthless. Only a list, a card or a project list asked for after the
+    hearing. A refusal of a project asked for before the reader was last let in closes nothing, and what is open is read once. Any other,
+    and each one of the workspace (UL-1100), closes, and each one heard makes what is out by then worthless. Only a list, a card or a project list asked for after the
     last refusal was heard opens. `WorkspaceTasks.block` says whether and why a project is closed.
   - What is refused is read again by itself a few times at most (`WorkspaceTaskStore.begin`): then only the reader, an event, a
     reconnect or the next project list asks. A return renews them, unless one of these reads was itself refused in between. A new task is not sent for a closed project, also after a wait for a token or from
@@ -432,7 +433,7 @@ Versions without a path in their filter leave its links to the browser.
   (`ui/feed/ClosedChannel.kt`). The button goes once the loss is certain: the channel was removed and a list read since lacks it.
   - `ReactionLedger` alone decides: a refusal counts from the moment it is heard (UL-1077), whatever was read since it was asked for, and
     only a read of the messages that is asked for after the newest refusal opens. Of two answers nobody knows which one the server gave
-    last, and hiding too much costs one read. `ClosedChannels` tells the screens. No list opens a channel, but one that names it is a reason to ask at once. Name and content come back together.
+    last, and hiding too much costs one read. `ClosedChannels` tells the screens. No list opens a channel that was refused by itself, but one that names it is a reason to ask at once. Name and content come back together.
     Rows of "Saved" that are read while the channel is closed are kept, and show when it opens.
   - 429, 5xx, 408 and no network close nothing, nor do the codes `message.*`, `pin.*`, `auth.*`, `impersonation.*`, `platform.*`, `workspace.*` and
     `project.*` (`isChannelRefusal`). Any other one closes, whoever asked: a page, the read mark, pins, saved messages, names, rights, members, a
@@ -442,6 +443,17 @@ Versions without a path in their filter leave its links to the browser.
     it. One of a channel of which nothing is here closes nothing, unless a list, or the answer to a request that made or found the conversation, lands that names it and was asked for before the refusal: then it
     closes as of when the refusal was heard. A page asked for later ends that too. The look for the channel, and what is noted when it is not here, are one write of the sign-in, as the storing of a list is, so neither falls between the steps of the other. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in. Nobody asks about
     a channel while a leave of it is out; one that was refused meanwhile is asked about when the leave ends, however it ends.
+  - **A refused workspace closes its chats too** (UL-1100): what `TaskRepository.closeWorkspace` hears (UL-1095, the only place for it) closes the chat list,
+    "New message", "New channel", "Saved" and every channel of the workspace, with "Workspace not found" in place of the list. `ReactionLedger` keeps the refused workspaces
+    beside the channels and `ClosedChannels.workspaces` tells them, for the next process too. A whole list of the workspace that is asked for after the last refusal was
+    heard opens it and the channels it names, and those send what waited. An older list opens nothing, and what it brings is closed as well. Such channels are not asked about one by one,
+    not at a connect either, and nothing of them is deleted. A channel that no list has had is of the workspace it was opened in; one that nobody can place closes as one refused by itself, once for
+    each closing of the workspace, and `LostChannels` asks about it. Its "not found" deletes nothing while any workspace is refused. An answer to what "New message" or "Saved" asked before the
+    last refusal changes nothing there (`ClosedChannels.isOutdated`), and one read follows once the workspace is open. An open "New message"
+    drops its people at the refusal and names nobody until a read succeeds; one that fails is tried again with the next list or "Try again". The `@` list is dropped too, and the authors' names are read once on the return. The last attempt of a worker gives up nothing of a refused workspace: it ends,
+    the text or reply waits without one, and the opening sends it or asks for a worker again. While Room cannot say which channels there are, `MessageRepository.isHeld` looks before each send. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
+    reader in and another request refuses them each time, each next list after three such times in a connection waits, from a minute to 10. A refused workspace that the server's list of all
+    workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again, the open one included: that list is read at a connect, at a start and after "Try again".
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
     opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the
     channel for that one read; then no more (`ClosedChannels.mayAsk`), or a part that is refused for good would close it with every connect. A visit, "Try
@@ -468,7 +480,11 @@ Versions without a path in their filter leave its links to the browser.
     its request is out is told. Its own
     `channel:removed` may come before that answer, so what goes meanwhile waits for it, and is told when the answer is another one. A leave
     that ends with the user in the group is over: a later loss is told. What was told stays told when the user leaves afterwards.
-  - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.
+  - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed. With a refused workspace
+    go also the notifications of a channel that no list has had and that nobody can place (`ClosedChannelNotifications`), at each refusal, also a repeated one, and at the start of a process
+    that has one: in the background FCM shows a push itself, and tells no more than the channel. The app's own ones carry the workspace's id, so those of another one stay. `PushService` asks for the
+    workspace of each push by its row and by its server id: `ClosedChannels` keeps the ids of the refused ones, since the row goes when the server's list lacks the workspace. The file has the last 50; an id
+    ends with the return, with the server's list that has the workspace again, and with the sign-out. A push of a workspace that is unknown both ways is shown: it may have been joined just now.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
     said yes. So is a removed one that is refused afterwards (a page asked for in between may still bring rows), or in which something unsent
     stays or is written. The sign-out clears them after the rows.

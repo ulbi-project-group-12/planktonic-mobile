@@ -277,7 +277,7 @@ class ThreadComposerTest {
 
     @Test
     fun afterAFailureThoseBehindDoNotOvertake() {
-        for (error in listOf(offline(), httpError(429, """{"code":"rate_limited","retryAfterMs":30000}"""), httpError(500), httpError(401), httpError(408))) threadWorld {
+        for (error in listOf(offline(), httpError(429, """{"code":"rate_limited","retryAfterMs":30000}"""), httpError(500), httpError(401), httpError(408), bareError(403), bareError(404))) threadWorld {
             val model = shown()
             val gate = holdWrites()
             fail(error)
@@ -562,6 +562,18 @@ class ThreadComposerTest {
         settle()
         assertEquals(app.mobile.chats.ChannelClosure.OPEN, model.ui.value.closure)
         assertEquals(replyBodies(1..3) + "not sent!", model.lines())
+    }
+
+    /** Room could not say which channels a refused workspace has, so this one is not closed yet (UL-1100). */
+    @Test
+    fun aReplyIsHeldInARefusedWorkspace() = threadWorld {
+        val model = shown()
+        base.messages.reactions.refuseWorkspace("team", emptyList())
+        assertFalse(base.channel in base.messages.closedChannels)
+        send(model, "mine")
+        now()
+        assertEquals(emptyList<String>(), api.created.map { it.first })
+        assertTrue(base.channel in base.messages.closedChannels)
     }
 
     /** A reply and a saved edit that go with the channel are told; what was only typed is not, nor anything after a leave (UL-1055). */

@@ -14,6 +14,7 @@ import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isRefusal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -167,6 +168,12 @@ class SavedRepository @Inject constructor(
 
         /** By channel, the refusal after which the list was read again. */
         val readAfter = mutableMapOf<String, Long>()
+
+        /** The newest refusal of the workspace that is dealt with here, see [noteRefusedList]. */
+        var bar = 0L
+
+        /** Not read since the workspace was refused. */
+        var isOutdated = false
     }
 
     private class ListReading(val at: Long, val isOlder: Boolean)
@@ -272,7 +279,32 @@ class SavedRepository @Inject constructor(
             gone.forEach(::forget)
         }
         channels.values.forEach(::noteRefusal)
+        listing?.let(::noteRefusedList)
         readListAfterRefusal()
+    }
+
+    /** The workspace was refused, whoever asked: what was known or asked for before is worth nothing, not even its failure. One read follows once it is open. */
+    private fun noteRefusedList(list: Listing) {
+        val refusedAt = closed.workspaceRefusedAt(list.slug)
+        if (refusedAt > list.bar) {
+            list.bar = refusedAt
+            if (list.reading?.let { it.at < refusedAt } == true) list.reading = null
+            list.drop()
+            list.failed = false
+            list.isOutdated = true
+        }
+        if (!list.isOutdated || closed.isRefusedWorkspace(list.slug)) return
+        list.isOutdated = false
+        if (list.reading == null) wantList()
+    }
+
+    private fun Listing.drop() {
+        rows = null
+        cursor = null
+        pages = 0
+        copies.clear()
+        olderFailed = false
+        isOlderWanted = false
     }
 
     /** The reader was removed from the channel: nothing of it stays, and nothing that waits is sent. */
@@ -540,7 +572,7 @@ class SavedRepository @Inject constructor(
         val channel = channel(write.channelId)
         val status = answer?.status
         val isGone = status == 404 && answer.code == MESSAGE_GONE
-        val isLost = !isDone && (status == null || status >= 500 || status == 408)
+        val isLost = !isDone && (answer == null || answer.isUnclear)
         val isOff = isDone || (isGone && !write.sent)
         // Refused since it went out: it does not prove that the channel can be read again.
         if ((isOff || isLost) && write.at > bar(channel)) {
@@ -661,6 +693,7 @@ class SavedRepository @Inject constructor(
         list.cursor = cursor
         list.pages = if (reading.isOlder) list.pages + 1 else pages
         list.olderFailed = false
+        list.isOutdated = false
         if (!reading.isOlder) list.failed = false
         readOn(list)
     }
@@ -669,11 +702,8 @@ class SavedRepository @Inject constructor(
         if (list.reading !== reading) return
         list.reading = null
         if (reading.isOlder) list.olderFailed = true else list.failed = true
-        if (answer?.status in REFUSALS) {
-            list.rows = null
-            list.cursor = null
-            list.pages = 0
-            list.copies.clear()
+        if (isRefusal(answer?.status, answer?.code)) {
+            list.drop()
             list.failed = true
         } else if (recoveredAt > reading.at) {
             list.isWanted = true
@@ -744,14 +774,14 @@ class SavedRepository @Inject constructor(
         listState.value = listing?.run {
             SavedListState(
                 slug = slug,
-                entries = this.rows?.values?.filter { row ->
+                entries = this.rows?.takeUnless { closed.isRefusedWorkspace(slug) }?.values?.filter { row ->
                     val channel = channel(row.entry.message.channelId)
                     // Kept while the channel is closed: a list is no read of its messages, which alone opens it.
                     row.at > bar(channel) && !ledger.isRefused(channel.id) && evidence(channel, row.entry.messageId, row)?.saved != false
                 }?.map { row -> row.entry.copy(isRemoving = writes[row.entry.messageId]?.wish == false) }
                     ?.sortedWith(compareByDescending<SavedEntry> { it.savedAt }.thenByDescending { it.messageId }),
                 loading = reading?.isOlder == false || isWanted || isAsked,
-                failed = failed,
+                failed = failed || closed.isRefusedWorkspace(slug),
                 hasOlder = cursor != null,
                 loadingOlder = reading?.isOlder == true || isOlderWanted,
                 olderFailed = olderFailed,
@@ -779,7 +809,6 @@ class SavedRepository @Inject constructor(
     internal companion object {
         private const val PAGE_LIMIT = "50"
         private const val MESSAGE_GONE = "message.not_found"
-        private val REFUSALS = setOf(403, 404)
         const val FIRST_PAUSE_MS = 10_000L
         const val LONGEST_PAUSE_MS = 300_000L
         private const val PAUSE_DOUBLINGS = 5

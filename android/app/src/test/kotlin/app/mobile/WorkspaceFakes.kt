@@ -39,6 +39,8 @@ class FakeWorkspaceDao : WorkspaceDao() {
 
     override fun observeAll(): Flow<List<WorkspaceEntity>> = rows.map { list -> list.filter { it.slug != hidden }.sortedBy { it.position } }
 
+    override suspend fun ids(): List<WorkspaceEntity> = rows.value
+
     override suspend fun clear() {
         rows.value = emptyList()
     }

@@ -37,8 +37,12 @@ import kotlinx.coroutines.flow.StateFlow
 import java.util.Base64
 import java.util.UUID
 
-fun httpError(code: Int, body: String = "{}"): HttpException =
+/** The api gives each refusal a code; one without is not the api's, see [bareError]. */
+fun httpError(code: Int, body: String = when (code) { 403 -> """{"code":"access.forbidden"}"""; 404 -> """{"code":"resource.not_found"}"""; else -> "{}" }): HttpException =
     HttpException(Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())))
+
+/** As a proxy or a deploy answers, in place of the api. */
+fun bareError(code: Int): HttpException = httpError(code, "<html>$code</html>")
 
 /** The real store over memory, starting with [initial]: these tokens name no user, so it is told that it is [ME]. */
 class MemoryTokenStore private constructor(private val real: TokenStore) : TokenStore by real {
