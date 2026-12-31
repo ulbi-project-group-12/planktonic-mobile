@@ -178,6 +178,22 @@ class MessageTasksUiTest {
         compose.onNodeWithText("There is no project in this workspace where you can create tasks.").assertIsDisplayed()
     }
 
+    /** Of a workspace that is refused not even the picked project is named (UL-1095), and what was typed stays. */
+    @Test
+    fun aRefusedWorkspaceNamesNoProjectOnTheSheet() {
+        compose.setContent { AppTheme { NewTaskSheet(sheet, {}, {}, {}, {}, projects = null, projectsRefused = true, onReadProjects = { done += "read" }) } }
+        compose.waitForIdle()
+        compose.onNodeWithText("Workspace not found").assertIsDisplayed()
+        compose.onNodeWithText("WEB", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("typed").assertExists()
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(listOf("read"), done)
+        // Said once, also after a press.
+        sheet = sheet.copy(failure = NewTaskFailure.WORKSPACE_GONE)
+        compose.waitForIdle()
+        compose.onNodeWithText("Workspace not found").assertExists()
+    }
+
     @Test
     fun projectsThatCouldNotBeReadAreAskedForAgain() {
         compose.setContent { AppTheme { NewTaskSheet(sheet, {}, {}, {}, {}, projects = null, projectsFailed = true, onReadProjects = { done += "read" }) } }

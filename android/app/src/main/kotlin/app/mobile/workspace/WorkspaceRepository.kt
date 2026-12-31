@@ -14,6 +14,8 @@ import app.mobile.auth.SignedIn
 import app.mobile.chats.ChannelAccess
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -111,6 +113,7 @@ class WorkspaceRepository @Inject constructor(
     private val inviteApi: SessionApi<InviteApi>,
     private val signIns: SignIns,
     private val access: ChannelAccess = ChannelAccess(),
+    private val tasks: TaskRepository? = null,
 ) : SignOutHook {
     val workspaces: Flow<List<Workspace>> =
         dao.observeAll().map { rows -> rows.map { Workspace(it.slug, it.name) } }.distinctUntilChanged()
@@ -177,7 +180,7 @@ class WorkspaceRepository @Inject constructor(
     /** Switches to [slug] after the server confirms the user may open it, and away from it when it does not, if that [isWanted] still. */
     suspend fun select(slug: String, isWanted: () -> Boolean = { true }): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
         call {
-            workspaceApi { workspaceGetBySlug(slug) }
+            hearingWorkspace(tasks, slug) { workspaceApi { workspaceGetBySlug(slug) } }
             write { if (isWanted()) choose(slug) }
             WorkspaceResult.Success(slug)
         }.also { result ->

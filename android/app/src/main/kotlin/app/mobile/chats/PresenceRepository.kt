@@ -5,6 +5,8 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.di.ApplicationScope
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -29,6 +31,7 @@ class PresenceRepository @Inject constructor(
     private val workspaceApi: SessionApi<WorkspaceApi>,
     private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
+    private val tasks: TaskRepository? = null,
 ) : SignOutHook {
     /** The read that is out; an answer of another one is dropped. */
     private class Reading {
@@ -173,7 +176,7 @@ class PresenceRepository @Inject constructor(
     }
 
     private suspend fun ask(slug: String, signIn: Int): Result<Set<String>> = try {
-        val answer = signIns.bound(signIn) { workspaceApi { workspaceGetPresence(slug) } }
+        val answer = signIns.bound(signIn) { hearingWorkspace(tasks, slug) { workspaceApi { workspaceGetPresence(slug) } } }
         Result.success(answer.onlineUserIds.mapTo(mutableSetOf()) { it.toString() })
     } catch (cancelled: CancellationException) {
         throw cancelled

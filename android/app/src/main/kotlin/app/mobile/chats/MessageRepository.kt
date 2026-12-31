@@ -42,6 +42,8 @@ import app.mobile.files.MESSAGE_ATTACHMENTS_MAX
 import app.mobile.files.UploadApiException
 import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.TaskPlaques
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -335,6 +337,7 @@ class MessageRepository @Inject constructor(
     val lostTexts: LostTexts = LostTexts(),
     val drafts: DraftLedger = DraftLedger(),
     val sendLimit: SendLimit = SendLimit(),
+    private val tasks: TaskRepository? = null,
 ) : SignOutHook {
     init {
         plaques.onDoubt = ::doubt
@@ -583,7 +586,7 @@ class MessageRepository @Inject constructor(
         dao.observeMembers(slug).map { rows -> rows.associate { it.userId to it.name } }.distinctUntilChanged()
 
     suspend fun refreshMembers(slug: String) = signIns.bound {
-        val members = workspaceApi { workspaceListMembers(slug) }
+        val members = hearingWorkspace(tasks, slug) { workspaceApi { workspaceListMembers(slug) } }
         write { dao.replaceMembers(slug, members.map { MemberEntity(slug, it.userId.toString(), it.name) }) }
     }
 

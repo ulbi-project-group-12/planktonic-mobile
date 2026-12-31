@@ -171,7 +171,9 @@ class TaskFieldSaveTest {
         )
         assertEquals(TaskFailure.TASK_GONE, of(404, "task.not_found").loss)
         assertEquals(TaskFailure.PROJECT_GONE, of(404, "project.not_found").loss)
-        assertNull(of(403).loss)
+        assertEquals("the reader is not in the project", TaskFailure.FORBIDDEN, of(403, "task.write_forbidden").loss)
+        assertEquals(TaskFailure.FORBIDDEN, of(403).loss)
+        for (code in listOf("auth.email_not_verified", "platform.blocked", "impersonation.forbidden")) assertNull(code, of(403, code).loss)
     }
 
     @Test

@@ -18,6 +18,9 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserDao
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.namesNoWorkspace
+import app.mobile.tasks.projectLossOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -272,10 +275,26 @@ class ConversationRepository @Inject constructor(
 
     /** One list of those of [asked]. A refusal is of the whole workspace, and told at once: another list may have failed already. */
     private suspend fun <T> SignedIn.hearing(slug: String, asked: Long, read: suspend () -> T): T = try {
-        read()
+        hearingWorkspace(tasks, slug, ask = read)
     } catch (error: HttpException) {
         if (error.code() in PresenceRepository.REFUSALS) write { presence?.listRefused(slug, asked) }
         throw error
+    }
+
+    /** The same of one project's channels. They are asked for after the projects, so a refusal can be the newer word. */
+    private suspend fun <T> SignedIn.hearingProject(slug: String, projectKey: String, asked: Long, read: suspend () -> T): T {
+        val askedAt = tasks?.asking() ?: 0
+        return try {
+            read()
+        } catch (error: HttpException) {
+            if (error.code() in PresenceRepository.REFUSALS) {
+                write {
+                    presence?.listRefused(slug, asked)
+                    if (error.namesNoWorkspace()) tasks?.workspaceRefused(slug, askedAt) else projectLossOf(error)?.let { tasks?.projectRefused(slug, projectKey, it, askedAt) }
+                }
+            }
+            throw error
+        }
     }
 
     private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
@@ -320,7 +339,7 @@ class ConversationRepository @Inject constructor(
             projectRows.mapTo(projectKeys) { it.key }
             for (read in listOf(directs, groups)) if (read.isCompleted) read.await().getOrThrow()
             val channels = projectRows
-                .map { project -> async { project to hearing(slug, asked) { channelsApi { channelList(slug, project.key) } }.also { list -> returned(list.map { it.id }) } } }
+                .map { project -> async { project to hearingProject(slug, project.key, asked) { channelsApi { channelList(slug, project.key) } }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
                     list.filter { it.type in CHANNEL_TYPES }.map { channel ->
@@ -377,7 +396,11 @@ class ConversationRepository @Inject constructor(
         if (projects != null) {
             write {
                 rows.onFailure { projects.noteFailure(signIn, slug, request) }.onSuccess { list ->
-                    if (projects.replace(signIn, slug, request, list)) tasks?.keepProjects(slug, list.mapTo(mutableSetOf()) { it.key }, tasksAskedAt)
+                    if (projects.replace(signIn, slug, request, list)) {
+                        // Whoever is in a project can create a channel there.
+                        val joined = list.filter { it.canCreateChannel }.mapTo(mutableSetOf()) { it.key }
+                        tasks?.keepProjects(slug, list.mapTo(mutableSetOf()) { it.key }, tasksAskedAt, joined)
+                    }
                 }
             }
         }
@@ -599,12 +622,12 @@ class ConversationRepository @Inject constructor(
 
     /** A role this app does not know is none of these. */
     private suspend fun SignedIn.isWorkspaceAdmin(slug: String): Boolean =
-        workspaceApi { workspaceGetBySlug(slug) }.role in WORKSPACE_ADMINS
+        hearingWorkspace(tasks, slug) { workspaceApi { workspaceGetBySlug(slug) } }.role in WORKSPACE_ADMINS
 
     /** The workspace's people the user can write to: everyone but the user, by name. */
     suspend fun members(slug: String): List<Member> = signIns.bound {
         val self = currentUserDao.observe().first()?.id
-        workspaceApi { workspaceListMembers(slug) }
+        hearingWorkspace(tasks, slug) { workspaceApi { workspaceListMembers(slug) } }
             .filterNot { it.userId.toString().equals(self, ignoreCase = true) }
             .map { Member(it.userId.toString(), it.name) }
             .sortedBy { it.name.lowercase() }
@@ -613,7 +636,10 @@ class ConversationRepository @Inject constructor(
     /** Opens (or finds) the direct message with [userId]; the caller reads the list after. */
     suspend fun openDirectMessage(slug: String, userId: String): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
         val channelId = try {
-            channelsApi { channelOpenDirectMessage(slug, ChannelOpenDirectMessageRequest(UUID.fromString(userId))) }.channelId.toString()
+            // The other person may be the one who is not there.
+            hearingWorkspace(tasks, slug, HttpException::namesNoWorkspace) {
+                channelsApi { channelOpenDirectMessage(slug, ChannelOpenDirectMessageRequest(UUID.fromString(userId))) }.channelId.toString()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HttpException) {
@@ -680,7 +706,7 @@ class ConversationRepository @Inject constructor(
 
     /**
      * See [ProjectRepository.revoke]: the refusal is numbered among the lists, so one asked before it does not take it back. The
-     * tasks are not told: it is no list from the server.
+     * tasks are told by [NewChannels], as of when its request went out.
      */
     suspend fun refusedCreate(slug: String, projectKey: String, gone: Boolean) = signIns.bound {
         val request = unreadLock.withLock { ++listRequests }

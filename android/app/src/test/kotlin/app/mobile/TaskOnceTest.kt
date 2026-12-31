@@ -1000,26 +1000,64 @@ class TaskOnceTest {
         assertEquals(listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED_OFFLINE), sheet?.run { listOf(notice, failure) })
     }
 
-    /** The same while that read is still out: the order of asking decides, not that of the answers. */
+    /** The same while that read is still out: the order of asking decides, not that of the answers, nor what else is asked meanwhile. */
     @Test
     fun aRefusalAskedForBeforeThePressSaysNothing() {
-        for (isRefusedAgain in listOf(false, true)) once {
+        val table = listOf(
+            httpError(404) to listOf(NewTaskNotice.EarlierHidden, null),
+            UnknownHostException() to listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED_OFFLINE),
+            null to listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED),
+        )
+        for ((second, expected) in table) once {
             reusedAndNotHere()
             val gates = List(2) { CompletableDeferred<Unit>() }
             var asked = 0
-            process.taskApi.byKey = { _, _, _ -> gates[asked++].await(); throw httpError(404) }
+            process.taskApi.byKey = { _, _, taskKey ->
+                if (taskKey != "WEB-1") awaitCancellation()
+                val number = asked++
+                gates[number].await()
+                throw if (number == 0) httpError(404) else checkNotNull(second)
+            }
             process.tasks.readCard("team", app.mobile.tasks.TaskRoute("WEB", "WEB-1"))
             scope.runCurrent()
             model.openEarlierTask()
+            scope.runCurrent()
+            process.tasks.readCard("team", app.mobile.tasks.TaskRoute("CORE", "CORE-9"))
             scope.runCurrent()
             gates[0].complete(Unit)
             scope.runCurrent()
             assertEquals(2, asked)
             assertEquals(true, model.ui.value.tasks.cards["WEB-1"]?.failure?.isLoss)
-            if (isRefusedAgain) gates[1].complete(Unit) else scope.advanceTimeBy(30_001)
+            if (second != null) gates[1].complete(Unit) else scope.advanceTimeBy(30_001)
             scope.runCurrent()
-            val expected = if (isRefusedAgain) listOf(NewTaskNotice.EarlierHidden, null) else listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED)
-            assertEquals(expected, sheet?.run { listOf(notice, failure) })
+            assertEquals("$second", expected, sheet?.run { listOf(notice, failure) })
+        }
+    }
+
+    /** Only a read of this press says that the device is offline: not that of the last one, and not one that was out already. */
+    @Test
+    fun aPressThatGetsNoAnswerDoesNotRepeatAnOlderFailure() {
+        for (isOut in listOf(false, true)) once {
+            reusedAndNotHere()
+            val gate = CompletableDeferred<Unit>()
+            var asked = 0
+            process.taskApi.byKey = { _, _, taskKey ->
+                if (taskKey != "WEB-1" || asked++ > 0) awaitCancellation()
+                if (isOut) gate.await()
+                throw UnknownHostException()
+            }
+            if (isOut) process.tasks.readCard("team", app.mobile.tasks.TaskRoute("WEB", "WEB-1")) else model.openEarlierTask()
+            scope.runCurrent()
+            if (!isOut) assertEquals(NewTaskFailure.NOT_OPENED_OFFLINE, sheet?.failure)
+            model.openEarlierTask()
+            scope.runCurrent()
+            process.tasks.readCard("team", app.mobile.tasks.TaskRoute("CORE", "CORE-9"))
+            scope.runCurrent()
+            gate.complete(Unit)
+            scope.advanceTimeBy(30_001)
+            scope.runCurrent()
+            assertEquals(2, asked)
+            assertEquals("out $isOut", listOf(NewTaskNotice.EarlierExists("WEB-1"), NewTaskFailure.NOT_OPENED), sheet?.run { listOf(notice, failure) })
         }
     }
 

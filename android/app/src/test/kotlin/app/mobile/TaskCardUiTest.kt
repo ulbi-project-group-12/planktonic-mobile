@@ -50,6 +50,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.test.core.app.ApplicationProvider
+import org.robolectric.Shadows.shadowOf
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -315,5 +323,23 @@ class TaskCardUiTest {
         compose.onNodeWithText("Overdue").assertDoesNotExist()
         compose.runOnIdle { now.value = due.plusSeconds(1) }
         compose.onNodeWithText("Overdue").assertExists()
+    }
+
+    /** TalkBack was somewhere in the card: it goes to the reason. A card that never opened takes no focus. */
+    @Test
+    fun aCardThatClosesSaysWhyAndTakesTheFocusThere() {
+        shadowOf(ApplicationProvider.getApplicationContext<Application>().getSystemService(AccessibilityManager::class.java)).setTouchExplorationEnabled(true)
+        val item = mutableStateOf<TaskItem?>(null)
+        val failure = mutableStateOf<TaskFailure?>(TaskFailure.PROJECT_GONE)
+        compose.setContent {
+            AppTheme { TaskCard(TaskRoute("WEB", "WEB-1"), item.value, OffsetDateTime.now(), null, failure.value, true, {}, {}, {}) }
+        }
+        compose.onNodeWithText("Project not found").assertIsNotFocused()
+        for ((loss, words) in listOf(TaskFailure.WORKSPACE_GONE to "Workspace not found", TaskFailure.FORBIDDEN to "You can’t see the tasks of this project")) {
+            compose.runOnIdle { item.value = TaskItem(task()); failure.value = null }
+            compose.waitForIdle()
+            compose.runOnIdle { item.value = null; failure.value = loss }
+            compose.onNodeWithText(words).assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        }
     }
 }

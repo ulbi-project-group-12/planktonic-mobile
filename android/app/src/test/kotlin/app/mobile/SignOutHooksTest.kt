@@ -3,10 +3,12 @@ package app.mobile
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.DeviceSessions
 import app.mobile.auth.LinkedAccounts
+import app.mobile.auth.PasskeySettings
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TwoFactorSettings
 import java.lang.reflect.Proxy
 import java.security.Security
+import javax.inject.Provider
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -58,10 +60,20 @@ class SignOutHooksTest {
             Triple(twoFactor.reauthentication, "proofApi", "api"),
             Triple(hooks.first { it is DeviceSessions }!!, "endApi", "api"),
             Triple(hooks.first { it is LinkedAccounts }!!, "unlinkApi", "list"),
+            Triple(hooks.first { it is PasskeySettings }!!, "removeApi", "api"),
         )) {
             assertFalse("${owner.javaClass.simpleName}.$change", repeats(owner, change))
             assertTrue("${owner.javaClass.simpleName}.$read", repeats(owner, read))
         }
+    }
+
+    /** It is no hook, so its provider is asked. */
+    @Test
+    fun addingPasskeysSendsOnce() {
+        val component = ApplicationProvider.getApplicationContext<IdleApplication>().generatedComponent()
+        val provider = generateSequence<Class<*>>(component.javaClass) { it.superclass }.flatMap { it.declaredFields.asSequence() }
+            .first { it.name == "passkeyRepositoryProvider" }.apply { isAccessible = true }.get(component) as Provider<*>
+        assertFalse(repeats(provider.get()!!, "api"))
     }
 
     @Test
@@ -72,5 +84,6 @@ class SignOutHooksTest {
         assertTrue("DeviceSessions", hooks.any { it is DeviceSessions })
         assertTrue("TwoFactorSettings", hooks.any { it is TwoFactorSettings })
         assertTrue("LinkedAccounts", hooks.any { it is LinkedAccounts })
+        assertTrue("PasskeySettings", hooks.any { it is PasskeySettings })
     }
 }

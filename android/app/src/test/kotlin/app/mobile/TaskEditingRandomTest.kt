@@ -61,6 +61,9 @@ class TaskEditingRandomTest {
         val lossMarks = keys.associateWith { 0 }.toMutableMap()
         var names = 0
         var projectLoss = 0
+        /** The newest read that let the reader in: a refusal asked for before it closes nothing (UL-1095). */
+        var admitted = 0
+        var isClosed = false
         val out = mutableSetOf<Pair<String, TaskField>>()
         /** The version the reader saw when they picked or retried. */
         val seenAt = mutableMapOf<Pair<String, TaskField>, Int>()
@@ -77,6 +80,7 @@ class TaskEditingRandomTest {
             )
         }
         fun loseProject() {
+            isClosed = true
             projectLoss = ask
             keys.forEach { lossMarks[it] = ask }
         }
@@ -88,9 +92,15 @@ class TaskEditingRandomTest {
             val value = if (allowed) answer(number) else null
             delay(random.nextLong(0, 40))
             if (!online) throw UnknownHostException()
-            if (value != null) return value
-            // What a former visit is told is not for this one, and what was asked before a refusal says nothing after it.
-            if (asked == visit && number > projectLoss) loseProject()
+            if (value != null) {
+                if (asked == visit && number > projectLoss) {
+                    admitted = maxOf(admitted, number)
+                    isClosed = false
+                }
+                return value
+            }
+            // Also to a former visit, and again after another refusal: what is asked from now on lets the reader in.
+            if (isClosed || number > admitted) loseProject()
             throw httpError(403, """{"code":"task.read_forbidden"}""")
         }
         api.byKey = { _, _, key -> read { json(key, "$it") } }

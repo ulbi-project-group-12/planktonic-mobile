@@ -1,5 +1,6 @@
 package app.mobile.ui.tasks
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +27,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +55,7 @@ import app.mobile.tasks.TaskFieldValue
 import app.mobile.tasks.TaskItem
 import app.mobile.tasks.TaskRoute
 import app.mobile.tasks.TaskSource
+import app.mobile.ui.profile.FocusAfter
 import java.time.OffsetDateTime
 
 /** The card of one task, built as sections so checklist, files and history slot in later. Its fields are edited in place (UL-637, UL-1048). */
@@ -123,6 +132,11 @@ fun TaskCard(
     editing: TaskEditing = TaskEditing(),
     hasUnsavedText: Boolean = false,
 ) {
+    // A card that closes under the reader says why, and TalkBack or a keyboard goes on from there.
+    var wasShown by rememberSaveable(route.projectKey, route.taskKey) { mutableStateOf(false) }
+    LaunchedEffect(item != null) { if (item != null) wasShown = true }
+    val reason = remember { FocusRequester() }
+    FocusAfter(failure.takeIf { wasShown && it?.isLoss == true }, reason)
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
             title = { Text(item?.title ?: route.taskKey, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -140,8 +154,8 @@ fun TaskCard(
             modifier = Modifier.fillMaxSize(),
         ) {
             when {
-                failure?.isLoss == true -> CardFailure(failure, onBack, hasUnsavedText, editing)
-                item == null && failure != null -> CardFailure(failure, onBack, hasUnsavedText, editing, retry = onRetry)
+                failure?.isLoss == true -> CardFailure(failure, onBack, hasUnsavedText, editing, reason)
+                item == null && failure != null -> CardFailure(failure, onBack, hasUnsavedText, editing, reason, retry = onRetry)
                 item == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator()
@@ -246,7 +260,7 @@ private fun SourceSection(source: TaskSource, onOpenChannel: (String) -> Unit) {
 }
 
 @Composable
-private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, hasUnsavedText: Boolean, editing: TaskEditing, retry: (() -> Unit)? = null) {
+private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, hasUnsavedText: Boolean, editing: TaskEditing, reason: FocusRequester, retry: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -257,14 +271,17 @@ private fun CardFailure(failure: TaskFailure, onBack: () -> Unit, hasUnsavedText
                 TaskFailure.TASK_GONE -> stringResource(R.string.task_view_not_found)
                 TaskFailure.FORBIDDEN -> stringResource(R.string.task_view_forbidden)
                 TaskFailure.PROJECT_GONE -> stringResource(R.string.task_project_not_found)
+                TaskFailure.WORKSPACE_GONE -> stringResource(R.string.task_workspace_not_found)
                 else -> stringResource(R.string.task_view_load_failed)
             },
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
+            modifier = Modifier.focusRequester(reason).focusable().semantics { liveRegion = LiveRegionMode.Polite },
         )
         when (failure) {
             TaskFailure.TASK_GONE -> Text(stringResource(R.string.task_view_not_found_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TaskFailure.FORBIDDEN -> Text(stringResource(R.string.task_view_forbidden_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TaskFailure.WORKSPACE_GONE -> Text(stringResource(R.string.task_workspace_not_found_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else -> Unit
         }
         if (hasUnsavedText) {

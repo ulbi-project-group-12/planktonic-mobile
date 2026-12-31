@@ -550,9 +550,11 @@ class RealtimeSync @Inject constructor(
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
                 val projectKey = (data["projectKey"] as? JsonPrimitive)?.contentOrNull ?: return
                 write { messages.plaques.run { if (name == PROJECT_ADDED) regain(slug) else lose(slug, projectKey.uppercase()) } }
+                // Also of a workspace that is not open: something may still wait to be sent there (UL-1095).
+                if (name == PROJECT_REMOVED) write { tasks?.projectRemoved(slug, projectKey) }
                 if (slug == currentSlug()) {
                     askForList()
-                    write { if (name == PROJECT_ADDED) tasks?.projectAdded(slug, projectKey) else tasks?.projectRemoved(slug, projectKey) }
+                    if (name == PROJECT_ADDED) write { tasks?.projectAdded(slug, projectKey) }
                 }
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -43,6 +44,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.performClick
+import app.mobile.tasks.TaskFailure
+import org.junit.Assert.assertEquals
 
 /** The Tasks tab's navigation and its controls, without the real Hilt application (UL-635). */
 @RunWith(RobolectricTestRunner::class)
@@ -133,6 +140,32 @@ class TasksScreenTest {
             state.value = state.value.copy(tasks = WorkspaceTasks(lists = mapOf("WEB" to ProjectTasks(items = emptyList()))))
         }
         compose.onNode(hasText("New task") and hasClickAction()).assertIsEnabled()
+    }
+
+    /** Whatever is known of its projects: that the workspace is gone is why there is nothing (UL-1095). */
+    @Test
+    fun aRefusedWorkspaceSaysSoAndIsAskedAgainByAPress() {
+        val gone = WorkspaceTasks(lists = mapOf("WEB" to ProjectTasks(failure = TaskFailure.WORKSPACE_GONE)), isRefused = true)
+        val project = Project("WEB", "Web", canCreateChannel = true)
+        val state = mutableStateOf(TasksUiState(projects = listOf(project), selectedProject = "WEB", tasks = gone))
+        var asked = 0
+        compose.setContent {
+            AppTheme {
+                TasksListDetail(
+                    rememberNavBackStack(TaskListKey), state.value, OffsetDateTime.now(), ConnectionState.CONNECTED, currentWindowAdaptiveInfo(),
+                    onPickProject = {}, onRefresh = { asked++ }, onNewTask = {}, card = { _, _, _ -> },
+                )
+            }
+        }
+        for (now in listOf(state.value, TasksUiState(tasks = gone), TasksUiState(projects = emptyList(), projectsFailed = true, tasks = gone))) {
+            compose.runOnIdle { state.value = now }
+            compose.onNodeWithText("Workspace not found").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+            compose.onNodeWithText("The workspace was deleted, or you no longer have access to it.").assertIsDisplayed()
+            compose.onNode(hasText("New task") and hasClickAction()).assertIsNotEnabled()
+            compose.onAllNodes(hasText("Web") or hasText("WEB") or hasContentDescription("Web")).assertCountEquals(0)
+            compose.onNodeWithText("Try again").performClick()
+        }
+        compose.runOnIdle { assertEquals(3, asked) }
     }
 
     /** A value that was not saved is only in this process, so the list tells of it too. */

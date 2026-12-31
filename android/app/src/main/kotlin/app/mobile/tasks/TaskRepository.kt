@@ -9,6 +9,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.leaving
+import app.mobile.chats.peekCode
 import app.mobile.data.CreateAttempt
 import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
@@ -123,17 +124,22 @@ enum class TaskFailure {
     FORBIDDEN,
     PROJECT_GONE,
     TASK_GONE,
+
+    /** The whole workspace, refused to any request (UL-1095). */
+    WORKSPACE_GONE,
     OFFLINE,
     UNAVAILABLE;
 
     /** The server took it from the reader: nothing of it is shown until a read succeeds. */
-    val isLoss: Boolean get() = this == FORBIDDEN || this == PROJECT_GONE || this == TASK_GONE
+    val isLoss: Boolean get() = this == FORBIDDEN || this == PROJECT_GONE || this == TASK_GONE || this == WORKSPACE_GONE
 
     companion object {
         fun of(error: Throwable): TaskFailure = when (error) {
             is HttpException -> when {
+                // Of the account: it says nothing of the project.
+                error.isOfAccount() -> UNAVAILABLE
                 error.code() == 403 -> FORBIDDEN
-                error.code() == 404 && errorCode(error.response()?.errorBody()?.string()) == "task.not_found" -> TASK_GONE
+                error.code() == 404 && error.peekCode() == "task.not_found" -> TASK_GONE
                 error.code() == 404 -> PROJECT_GONE
                 else -> UNAVAILABLE
             }
@@ -169,7 +175,14 @@ data class WorkspaceTasks(
     val drafts: Map<String, Map<TaskField, TaskDraft>> = emptyMap(),
     /** Whose tasks these are: an edit goes back to the place it was seen in, never to the one open by then. */
     val place: Place? = null,
+    /** The workspace was refused, to whatever request: nothing of it shows (UL-1095). */
+    val isRefused: Boolean = false,
+    /** The projects that were refused by themselves, and why. */
+    val closed: Map<String, TaskFailure> = emptyMap(),
 ) {
+    /** Why nothing of a project shows, and nothing is sent there. Null: the reader is in it, for all that is known. */
+    fun block(projectKey: String): TaskFailure? = if (isRefused) TaskFailure.WORKSPACE_GONE else closed[projectKey]
+
     /** The head of a card, with the values that are being saved. */
     fun item(route: TaskRoute): TaskItem? = server(route)?.let(::overlaid)
 
@@ -180,7 +193,8 @@ data class WorkspaceTasks(
         edits[task.key]?.values.orEmpty().filter { it.isSaving && !it.refused }.fold(task) { shown, edit -> shown.with(edit.value) }
 
     /** Something the reader typed in this task is only here. */
-    fun hasUnsavedText(taskKey: String): Boolean = drafts[taskKey]?.values.orEmpty().any { it.isChanged }
+    fun hasUnsavedText(taskKey: String): Boolean =
+        drafts[taskKey]?.values.orEmpty().any { it.isChanged } || edits[taskKey]?.values.orEmpty().any { it.trouble != null && it.value.typed != null }
 
     /** Something of the reader's is only here: typed and not saved, or refused. */
     fun hasUnsaved(taskKey: String): Boolean = hasUnsavedText(taskKey) || edits[taskKey]?.values.orEmpty().any { it.trouble != null }
@@ -202,11 +216,16 @@ class TaskLosses internal constructor(internal val epoch: Int, internal val coun
 /** One workspace in one sign-in. */
 data class Place(val signIn: Int, val slug: String)
 
-private sealed interface TaskRead {
-    data class ListRead(val projectKey: String) : TaskRead
-    data class CardRead(val route: TaskRoute) : TaskRead
-    data class ColumnsRead(val projectKey: String) : TaskRead
-    data class PeopleRead(val projectKey: String) : TaskRead
+internal sealed interface TaskRead {
+    val projectKey: String
+
+    data class ListRead(override val projectKey: String) : TaskRead
+    data class CardRead(val route: TaskRoute) : TaskRead {
+        override val projectKey: String get() = route.projectKey
+    }
+
+    data class ColumnsRead(override val projectKey: String) : TaskRead
+    data class PeopleRead(override val projectKey: String) : TaskRead
 }
 
 /**
@@ -271,19 +290,26 @@ class TaskRepository @Inject constructor(
     /** Reads a project's list. The job ends when an answer that began after this call is in. */
     fun readList(slug: String, projectKey: String): Job? {
         val signIn = signIns.current ?: return null
-        return store(signIn, slug).readList(projectKey)
+        return store(signIn, slug).run {
+            begin(projectKey.uppercase())
+            readList(projectKey)
+        }
     }
 
     /** Reads one card. */
     fun readCard(slug: String, route: TaskRoute): Job? {
         val signIn = signIns.current ?: return null
-        return store(signIn, slug).readCard(route)
+        return store(signIn, slug).run {
+            begin(route.projectKey)
+            readCard(route)
+        }
     }
 
     /** What the pickers of a card offer. */
     fun readChoices(slug: String, projectKey: String) {
         val signIn = signIns.current ?: return
         store(signIn, slug).run {
+            begin(projectKey)
             readColumns(projectKey)
             readPeople(projectKey)
         }
@@ -319,21 +345,47 @@ class TaskRepository @Inject constructor(
         store(signIn, slug).projectAdded(projectKey.uppercase())
     }
 
-    /** `project:removed`: out of the project, its tasks show again only if the server hands them out. */
+    /**
+     * `project:removed`, the newest word there is: out of the project, its tasks show again only if the server hands them
+     * out. Also of a workspace that is not on screen: something may still wait to be sent there.
+     */
     fun projectRemoved(slug: String, projectKey: String) {
-        val signIn = signIns.current ?: return
-        store(signIn, slug).askAnew(projectKey.uppercase())
+        val kept = access(slug) ?: return
+        synchronized(kept.lock) { kept.projectRemovedLocked(projectKey.uppercase()) }
     }
 
-    /** The moment a request for the list of projects goes out, for [keepProjects]. */
+    /** The moment a request goes out, for whatever its answer may say of the reader's place. */
     fun asking(): Long = plaques.asking()
 
-    /** A read of the projects that went out at [askedAt] succeeded and these are all of them. */
-    fun keepProjects(slug: String, projectKeys: Set<String>, askedAt: Long? = null) {
-        val signIn = signIns.current ?: return
-        plaques.listed(slug, projectKeys.map { it.uppercase() }.toSet(), askedAt ?: asking())
-        store(signIn, slug).keepProjects(projectKeys.map { it.uppercase() }.toSet())
+    /**
+     * A read of the projects that went out at [askedAt] succeeded and these are all of them. [joined]: those the reader is
+     * in. Only members read tasks, so another one is as good as gone, also if a workspace admin sees it.
+     */
+    fun keepProjects(slug: String, projectKeys: Set<String>, askedAt: Long? = null, joined: Set<String> = projectKeys) {
+        val listed = projectKeys.map { it.uppercase() }.toSet()
+        val asked = askedAt ?: asking()
+        val kept = access(slug) ?: return
+        plaques.listed(slug, listed, asked)
+        synchronized(kept.lock) { kept.listedLocked(listed, joined.map { it.uppercase() }.toSet(), asked) }
     }
+
+    /**
+     * The server refused the workspace to a request that went out at [askedAt], whatever it was for (UL-1095). The one place
+     * where such a word goes: whoever hears it calls this, see [hearingWorkspace].
+     */
+    fun workspaceRefused(slug: String, askedAt: Long) {
+        val kept = access(slug) ?: return
+        synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) }
+    }
+
+    /** The same for one project, see [projectLossOf]. [listsFollow]: the list of projects is being read, or will be, by the caller. */
+    fun projectRefused(slug: String, projectKey: String, loss: TaskFailure, askedAt: Long, listsFollow: Boolean = false) {
+        val kept = access(slug) ?: return
+        synchronized(kept.lock) { kept.projectRefusedLocked(projectKey.uppercase(), loss, askedAt, listsFollow = listsFollow) }
+    }
+
+    /** What is known of a workspace that is not on screen, too. */
+    private fun access(slug: String): UnsavedTasks? = signIns.current?.let { unsaved(Place(it, slug)) }
 
     /** The reader lost these channels (ids in any case), by an event or by a list that lacks them. */
     fun channelsLost(channelIds: Collection<String>, slug: String? = null) {
@@ -375,11 +427,16 @@ class TaskRepository @Inject constructor(
         mayLeave: suspend () -> Boolean = { true },
     ): TaskItem = signIns.bound(signIn) {
         var askedAt = 0L
-        val answer = leaving({ write { mayLeave().also { if (it) askedAt = asking() } } }) {
-            singleShotApi {
-                val message = source?.let { UUID.fromString(it.messageId) }
-                taskCreate(slug, content.projectKey, TaskCreateRequest(title = content.title, clientRequestId = Nullable(key), description = content.details, sourceMessageId = message))
+        val answer = try {
+            leaving({ write { mayLeave().also { if (it) askedAt = asking() } } }) {
+                singleShotApi {
+                    val message = source?.let { UUID.fromString(it.messageId) }
+                    taskCreate(slug, content.projectKey, TaskCreateRequest(title = content.title, clientRequestId = Nullable(key), description = content.details, sourceMessageId = message))
+                }
             }
+        } catch (error: HttpException) {
+            projectLossOf(error)?.let { write { projectRefused(slug, content.projectKey, it, askedAt) } }
+            throw error
         }
         val item = TaskItem(answer)
         write { if (source != null) plaques.made(slug, source, item, askedAt) else plaques.learn(slug, listOf(item), askedAt) }
@@ -428,9 +485,24 @@ class WorkspaceTaskStore internal constructor(
     val state: StateFlow<WorkspaceTasks> = mutableState.asStateFlow()
 
     private val shown = mutableSetOf<TaskRoute>()
-    private val epochs = mutableMapOf<String, Int>()
+    private val access get() = unsaved.access
+
+    /** How often reads of a project, or of the [WORKSPACE], started by themselves after a refusal, until [begin] or [renewLocked]. */
+    private val rounds = mutableMapOf<String, Int>()
+
+    /** The projects that are closed, and one of the store's own reads was refused meanwhile. */
+    private val refusedReads = mutableSetOf<String>()
+
+    /** Found gone, and the lists were asked for it: not once more, until [begin]. They can go on naming it. */
+    private val askedLists = mutableSetOf<String>()
+
+    /** Pickers that were refused though the project was read again: they wait for [begin], or they and the card could ask in turns without end. */
+    private val refusedChoices = mutableSetOf<TaskRead>()
     private val reading = mutableMapOf<TaskRead, Job>()
     private val wanted = mutableSetOf<TaskRead>()
+
+    /** The [epoch] in which the request of each read went out: the answer counts in no other. [ANSWERED] once it was taken in. */
+    private val askedIn = mutableMapOf<TaskRead, Int>()
     private val channelLosses = mutableMapOf<String, Int>()
 
     /** The tasks the server refused by themselves, and when: a list asked before says nothing about them. */
@@ -441,6 +513,9 @@ class WorkspaceTaskStore internal constructor(
     private val cardRefusals = mutableMapOf<String, Int>()
     private var cardAsks = 0
 
+    /** What the last failed read of a card ended with, whatever its screen says, and its number in the order of asking. */
+    private val cardFailures = mutableMapOf<String, Pair<Int, TaskFailure>>()
+
     /** How often the reader was let into each project. */
     private val returns = mutableMapOf<String, Int>()
     private var retired = false
@@ -449,6 +524,7 @@ class WorkspaceTaskStore internal constructor(
         synchronized(lock) {
             unsaved.enterLocked(this)
             showUnsavedLocked()
+            showAccessLocked()
         }
     }
 
@@ -466,9 +542,27 @@ class WorkspaceTaskStore internal constructor(
 
     val isLive: Boolean get() = synchronized(lock) { !retired }
 
-    fun epoch(projectKey: String): Int = synchronized(lock) { epochs[projectKey] ?: 0 }
+    fun epoch(projectKey: String): Int = synchronized(lock) { access.losses(projectKey) }
 
-    fun losses(projectKey: String): TaskLosses = synchronized(lock) { TaskLosses(epochs[projectKey] ?: 0, lossCount) }
+    fun losses(projectKey: String): TaskLosses = synchronized(lock) { TaskLosses(access.losses(projectKey), lossCount) }
+
+    /** Why nothing may be sent to the project now, also in a workspace that was left. */
+    fun block(projectKey: String): TaskFailure? = synchronized(lock) { access.block(projectKey) }
+
+    /** The reader, an event or a new connection asks: what is refused from now on is read again by itself once more. */
+    fun begin(projectKey: String? = null): Unit = synchronized(lock) {
+        if (projectKey == null) {
+            rounds.clear()
+            askedLists.clear()
+            refusedChoices.clear()
+        } else {
+            for (scope in listOf(projectKey, WORKSPACE)) {
+                rounds -= scope
+                askedLists -= scope
+            }
+            refusedChoices.removeAll { it.projectKey == projectKey }
+        }
+    }
 
     /** How many reads of cards were asked so far. */
     fun cardsAsked(): Int = synchronized(lock) { cardAsks }
@@ -476,9 +570,12 @@ class WorkspaceTaskStore internal constructor(
     /** Whether a read of this card that was asked after the first [asked] ones was refused. */
     fun isCardRefused(route: TaskRoute, asked: Int): Boolean = synchronized(lock) { (cardRefusals[route.taskKey] ?: 0) > asked }
 
+    /** How a read of this card that was asked after the first [asked] ones failed. */
+    fun cardFailure(route: TaskRoute, asked: Int): TaskFailure? = synchronized(lock) { cardFailures[route.taskKey]?.takeIf { it.first > asked }?.second }
+
     fun returns(projectKey: String): Int = synchronized(lock) { returns[projectKey] ?: 0 }
 
-    private fun isSameLocked(projectKey: String, epoch: Int): Boolean = !retired && (epochs[projectKey] ?: 0) == epoch
+    private fun isSameLocked(projectKey: String, epoch: Int): Boolean = !retired && access.losses(projectKey) == epoch
 
     fun readList(projectKey: String): Job? {
         val key = projectKey.uppercase()
@@ -532,6 +629,142 @@ class WorkspaceTaskStore internal constructor(
         return start(TaskRead.PeopleRead(projectKey))
     }
 
+    // What was refused, under [lock]
+
+    private fun showAccessLocked() {
+        mutableState.value = mutableState.value.copy(isRefused = access.isRefused, closed = access.closed())
+    }
+
+    /** What is open of the project. */
+    private fun openReadsLocked(projectKey: String): List<TaskRead> =
+        listOfNotNull(TaskRead.ListRead(projectKey).takeIf { projectKey in mutableState.value.lists }) + shown.filter { it.projectKey == projectKey }.map(TaskRead::CardRead)
+
+    private fun openProjectsLocked(): Set<String> = mutableState.value.lists.keys + shown.map { it.projectKey }
+
+    /**
+     * The project was refused to the read [by], or to some other request. [isSaid]: the reader is told why at once; without
+     * it only when the reads of now do not let them in.
+     */
+    internal fun projectHeardLocked(projectKey: String, heard: TaskAccess.Heard, loss: TaskFailure, by: TaskRead?, isSaid: Boolean, listsFollow: Boolean) {
+        val list = TaskRead.ListRead(projectKey)
+        val open = openReadsLocked(projectKey)
+        val hadRows = mutableState.value.lists[projectKey]?.items != null
+        val isAgain = (rounds[projectKey] ?: 0) > 0
+        val reads = when {
+            // The reads that follow the workspace's return tell.
+            access.isRefused -> emptyList()
+            heard == TaskAccess.Heard.OUTDATED -> open
+            by == list -> emptyList()
+            // What is on its way was asked before this refusal, and says nothing any more.
+            heard == TaskAccess.Heard.STILL_CLOSED -> open.filter { it in reading }
+            // The rows went by the word of another read: their own tells.
+            by is TaskRead.CardRead -> open.filter { it == list && (hadRows || it in reading) }
+            isAgain -> open.filter { it == list }.ifEmpty { open }
+            else -> open
+        }
+        val asks = reads.isNotEmpty() && mayReadLocked(projectKey)
+        if (heard != TaskAccess.Heard.OUTDATED) {
+            if (by != null) refusedReads += projectKey
+            if (isAgain && (by is TaskRead.ColumnsRead || by is TaskRead.PeopleRead)) refusedChoices += by
+            dropLocked(projectKey, access.block(projectKey).takeIf { isSaid || !asks })
+        }
+        if (asks) reads.forEach(::start)
+        if (loss == TaskFailure.PROJECT_GONE && heard != TaskAccess.Heard.OUTDATED) {
+            if (listsFollow) askedLists += projectKey else reloadListsLocked(projectKey)
+        }
+    }
+
+    internal fun workspaceHeardLocked(heard: TaskAccess.Heard) {
+        val open = openProjectsLocked().flatMap(::openReadsLocked)
+        val reads = if (heard == TaskAccess.Heard.STILL_CLOSED) open.filter { it in reading } else open
+        if (heard != TaskAccess.Heard.OUTDATED) {
+            val value = mutableState.value
+            mutableState.value = value.copy(
+                lists = value.lists.mapValues { ProjectTasks(failure = TaskFailure.WORKSPACE_GONE) },
+                cards = value.cards.mapValues { TaskCardState(failure = TaskFailure.WORKSPACE_GONE) },
+                columns = emptyMap(),
+                people = emptyMap(),
+            )
+            showAccessLocked()
+        }
+        if (reads.isNotEmpty() && mayReadLocked(WORKSPACE)) reads.forEach(::start)
+        // Nothing is open here: some read has to tell all the same.
+        if (open.isEmpty() && heard == TaskAccess.Heard.CLOSED) reloadListsLocked(WORKSPACE)
+    }
+
+    /** Reads that nobody asked for do not go on without end, whatever the server answers. */
+    private fun mayReadLocked(scope: String): Boolean {
+        val used = rounds[scope] ?: 0
+        if (used >= MAX_ROUNDS) return false
+        rounds[scope] = used + 1
+        return true
+    }
+
+    /**
+     * The access is back, so the next refusal has its reads again. Not when a read of this store was refused in between:
+     * the return starts such reads, and they and it could go on in turns without end.
+     */
+    private fun renewLocked(projectKey: String) {
+        if (!refusedReads.remove(projectKey)) rounds -= projectKey
+    }
+
+    private fun reloadListsLocked(scope: String) {
+        if (askedLists.add(scope)) projectsReload()
+    }
+
+    /** The reader is let into [opened], or with null into the workspace. [listed]: the projects of a list that said so. */
+    internal fun openedLocked(opened: Set<String>?, listed: Set<String> = emptySet()) {
+        showAccessLocked()
+        if (opened == null) rounds -= WORKSPACE
+        for (projectKey in openProjectsLocked() + mutableState.value.cards.keys.map { it.substringBefore('-') }) {
+            if (access.block(projectKey) != null) continue
+            val isBack = opened == null || projectKey in opened
+            if (isBack) {
+                renewLocked(projectKey)
+                forgetRefusalsLocked(projectKey)
+            }
+            // Also what is empty because its own read failed.
+            if (isBack || projectKey in listed) readMissingLocked(projectKey)
+        }
+        // Of those that stay closed by themselves the reason is their own again.
+        if (opened == null) mutableState.value.run {
+            mutableState.value = copy(
+                lists = lists.mapValues { (key, list) -> if (list.failure == TaskFailure.WORKSPACE_GONE) list.copy(failure = access.block(key)) else list },
+                cards = cards.mapValues { (key, card) -> if (card.failure == TaskFailure.WORKSPACE_GONE) card.copy(failure = access.block(key.substringBefore('-'))) else card },
+            )
+        }
+    }
+
+    /** The project can be read: what was refused before says nothing now. */
+    private fun forgetRefusalsLocked(projectKey: String) {
+        fun isOver(failure: TaskFailure?) = failure?.isLoss == true && failure != TaskFailure.TASK_GONE
+        val value = mutableState.value
+        mutableState.value = value.copy(
+            lists = value.lists.mapValues { (key, list) -> if (key == projectKey && isOver(list.failure)) ProjectTasks() else list },
+            cards = value.cards.mapValues { (key, card) -> if (key.startsWith("$projectKey-") && isOver(card.failure)) TaskCardState() else card },
+        )
+    }
+
+    /** The read is out, its answer is still to come, and the project was not lost since it was asked. */
+    private fun isAnsweringLocked(read: TaskRead) =
+        read in reading && (askedIn[read] ?: access.losses(read.projectKey)) == access.losses(read.projectKey)
+
+    /** What is open of the project and has nothing to show. A read that is out answers for itself. */
+    private fun readMissingLocked(projectKey: String) {
+        val value = mutableState.value
+        if (value.lists[projectKey]?.items == null && projectKey in value.lists && !isAnsweringLocked(TaskRead.ListRead(projectKey))) readList(projectKey)
+        for (route in shown.filter { it.projectKey == projectKey }) {
+            val card = value.cards[route.taskKey]
+            if (card?.item == null && card?.failure != TaskFailure.TASK_GONE && !isAnsweringLocked(TaskRead.CardRead(route))) readCard(route)
+        }
+    }
+
+    /** The projects of which something is kept or asked: the event of a removal may have been missed. */
+    internal fun heldLocked(): Set<String> = mutableState.value.run {
+        lists.filterValues { it.items != null }.keys + cards.filterValues { it.item != null }.keys.map { it.substringBefore('-') } +
+            columns.filterValues { it.items != null }.keys + people.filterValues { it.items != null }.keys + reading.keys.map { it.projectKey }
+    }
+
     // For what is not saved, under [lock]
 
     internal fun showUnsavedLocked() {
@@ -556,12 +789,8 @@ class WorkspaceTaskStore internal constructor(
         value.server(TaskRoute(projectKey, item.key))?.let(unsaved::settleLocked)
     }
 
-    /** The answer to a save said that the task, or its project, is not there for the reader. */
-    internal fun lostLocked(route: TaskRoute, failure: TaskFailure) {
-        if (failure == TaskFailure.TASK_GONE) return taskGoneLocked(route)
-        dropLocked(route.projectKey, failure)
-        projectsReload()
-    }
+    /** The answer to a save said that the task is not there for the reader. */
+    internal fun taskLostLocked(route: TaskRoute) = taskGoneLocked(route)
 
     /** This Android shell shows a card in one place; replacing the route is enough. */
     fun show(route: TaskRoute?) = synchronized(lock) {
@@ -577,17 +806,20 @@ class WorkspaceTaskStore internal constructor(
     private fun shownRoutes(): Set<TaskRoute> = synchronized(lock) { shown.toSet() }
 
     fun refresh() {
+        begin()
         val keys = synchronized(lock) { mutableState.value.lists.keys.toSet() }
         keys.forEach(::readList)
         shownRoutes().forEach(::readCard)
     }
 
     fun taskUpdated(projectKey: String, taskKey: String) {
+        begin(projectKey)
         if (state.value.lists.containsKey(projectKey)) readList(projectKey)
         shownRoutes().filter { it.taskKey == taskKey }.forEach(::readCard)
     }
 
     fun projectAdded(projectKey: String) {
+        begin(projectKey)
         synchronized(lock) { returns[projectKey] = (returns[projectKey] ?: 0) + 1 }
         readProject(projectKey)
     }
@@ -595,11 +827,6 @@ class WorkspaceTaskStore internal constructor(
     fun readProject(projectKey: String) {
         if (state.value.lists.containsKey(projectKey)) readList(projectKey)
         shownRoutes().filter { it.projectKey == projectKey }.forEach(::readCard)
-    }
-
-    fun askAnew(projectKey: String) {
-        drop(projectKey, failure = null)
-        readProject(projectKey)
     }
 
     fun channelsLost(channels: Set<String>) {
@@ -620,28 +847,6 @@ class WorkspaceTaskStore internal constructor(
         rereads.forEach(::readCard)
     }
 
-    fun keepProjects(listed: Set<String>) {
-        val held = synchronized(lock) {
-            val result = mutableSetOf<String>()
-            mutableState.value.lists.filterValues { it.items != null }.keys.forEach(result::add)
-            mutableState.value.cards.forEach { (key, card) ->
-                if (card.item != null) result += key.substringBefore('-')
-            }
-            // Kept from an earlier visit to the workspace, and not read since.
-            unsaved.edits.keys.forEach { result += it.substringBefore('-') }
-            reading.keys.forEach { read ->
-                result += when (read) {
-                    is TaskRead.ListRead -> read.projectKey
-                    is TaskRead.CardRead -> read.route.projectKey
-                    is TaskRead.ColumnsRead -> read.projectKey
-                    is TaskRead.PeopleRead -> read.projectKey
-                }
-            }
-            result.toSet()
-        }
-        held.subtract(listed).forEach(::askAnew)
-    }
-
     private fun start(read: TaskRead): Job? {
         var job: Job? = null
         val created = synchronized(lock) {
@@ -653,7 +858,10 @@ class WorkspaceTaskStore internal constructor(
             val launched = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     do {
-                        synchronized(lock) { wanted.remove(read) }
+                        synchronized(lock) {
+                            wanted.remove(read)
+                            askedIn.remove(read)
+                        }
                         perform(read)
                         // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
                         val isDone = synchronized(lock) { (read !in wanted).also { if (it) reading.remove(read) } }
@@ -681,12 +889,12 @@ class WorkspaceTaskStore internal constructor(
             is TaskRead.ListRead -> performList(read.projectKey)
             is TaskRead.CardRead -> performCard(read.route)
             is TaskRead.ColumnsRead -> performChoices(
-                read.projectKey,
+                read,
                 { slug -> boardColumnList(slug, read.projectKey).map { TaskColumn(it.id.toString(), it.name, it.category) } },
                 { state, change -> state.copy(columns = state.columns + (read.projectKey to change(state.columns[read.projectKey] ?: TaskChoices()))) },
             )
             is TaskRead.PeopleRead -> performChoices(
-                read.projectKey,
+                read,
                 { slug -> taskListAssignees(slug, read.projectKey).map { TaskPerson(it.id.toString(), it.name) } },
                 { state, change -> state.copy(people = state.people + (read.projectKey to change(state.people[read.projectKey] ?: TaskChoices()))) },
             )
@@ -694,12 +902,14 @@ class WorkspaceTaskStore internal constructor(
     }
 
     private suspend fun <T> performChoices(
-        projectKey: String,
+        read: TaskRead,
         ask: suspend TasksApi.(String) -> List<T>,
         put: (WorkspaceTasks, (TaskChoices<T>) -> TaskChoices<T>) -> WorkspaceTasks,
     ) {
         if (!isLive) return
-        val epoch = epoch(projectKey)
+        val projectKey = read.projectKey
+        val (epoch, askedAt) = leave(read)
+        var loss: TaskFailure? = null
         try {
             val change: (TaskChoices<T>) -> TaskChoices<T> = try {
                 val items = signIns.bound(place.signIn) { tasksApi { ask(place.slug) } };
@@ -709,31 +919,44 @@ class WorkspaceTaskStore internal constructor(
             } catch (over: SignInChangedException) {
                 throw over
             } catch (error: Exception) {
-                val failure = TaskFailure.of(error);
-                // Whether the task itself may be shown is for its own read to say.
+                val failure = TaskFailure.of(error)
+                loss = projectLossOf(error);
                 { TaskChoices(if (failure.isLoss) null else it.items, failure) }
             }
             signIns.bound(place.signIn) {
-                write { synchronized(lock) { if (isSameLocked(projectKey, epoch)) mutableState.value = put(mutableState.value, change) } }
+                write {
+                    synchronized(lock) {
+                        // While the project is closed they show nothing, and let nobody in: that is for its tasks and the lists to say.
+                        if (isSameLocked(projectKey, epoch) && access.block(projectKey) == null) mutableState.value = put(mutableState.value, change)
+                        askedIn[read] = ANSWERED
+                        loss?.let { unsaved.projectRefusedLocked(projectKey, it, askedAt, by = read) }
+                    }
+                }
             }
         } catch (_: SignInChangedException) {
         }
     }
 
+    /** A read goes out: the epoch its answer counts in, and its moment. */
+    private fun leave(read: TaskRead): Pair<Int, Long> = synchronized(lock) {
+        val epoch = access.losses(read.projectKey)
+        askedIn[read] = epoch
+        epoch to plaques.asking()
+    }
+
     private suspend fun performList(projectKey: String) {
         if (!isLive) return
-        val (epoch, losses) = synchronized(lock) { (epochs[projectKey] ?: 0) to lossCount }
-        val askedAt = plaques.asking()
+        val losses = synchronized(lock) { lossCount }
+        val read = TaskRead.ListRead(projectKey)
+        val (epoch, askedAt) = leave(read)
         try {
             val answer = signIns.bound(place.signIn) {
                 tasksApi { taskList(place.slug, projectKey) }
             }
-            val stored = signIns.bound(place.signIn) {
+            signIns.bound(place.signIn) {
                 write {
-                    val same = synchronized(lock) {
-                        if (!isSameLocked(projectKey, epoch)) {
-                            false
-                        } else {
+                    synchronized(lock) {
+                        if (isSameLocked(projectKey, epoch)) {
                             plaques.learn(place.slug, answer.map(::TaskItem), askedAt)
                             val (gone, there) = answer.map(::TaskItem).partition { (taskLosses[it.key] ?: 0) > losses }
                             // The answer says which tasks there are; what is known newer than it stays as it is.
@@ -744,73 +967,45 @@ class WorkspaceTaskStore internal constructor(
                                 lists = mutableState.value.lists + (projectKey to ProjectTasks(items = items)),
                             )
                             items.forEach { if (it.key in unsaved.edits || it.key in unsaved.drafts) unsaved.settleLocked(it) }
-                            true
+                            unsaved.admitLocked(projectKey, askedAt)
                         }
                     }
-                    if (same) forgetRefusals(projectKey)
-                    same
                 }
             }
-            if (!stored) askAgain(projectKey)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SignInChangedException) {
         } catch (error: Exception) {
             try {
-                val stored = signIns.bound(place.signIn) {
+                signIns.bound(place.signIn) {
                     write {
                         synchronized(lock) {
-                            if (!isSameLocked(projectKey, epoch)) {
-                                false
-                            } else {
-                                val failure = TaskFailure.of(error)
-                                if (failure.isLoss) {
-                                    dropLocked(projectKey, failure)
-                                    if (failure == TaskFailure.PROJECT_GONE) projectsReload()
-                                } else if (mutableState.value.lists[projectKey]?.failure?.isLoss != true) {
-                                    val list = mutableState.value.lists[projectKey] ?: ProjectTasks()
-                                    mutableState.value = mutableState.value.copy(
-                                        lists = mutableState.value.lists + (projectKey to list.copy(failure = failure)),
-                                    )
-                                }
-                                true
+                            val loss = projectLossOf(error)
+                            askedIn[read] = ANSWERED
+                            if (loss != null) {
+                                // Also when the answer is not used any more: the reader is out all the same.
+                                unsaved.projectRefusedLocked(projectKey, loss, askedAt, by = read)
+                            } else if (isSameLocked(projectKey, epoch) && mutableState.value.lists[projectKey]?.failure?.isLoss != true) {
+                                val list = mutableState.value.lists[projectKey] ?: ProjectTasks()
+                                // Nothing said yet why the project is closed, and this read does not let the reader in.
+                                val failure = access.block(projectKey) ?: TaskFailure.of(error)
+                                mutableState.value = mutableState.value.copy(
+                                    lists = mutableState.value.lists + (projectKey to list.copy(failure = failure)),
+                                )
                             }
                         }
                     }
                 }
-                if (!stored) askAgain(projectKey)
             } catch (_: SignInChangedException) {
             }
         }
     }
 
-    private fun askAgain(projectKey: String) {
-        if (isLive && state.value.lists.containsKey(projectKey)) {
-            synchronized(lock) { wanted += TaskRead.ListRead(projectKey) }
-        }
-    }
-
-    /** The project can be read: what its cards were refused before says nothing now. */
-    private fun forgetRefusals(projectKey: String) {
-        val routes = synchronized(lock) {
-            var value = mutableState.value
-            val forgotten = value.cards.filter { (key, card) ->
-                key.startsWith("$projectKey-") && (card.failure == TaskFailure.FORBIDDEN || card.failure == TaskFailure.PROJECT_GONE)
-            }
-            forgotten.keys.forEach { key ->
-                value = value.copy(cards = value.cards + (key to TaskCardState()))
-            }
-            mutableState.value = value
-            shown.filter { it.taskKey in forgotten.keys }.toSet()
-        }
-        routes.forEach(::readCard)
-    }
-
     private suspend fun performCard(route: TaskRoute) {
         if (!isLive) return
-        val epoch = epoch(route.projectKey)
         val (losses, ask) = synchronized(lock) { lossCount to ++cardAsks }
-        val askedAt = plaques.asking()
+        val read = TaskRead.CardRead(route)
+        val (epoch, askedAt) = leave(read)
         try {
             val answer = signIns.bound(place.signIn) {
                 tasksApi { taskGetByKey(place.slug, route.projectKey, route.taskKey) }
@@ -842,6 +1037,7 @@ class WorkspaceTaskStore internal constructor(
                             val card = TaskCardState(item = item, source = if (lostAfter) null else source)
                             mutableState.value = mutableState.value.copy(cards = mutableState.value.cards + (route.taskKey to card))
                             putLocked(item, route.projectKey)
+                            unsaved.admitLocked(route.projectKey, askedAt)
                             if (route in shown) readMissingChoicesLocked(route.projectKey)
                             lostAfter
                         }
@@ -859,20 +1055,23 @@ class WorkspaceTaskStore internal constructor(
                         synchronized(lock) {
                             val failure = TaskFailure.of(error)
                             if (failure.isLoss) cardRefusals[route.taskKey] = ask
-                            if (isSameLocked(route.projectKey, epoch)) {
+                            cardFailures[route.taskKey] = ask to failure
+                            val loss = projectLossOf(error)
+                            askedIn[read] = ANSWERED
+                            if (loss != null) {
+                                val value = mutableState.value
+                                if (route.taskKey !in value.cards && !retired) mutableState.value = value.copy(cards = value.cards + (route.taskKey to TaskCardState()))
+                                unsaved.projectRefusedLocked(route.projectKey, loss, askedAt, by = read)
+                            } else if (isSameLocked(route.projectKey, epoch)) {
                                 val value = mutableState.value
                                 when {
                                     failure == TaskFailure.TASK_GONE -> {
                                         taskGoneLocked(route)
                                         unsaved.refuseLocked { it == route.taskKey }
                                     }
-                                    failure.isLoss -> {
-                                        dropLocked(route.projectKey, failure, value.copy(cards = value.cards + (route.taskKey to TaskCardState())))
-                                        if (failure == TaskFailure.PROJECT_GONE) projectsReload()
-                                    }
                                     value.cards[route.taskKey]?.failure?.isLoss != true -> {
                                         val card = value.cards[route.taskKey] ?: TaskCardState()
-                                        mutableState.value = value.copy(cards = value.cards + (route.taskKey to card.copy(failure = failure)))
+                                        mutableState.value = value.copy(cards = value.cards + (route.taskKey to card.copy(failure = access.block(route.projectKey) ?: failure)))
                                     }
                                 }
                             }
@@ -898,24 +1097,22 @@ class WorkspaceTaskStore internal constructor(
 
     /** They went with a lost project, or their read failed. */
     private fun readMissingChoicesLocked(projectKey: String) {
-        if (mutableState.value.columns[projectKey].let { it == null || it.failure != null }) readColumns(projectKey)
-        if (mutableState.value.people[projectKey].let { it == null || it.failure != null }) readPeople(projectKey)
+        val value = mutableState.value
+        fun isMissing(read: TaskRead, choices: TaskChoices<*>?) =
+            read !in refusedChoices && (choices?.items == null || choices.failure != null) && !isAnsweringLocked(read)
+        if (isMissing(TaskRead.ColumnsRead(projectKey), value.columns[projectKey])) readColumns(projectKey)
+        if (isMissing(TaskRead.PeopleRead(projectKey), value.people[projectKey])) readPeople(projectKey)
     }
 
-    /** Everything kept of a project goes; [failure] says why, null while it is asked again. */
-    private fun drop(projectKey: String, failure: TaskFailure?) {
-        synchronized(lock) {
-            val value = mutableState.value
-            dropLocked(projectKey, failure, value)
-        }
-        if (failure == TaskFailure.PROJECT_GONE) projectsReload()
-    }
-
-    /** Under [lock]. [current] is the snapshot being modified, or the live one. */
-    private fun dropLocked(projectKey: String, failure: TaskFailure?, current: WorkspaceTasks = mutableState.value) {
-        epochs[projectKey] = (epochs[projectKey] ?: 0) + 1
-        plaques.lose(place.slug, projectKey)
-        var value = current.copy(columns = current.columns - projectKey, people = current.people - projectKey)
+    /** Everything shown of a project goes; [failure] says why, null while it is asked again. */
+    private fun dropLocked(projectKey: String, failure: TaskFailure?) {
+        val current = mutableState.value
+        fun <T> Map<String, TaskChoices<T>>.without(read: TaskRead) =
+            if (read in refusedChoices) this + (projectKey to TaskChoices(failure = access.block(projectKey))) else this - projectKey
+        var value = current.copy(
+            columns = current.columns.without(TaskRead.ColumnsRead(projectKey)),
+            people = current.people.without(TaskRead.PeopleRead(projectKey)),
+        )
         if (value.lists.containsKey(projectKey)) {
             value = value.copy(lists = value.lists + (projectKey to ProjectTasks(failure = failure)))
         }
@@ -923,7 +1120,7 @@ class WorkspaceTaskStore internal constructor(
             value = value.copy(cards = value.cards + (key to TaskCardState(failure = failure)))
         }
         mutableState.value = value
-        unsaved.refuseLocked { it.startsWith("$projectKey-") }
+        showAccessLocked()
     }
 
     /** A task the server has just made, put into its list, which is by number. The answer to a repeat can be of one that is here. */
@@ -946,5 +1143,16 @@ class WorkspaceTaskStore internal constructor(
         // A read that is out may have been asked before the task existed.
         if (reread) readList(projectKey)
         return true
+    }
+
+    private companion object {
+        /** No project key is empty. */
+        const val WORKSPACE = ""
+
+        /** Of reads that nobody asked for: one that tells, and some for refusals that come while it is out. */
+        const val MAX_ROUNDS = 4
+
+        /** No epoch: whatever opens the project now does not wait for this read. */
+        const val ANSWERED = -1
     }
 }

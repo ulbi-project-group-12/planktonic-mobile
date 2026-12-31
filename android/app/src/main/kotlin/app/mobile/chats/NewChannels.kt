@@ -10,7 +10,10 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.SignedIn
 import app.mobile.di.SingleShot
 import app.mobile.files.UploadApiException
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.isOfAccount
 import app.mobile.tasks.neverLeft
+import app.mobile.tasks.projectLossOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -53,6 +56,7 @@ sealed interface CreateChannelResult {
 class NewChannels @Inject constructor(
     @param:SingleShot private val channelsApi: SessionApi<ChannelsApi>,
     private val signIns: SignIns,
+    private val tasks: TaskRepository? = null,
 ) {
     /** One POST, never repeated: the route takes no idempotency key. */
     suspend fun create(
@@ -68,8 +72,9 @@ class NewChannels @Inject constructor(
         withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { post(slug, projectKey, request) } ?: CreateChannelResult.Unknown
     }
 
-    private suspend fun SignedIn.post(slug: String, projectKey: String, request: ChannelCreateRequest): CreateChannelResult =
-        try {
+    private suspend fun SignedIn.post(slug: String, projectKey: String, request: ChannelCreateRequest): CreateChannelResult {
+        val askedAt = tasks?.asking() ?: 0
+        return try {
             val answer = channelsApi { channelCreate(slug, projectKey, request) }
             CreateChannelResult.Created(answer.id.toString(), answer.name, answer.type == "PRIVATE")
         } catch (cancelled: CancellationException) {
@@ -77,14 +82,17 @@ class NewChannels @Inject constructor(
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
+            // Its members may create channels, so whoever may not is not in the project. The caller reads the lists.
+            projectLossOf(error)?.let { loss -> write { tasks?.projectRefused(slug, projectKey, loss, askedAt, listsFollow = true) } }
             refusalOf(error)
         } catch (error: Exception) {
             if (error.neverLeft()) CreateChannelResult.Offline else CreateChannelResult.Unknown
         }
+    }
 
     private fun refusalOf(error: HttpException): CreateChannelResult = when (val status = error.code()) {
         400 -> fieldRefusal(error)
-        403 -> CreateChannelResult.Forbidden
+        403 -> if (error.isOfAccount()) CreateChannelResult.Refused else CreateChannelResult.Forbidden
         404 -> CreateChannelResult.Gone
         409 -> CreateChannelResult.NameTaken
         // A 408 is a proxy giving up, maybe after the api had the request.

@@ -1041,10 +1041,11 @@ class TaskRepositoryTest {
             answer.complete(Unit)
             runCurrent()
 
-            // Asked again: nothing is shown, and nothing is said to have failed.
-            assertEquals(epoch, tasks.store(signIn, slug).epoch("WEB"))
-            assertEquals(ProjectTasks(), state(tasks).lists["WEB"])
-            assertEquals(TaskCardState(), state(tasks).cards["WEB-1"])
+            // Asked again: nothing is shown. A refusal is one more, whenever it was asked for; anything else says nothing (UL-1095).
+            val loss = TaskFailure.of(error).takeIf { it.isLoss }
+            assertEquals(if (loss == null) epoch else epoch + 1, tasks.store(signIn, slug).epoch("WEB"))
+            assertEquals(ProjectTasks(failure = loss?.let { TaskFailure.PROJECT_GONE }), state(tasks).lists["WEB"])
+            assertEquals(TaskCardState(failure = loss?.let { TaskFailure.PROJECT_GONE }), state(tasks).cards["WEB-1"])
             later.complete(Unit)
             runCurrent()
             assertEquals(1, state(tasks).lists["WEB"]?.items?.size)

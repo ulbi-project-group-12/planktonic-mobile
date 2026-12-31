@@ -21,6 +21,9 @@ import app.mobile.json.Nullable
 import app.mobile.realtime.RealtimeSync
 import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.neverLeft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +82,7 @@ class NewGroups @Inject constructor(
     private val signIns: SignIns,
     private val readApi: SessionApi<ChannelsApi> = channelsApi,
     private val closed: ClosedChannels = ClosedChannels(),
+    private val tasks: TaskRepository? = null,
 ) {
     /**
      * One POST, never repeated here: the user decides about another one, and [key] makes it the same request (UL-1061).
@@ -94,7 +98,9 @@ class NewGroups @Inject constructor(
     private suspend fun SignedIn.post(slug: String, userIds: List<String>, key: UUID): CreateGroupResult =
         try {
             val request = ChannelCreateGroupConversationRequest(userIds.map(UUID::fromString), Nullable(key))
-            CreateGroupResult.Created(channelsApi { channelCreateGroupConversation(slug, request) }.channelId.toString())
+            // Somebody picked may be the one who is not there.
+            val made = hearingWorkspace(tasks, slug, HttpException::namesNoWorkspace) { channelsApi { channelCreateGroupConversation(slug, request) } }
+            CreateGroupResult.Created(made.channelId.toString())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {

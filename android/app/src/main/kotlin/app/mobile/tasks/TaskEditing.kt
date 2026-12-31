@@ -125,6 +125,12 @@ class UnsavedTasks internal constructor(
         private set
     private val sightings = mutableMapOf<String, TaskSightings>()
 
+    /** Whether the reader is let in, by all answers of the sign-in: also of a workspace that is not on screen. */
+    internal val access = TaskAccess { plaques.asking() }
+
+    /** When the newest list of the projects was asked for that was taken in. */
+    private var listedAt = 0L
+
     /** The one that shows the workspace now; null while another workspace is open. */
     private var store: WorkspaceTaskStore? = null
     private var lastId = 0L
@@ -171,14 +177,81 @@ class UnsavedTasks internal constructor(
      * The server took these tasks from the reader, and what was picked goes with them. What was typed is the reader's own:
      * it waits as a draft, unseen until the task can be read again. A save that is out keeps its field locked.
      */
-    internal fun refuseLocked(isTaken: (String) -> Boolean) = changeLocked {
+    internal fun refuseLocked(kept: TaskEdit? = null, isTaken: (String) -> Boolean) = changeLocked {
         for (key in drafts.keys.filter(isTaken)) closeUntouchedLocked(key)
         for ((key, saves) in edits.filterKeys(isTaken)) {
             for ((field, edit) in saves) {
+                if (edit.id == kept?.id) continue
                 if (!edit.refused) keepTextLocked(key, edit)
                 edits = edits.put(key, field, if (edit.isSaving) edit.copy(refused = true) else null)
             }
         }
+    }
+
+    // What was refused, by whatever request, under [lock]
+
+    /** See [TaskRepository.workspaceRefused]. */
+    internal fun workspaceRefusedLocked(askedAt: Long) {
+        val heard = access.refuseWorkspace(askedAt)
+        if (heard != TaskAccess.Heard.OUTDATED) {
+            plaques.loseAll(place.slug)
+            refuseLocked { true }
+        }
+        store?.workspaceHeardLocked(heard)
+    }
+
+    /**
+     * See [TaskRepository.projectRefused]. [by]: the read that was refused. [isSaid]: the reader is told why at once, else
+     * only when the reads that follow do not let them in. [kept]: a value whose save was refused stays with its reason.
+     * [plaquesKnow]: they were told of the list that lacks the project, and a page asked for later than it knows better.
+     */
+    internal fun projectRefusedLocked(
+        projectKey: String,
+        loss: TaskFailure,
+        askedAt: Long,
+        by: TaskRead? = null,
+        isSaid: Boolean = true,
+        listsFollow: Boolean = false,
+        kept: TaskEdit? = null,
+        plaquesKnow: Boolean = false,
+    ): TaskAccess.Heard {
+        val heard = access.refuse(projectKey, loss, askedAt)
+        if (heard != TaskAccess.Heard.OUTDATED) {
+            if (!plaquesKnow) plaques.lose(place.slug, projectKey)
+            refuseLocked(kept) { it.startsWith("$projectKey-") }
+        }
+        store?.projectHeardLocked(projectKey, heard, loss, by, isSaid, listsFollow)
+        return heard
+    }
+
+    /** See [TaskRepository.projectRemoved]. The event names no reason, so the reads of now say it. */
+    internal fun projectRemovedLocked(projectKey: String) {
+        store?.begin(projectKey)
+        projectRefusedLocked(projectKey, TaskFailure.PROJECT_GONE, plaques.asking(), isSaid = false, listsFollow = true)
+    }
+
+    /** An answer about the tasks of the project that was asked for at [askedAt]: the reader is in it, and in the workspace. */
+    internal fun admitLocked(projectKey: String, askedAt: Long) {
+        val isWorkspaceBack = access.admitWorkspace(askedAt)
+        val isBack = access.admit(projectKey, askedAt)
+        if (isWorkspaceBack) plaques.regain(place.slug)
+        if (isWorkspaceBack || isBack) store?.openedLocked(if (isWorkspaceBack) null else setOf(projectKey))
+    }
+
+    /** See [TaskRepository.keepProjects]. */
+    internal fun listedLocked(listed: Set<String>, joined: Set<String>, askedAt: Long) {
+        if (askedAt < listedAt) return
+        listedAt = askedAt
+        val isWorkspaceBack = access.admitWorkspace(askedAt)
+        if (isWorkspaceBack) plaques.regain(place.slug)
+        // Kept from an earlier visit to the workspace, and not read since, too.
+        val held = store?.heldLocked().orEmpty() + (edits.keys + drafts.keys).map { it.substringBefore('-') }
+        for (projectKey in held + access.open() - joined) {
+            val loss = if (projectKey in listed) TaskFailure.FORBIDDEN else TaskFailure.PROJECT_GONE
+            projectRefusedLocked(projectKey, loss, askedAt, isSaid = false, listsFollow = true, plaquesKnow = projectKey !in listed && projectKey !in held)
+        }
+        val opened = joined.filterTo(mutableSetOf()) { access.admit(it, askedAt) }
+        store?.openedLocked(if (isWorkspaceBack) null else opened, listed = joined)
     }
 
     /** A draft that is there already began with this text, or is newer. */
@@ -290,6 +363,7 @@ class UnsavedTasks internal constructor(
     private fun editLocked(route: TaskRoute, field: TaskField) = edits[route.taskKey]?.get(field)
 
     private fun beginLocked(route: TaskRoute, save: TaskFieldSave, former: TaskEdit?) {
+        store?.begin(route.projectKey)
         val edit = TaskEdit(save, ++lastId, trouble = former?.trouble, mayBeSaved = former?.mayBeSaved == true)
         changeLocked { edits = edits.put(route.taskKey, save.value.field, edit) }
         scope.launch { send(route, save.value.field, edit.id) }
@@ -335,13 +409,15 @@ class UnsavedTasks internal constructor(
         val refusal = error?.let(::TaskRefusal)
         plaques.learn(place.slug, listOfNotNull(answer.getOrNull(), refusal?.current?.takeIf { it.key == route.taskKey }), askedAt)
         val edit = editLocked(route, field) ?: return false
+        val loss = refusal?.loss
         val seen = sightingsLocked(route.taskKey)
         if (refusal == null || refusal.mayHaveLanded) seen.mayHaveStored(SentValue(sent.value, sent.version))
         if (edit.refused) {
             // Asked before the task was taken away: whatever it says only frees the field. What the reader sees, and what
             // they picked after the task came back, is from later reads.
             dropLocked(route, edit)
-            store?.readProject(route.projectKey)
+            // But the reader is out of the project all the same, as of when this was heard.
+            if (loss == null || loss == TaskFailure.TASK_GONE) store?.readProject(route.projectKey) else projectRefusedLocked(route.projectKey, loss, askedAt)
             return false
         }
         val theirs = refusal?.current?.takeIf { it.key == route.taskKey }
@@ -356,7 +432,18 @@ class UnsavedTasks internal constructor(
                 TaskFieldSave.Verdict.Conflict -> endFailedLocked(route, edit, TaskTrouble.Conflict, theirs)
             }
             refusal == null -> endSavedLocked(route, edit, answer.getOrThrow())
-            refusal.loss != null -> endLostLocked(route, edit, refusal.loss)
+            loss == TaskFailure.TASK_GONE -> endLostLocked(route, edit)
+            loss == TaskFailure.PROJECT_GONE -> {
+                // It goes also when the reader was let in since: the server did not take it. What was typed stays.
+                changeLocked { keepTextLocked(route.taskKey, edit) }
+                dropLocked(route, edit)
+                projectRefusedLocked(route.projectKey, loss, askedAt)
+            }
+            loss == TaskFailure.FORBIDDEN -> {
+                val kept = edit.copy(isSaving = false, trouble = TaskTrouble.Failed(refusal.failure), mayBeSaved = seen.mayHave(edit.value))
+                changeLocked { edits = edits.put(route.taskKey, field, kept) }
+                projectRefusedLocked(route.projectKey, loss, askedAt, kept = kept)
+            }
             // Only a repeat was held back: its workspace was left.
             error is NotSentException -> endFailedLocked(route, edit, TaskTrouble.Failed(TaskSaveFailure.TASK_CHANGED), null)
             else -> endFailedLocked(route, edit, TaskTrouble.Failed(refusal.failure), null)
@@ -375,11 +462,11 @@ class UnsavedTasks internal constructor(
     }
 
     /** The server does not have the task for the reader. A read made since can know better: both are asked again. */
-    private fun endLostLocked(route: TaskRoute, edit: TaskEdit, loss: TaskFailure) {
+    private fun endLostLocked(route: TaskRoute, edit: TaskEdit) {
         // Also while another workspace is open.
-        plaques.lose(place.slug, if (loss == TaskFailure.TASK_GONE) route.taskKey else route.projectKey)
-        store?.lostLocked(route, loss)
-        refuseLocked { if (loss == TaskFailure.TASK_GONE) it == route.taskKey else it.startsWith("${route.projectKey}-") }
+        plaques.lose(place.slug, route.taskKey)
+        store?.taskLostLocked(route)
+        refuseLocked { it == route.taskKey }
         dropLocked(route, edit)
         store?.readProject(route.projectKey)
     }

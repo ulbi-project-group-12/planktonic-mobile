@@ -33,6 +33,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
 import retrofit2.Response
 import java.security.GeneralSecurityException
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Base64
 import java.util.UUID
 
@@ -45,6 +46,15 @@ class MemoryTokenStore private constructor(private val real: TokenStore) : Token
         initial?.let(::save)
         noteUser("$ME")
     }
+
+    /** Whoever asks for the sign-in is held up by this first. */
+    var onSessionRead: () -> Unit = {}
+
+    override val session: StateFlow<StoredSession?>
+        get() {
+            onSessionRead()
+            return real.session
+        }
 
     /** What the device says when it is asked whether a message may leave. */
     var checkFailure: Exception? = null

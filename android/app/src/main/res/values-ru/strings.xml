@@ -857,6 +857,7 @@
     <string name="task_create_submit">Создать задачу</string>
     <string name="task_create_submitting">Создаём…</string>
     <string name="task_create_failed">Не удалось создать задачу</string>
+    <string name="task_create_not_sent">Задача не отправлена. Попробуйте ещё раз.</string>
     <string name="task_create_forbidden">Вы не можете создавать задачи в этом проекте</string>
     <string name="task_create_unknown">Возможно, задача создана до закрытия приложения. Проверьте список: ещё одно нажатие может создать вторую.</string>
     <string name="task_create_may_exist">Возможно, задача уже создана. «Создать задачу» повторит тот же запрос: должна найтись она, а не появиться ещё одна.</string>
@@ -885,6 +886,8 @@
     <string name="task_list_refresh_failed_hint">Показан последний загруженный список. Проверьте соединение и попробуйте ещё раз.</string>
     <string name="task_list_forbidden">Вы не можете видеть задачи этого проекта</string>
     <string name="task_project_not_found">Проект не найден</string>
+    <string name="task_workspace_not_found">Пространство не найдено</string>
+    <string name="task_workspace_not_found_hint">Пространство удалено, или у вас больше нет к нему доступа.</string>
     <string name="task_status_todo">Сделать</string>
     <string name="task_status_in_progress">В работе</string>
     <string name="task_status_review">На проверке</string>
