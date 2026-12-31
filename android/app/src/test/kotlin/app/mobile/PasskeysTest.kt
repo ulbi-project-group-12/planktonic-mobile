@@ -20,6 +20,8 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -242,6 +244,103 @@ class PasskeysTest {
         settings.reload()
         assertNull(state.unconfirmed)
         assertEquals("Laptop", state.gone?.name)
+    }
+
+    @Test
+    fun aNewerReadThatSettlesFirstTellsThatThePasskeyIsGone() {
+        settings.enter()
+        val late = CompletableDeferred<Unit>()
+        server.after = { if (it == "delete") throw SocketTimeoutException() }
+        server.before = { if (it == "list") late.await() }
+        remove("laptop")
+        server.before = {}
+        settings.addEnded()
+        late.complete(Unit)
+        assertNull(state.unconfirmed)
+        assertEquals("Laptop", state.gone?.name)
+        assertFalse(state.gone!!.removed)
+    }
+
+    @Test
+    fun aListAskedBeforeTheRemovalDoesNotTellThatThePasskeyIsGone() {
+        settings.enter()
+        server.rows = server.rows.drop(1)
+        val old = state.passkeys!![0]
+        settings.reload()
+        server.rows = listOf(passkey("laptop", "Laptop")) + server.rows
+        server.before = {
+            if (it == "delete") throw SocketTimeoutException()
+            if (it == "list") throw IOException()
+        }
+        settings.ask(old)
+        settings.remove(old, ACCOUNT_PASSWORD, "")
+        assertEquals("laptop", state.unconfirmed?.id)
+        assertNull(state.gone)
+    }
+
+    @Test
+    fun aPromptThatGivesNothingToSendStillReadsTheListOnce() = runTest {
+        settings.enter()
+        for (outcome in listOf(PasskeyOutcome.Cancelled, PasskeyOutcome.Failed("x"), PasskeyOutcome.Answered("not json"))) {
+            server.requests.clear()
+            server.rows = server.rows + passkey("elsewhere${outcome.hashCode()}")
+            val result = passkeys.register(outcome)
+            assertEquals("$outcome", if (outcome == PasskeyOutcome.Cancelled) AuthResult.PasskeyCancelled else AuthResult.PasskeyUnavailable, result)
+            assertEquals("$outcome", listOf("list"), server.requests)
+            assertEquals("$outcome", server.rows.map { it.id }, shown)
+        }
+    }
+
+    @Test
+    fun aRefusalThatComesAfterTheScreenWasLeftIsStillWaitedOutAndShowsNothing() = runTest {
+        val viewModel = viewModel()
+        settings.enter()
+        val first = CompletableDeferred<Unit>()
+        server.before = {
+            if (it == "options") {
+                first.await()
+                throw refusal(429, "auth.too_many_two_factor_attempts", 900)
+            }
+        }
+        viewModel.addPasskey("p", "")
+        viewModel.leaveAddPasskey()
+        settings.leave()
+        val second = CompletableDeferred<Unit>()
+        server.before = { if (it == "options") second.await() }
+        viewModel.addPasskey(ACCOUNT_PASSWORD, "")
+        first.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(clock.elapsed + 900_000, state.addRetryAt)
+        assertTrue("the newer attempt is still out", viewModel.addPasskeyForm.value.busy)
+        assertNull(viewModel.addPasskeyForm.value.result)
+        second.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(viewModel.passkeyPrompt.value is PasskeyPrompt.Create)
+    }
+
+    @Test
+    fun aSignOutCancelsAlsoTheRequestsOfAVisitThatWasLeft() = runTest {
+        store.save(Tokens("a1", "r1"))
+        val viewModel = viewModel()
+        var cancelled = 0
+        server.before = {
+            if (it == "options") {
+                try {
+                    awaitCancellation()
+                } catch (e: CancellationException) {
+                    cancelled += 1
+                    throw e
+                }
+            }
+        }
+        viewModel.addPasskey("p", "")
+        viewModel.leaveAddPasskey()
+        viewModel.addPasskey("p", "")
+        advanceUntilIdle()
+        assertEquals("leaving ends no request", 0, cancelled)
+        viewModel.signOut()
+        advanceUntilIdle()
+        assertEquals(2, cancelled)
     }
 
     @Test

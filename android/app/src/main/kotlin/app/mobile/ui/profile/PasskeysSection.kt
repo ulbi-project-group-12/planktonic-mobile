@@ -207,6 +207,8 @@ private fun AddPasskey(authViewModel: AuthViewModel, state: PasskeysState, full:
     if (full) {
         OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.passkey_add)) }
         Body(R.string.passkeys_limit)
+        // The attempt that reached the limit may have lost its answer: that is still to be said.
+        AddResult(form, state.addRetryAt, rememberSecondsUntil(state.addRetryAt))
     } else if (open) {
         AddCard(form, state.proof, state.addRetryAt, added, authViewModel::addPasskey)
     } else {

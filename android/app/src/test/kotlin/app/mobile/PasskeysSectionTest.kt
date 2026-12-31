@@ -291,6 +291,22 @@ class PasskeysSectionTest {
     }
 
     @Test
+    fun aLostAnswerToTheTwentiethPasskeyIsStillSaidAtTheLimit() {
+        server.flags = PasskeyFlags(password = false, code = false)
+        server.recent = true
+        server.rows = List(19) { passkey("k$it") }
+        server.after = { if (it == "register") throw java.net.SocketTimeoutException() }
+        show()
+        compose.runOnUiThread {
+            auth.addPasskey("", "")
+            auth.onPasskeyAnswered(PasskeyOutcome.Answered("""{"id":"a"}"""))
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("This account has the maximum number of passkeys. Remove one to add another.").assertExists()
+        compose.onNodeWithText("may or may not have been added", substring = true).assertExists()
+    }
+
+    @Test
     fun talkBacksFocusGoesToTheHeadingAfterARemoval() {
         show()
         shadowOf(compose.activity.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager).setTouchExplorationEnabled(true)

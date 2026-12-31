@@ -191,11 +191,12 @@ class PasskeyRepository @Inject constructor(
     }
 
     suspend fun register(outcome: PasskeyOutcome): AuthResult {
-        val json = when (outcome) {
-            is PasskeyOutcome.Answered -> outcome.json
-            else -> return outcome.result()
+        val credential = (outcome as? PasskeyOutcome.Answered)?.let { credential(it.json) }
+        if (credential == null) {
+            // Nothing to send, but the list may have changed while the prompt was up.
+            settings.addEnded()
+            return if (outcome is PasskeyOutcome.Answered) AuthResult.PasskeyUnavailable else outcome.result()
         }
-        val credential = credential(json) ?: return AuthResult.PasskeyUnavailable
         return signIns.boundOr(AuthResult.SignInEnded) {
             val reply = reply { api { register(buildJsonObject { put("credential", credential) }) } }
             settings.addEnded()

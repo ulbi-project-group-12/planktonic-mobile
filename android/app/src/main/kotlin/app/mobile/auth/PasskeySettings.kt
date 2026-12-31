@@ -95,6 +95,9 @@ class PasskeySettings @Inject constructor(
     /** Counts the reads: an answer never replaces a later one's, nor what a removal has changed since. */
     private var loads = 0
 
+    /** The number of the read that gave the list held now. */
+    private var listed = 0
+
     /** The screen is up; after a rotation it still is. */
     fun enter() = work { if (write { !visible.also { visible = true } }) load() }
 
@@ -126,6 +129,7 @@ class PasskeySettings @Inject constructor(
      */
     fun remove(passkey: SavedPasskey, password: String, code: String) = work {
         var startedIn = 0
+        var sentAfter = 0
         val body = write {
             val now = current.value
             val proof = now.proof ?: return@write null
@@ -133,6 +137,7 @@ class PasskeySettings @Inject constructor(
             val typed = if (proof.code) twoFactorCodeOf(code) ?: return@write null else null
             if (proof.password && password.isEmpty()) return@write null
             startedIn = visit
+            sentAfter = loads
             current.value = now.copy(removing = passkey.id, failure = null, unconfirmed = null, gone = null)
             buildJsonObject {
                 if (proof.password) put("password", password)
@@ -169,11 +174,12 @@ class PasskeySettings @Inject constructor(
             }
         }
         // Also after a refused proof: what is asked for may have changed.
-        val read = if (done || refused!!.unclear || refused.status == 403) load() else false
+        if (done || refused!!.unclear || refused.status == 403) load()
         write {
             current.update {
                 val unclear = !done && refused!!.unclear && visit == startedIn
-                val there = !read || it.passkeys.orEmpty().any { key -> key.id == passkey.id }
+                // By the list held now, whichever read gave it; one asked before the removal tells nothing.
+                val there = listed <= sentAfter || it.passkeys?.any { key -> key.id == passkey.id } != false
                 it.copy(
                     removing = null,
                     unconfirmed = if (unclear && there) passkey else it.unconfirmed,
@@ -204,16 +210,17 @@ class PasskeySettings @Inject constructor(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { signIns.boundOr(Unit) { block() } }
     }
 
-    /** True when this read's answer is what the state shows now. */
-    private suspend fun SignedIn.load(): Boolean {
+    /** Only the answer of the read asked last is taken. */
+    private suspend fun SignedIn.load() {
         val load = write {
             if (!visible) return@write null
             current.update { it.copy(loading = true) }
             ++loads
-        } ?: return false
+        } ?: return
         val reply = reply { api { list() } }
-        return write {
-            if (load != loads) return@write false
+        write {
+            if (load != loads) return@write
+            if (reply is Reply.Ok) listed = load
             current.update {
                 val read = it.copy(loading = false)
                 when (reply) {
@@ -237,7 +244,6 @@ class PasskeySettings @Inject constructor(
                         }
                 }
             }
-            reply is Reply.Ok
         }
     }
 

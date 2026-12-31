@@ -929,7 +929,8 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   request is sent once. A 404 `auth.passkey_not_found` is a removal; after a lost answer the list is read again and
   "removed" is never claimed. A 429 is waited out also over a closed dialog or screen, and holds adding too when the
   attempts are counted together. Both requests of adding are sent once, and the list is read again after each try.
-  Leaving the screen drops a prompt on its way, not a passkey already on its way to the server. The server cannot take
+  Leaving the screen drops a prompt on its way, not a passkey already on its way to the server, and not the request
+  for the options, whose 429 is still waited out. The server cannot take
   the passkey out of the device's password manager, so the screen says to delete it there too. At 20 passkeys (the api's
   limit) adding is off. Dates are read as text: one that cannot be read hides its line, not the list.
 - **Google sign-in** (UL-529): Credential Manager's "Sign in with Google"
