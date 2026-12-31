@@ -452,9 +452,15 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
      * what it brings is closed too, but for what a page asked for later has let in.
      */
     fun listed(slug: String, channelIds: Collection<String>, askedAt: Long) {
-        synchronized(lock) { if (slug !in workspaces) return }
+        // Under the lock of the change: a look before a send is in no write of the sign-in, and a list may open it meanwhile.
+        synchronized(lock) {
+            val heardAt = workspaces[slug] ?: return
+            listedLocked(slug, channelIds, askedAt, heardAt)
+        }
+    }
+
+    private fun listedLocked(slug: String, channelIds: Collection<String>, askedAt: Long, heardAt: Long) {
         change {
-            val heardAt = workspaces.getValue(slug)
             if (askedAt <= heardAt) {
                 // It may bring back the row of one that was removed, see [closeWith].
                 channelIds.mapNotNull { refusals[it] }.filter { !it.over }.forEach {

@@ -41,6 +41,8 @@ import app.mobile.chats.hasInvalidFiles
 import app.mobile.chats.isChannelRefusal
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
+import app.mobile.chats.peekCode
+import app.mobile.tasks.isBareRefusal
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
@@ -2888,10 +2890,10 @@ class FeedViewModel @Inject constructor(
 
         /**
          * A refusal of a read mark stays one: no access, no channel, a sign-in that is over. So does an answer
-         * that cannot be read. An outage, a full queue or a timeout passes, and a 401 whose session is still here.
+         * that cannot be read. An outage, a full queue or a timeout passes, a 401 whose session is still here, and a 403 or 404 that is not the api's.
          */
         private fun canRetryMark(error: Exception): Boolean = when (error) {
-            is HttpException -> error.code() >= 500 || error.code() in setOf(401, 408, 429)
+            is HttpException -> error.code() >= 500 || error.code() in setOf(401, 408, 429) || isBareRefusal(error.code(), error.peekCode())
             else -> error is IOException
         }
 

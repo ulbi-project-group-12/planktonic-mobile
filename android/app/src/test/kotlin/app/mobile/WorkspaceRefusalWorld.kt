@@ -214,6 +214,8 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         }
     }
 
+    var personOf: (String) -> String = { "$it person" }
+
     private fun projectOf(slug: String) = slug.uppercase()
     private val workspaceApi = object : app.mobile.api.apis.WorkspaceApi by FakeWorkspaceApi() {
         override suspend fun workspaceList(): List<app.mobile.api.models.WorkspaceList200ResponseInner> {
@@ -235,7 +237,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         }
 
         override suspend fun projectList(slug: String) = ofWorkspace(slug, "projects") { listOf(project(projectOf(slug))) }
-        override suspend fun workspaceListMembers(slug: String) = ofWorkspace(slug, "members") { listOf(member("$slug person")) }
+        override suspend fun workspaceListMembers(slug: String) = ofWorkspace(slug, "members") { listOf(member(personOf(slug))) }
         override suspend fun workspaceGetPresence(slug: String) = ofWorkspace(slug, "presence") { WorkspaceGetPresence200Response(emptyList()) }
     }
     val channelsApi = object : app.mobile.api.apis.ChannelsApi by FakeChannelsApi() {

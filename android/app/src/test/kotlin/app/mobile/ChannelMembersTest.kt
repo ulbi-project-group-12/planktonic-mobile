@@ -346,14 +346,16 @@ class ChannelMembersTest {
         assertEquals(MembersNotice.INVITE_UNCLEAR, state.notice)
 
         api.roster = { answer() }
-        api.invite = {
-            real(it)
-            throw bareError(403)
+        for (error in listOf(httpError(502), bareError(403))) {
+            api.invite = {
+                real(it)
+                throw error
+            }
+            viewModel.invite(user("Linus").toString(), "Linus")
+            runCurrent()
+            assertNull("$error", state.notice)
+            assertEquals("$error", inviteId("Linus").toString(), state.created?.id)
         }
-        viewModel.invite(user("Linus").toString(), "Linus")
-        runCurrent()
-        assertNull(state.notice)
-        assertEquals(inviteId("Linus").toString(), state.created?.id)
         viewModel.stop()
     }
 

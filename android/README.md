@@ -451,7 +451,7 @@ Versions without a path in their filter leave its links to the browser.
     each closing of the workspace, and `LostChannels` asks about it. Its "not found" deletes nothing while any workspace is refused. An answer to what "New message" or "Saved" asked before the
     last refusal changes nothing there (`ClosedChannels.isOutdated`), and one read follows once the workspace is open. While Room cannot say which channels there are, `MessageRepository.isHeld` looks before each send. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
     reader in and another request refuses them each time, each next list after three such times in a connection waits, from a minute to 10. A refused workspace that the server's list of all
-    workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again.
+    workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again, the open one included.
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
     opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the
     channel for that one read; then no more (`ClosedChannels.mayAsk`), or a part that is refused for good would close it with every connect. A visit, "Try
@@ -478,7 +478,9 @@ Versions without a path in their filter leave its links to the browser.
     its request is out is told. Its own
     `channel:removed` may come before that answer, so what goes meanwhile waits for it, and is told when the answer is another one. A leave
     that ends with the user in the group is over: a later loss is told. What was told stays told when the user leaves afterwards.
-  - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed.
+  - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed. With a refused workspace
+    go also the notifications of a channel that no list has had and that nobody can place (`ClosedChannelNotifications`), at the refusal and at the start of a process
+    that has one: in the background FCM shows a push itself, and tells no more than the channel. `PushService` looks up the workspace of each push.
   - Refused channels are kept on the device (`closed_channels`), so the next process does not show their rows from Room before the server has
     said yes. So is a removed one that is refused afterwards (a page asked for in between may still bring rows), or in which something unsent
     stays or is written. The sign-out clears them after the rows.

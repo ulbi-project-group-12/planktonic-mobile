@@ -254,7 +254,8 @@ class ChatsViewModel @Inject constructor(
                 val slug = form?.slug
                 val isBack = slug in before && slug !in refused
                 before = refused
-                peopleJob?.cancel()
+                // Of another workspace it says nothing.
+                if (slug in refused) peopleJob?.cancel()
                 when (val state = newMessageState.value) {
                     is NewMessageState.Ready -> {
                         if (isBack) isPeopleOwed = true
@@ -571,10 +572,7 @@ class ChatsViewModel @Inject constructor(
 
     private suspend fun notOpened(result: OpenResult, ready: NewMessageState.Ready, asked: Asked) {
         if (result == OpenResult.SignInEnded) return show(null)
-        if (asked.isOutdated) {
-            isPeopleOwed = true
-            return show(ready.copy(opening = false, failed = null))
-        }
+        if (asked.isOutdated) return releaseOutdated(ready)
         // Released at once; what is read next must not hold the sheet.
         show(ready.copy(opening = false, failed = result))
         if (result != OpenResult.Forbidden && result != OpenResult.GroupRefused) return
@@ -583,6 +581,12 @@ class ChatsViewModel @Inject constructor(
         if (!asked.stillCurrent || closedChannels.isOutdated(asked.slug, readAt)) return
         val there = members.mapTo(mutableSetOf()) { it.userId }
         updateReady { it.copy(members = members, picked = it.picked.filterTo(mutableSetOf()) { id -> id in there }) }
+    }
+
+    /** The workspace was refused after the press: its answer changes nothing, and the people are read once it is open. */
+    private fun releaseOutdated(ready: NewMessageState.Ready) {
+        isPeopleOwed = true
+        show(ready.copy(opening = false, failed = null))
     }
 
     /**
@@ -604,7 +608,9 @@ class ChatsViewModel @Inject constructor(
             signIns.boundOr(Unit, form.signIn) {
                 val failed = if (id !in closedChannels && isListed(current, id)) null else ask(form, id)
                 if (!asked.stillCurrent) return@boundOr
-                if (failed != null) return@boundOr show(ready.copy(opening = false, failed = failed.reason.takeUnless { asked.isOutdated }))
+                // Refused since, also when the group was found: the sheet stays as it was.
+                if (asked.isOutdated) return@boundOr releaseOutdated(ready)
+                if (failed != null) return@boundOr show(ready.copy(opening = false, failed = failed.reason))
                 show(null)
                 openings.offer(ChannelOpening(id, form.signIn, current, wish, yields = true))
                 // The group answers: its messages are asked for again, and that opens it.
@@ -661,9 +667,15 @@ class ChatsViewModel @Inject constructor(
 
     /** Nobody who was ticked is dropped: the list may be the one that lacks them. */
     private suspend fun refreshPeople() {
-        val asked = Asked(form?.slug ?: return, pickerGeneration, closedChannels.nextMoment())
+        val form = form ?: return
+        val asked = Asked(form.slug, pickerGeneration, closedChannels.nextMoment())
         val members = reloadedMembers(asked.slug)
-        if (!asked.stillCurrent) return
+        if (this.form !== form) return
+        if (!asked.stillCurrent) {
+            // Pressed since: they are still owed, and read once that has ended.
+            isPeopleOwed = true
+            return updateReady { it }
+        }
         if (asked.isOutdated) isPeopleOwed = true
         updateReady { if (members == null || asked.isOutdated) it else it.copy(members = members) }
     }

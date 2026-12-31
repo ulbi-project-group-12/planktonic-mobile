@@ -313,11 +313,12 @@ class RealtimeSync @Inject constructor(
     /**
      * The open workspace was refused (UL-1100), maybe to another request than its list: that is read then, as after a failed read of it, with the
      * same growing pause until it is let in. When the list lets the reader in and something else refuses them each time, the two would close and
-     * open it without end: after [WORKSPACE_TRIES] times in a connection each next list waits, longer each time.
+     * open it without end: after [WORKSPACE_TRIES] times in a connection each next list waits, longer each time. One that the server's list of
+     * workspaces lacks waits for that list, see [owesList].
      */
     private suspend fun followRefusedWorkspaces() = keepCollecting {
         val closed = messages.closedChannels
-        combine(closed.workspaces, workspaces.current) { refused, workspace -> workspace?.slug?.takeIf { it in refused }?.let { it to closed.closingsOf(it) } }.distinctUntilChanged().collectLatest { now ->
+        combine(closed.workspaces, closed.goneWorkspaces, workspaces.current) { refused, gone, workspace -> workspace?.slug?.takeIf { it in refused && it !in gone }?.let { it to closed.closingsOf(it) } }.distinctUntilChanged().collectLatest { now ->
             val (slug, closings) = now ?: return@collectLatest
             val more = closings - (closingsBefore[slug] ?: 0) - WORKSPACE_TRIES
             if (more > 0) delay((LONGEST_SETTLE_PAUSE_MS shl minOf(more - 1, 10)).coerceAtMost(LostChannels.LONGEST_PAUSE_MS))
@@ -851,8 +852,9 @@ class RealtimeSync @Inject constructor(
         }
     }
 
-    /** A failed read or a doubtful count waits for a list of [slug]. */
-    private suspend fun owesList(slug: String): Boolean = owedLists.containsKey(slug) || conversations.needsSettling(slug)
+    /** A failed read or a doubtful count waits for a list of [slug]. Not of a workspace that the server's list of all lacks: [followRefusedWorkspaces] owes it again once that has it. */
+    private suspend fun owesList(slug: String): Boolean =
+        slug !in messages.closedChannels.goneWorkspaces.value && (owedLists.containsKey(slug) || conversations.needsSettling(slug))
 
     internal fun askForList() = listRequests.update { it + 1 }
 

@@ -12,9 +12,12 @@ import app.mobile.MainActivity
 import app.mobile.R
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ClosedChannels
+import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,11 +27,16 @@ class ShownNotifications @Inject constructor(@param:ApplicationContext private v
     override suspend fun onSignOut() = MessageNotifications.clear(context)
 }
 
-/** What was shown of a channel goes once it is closed to the reader (UL-1055): its name and its text. */
+/**
+ * What was shown of a channel goes once it is closed to the reader (UL-1055): its name and its text. With a refused workspace so does that of a
+ * channel which is not among the closed ones, since no list has had it (UL-1100): FCM shows a push itself in the background, and tells no more than
+ * the channel. One that nobody can place may be of the refused workspace and goes too, at the refusal and at the start of a process that has one.
+ */
 @Singleton
 class ClosedChannelNotifications @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val closedChannels: ClosedChannels,
+    private val messages: MessageRepository,
     @param:ApplicationScope private val scope: CoroutineScope,
 ) {
     fun start() {
@@ -37,6 +45,15 @@ class ClosedChannelNotifications @Inject constructor(
             closedChannels.ids.collect { ids ->
                 (ids - known).forEach { MessageNotifications.cancel(context, it) }
                 known = ids
+            }
+        }
+        scope.launch {
+            var known = emptyMap<String, Int>()
+            // By how often each was closed: one that opened and closed again unseen is news too.
+            closedChannels.workspaces.map { it.keys.associateWith(closedChannels::closingsOf) }.distinctUntilChanged().collect { refused ->
+                val isNews = refused.any { (slug, closings) -> known[slug] != closings }
+                known = refused
+                if (isNews) MessageNotifications.channels(context).filter { messages.isOfRefused(it) }.forEach { MessageNotifications.cancel(context, it) }
             }
         }
     }
@@ -92,6 +109,10 @@ object MessageNotifications {
 
     /** The one of a conversation, whoever showed it. */
     fun cancel(context: Context, channelId: String?) = NotificationManagerCompat.from(context).cancel(channelId, NOTIFICATION_ID)
+
+    /** The conversations that have one now, FCM's own included. */
+    fun channels(context: Context): List<String> = context.getSystemService(NotificationManager::class.java).activeNotifications
+        .filter { it.id == NOTIFICATION_ID }.mapNotNull { it.tag?.takeIf(PushExtras::isId) }
 
     /** Every shown one, FCM's own included: they name people and quote messages. */
     fun clear(context: Context) = NotificationManagerCompat.from(context).cancelAll()

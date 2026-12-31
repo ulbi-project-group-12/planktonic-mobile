@@ -9,11 +9,16 @@ import app.mobile.chats.SavedRepository
 import app.mobile.chats.SendResult
 import app.mobile.data.CreateFailure
 import app.mobile.data.local.MessageEntity
+import app.mobile.push.ClosedChannelNotifications
+import app.mobile.push.MessageNotifications
 import app.mobile.tasks.isRefusal
 import app.mobile.ui.chats.NewMessageState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -457,6 +462,129 @@ class WorkspaceRefusalTest {
         assertEquals(1, asked["${other[1]} send"])
     }
 
+    /** The open one, by a list that changed no choice, as that of an invitation. */
+    @Test
+    fun theOpenWorkspaceIsNotAskedAboutEitherWhenTheServerNoLongerListsIt() = world {
+        dropsLeft = true
+        memberOf -= "team"
+        people("team")
+        later(1)
+        process.workspaces.find("unknown")
+        assertEquals("team", current.slug.value)
+        assertEquals(setOf("team"), process.closed.goneWorkspaces.value)
+        later(60_000)
+        asked.clear()
+        later(3_600_000)
+        assertNull("$asked", asked["team projects"])
+        isClosed("team")
+        memberOf += "team"
+        process.workspaces.find("unknown")
+        later(60_000)
+        isClosed()
+    }
+
+    /** Room names what is stored, and then not which of the channels whose page is out are in a list. */
+    @Test
+    fun aChannelWhoseLookupFailedClosesWithTheNextTry() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val signIns = signedInStore().signIns
+        val closed = ClosedChannels()
+        val dao = FakeMessageDao().apply { listedFailure = java.io.IOException("Room") }
+        val api = FakeMessagesApi()
+        val workspaceApi = FakeWorkspaceApi().apply { members = { throw httpError(404, "{\"code\":\"workspace.not_found\"}") } }
+        val tasks = app.mobile.tasks.TaskRepository(SessionApi(FakeTasksApi()), SessionApi(FakeTasksApi()), signIns, scope)
+        val messages = app.mobile.chats.MessageRepository(
+            dao, SessionApi(api), SessionApi(workspaceApi), FakeCurrentUserDao(), FakeSendScheduler(), app.mobile.data.Clock { 0L }, signIns,
+            plaques = tasks.plaques, closedChannels = closed, tasks = tasks,
+        )
+        api.afterList = { kotlinx.coroutines.awaitCancellation() }
+        scope.launch { messages.refreshLatest("$CHANNEL") }
+        testScheduler.runCurrent()
+        runCatching { messages.refreshMembers("team") }
+        assertFalse("$CHANNEL" in closed)
+        assertEquals("still owed", setOf("team"), messages.unlisted.value)
+        dao.listedFailure = null
+        messages.closeUnlisted()
+        assertTrue("$CHANNEL" in closed)
+        assertEquals(emptySet<String>(), messages.unlisted.value)
+        scope.cancel()
+    }
+
+    /** A send looks at the workspace while its list lets the reader in: neither may break the other. */
+    @Test
+    fun aLookAtAWorkspaceThatOpensMeanwhileDoesNotFail() {
+        val ledger = ReactionLedger(closing = ClosedChannels())
+        val isOver = java.util.concurrent.atomic.AtomicBoolean()
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val looks = List(3) {
+            kotlin.concurrent.thread {
+                while (!isOver.get()) runCatching { ledger.listed("team", listOf("a"), askedAt = 0) }.onFailure(failure::set)
+            }
+        }
+        repeat(20_000) {
+            ledger.refuseWorkspace("team", listOf("a"))
+            ledger.listed("team", listOf("a"), ledger.nextMoment())
+        }
+        isOver.set(true)
+        looks.forEach { it.join() }
+        assertNull("${failure.get()}", failure.get())
+    }
+
+    /**
+     * FCM shows a push itself while the app is in the background, with no more than the channel in it: one of a channel that no list has had names
+     * and quotes it all the same. At the refusal, and in a process that starts with one.
+     */
+    @Test
+    fun theNotificationsOfARefusedWorkspaceGoAlsoOfAChannelThatNobodyKnows() = world {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        MessageNotifications.createChannel(context)
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        fun shown() = manager.activeNotifications.map { it.tag }.toSet()
+        fun show(vararg ids: String) = ids.forEach { MessageNotifications.show(context, "Ada", "secret", mapOf("type" to "message", "workspaceId" to "${idOf("team")}", "channelId" to it)) }
+        fun follow() = ClosedChannelNotifications(context, process.closed, process.messages, process.scope).start()
+        val new = "${idOf("team brand new")}"
+        val ofOther = "${other[0]}"
+        val opened = "${idOf("opened in other")}"
+        follow()
+        process.messages.noteOpened(opened, "other")
+        show("${team[0]}", new, ofOther, opened)
+        manager.notify("no channel", 0, android.app.Notification.Builder(context, MessageNotifications.CHANNEL).setSmallIcon(1).build())
+        later(1)
+        assertEquals(5, shown().size)
+        memberOf -= "team"
+        people("team")
+        later(1)
+        assertEquals(setOf(ofOther, opened, "no channel"), shown())
+
+        disconnect()
+        show("${team[0]}", new)
+        restart()
+        follow()
+        later(1)
+        assertEquals("the place of the opened one went with the process", setOf(ofOther, "no channel"), shown())
+
+        // Its own page has let the reader in since, and then another workspace is refused.
+        val back = "${idOf("team back")}"
+        process.messages.reactions.take("${team[0]}", emptyList(), process.messages.reactions.nextMoment())
+        show("${team[0]}")
+        memberOf -= "other"
+        people("other")
+        later(1)
+        assertEquals(setOf("no channel", "${team[0]}"), shown())
+        memberOf += listOf("team", "other")
+        list("other")
+        list("team")
+        later(1)
+        show(back)
+        later(1)
+        assertTrue(back in shown())
+        memberOf -= "team"
+        people("team")
+        later(1)
+        assertEquals(setOf("no channel"), shown())
+    }
+
     /** Nothing of it is here: the file does not grow with each workspace that was left. */
     @Test
     fun theFileForgetsAWorkspaceThatIsGone() {
@@ -856,6 +984,77 @@ class WorkspaceRefusalTest {
         assertTrue((process.chats.newMessage.value as NewMessageState.Ready).canSubmit)
     }
 
+    private fun WorkspaceRefusalWorld.sheet() = process.chats.newMessage.value as NewMessageState.Ready
+
+    /** "New message" is open, the workspace is back, and the read of its people waits for the gate. */
+    private fun WorkspaceRefusalWorld.peopleAreReadAgain(): CompletableDeferred<Unit> {
+        process.chats.startNewMessage()
+        later(1)
+        process.chats.togglePerson(sheet().members.single().userId)
+        disconnect()
+        memberOf -= "team"
+        list("team")
+        later(1)
+        memberOf += "team"
+        val gate = CompletableDeferred<Unit>()
+        gates["team members"] = gate
+        personOf = { "$it somebody new" }
+        asked.clear()
+        list("team")
+        later(1)
+        assertEquals(1, asked["team members"])
+        return gate
+    }
+
+    @Test
+    fun theRefusalOfAnotherWorkspaceLosesNoReadOfThePeople() = world {
+        val gate = peopleAreReadAgain()
+        memberOf -= "other"
+        people("other")
+        later(1)
+        isClosed("other")
+        gate.complete(Unit)
+        later(1)
+        assertEquals(listOf("team somebody new"), sheet().members.map { it.name })
+        assertEquals(1, asked["team members"])
+    }
+
+    /** The answer of the read may be older than what the press does, so it is read once more after that. */
+    @Test
+    fun aPressLosesNoReadOfThePeople() {
+        for (isPressLonger in listOf(true, false)) world {
+            val gate = peopleAreReadAgain()
+            val press = CompletableDeferred<Unit>()
+            gates["team open direct"] = press
+            answers["team open direct"] = { httpError(500) }
+            process.chats.submitNewMessage()
+            later(1)
+            gates.remove("team members")
+            for (each in if (isPressLonger) listOf(gate, press) else listOf(press, gate)) {
+                each.complete(Unit)
+                later(1)
+            }
+            assertEquals(listOf("team somebody new"), sheet().members.map { it.name })
+            assertEquals(1, sheet().picked.size)
+            assertFalse(sheet().opening)
+            assertEquals(2, asked["team members"])
+        }
+    }
+
+    /** Closed and opened again meanwhile: the new sheet has asked for itself. */
+    @Test
+    fun aReadOfAnEarlierSheetIsNotOwedToTheNextOne() = world {
+        val gate = peopleAreReadAgain()
+        process.chats.dismissNewMessage()
+        gates.remove("team members")
+        process.chats.startNewMessage()
+        later(1)
+        gate.complete(Unit)
+        later(1)
+        assertEquals(listOf("team somebody new"), sheet().members.map { it.name })
+        assertEquals(2, asked["team members"])
+    }
+
     /** Asked for before the refusal, and answered when the workspace is open again. */
     @Test
     fun peopleOfBeforeARefusalAreNotShown() = world {
@@ -929,6 +1128,30 @@ class WorkspaceRefusalTest {
         assertEquals(setOf(person) to null, ready.picked to ready.failed)
         assertFalse(ready.opening)
         assertEquals("one fresh read", 1, asked["team members"])
+    }
+
+    /** Refused and open again before the answer to the press, and the screen has heard of neither: the people are read all the same. */
+    @Test
+    fun aPressOfBeforeARefusalThatNobodySawReadsThePeopleAgain() = world {
+        disconnect()
+        process.chats.startNewMessage()
+        later(1)
+        process.chats.togglePerson(sheet().members.single().userId)
+        val old = CompletableDeferred<Unit>()
+        gates["team open direct"] = old
+        answers["team open direct"] = { httpError(500) }
+        process.chats.submitNewMessage()
+        later(1)
+        // In one step.
+        process.messages.reactions.refuseWorkspace("team", emptyList())
+        process.closed.onWorkspaceListed("team", emptyList(), process.closed.nextMoment())
+        personOf = { "$it somebody new" }
+        asked.clear()
+        old.complete(Unit)
+        later(1)
+        assertEquals(1, asked["team members"])
+        assertEquals(listOf("team somebody new") to null, sheet().members.map { it.name } to sheet().failed)
+        assertEquals(1, sheet().picked.size)
     }
 
     /** Neither the rows nor the failure of an older read show, and one read follows. */

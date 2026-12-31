@@ -1000,6 +1000,39 @@ class GroupOnceTest {
         return window
     }
 
+    /** Asked for before the workspace was refused (UL-1100): what was ticked stays, and the people are read again on the return. */
+    @Test
+    fun anAnswerOfBeforeARefusalOfTheWorkspaceKeepsTheSheet() {
+        // Open again before the answer comes, or after it. In the first case the screen hears of neither.
+        for (isShort in listOf(true, false)) once {
+            val ledger = app.mobile.chats.ReactionLedger(closing = closed)
+            val window = unlisted()
+            val picked = window.ready.picked
+            var reads = 0
+            val members = workspaceApi.members
+            workspaceApi.members = { reads++; members(it) }
+            val gate = CompletableDeferred<Unit>()
+            api.byId = {
+                gate.await()
+                server.read(it)
+            }
+            window.openEarlier()
+            ledger.refuseWorkspace("team", emptyList())
+            if (isShort) ledger.listed("team", emptyList(), ledger.nextMoment())
+            scope.runCurrent()
+            gate.complete(Unit)
+            scope.runCurrent()
+            assertNull(window.opened())
+            assertEquals(picked, window.ready.picked)
+            assertFalse(window.ready.opening)
+            if (!isShort) ledger.listed("team", emptyList(), ledger.nextMoment())
+            scope.runCurrent()
+            assertEquals("$isShort", 1, reads)
+            window.openEarlier()
+            assertEquals(server.made.single(), window.opened())
+        }
+    }
+
     @Test
     fun aGroupNoListNamesIsAskedForAndOpensWithItsPeople() = once {
         val window = unlisted()

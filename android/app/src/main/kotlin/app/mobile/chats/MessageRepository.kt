@@ -891,9 +891,9 @@ class MessageRepository @Inject constructor(
     private suspend fun closeStrangers(slug: String): Boolean {
         val stored = orNull { dao.storedUnlisted().map { it.lowercase() } }
         val read = reactions.read()
-        val unlisted = if (read.isEmpty()) emptySet() else orNull { dao.listedOf(read) }?.let { read - it.map(String::lowercase).toSet() }.orEmpty()
-        closeStrangers(stored.orEmpty() + unlisted, slug)
-        return stored != null
+        val unlisted = if (read.isEmpty()) emptySet() else orNull { dao.listedOf(read) }?.let { read - it.map(String::lowercase).toSet() }
+        closeStrangers(stored.orEmpty() + unlisted.orEmpty(), slug)
+        return stored != null && unlisted != null
     }
 
     private fun closeStrangers(channelIds: Collection<String>, slug: String? = null) =
@@ -925,6 +925,17 @@ class MessageRepository @Inject constructor(
      */
     suspend fun mayBeOfRefused(channelId: String): Boolean =
         closedChannels.workspaces.value.isNotEmpty() && !plaques.knowsPlace(channelId) && orNull { dao.workspaceOf(channelId) } == null
+
+    /**
+     * The channel, which may have nothing here, is of a refused workspace or may be: nobody can place it, or Room cannot say. Not one that a page
+     * has let in since. Changes nothing, unlike [isHeld].
+     */
+    suspend fun isOfRefused(channelId: String): Boolean {
+        if (closedChannels.workspaces.value.isEmpty()) return false
+        val id = channelId.lowercase()
+        val slug = orNull { dao.workspaceOf(id) } ?: plaques.placeOf(id)
+        return (slug == null || closedChannels.isRefusedWorkspace(slug)) && reactions.unasked(listOf(id), slug).isNotEmpty()
+    }
 
     /** Those of a refused workspace that were not closed with it, but for what a page has let in since. */
     private fun closeWith(slug: String, channelIds: List<String>) {

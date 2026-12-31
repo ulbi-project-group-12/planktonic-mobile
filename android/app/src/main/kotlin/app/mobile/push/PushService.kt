@@ -45,8 +45,9 @@ class PushService : FirebaseMessagingService() {
         // Only its members get one. At most a question that is out is asked again: a late push keeps no lost channel.
         channelId?.let(access::notePush)
         // Nothing of it shows until it is read again (UL-1055).
-        // Nor of a refused workspace, whose channel may be new here (UL-1100). A push is no read. A database that fails must not cost the notification.
-        val slug = target?.takeIf { closedChannels.workspaces.value.isNotEmpty() }
+        // Nor of a refused workspace, whose channel may be new here (UL-1100). A push is no read. Looked up also when none is refused: one may be
+        // by the time this is shown. A database that fails must not cost the notification.
+        val slug = target
             ?.let { runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { workspaces.slugOf(it.workspaceId) } } }.getOrNull() }
         fun isClosed() = channelId != null && channelId in closedChannels || slug != null && closedChannels.isRefusedWorkspace(slug)
         if (isClosed()) return
