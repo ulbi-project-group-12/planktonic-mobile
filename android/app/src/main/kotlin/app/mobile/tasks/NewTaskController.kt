@@ -386,7 +386,7 @@ class NewTaskController(
                     val refusal = store.state.value.cards[route.taskKey]?.failure
                     // The answer to a read from before the press says nothing. Let into the project since: the refusal may be the older news.
                     if (refusal?.isLoss == true && store.isCardRefused(route, asked) && store.returns(route.projectKey) == returns) attempt.earlierIsGone(id)
-                    else change { it.copy(failure = if (store.cardFailure(route) == TaskFailure.OFFLINE) NewTaskFailure.NOT_OPENED_OFFLINE else NewTaskFailure.NOT_OPENED) }
+                    else change { it.copy(failure = if (store.cardFailure(route, asked) == TaskFailure.OFFLINE) NewTaskFailure.NOT_OPENED_OFFLINE else NewTaskFailure.NOT_OPENED) }
                     return false
                 }
             }

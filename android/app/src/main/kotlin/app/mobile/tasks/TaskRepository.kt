@@ -513,8 +513,8 @@ class WorkspaceTaskStore internal constructor(
     private val cardRefusals = mutableMapOf<String, Int>()
     private var cardAsks = 0
 
-    /** What the last failed read of a card ended with, whatever its screen says. */
-    private val cardFailures = mutableMapOf<String, TaskFailure>()
+    /** What the last failed read of a card ended with, whatever its screen says, and its number in the order of asking. */
+    private val cardFailures = mutableMapOf<String, Pair<Int, TaskFailure>>()
 
     /** How often the reader was let into each project. */
     private val returns = mutableMapOf<String, Int>()
@@ -570,7 +570,8 @@ class WorkspaceTaskStore internal constructor(
     /** Whether a read of this card that was asked after the first [asked] ones was refused. */
     fun isCardRefused(route: TaskRoute, asked: Int): Boolean = synchronized(lock) { (cardRefusals[route.taskKey] ?: 0) > asked }
 
-    fun cardFailure(route: TaskRoute): TaskFailure? = synchronized(lock) { cardFailures[route.taskKey] }
+    /** How a read of this card that was asked after the first [asked] ones failed. */
+    fun cardFailure(route: TaskRoute, asked: Int): TaskFailure? = synchronized(lock) { cardFailures[route.taskKey]?.takeIf { it.first > asked }?.second }
 
     fun returns(projectKey: String): Int = synchronized(lock) { returns[projectKey] ?: 0 }
 
@@ -1054,7 +1055,7 @@ class WorkspaceTaskStore internal constructor(
                         synchronized(lock) {
                             val failure = TaskFailure.of(error)
                             if (failure.isLoss) cardRefusals[route.taskKey] = ask
-                            cardFailures[route.taskKey] = failure
+                            cardFailures[route.taskKey] = ask to failure
                             val loss = projectLossOf(error)
                             askedIn[read] = ANSWERED
                             if (loss != null) {
