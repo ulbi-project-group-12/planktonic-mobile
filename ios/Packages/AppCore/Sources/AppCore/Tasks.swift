@@ -458,9 +458,11 @@ public final class TaskStore {
     }
 
     /// The refusal of a read or a save whose answer is not used, as the workspace was refused, or the project lost, after it was
-    /// asked for. It still says that the reader is out of the project, unless something asked later let them in.
+    /// asked for. It still says that the reader is out of the project, unless something asked later let them in. The
+    /// project can be open all the same, when only the task was lost.
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
         guard isLive, failure.isLoss, failure != .taskGone, !isOutdated(projectKey, askedAt: askedAt) else { return }
+        guard block(of: projectKey) != nil else { return projectRefused(projectKey, failure, askedAt: askedAt) }
         shut(projectKey, reason: failure, askedAt: askedAt)
     }
 
@@ -1176,8 +1178,10 @@ public final class NewTask: Identifiable {
     private var sourceBlock: Failure? { attempt.unanswered.isEmpty ? source?.block : nil }
 
     /// The reader has lost where the task would go.
-    private var lostPlace: Failure? {
-        switch store.block(of: projectKey ?? "") {
+    private var lostPlace: Failure? { loss(of: projectKey ?? "") }
+
+    private func loss(of projectKey: String) -> Failure? {
+        switch store.block(of: projectKey) {
         case nil: nil
         case .workspaceGone?: .workspaceGone
         case .forbidden?: .forbidden
@@ -1333,8 +1337,8 @@ public final class NewTask: Identifiable {
     private func refused(_ error: any Error, in projectKey: String, askedAt: Int) {
         if error.isHeldBack {
             // The first sending was refused for its token. `block` says why there was no other one, unless that is
-            // over already.
-            failure = block == nil ? .refused : nil
+            // over already, or was of a project that is not offered any more.
+            failure = block == nil ? loss(of: projectKey) ?? .refused : nil
         } else if error.apiError?.code == "task.source_message_forbidden" {
             failure = .sourceGone
         } else if let status = error.apiError?.status {
@@ -1396,9 +1400,10 @@ public final class NewTask: Identifiable {
     private func create(_ content: NewTaskContent, key: String) async throws -> TaskItem {
         let (client, slug, message) = (store.client, store.workspaceSlug, source?.message.id)
         // Without a message it leaves also after a switch of the workspace: the person pressed it. Not for a project that
-        // was lost before the switch.
+        // was lost before the switch. It is the one that was sent to: the form has none once that is not offered.
         let mayLeave: @Sendable () async -> Bool = { @MainActor in
-            self.block == nil && (self.source == nil || self.store.isLive)
+            self.store.block(of: content.projectKey) == nil && self.sourceBlock == nil
+                && (self.source == nil || self.store.isLive)
         }
         let post = Departure.$mayLeave.withValue(mayLeave) {
             Task {

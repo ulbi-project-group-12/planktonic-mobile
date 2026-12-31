@@ -113,6 +113,10 @@ private actor AccessServer {
         release(at: index)
         return true
     }
+    /// What is held gets another answer.
+    func refuseHeld(_ answer: (Int, String)) {
+        held = held.map { Held(path: $0.path, step: $0.step, answer: answer, end: $0.end) }
+    }
     func release(at index: Int) {
         let one = held.remove(at: index)
         one.end.resume(returning: one.answer)
@@ -598,6 +602,54 @@ struct TaskAccessTests {
         await world.mendReads()
         await store.readList("WEB").value
         #expect(await until { world.isShown(store) && store.block(of: "WEB") == nil })
+    }
+
+    /// The card alone was not found while a save was out, so the other rows stay. Then the project is refused to the save.
+    @Test(arguments: [403, 404])
+    func aSaveOfATaskThatIsGoneStillClosesTheProject(status: Int) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update { $0.holds = { $0 == "PATCH" } }
+        let save = store.save(.title("Typed"), of: web, seen: try #require(store.item(web)))
+        #expect(await until { await world.server.held.count == 1 })
+        await world.server.update { $0.once[cardPath] = refusal(404, "task.not_found") }
+        await store.readCard(web).value
+        #expect(store.rows("WEB") == [] && store.item(web) == nil && store.block(of: "WEB") == nil)
+        // The answer of the save was made when it came in.
+        await world.breakReads()
+        await world.server.update {
+            $0.instead[projectsPath] = (503, "{}")
+            $0.holds = { _ in false }
+            $0.refuseHeld(refusal(status, status == 403 ? "task.write_forbidden" : "project.not_found"))
+        }
+        await world.server.release("PATCH")
+        await save?.value
+        #expect(await world.settled())
+        #expect(world.isHidden(store) && store.block(of: "WEB") == (status == 403 ? .forbidden : .projectGone))
+        #expect(store.draft(of: .title, web)?.text == "Typed" && store.edit(of: .title, web) == nil)
+        await world.mendReads()
+        await store.readList("WEB").value
+        #expect(await until { store.rows("WEB")?.count == 1 })
+    }
+
+    /// Of the account: the lists, Saved and "My work" say nothing of the workspace then.
+    @Test(arguments: Source.allCases, ["auth.email_not_verified", "platform.blocked", "impersonation.read_only"])
+    func aRefusalOfTheAccountElsewhereTakesNothing(source: Source, code: String) async throws {
+        let world = AccessWorld()
+        let store = try await world.opened()
+        await world.server.update { $0.instead[minePath] = (200, mineRow) }
+        await store.myWork.readTasks().value
+        await world.server.update {
+            for path in [projectsPath, savedPath, minePath] { $0.instead[path] = refusal(403, code) }
+        }
+        let before = await world.server.asked.count
+        await ask(source, world)
+        #expect(await world.settled())
+        #expect(!store.isRefused && !store.myWork.isRefused && world.isShown(store) && store.block(of: "WEB") == nil)
+        #expect(store.myWork.tasks?.count == 1)
+        #expect(store.myWork.tasksFailure == (source == .mine ? .unavailable : nil))
+        // Nothing is read again for it.
+        #expect(await world.server.asked.count <= before + 4)
     }
 
     /// Nothing of the project is here, and a new task was meant for it.
@@ -1098,7 +1150,11 @@ private final class AccessChaos {
     private var projectProof = 0
     /// The newest good answer of each read.
     private var good: [String: Int] = [:]
+    /// When the newest question was asked that found the task gone, and not the project.
+    private var taskGoneAt = 0
     private var hadRows = true
+    /// How often a refusal closed the project since somebody asked for it: the list is read by itself for the first only.
+    private var closings = 0
     /// The answer that went in this step was the list's own.
     private var listAnswered = false
     private var seenTold = 0
@@ -1151,11 +1207,12 @@ private final class AccessChaos {
         let list = good[listPath] ?? 0
         let card = good[cardPath] ?? 0
         if hasRows, list < closedAt { return "rows of \(list) after \(closedAt)" }
+        if hasItem, max(list, card) < taskGoneAt { return "a card of \(card) after its task was gone at \(taskGoneAt)" }
         if hasItem, max(list, card) < closedAt { return "a card of \(card) after \(closedAt)" }
         if store.columns["WEB"]?.items != nil, good[columnsPath, default: 0] < closedAt { return "columns" }
         if store.people["WEB"]?.items != nil, good[peoplePath, default: 0] < closedAt { return "people" }
-        // One read of the list always follows, so a stray refusal costs no more than that.
-        if hadRows, !hasRows, !listAnswered, await !world.server.held.contains(where: { $0.path == listPath }) {
+        // One read of the list follows, so a stray refusal costs no more than that.
+        if hadRows, !hasRows, !listAnswered, closings < 2, await !world.server.held.contains(where: { $0.path == listPath }) {
             return "nobody asks for the list"
         }
         if let typed, store.edit(of: .title, web)?.value != .title(typed), store.draft(of: .title, web)?.text != typed {
@@ -1182,12 +1239,16 @@ private final class AccessChaos {
         log.append("\(step) \(one.path.split(separator: "/").last!) of \(one.step): \(status)")
         let (rows, item) = (hasRows, hasItem)
         let isOwn = Self.own.contains(one.path)
-        let isRefusal = status == 403 || status == 404
+        let isOfTask = one.answer.1.contains("task.not_found")
+        let isRefusal = (status == 403 || status == 404) && !isOfTask
         let isOfWorkspace = one.path == savedPath || one.path == minePath
         let proof = isOfWorkspace ? workspaceProof : projectProof
         // In one step with the proof, the order of the two is the app's to tell.
         let mayClose = isRefusal && one.step > proof
         if mayClose { closedAt = max(closedAt, one.step) }
+        if isRefusal, one.step >= proof, !isOfWorkspace { closings += 1 }
+        // One from before a loss is not used.
+        if isOfTask, one.step > closedAt { taskGoneAt = max(taskGoneAt, one.step) }
         listAnswered = one.path == listPath
         if status == 200 {
             if isOwn {
@@ -1203,7 +1264,7 @@ private final class AccessChaos {
         // A refusal can ask for the lists, which say what is true now.
         if !isRefusal || one.step < shown && one.step < proof, await world.server.place == .member {
             #expect(!rows || hasRows, "the rows went; \(text)")
-            #expect(!item || hasItem, "the card went; \(text)")
+            #expect(!item || hasItem || isOfTask, "the card went; \(text)")
         }
     }
 
@@ -1211,32 +1272,48 @@ private final class AccessChaos {
         step += 1
         let step = step
         await world.server.update { $0.step = step }
-        switch pick(30) {
+        switch pick(34) {
+        case 30, 31:
+            log.append("\(step) the next save is refused")
+            let answer = refusal(isAdmin ? 403 : 404, isAdmin ? "task.write_forbidden" : "project.not_found")
+            await world.server.update { $0.once["PATCH"] = answer }
+        case 32, 33:
+            log.append("\(step) the task is gone")
+            closings = 0
+            await world.server.update { $0.once[cardPath] = refusal(404, "task.not_found") }
+            store.readCard(web)
         case 0, 1:
             let place = isAdmin ? [Place.adminOutside, .workspaceGone][pick(2)] : [Place.outside, .goneAfterTheList, .workspaceGone][pick(3)]
             log.append("\(step) \(place)")
             await world.server.update { $0.place = place }
             if place != .workspaceGone, pick(2) == 0 {
                 log.append("told")
-                closedAt = step
+                (closedAt, closings) = (step, 0)
                 await world.membership("removed")
             }
         case 2, 3, 4:
             log.append("\(step) member")
             await world.server.update { $0.place = .member }
-            if pick(2) == 0 { await world.membership("added") }
+            if pick(2) == 0 {
+                closings = 0
+                await world.membership("added")
+            }
         case 5, 6:
             log.append("\(step) lists")
+            closings = 0
             await world.directory.reload()
         case 7:
             log.append("\(step) reconnect")
+            closings = 0
             store.refresh()
         case 8, 9:
             log.append("\(step) read")
+            closings = 0
             store.readList("WEB")
             store.readCard(web)
         case 10:
             log.append("\(step) pickers")
+            closings = 0
             store.readColumns("WEB")
             store.readPeople("WEB")
         case 11, 12:
@@ -1317,6 +1394,12 @@ private final class AccessChaos {
         await drain()
         await world.directory.reload()
         await drain()
+        // A task that was not found is asked for again only when somebody asks.
+        if store.failure(web) == .taskGone || store.rows("WEB") == [] {
+            store.readList("WEB")
+            store.readCard(web)
+            await drain()
+        }
         #expect(await until { hasRows && hasItem && !store.isRefused && store.block(of: "WEB") == nil }, text)
         // Pickers that failed for another reason are read with the card.
         store.readCard(web)

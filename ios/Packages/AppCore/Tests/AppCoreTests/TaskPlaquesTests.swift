@@ -673,6 +673,52 @@ struct TaskPlaquesTests {
         #expect(await world.server.count(.page) == pages + 1)
     }
 
+    /// The page of the messages still fails: an event tells which task there is, not that the reader may see it.
+    @Test func anEventAfterARefusalOfTheWorkspaceShowsNothingBeforeAPage() async {
+        let world = await PlaqueWorld()
+        await world.server.update { $0.pageFailure = 503 }
+        world.store.workspaceRefused(askedAt: SavedOrder.next())
+        await world.hear(await world.server.make(from: 2).created)
+        // A message that comes by itself has no page either.
+        let seq = await world.server.addMessage()
+        await world.hear(event("message:new", #"{"message":\#(await world.server.wire(seq))}"#))
+        await world.hear(await world.server.make(from: seq, "New").created)
+        await world.settle()
+        #expect(world.plaques(2) == [] && world.plaques(seq) == [])
+        // The workspace is back by another read, which is no page.
+        await world.store.myWork.readTasks().value
+        await world.settle()
+        #expect(!world.store.isRefused && world.plaques(2) == [] && world.plaques(seq) == [])
+        await world.server.update { $0.pageFailure = nil }
+        #expect(await until {
+            world.clock.advance(by: .seconds(60))
+            return world.plaques(2) == ["WEB-1 Fix it TODO"] && world.plaques(seq) == ["WEB-2 New TODO"]
+        })
+        await world.settle()
+        // From here an event is enough again.
+        let pages = await world.server.count(.page)
+        let next = await world.server.addMessage()
+        await world.hear(event("message:new", #"{"message":\#(await world.server.wire(next))}"#))
+        await world.hear(await world.server.make(from: next, "Next").created)
+        #expect(world.plaques(next) == ["WEB-3 Next TODO"])
+        await world.settle()
+        #expect(await world.server.count(.page) == pages)
+    }
+
+    /// The message had no task, so nothing of it was read again when the workspace came back.
+    @Test func anEventAfterTheReturnOfTheWorkspaceAsksForThePage() async {
+        let world = await PlaqueWorld()
+        world.store.workspaceRefused(askedAt: SavedOrder.next())
+        await world.store.myWork.readTasks().value
+        await world.settle()
+        #expect(!world.store.isRefused)
+        let pages = await world.server.count(.page)
+        await world.hear(await world.server.make(from: 2).created)
+        #expect(await until { world.plaques(2) == ["WEB-1 Fix it TODO"] })
+        await world.settle()
+        #expect(await world.server.count(.page) == pages + 1)
+    }
+
     @Test func aProjectMissingInTheListTakesItsPlaques() async {
         let world = await PlaqueWorld { await $0.make(from: 2) }
         await world.server.update { ($0.isMember, $0.listsProject) = (false, false) }
@@ -1063,6 +1109,33 @@ struct TaskPlaquesTests {
         if loss == "archived" { #expect(sheet.block == .channelArchived) }
     }
 
+    /// The sheet of a message no longer offers the picked project when it is lost. The task that waits for a token was
+    /// written for it all the same.
+    @Test(arguments: [true, false])
+    func theRepeatAfterAnOldTokenDoesNotLeaveForALostProject(isListed: Bool) async throws {
+        let world = await PlaqueWorld(in: direct)
+        await world.server.update { $0.expired = 1 }
+        await world.server.hold(.refresh)
+        let sheet = try world.sheet()
+        sheet.title = "Typed"
+        sheet.pick("WEB")
+        let submit = Task { await sheet.submit(opening: world.navigation) }
+        await world.waits(.refresh)
+        await world.server.update { ($0.isMember, $0.listsProject) = (false, isListed) }
+        await world.directory.load(workspace: "team")
+        #expect(sheet.projectKey == nil && world.store.block(of: "WEB") != nil)
+        await world.server.release()
+        #expect(await !submit.value)
+        #expect(await world.server.count(.create) == 1)
+        // The message can be read, so another project can be picked. The reason is the lost one.
+        #expect(sheet.title == "Typed" && sheet.block == nil && sheet.failure == (isListed ? .forbidden : .projectGone))
+        await world.server.update { $0.isMember = true }
+        sheet.pick("OPS")
+        #expect(sheet.failure == nil)
+        #expect(await sheet.submit(opening: world.navigation))
+        #expect(await world.server.tasks.map(\.project) == ["OPS"])
+    }
+
     /// It was gone when the repeat was to leave, and is there again when the sheet hears of it.
     @Test func aRepeatThatWasHeldBackSaysSoWhenItsReasonIsOver() async throws {
         let world = await PlaqueWorld()
@@ -1241,8 +1314,10 @@ private final class PlaqueModel {
     var random: SeededRandom
     var log: [String] = []
     /// Sent and not heard yet. Those of tasks come in any order.
-    var events: [(event: SocketEvent, made: (key: String, seq: Int)?, key: String, version: Int)] = []
-    var memberships: [Bool] = []
+    var events: [(event: SocketEvent, made: (key: String, seq: Int)?, key: String, version: Int, number: Int)] = []
+    /// [after]: how many events of tasks the server had sent before.
+    var memberships: [(added: Bool, after: Int)] = []
+    var sent = 0
     /// Whose creation was told already.
     var known: Set<String> = ["WEB-1", "WEB-2"]
     var isMember = true
@@ -1259,6 +1334,10 @@ private final class PlaqueModel {
     /// The same for the channel, when it left the lists.
     var channelLostAt: Int?
     var isUnlisted = false
+    /// The same for the workspace, when it was refused to some call.
+    var workspaceLostAt: Int?
+    /// The number of requests when the lists said that the reader is out of the project; nil once that may be over.
+    var outsideAt: Int?
     /// The number of requests when the app knew that the channel is archived; nil while it is not.
     var archivedAt: Int?
     /// Messages 1 to 4 are there from the start.
@@ -1289,7 +1368,8 @@ private final class PlaqueModel {
         // Only a member hears of it.
         guard isMember, !isDown else { return }
         let from = made ? task.message.map { (task.key, $0) } : nil
-        events.append((made ? task.created : task.updated(), from, task.key, task.version))
+        sent += 1
+        events.append((made ? task.created : task.updated(), from, task.key, task.version, sent))
         if pick(0..<10) == 0 { events.append(events[events.count - 1]) }
     }
 
@@ -1302,7 +1382,21 @@ private final class PlaqueModel {
         titles += 1
         let title = "t\(titles)"
         let server = world.server
-        switch pick(0..<100) {
+        switch pick(0..<108) {
+        case 100..<102:
+            hadLoss = true
+            expected = [:]
+            log.append("workspace refused")
+            workspaceLostAt = await server.serial
+            world.store.workspaceRefused(askedAt: SavedOrder.next())
+        case 102..<105:
+            log.append("the lists")
+            await world.directory.load(workspace: "team")
+            await world.settle()
+            if !isMember { outsideAt = await server.serial }
+        case 105..<108:
+            log.append("the next token is too old")
+            await server.update { $0.expired = 1 }
         case 0..<8:
             let task = await server.make(from: chance(40) ? newest : pick(1..<(newest + 1)), title)
             log.append("made \(task.key) from \(task.message!) \(title)")
@@ -1314,11 +1408,7 @@ private final class PlaqueModel {
             send(task, made: false)
         case 20..<40:
             guard !events.isEmpty, !isDown else { break }
-            let next = events.remove(at: pick(0..<events.count))
-            log.append("heard \(next.made == nil ? "change" : "creation") of \(next.key) v\(next.version)")
-            heard[next.key] = max(heard[next.key] ?? 0, next.version)
-            if let made = next.made, !hadLoss { expected[made.key] = made.seq }
-            await world.hear(next.event)
+            await hear(events.remove(at: pick(0..<events.count)))
         case 40..<66:
             let count = await server.waiting()
             guard count > 0 else { break }
@@ -1362,15 +1452,19 @@ private final class PlaqueModel {
             sheets.append((sheet, Task { await sheet.submit(opening: world.navigation) }))
         case 84..<89:
             isMember.toggle()
+            outsideAt = nil
             hadLoss = true
             expected = [:]
             log.append(isMember ? "a member again" : "no member")
             // The channel is public in half of the runs: it stays without the membership.
             await server.update { [isMember, seed] in ($0.isMember, $0.listsProject) = (isMember, isMember || seed % 2 == 0) }
-            if !isDown { memberships.append(isMember) }
+            if !isDown { memberships.append((isMember, sent)) }
         case 89..<94:
             guard !memberships.isEmpty, !isDown else { break }
-            let added = memberships.removeFirst()
+            let (added, after) = memberships.removeFirst()
+            // One socket: nothing from before the return is heard after it.
+            if added { for next in events where next.number <= after { await hear(next) } }
+            if added { events.removeAll { $0.number <= after } }
             log.append("heard \(added ? "added" : "removed")")
             if !added { lostAt = await server.serial }
             await world.membership(added ? "project:added" : "project:removed")
@@ -1407,8 +1501,16 @@ private final class PlaqueModel {
         await noteOwn()
         for _ in 0..<pick(0..<12) { await Task.yield() }
         if let archivedAt { try check(await server.lastCreate <= archivedAt, "a task was sent from an archived channel") }
+        if let outsideAt { try check(await server.lastCreate <= outsideAt, "a task was sent to a lost project") }
         try checkShown(
             told: await server.told, pages: await server.toldPages, versions: await server.versions)
+    }
+
+    private func hear(_ next: (event: SocketEvent, made: (key: String, seq: Int)?, key: String, version: Int, number: Int)) async {
+        log.append("heard \(next.made == nil ? "change" : "creation") of \(next.key) v\(next.version)")
+        heard[next.key] = max(heard[next.key] ?? 0, next.version)
+        if let made = next.made, !hadLoss { expected[made.key] = made.seq }
+        await world.hear(next.event)
     }
 
     private func reconnect() async {
@@ -1434,6 +1536,11 @@ private final class PlaqueModel {
                         pages.contains { $0 > channelLostAt },
                         "\(task.key) shows and no page was read since the channel was lost")
                 }
+                if let workspaceLostAt {
+                    try check(
+                        pages.contains { $0 > workspaceLostAt },
+                        "\(task.key) shows and no page was read since the workspace was refused")
+                }
                 if let lostAt {
                     try check(told.contains { $0 > lostAt }, "\(task.key) shows and nothing was read since the loss")
                 }
@@ -1455,11 +1562,15 @@ private final class PlaqueModel {
         if !isMember {
             isMember = true
             await server.update { ($0.isMember, $0.listsProject) = (true, true) }
-            memberships.append(true)
+            memberships.append((true, sent))
         }
         await server.update { ($0.channelRefusal, $0.archived) = (nil, false) }
         if archivedAt != nil { await world.directory.load(workspace: "team") }
-        for added in memberships { await world.membership(added ? "project:added" : "project:removed") }
+        for (added, after) in memberships {
+            if added { for next in events where next.number <= after { await hear(next) } }
+            if added { events.removeAll { $0.number <= after } }
+            await world.membership(added ? "project:added" : "project:removed")
+        }
         // Everything that is out ends, new requests too.
         await server.release()
         for (_, submit) in sheets { _ = await submit.value }

@@ -128,6 +128,11 @@ public final class MyWorkStore {
     /// When the last read of each half was asked for.
     @ObservationIgnored private var tasksOut = 0
     @ObservationIgnored private var mentionsOut = 0
+    /// When a loss last cut the rows, and whether the read that was out then has to be followed by another one.
+    @ObservationIgnored private var tasksCutAt = 0
+    @ObservationIgnored private var mentionsCutAt = 0
+    @ObservationIgnored private var tasksOwed = false
+    @ObservationIgnored private var mentionsOwed = false
     @ObservationIgnored private var mentionsRun: Task<Void, Never>?
     @ObservationIgnored private var mentionsWanted = false
     @ObservationIgnored private var moreWanted = false
@@ -347,11 +352,15 @@ public final class MyWorkStore {
         takeLost(rereads: rereads)
     }
 
-    /// Asks again what the loss of a project has cut. A read that is out does it: it asks once more by itself if it was
-    /// asked before the loss. Not so an older page.
+    /// Asks again what the loss of a project has cut. A read that is out does it: if it was asked before the loss it asks
+    /// once more by itself, also when it fails. Not so an older page.
     func readCut() {
-        if tasksAreCut, tasksRun == nil { readTasks() }
-        if mentionsAreCut, mentionsRun == nil || loadingMore { readMentions() }
+        if tasksAreCut {
+            if tasksRun == nil { readTasks() } else { tasksOwed = tasksOut < tasksCutAt }
+        }
+        if mentionsAreCut {
+            if mentionsRun == nil || loadingMore { readMentions() } else { mentionsOwed = mentionsOut < mentionsCutAt }
+        }
     }
 
     func taskLost(_ taskKey: String) {
@@ -375,14 +384,14 @@ public final class MyWorkStore {
         if let rows = tasks {
             let left = rows.filter { !isLost($0, since: tasksAskedAt) }
             if left.count < rows.count {
-                (tasks, tasksAreCut) = (left, true)
+                (tasks, tasksAreCut, tasksCutAt) = (left, true, SavedOrder.next())
                 if rereads { readTasks() }
             }
         }
         if let rows = mentions {
             let left = rows.filter { !isLost($0, since: mentionsAskedAt[$0.id] ?? 0) }
             if left.count < rows.count {
-                (mentions, mentionsAreCut) = (left, true)
+                (mentions, mentionsAreCut, mentionsCutAt) = (left, true, SavedOrder.next())
                 if rereads { readMentions() }
             }
         }
@@ -483,7 +492,7 @@ public final class MyWorkStore {
     private func performTasks() async {
         guard isLive else { return }
         let askedAt = SavedOrder.next()
-        tasksOut = askedAt
+        (tasksOut, tasksOwed) = (askedAt, false)
         let (client, slug) = (ticket.client, workspaceSlug)
         let result = await ask(askedAt: askedAt, by: clock.now + Self.limit) {
             try await client.taskListMine(path: .init(slug: slug)).ok.body.json.map { MyTask($0) }
@@ -509,7 +518,9 @@ public final class MyWorkStore {
             if wasRefused, mentions == nil, mentionsRun == nil || mentionsOut < refusedAt { readMentions() }
         case .failure(let error):
             if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
-            if !isRefused, askedAt > refusedAt { tasksFailure = TaskFailure(error) }
+            guard !isRefused, askedAt > refusedAt else { return }
+            tasksFailure = TaskFailure(error)
+            if tasksOwed { tasksWanted = true }
         }
     }
 
@@ -550,7 +561,7 @@ public final class MyWorkStore {
     private func performMentions() async {
         guard isLive else { return }
         let askedAt = SavedOrder.next()
-        mentionsOut = askedAt
+        (mentionsOut, mentionsOwed) = (askedAt, false)
         var rows: [MyMention] = []
         var seen: Set<String> = []
         var cursor: String?
@@ -570,7 +581,9 @@ public final class MyWorkStore {
                 read += 1
             case .failure(let error):
                 if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
-                if !isRefused, isCurrentQuestion(askedAt) { mentionsFailure = TaskFailure(error) }
+                guard !isRefused, isCurrentQuestion(askedAt) else { return }
+                mentionsFailure = TaskFailure(error)
+                if mentionsOwed { mentionsWanted = true }
                 return
             }
         } while read < pages && cursor != nil

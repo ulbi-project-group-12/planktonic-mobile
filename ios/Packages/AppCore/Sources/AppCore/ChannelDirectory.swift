@@ -727,8 +727,10 @@ public final class ChannelDirectory {
         for feed in feeds.values { feed.typing.clear() }
     }
 
-    /// The server says that the reader is not in the workspace.
-    nonisolated static func isRefusal(_ error: any Error) -> Bool { [403, 404].contains(error.apiError?.status) }
+    /// The server says that the reader is not in the workspace. A 403 of the account says nothing of it.
+    nonisolated static func isRefusal(_ error: any Error) -> Bool {
+        [403, 404].contains(error.apiError?.status) && !error.isOfAccount
+    }
 
     /// Known to be online now. False says nothing: the person is offline, or it is not known.
     public func isOnline(_ userID: String) -> Bool { presence?.isOnline(userID) == true }

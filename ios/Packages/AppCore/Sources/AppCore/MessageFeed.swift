@@ -499,11 +499,13 @@ public final class MessageFeed: ComposerDraft {
     }
 
     /// A task was made from a message: `task:created`, or with [asked] the answer to its creation. If its
-    /// project was lost and not read since, a page has to say whether it may show.
+    /// project or the workspace was lost and not read since, a page has to say whether it may show.
     func noteTask(_ key: String, madeFrom messageID: String, asked: Int? = nil) {
         guard !retired else { return }
         tasks.add(key, to: messageID, asked: asked)
-        if let task = tasks.ledger.task(key), !tasks.ledger.shows(task, asked: tasks.ledger.moment) {
+        if let task = tasks.ledger.task(key),
+            tasks.awaitsPage(messageID) || !tasks.ledger.shows(task, asked: tasks.ledger.moment)
+        {
             rereadTasks(of: [messageID.lowercased()])
         }
     }

@@ -651,7 +651,17 @@ struct MyWorkTests {
         await projects.readList("WEB").value
         #expect(projects.rows("WEB") != nil)
         await world.server.update { $0.webTasks = (503, "{}") }
-        let no = refusal(status)
+        await ask(what, refusal(status), world)
+        #expect(await until { store.isRefused })
+        #expect(store.tasks == nil && store.mentions == nil)
+        #expect(projects.isRefused && projects.rows("WEB") == nil)
+        await store.refresh().value
+        #expect(!projects.isRefused)
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+    }
+
+    /// Every read of the workspace fails, and that of [what] with [no].
+    private func ask(_ what: Asked, _ no: (Int, String), _ world: WorkWorld) async {
         await world.server.update {
             for one in Asked.allCases { $0.others[one.path] = (503, "{}") }
             $0.others[what.path] = no
@@ -659,7 +669,7 @@ struct MyWorkTests {
         switch what {
         case .saved, .savedNames: await world.directory.savedMessages()?.load()
         case .search:
-            let search = try #require(world.directory.search)
+            let search = world.directory.search!
             search.text = "hello"
             await search.submit()?.value
         case .authors: await world.directory.search?.loadMembers()?.value
@@ -669,12 +679,21 @@ struct MyWorkTests {
             await form?.load()
         case .role: world.directory.feed(for: direct, authorID: me)?.changes.refreshModeration()
         }
-        #expect(await until { store.isRefused })
-        #expect(store.tasks == nil && store.mentions == nil)
-        #expect(projects.isRefused && projects.rows("WEB") == nil)
-        await store.refresh().value
-        #expect(!projects.isRefused)
-        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+    }
+
+    /// A 403 of the account is of no workspace.
+    @Test(arguments: Asked.allCases, ["auth.email_not_verified", "platform.blocked", "impersonation.read_only"])
+    func aRefusalOfTheAccountToAnotherReadClosesNothing(what: Asked, code: String) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        func asked() async -> Int { await world.transport.sent.count { $0.path.prefix { $0 != "?" } == what.path } }
+        let before = await asked()
+        await ask(what, (403, #"{"statusCode":403,"code":"\#(code)","message":"No"}"#), world)
+        #expect(await until { await asked() > before })
+        await quiet()
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.mentions?.count == 1)
+        #expect(world.directory.tasks?.isRefused == false)
+        #expect(await asked() <= before + 2)
     }
 
     /// Only the workspace's own code is of the reader; the others are of the people picked.
@@ -769,6 +788,77 @@ struct MyWorkTests {
         await held.value
         #expect(await until { !store.isReading && store.shownMentions?.count == 1 })
         #expect(await world.reads(mentionsPath) == before + 1)
+    }
+
+    /// A read is out when the project is lost, and fails: one more is asked for what the loss has cut. None when that read
+    /// was asked after the loss, or succeeds.
+    @Test(arguments: [tasksPath, mentionsPath], [503, 200])
+    func aReadFromBeforeALossThatFailsIsAskedAgain(path: String, status: Int) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let isTasks = path == tasksPath
+        func read() -> Task<Void, Never> { isTasks ? store.readTasks() : store.readMentions() }
+        for isAskedAfter in [false, true] {
+            await world.server.update {
+                $0.projects = ["API"]
+                if isTasks { $0.tasks = (status, status == 200 ? json(taskJSON("API", 1)) : "{}") } else {
+                    $0.mentions = (status, status == 200 ? pageJSON([]) : "{}")
+                }
+            }
+            let before = await world.reads(path)
+            let gate = await world.server.hold(path)
+            var held: Task<Void, Never>?
+            if !isAskedAfter {
+                held = read()
+                await gate.arrived.untilRaised()
+            }
+            // As for a refused save: "My work" is asked after the project's own reads.
+            store.projectLost("WEB", rereads: false)
+            #expect(isTasks ? store.tasks?.map(\.key) == ["API-1"] : store.mentions == [])
+            if isAskedAfter {
+                held = read()
+                await gate.arrived.untilRaised()
+            }
+            store.readCut()
+            #expect(await world.reads(path) == before + 1)
+            await world.server.update {
+                ($0.tasks, $0.mentions) = ((200, json(taskJSON("API", 1))), (200, pageJSON([])))
+            }
+            await gate.release.raise()
+            await held?.value
+            #expect(await until { !store.isReading })
+            #expect(await world.reads(path) == before + (status == 503 && !isAskedAfter ? 2 : 1))
+            let isCut = isTasks ? store.tasksAreCut : store.mentionsNote == .reading
+            #expect(isCut == (status == 503 && isAskedAfter && isTasks))
+            #expect((isTasks ? store.tasksFailure : store.mentionsFailure) == (status == 503 && isAskedAfter ? .unavailable : nil))
+            // Both are here again for the second round.
+            await world.server.update {
+                $0.projects = ["WEB", "API"]
+                ($0.tasks, $0.mentions) = ((200, json(taskJSON("API", 1), taskJSON("WEB", 1))), (200, pageJSON([mentionJSON(1)])))
+            }
+            await store.refresh().value
+            #expect(store.tasks?.count == 2 && store.mentions?.count == 1)
+        }
+    }
+
+    /// The reads go on failing: it ends.
+    @Test(arguments: [tasksPath, mentionsPath])
+    func aRecoveryThatFailsTooEnds(path: String) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        await world.server.update { ($0.tasks, $0.mentions) = ((503, "{}"), (503, "{}")) }
+        let before = await world.reads(path)
+        let gate = await world.server.hold(path)
+        let held = path == tasksPath ? store.readTasks() : store.readMentions()
+        await gate.arrived.untilRaised()
+        store.projectLost("WEB", rereads: false)
+        store.readCut()
+        await gate.release.raise()
+        await held.value
+        #expect(await until { !store.isReading })
+        await quiet()
+        #expect(await world.reads(path) == before + 2)
+        #expect((path == tasksPath ? store.tasksFailure : store.mentionsFailure) == .unavailable)
     }
 
     @Test(arguments: [false, true])
@@ -1457,7 +1547,8 @@ private final class WorkChaos {
             let project = mention.channelID == third ? "API" : mention.channelID == direct ? "" : "WEB"
             if isOld(number, mention.channelID, project, mention.messageID) { found.append("\(mention.channelID) of \(number)") }
         }
-        if !store.isReading, !store.isRefused, store.wasOpened {
+        // What a loss has cut is asked for after the project's own reads.
+        if !store.isReading, !store.isRefused, store.wasOpened, directory.tasks?.isReading != true {
             if store.tasks == nil || store.tasksAreCut, store.tasksFailure == nil { found.append("the tasks hang") }
             if store.mentions == nil || store.mentionsNote == .reading, store.mentionsFailure == nil { found.append("the mentions hang") }
         }
@@ -1469,7 +1560,7 @@ private final class WorkChaos {
     private func check() async {
         for _ in 0..<40 where !forbidden().isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
         let found = forbidden()
-        #expect(found.isEmpty, text)
+        #expect(found.isEmpty, "\(found) \(text)")
     }
 
     private func release(_ path: String? = nil) async {
