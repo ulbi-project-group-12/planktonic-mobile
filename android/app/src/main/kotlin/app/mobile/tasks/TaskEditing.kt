@@ -116,6 +116,7 @@ class UnsavedTasks internal constructor(
     private val signIns: SignIns,
     private val scope: CoroutineScope,
     private val plaques: TaskPlaques,
+    private val onLoss: () -> Unit,
     private val onTexts: (List<UnsavedText>) -> Unit,
 ) {
     internal val lock = Any()
@@ -218,6 +219,7 @@ class UnsavedTasks internal constructor(
         if (heard != TaskAccess.Heard.OUTDATED) {
             if (!plaquesKnow) plaques.lose(place.slug, projectKey)
             refuseLocked(kept) { it.startsWith("$projectKey-") }
+            onLoss()
         }
         store?.projectHeardLocked(projectKey, heard, loss, by, isSaid, listsFollow)
         return heard
@@ -237,10 +239,35 @@ class UnsavedTasks internal constructor(
         if (isWorkspaceBack || isBack) store?.openedLocked(if (isWorkspaceBack) null else setOf(projectKey))
     }
 
+    /** "My work" (UL-661), asked for at [askedAt], has tasks of these projects: the server names only those the reader is in. */
+    internal fun admitMineLocked(projectKeys: Set<String>, askedAt: Long) {
+        val isWorkspaceBack = access.admitWorkspace(askedAt)
+        val opened = projectKeys.filterTo(mutableSetOf()) { access.admit(it, askedAt) }
+        if (isWorkspaceBack) plaques.regain(place.slug)
+        if (isWorkspaceBack || opened.isNotEmpty()) store?.openedLocked(if (isWorkspaceBack) null else opened, by = TaskRead.MineRead)
+    }
+
+    /** The projects the reader is in, by the last list of them, which was heard at [listHeardAt]. */
+    private var joinedOfList = emptySet<String>()
+    private var listHeardAt = 0L
+
+    /** When the last list that lacked a project was heard, of those that the newest one has. */
+    private val missedAt = mutableMapOf<String, Long>()
+
+    /**
+     * See [TaskRepository.lostAt]. A list that lacks a project closes only what is known here ([listedLocked]): an answer that was on its way then and
+     * names the project for the first time says no more than one from before a refusal.
+     */
+    internal fun lostAtLocked(projectKey: String?): Long = maxOf(access.lostAt(projectKey), if (projectKey in joinedOfList) missedAt[projectKey] ?: 0 else listHeardAt)
+
     /** See [TaskRepository.keepProjects]. */
     internal fun listedLocked(listed: Set<String>, joined: Set<String>, askedAt: Long) {
         if (askedAt < listedAt) return
         listedAt = askedAt
+        // One that is back: what was asked for before it was missed says nothing of it all the same.
+        for (projectKey in joined - joinedOfList) missedAt[projectKey] = listHeardAt
+        joinedOfList = joined
+        listHeardAt = plaques.asking()
         val isWorkspaceBack = access.admitWorkspace(askedAt)
         if (isWorkspaceBack) plaques.regain(place.slug)
         // Kept from an earlier visit to the workspace, and not read since, too.
@@ -251,6 +278,7 @@ class UnsavedTasks internal constructor(
         }
         val opened = joined.filterTo(mutableSetOf()) { access.admit(it, askedAt) }
         store?.openedLocked(if (isWorkspaceBack) null else opened, listed = joined)
+        onLoss()
     }
 
     /** A draft that is there already began with this text, or is newer. */
@@ -458,6 +486,7 @@ class UnsavedTasks internal constructor(
         store?.putLocked(newestLocked(task), route.projectKey)
         dropLocked(route, edit)
         store?.readCard(route)
+        store?.readShownMine()
     }
 
     /** The server does not have the task for the reader. A read made since can know better: both are asked again. */
