@@ -51,9 +51,11 @@ private actor Server: ClientTransport {
     /// Answers read number [index], counted from 0.
     func answer(_ index: Int, _ answer: Answer) { waiting.removeValue(forKey: index)?.resume(returning: answer) }
 
-    /// The reads that reached the server, once there are at least [count].
+    /// The reads that reached the server, once there are at least [count]. A number of polls would be no limit: these
+    /// go on while other suites keep the main actor, which the app needs for the read, busy for seconds. For a read that
+    /// never comes the suite's time limit cancels the test, and the count is too low.
     func reads(atLeast count: Int) async -> Int {
-        for _ in 0..<4_000 where asked.count < count { try? await Task.sleep(for: .milliseconds(1)) }
+        while asked.count < count, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
         return asked.count
     }
 
@@ -192,6 +194,7 @@ private struct App {
 }
 
 @MainActor
+@Suite(.timeLimit(.minutes(10)))
 struct WorkspacePresenceTests {
     @Test func theSnapshotAndTheEventsOverItShowWhoIsOnline() async {
         let app = await App.connected(online: [grace])
