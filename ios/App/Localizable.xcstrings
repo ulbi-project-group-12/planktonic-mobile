@@ -3225,12 +3225,12 @@
         }
       }
     },
-    "This account is deactivated.": {
+    "This account is blocked. Contact support.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Этот аккаунт деактивирован."
+            "value": "Аккаунт заблокирован. Напишите в поддержку."
           }
         }
       }
