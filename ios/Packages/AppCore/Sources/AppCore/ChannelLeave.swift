@@ -88,7 +88,8 @@ public final class ChannelLeave {
     /// "yes" to a question asked meanwhile, the server is asked again later: see `LostChannels`.
     ///
     /// A removal heard before the end has taken what was there. Without a 204 the leave only found it, so what
-    /// was written after the removal stays, in the open channel (UL-988, as on Android).
+    /// was written after the removal stays, in the open channel (UL-988, as on Android), also after a workspace switch
+    /// (UL-1084).
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         // Nothing is asked for: Retry asks the question anew, with what is unsent.
@@ -128,8 +129,11 @@ public final class ChannelLeave {
             return
         }
         left = true
-        if !post.accepted, directory.isRemoved(channelID), !unsent().isEmpty {
-            queue?.leaveFoundRemoval(channelID)
+        if !post.accepted, directory.hasOnlyNewer(channelID), !unsent().isEmpty {
+            queue?.foundRemoval(channelID)
+            directory.lostChannels.noteKnown(channelID.lowercased())
+            // After a workspace switch nothing else has closed the channel.
+            if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             return await directory.reload()
         }
         directory.leftChannel(channelID)

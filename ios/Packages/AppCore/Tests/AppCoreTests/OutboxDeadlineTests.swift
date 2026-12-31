@@ -520,6 +520,38 @@ struct OutboxDeadlineTests {
         #expect(await until { await device.server.rows.map(\.key) == [id] })
     }
 
+    enum Wait: CaseIterable { case message, channel }
+
+    /// The time while the app is closed counts: of ten minutes written nine minutes ago one is left, for a message and
+    /// for its channel.
+    @Test(arguments: Wait.allCases) func aWaitGoesOnWhileTheAppIsClosed(of wait: Wait) async throws {
+        let device = await Device.started()
+        let id = ClientMessageID.make()
+        let key = try #require(device.app.tokens.session?.key)
+        let savedAt = Date.now.addingTimeInterval(-540)
+        let due = savedAt.addingTimeInterval(600)
+        try device.app.storage.save(
+            StoredMessage(
+                clientMsgId: id, channelId: World.general, authorId: World.ada, signIn: key, body: "limited",
+                createdAt: savedAt, failed: false, retryAt: wait == .message ? due : nil,
+                attempts: wait == .message ? 1 : nil, savedAt: wait == .message ? savedAt : nil))
+        if wait == .channel {
+            try device.app.storage.saveLimit(
+                SendLimit(signIn: key, until: savedAt, channels: [World.general: due], savedAt: savedAt))
+        }
+        await device.restart(keepsWaits: false)
+        // What the start itself took is gone from the minute, however slow the machine is.
+        let left = due.timeIntervalSinceNow - 1
+        if left > 0 {
+            #expect(device.app.session.outbox?.pausedChannels == [World.general])
+            device.clock.advance(by: .seconds(left))
+            #expect(device.app.session.outbox?.pausedChannels == [World.general])
+            #expect(await device.server.posts.isEmpty)
+        }
+        device.clock.advance(by: .seconds(60 - max(left, 0)))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
     /// The only message the app was to send again is removed, or came another way: a new one does not
     /// wait for the backoff. It does wait for the server.
     @Test(arguments: [false, true]) func theBackoffEndsWithItsLastMessage(confirmed: Bool) async throws {

@@ -2,16 +2,19 @@ import APIClient
 import Foundation
 import Observation
 import OpenAPIRuntime
+import Synchronization
 
 /// One order for everything the saved state compares: reads, writes and access losses. The list,
-/// the channels' stores and the channel lists each see only their own part of it.
-@MainActor
+/// the channels' stores and the channel lists each see only their own part of it. Not of the main actor: a request
+/// takes its moment on its way out without waiting for a turn there.
 enum SavedOrder {
-    private static var last = 0
+    private static let last = Mutex(0)
 
     static func next() -> Int {
-        last += 1
-        return last
+        last.withLock {
+            $0 += 1
+            return $0
+        }
     }
 }
 

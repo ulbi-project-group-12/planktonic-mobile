@@ -152,6 +152,11 @@ public final class ChannelDirectory {
     /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
     /// again.
     private var removed: Set<String> = []
+    /// When each channel was last removed for certain. It counts until a list or a read that was asked for later has
+    /// the channel (`ChannelSightings.lastRead`). Unlike `removed` it outlives a workspace switch, which opens the
+    /// composer again before any list has come: see `hasOnlyNewer`. Of its sign-in only: the next one can find
+    /// messages that this one could not read.
+    @ObservationIgnored private var removedAt: [String: (signIn: Int?, moment: Int)] = [:]
     /// The channels the server refused, listed or not, with a feed or without, for whoever shows something of them. One
     /// with a feed is here until that is let in (`MessageFeed.accessRefused`), another until a list asked for since names
     /// it, or its next feed is let in.
@@ -332,12 +337,14 @@ public final class ChannelDirectory {
                 let list = try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
                 try rest.checkInTime()
                 await sightings.note(list.map(\.channelId))
+                await sightings.noteRead(list.map(\.channelId), askedAt: askedAt)
                 return (list, await self.noteAnswer())
             }
             async let groups = outcome(of: started, askedAt, rest, ticket) {
                 let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
                 try rest.checkInTime()
                 await sightings.note(list.map(\.channelId))
+                await sightings.noteRead(list.map(\.channelId), askedAt: askedAt)
                 return (list, await self.noteAnswer())
             }
 
@@ -353,6 +360,7 @@ public final class ChannelDirectory {
                                 .ok.body.json
                             try rest.checkInTime()
                             await sightings.note(answer.map(\.id))
+                            await sightings.noteRead(answer.map(\.id), askedAt: askedAt)
                             let answeredAt = await self.noteAnswer()
                             let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
                             return (
@@ -1167,7 +1175,15 @@ public final class ChannelDirectory {
             removalCount += 1
             removed.insert(id)
             lastRemovals[id] = removalCount
+            removedAt[id] = (sessionClient.signIn, SavedOrder.next())
         }
+    }
+
+    /// The channel was removed, and no list or read asked for since has had it: all that is written there is newer than
+    /// the loss. The server may say "not found" once more, to a check or to a leave, but that takes none of it (UL-1084).
+    func hasOnlyNewer(_ channelID: String) -> Bool {
+        guard let removal = removedAt[channelID.lowercased()], removal.signIn == sessionClient.signIn else { return false }
+        return removal.moment > sightings.lastRead(of: channelID)
     }
 
     /// The channels to ask the server about, see `LostChannels`. A channel being left has its own question.
@@ -1241,10 +1257,15 @@ public final class ChannelDirectory {
             }
             let isListed = listedIDs.contains(id)
             savedMessagesList?.forget(channels: [id])
+            defer { if isListed { requestReload() } }
+            guard !hasOnlyNewer(id) else {
+                queue.foundRemoval(id)
+                noteRefused(id, askedAt: askedAt)
+                return .known
+            }
             forget(channels: [id])
             // Lists that were on their way may still name it.
             refused[id] = Refusal(heard: SavedOrder.next())
-            if isListed { requestReload() }
             return .settled
         }
     }
@@ -1339,6 +1360,7 @@ public final class ChannelDirectory {
     func noteOpened(_ opened: Conversation, members: [MentionCandidate]) {
         let id = opened.id.lowercased()
         makeAvailable(id)
+        removedAt[id] = nil
         guard conversation(for: id) == nil else { return }
         let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         conversations.append(opened)

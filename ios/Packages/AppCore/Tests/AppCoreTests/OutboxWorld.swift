@@ -360,8 +360,10 @@ actor OutboxServer {
     func holdLogout() { logoutHeld = true }
     func give(accessToken: String) { self.accessToken = accessToken }
     func allow(_ count: Int) { allowance = count }
-    func close(_ channel: String) { closed.insert(channel) }
-    func open(_ channel: String) { closed.remove(channel) }
+    func close(_ channel: String) { closed.insert(channel.lowercased()) }
+    func open(_ channel: String) { closed.remove(channel.lowercased()) }
+    /// The app may write an id either way.
+    private func isClosed(_ channel: String) -> Bool { closed.contains(channel.lowercased()) }
     /// Still in the lists, though its messages are refused.
     func refuseMessages(_ refuse: Bool, of channel: String) { if refuse { sealed.insert(channel) } else { sealed.remove(channel) } }
     /// Message requests from now on are handled, and their answers travel until `release`.
@@ -430,10 +432,10 @@ actor OutboxServer {
         case .refused: return (403, #"{"statusCode":403,"code":"access.forbidden","message":"No"}"#)
         case .neverArrived: throw URLError(.timedOut)
         case .notFound:
-            closed.insert(channel)
+            close(channel)
             return Self.missing
         case .accepted, .answerLost:
-            closed.insert(channel)
+            close(channel)
             if leave == .answerLost { throw URLError(.timedOut) }
             return (204, "")
         }
@@ -457,7 +459,7 @@ actor OutboxServer {
         case "files" where parts.last == "upload-url":
             struct Request: Decodable { let channelId: String; let name: String; let mime: String; let size: Int }
             let request = try JSONDecoder().decode(Request.self, from: body)
-            if closed.contains(request.channelId) { return Self.missing }
+            if isClosed(request.channelId) { return Self.missing }
             let id = "0190f5c4-0000-7000-8000-" + String(format: "%012d", issuedFiles.count + 1)
             issuedFiles.append(id)
             return (201, UploadAnswers.issued(id, name: request.name, mime: request.mime, size: request.size))
@@ -469,7 +471,7 @@ actor OutboxServer {
             if path.hasSuffix("?limit=1") { reads.append(channel) }
             if unreachable == channel { throw URLError(.notConnectedToInternet) }
             if path.hasSuffix("?limit=1"), let reading { return reading }
-            if closed.contains(channel) || sealed.contains(channel) { return Self.missing }
+            if isClosed(channel) || sealed.contains(channel) { return Self.missing }
             if path.contains("afterSeq=") {
                 searches += 1
                 if searchFails, searchFailsOnly ?? channel == channel { return Self.unavailable }
@@ -479,12 +481,16 @@ actor OutboxServer {
         case "channels" where parts.count == 6 && parts[5] == "replies":
             if method == "POST" { return try await reply(parts[2], parts[4], author, body) }
             threadReads += 1
-            if closed.contains(parts[2]) { return Self.missing }
+            if isClosed(parts[2]) { return Self.missing }
             return (200, threadPage(parts[2], parts[4], path))
+        // The pins, the saved ones, the people: every other read inside a closed channel is refused as well.
+        case "channels" where method == "GET" && parts.count > 3 && isClosed(parts[2]): return Self.missing
+        case "workspaces" where method == "GET" && parts.count > 5 && parts[3] == "channels" && isClosed(parts[4]):
+            return Self.missing
         case "workspaces" where parts.last == "leave": return try leaveGroup(parts[4])
         case "workspaces" where parts.count == 5 && parts[3] == "channels":
             if detailFails { return Self.unavailable }
-            if closed.contains(parts[4]) { return Self.missing }
+            if isClosed(parts[4]) { return Self.missing }
             return (200, #"{"id":"\#(parts[4])","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[]}"#)
         case "workspaces" where parts.count == 4 && parts.last == "members":
             return (200, #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#)
@@ -492,15 +498,15 @@ actor OutboxServer {
             return (200, #"{"channelId":"\#(World.direct)"}"#)
         case "workspaces" where parts.last == "direct-messages" || parts.last == "group-conversations" && conversationsFail:
             if conversationsFail { return Self.unavailable }
-            guard parts[2] == "team", hasDirect, !closed.contains(World.direct) else { return (200, "[]") }
+            guard parts[2] == "team", hasDirect, !isClosed(World.direct) else { return (200, "[]") }
             return (200, #"[{"channelId":"\#(World.direct)","peer":{"userId":"\#(World.grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
-        case "workspaces" where parts.last == "group-conversations" && parts[2] == "team" && hasGroup && !closed.contains(World.group):
+        case "workspaces" where parts.last == "group-conversations" && parts[2] == "team" && hasGroup && !isClosed(World.group):
             return (200, #"[{"channelId":"\#(World.group)","participants":[{"userId":"\#(World.grace)","name":"Grace","active":true}],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
         case "workspaces" where parts.last == "projects" && listFails: return Self.unavailable
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
         case "workspaces" where path.hasSuffix("/projects/BE/channels"):
-            let listed = World.channels.filter { $0.value == parts[2] && !closed.contains($0.key) }.keys.sorted()
+            let listed = World.channels.filter { $0.value == parts[2] && !isClosed($0.key) }.keys.sorted()
             let channels = listed.map {
                 #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(archived.contains($0) ? #""2026-12-10T10:00:00.000Z""# : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
             }
@@ -576,7 +582,7 @@ actor OutboxServer {
         case .limited?: return limited
         case .answerLost?, .cancelledAfter?, nil: break
         }
-        if closed.contains(channel) || sealed.contains(channel) { return Self.missing }
+        if isClosed(channel) || sealed.contains(channel) { return Self.missing }
         if rows.contains(where: { $0.key == request.clientMsgId && $0.author == author }) {
             return (409, #"{"statusCode":409,"code":"message.client_msg_id_reused","message":"no"}"#)
         }
@@ -628,7 +634,7 @@ actor OutboxServer {
             return limited
         case .answerLost?, .cancelledAfter?, nil: break
         }
-        if closed.contains(channel) || sealed.contains(channel) { return Self.missing }
+        if isClosed(channel) || sealed.contains(channel) { return Self.missing }
         let known = rows.first { $0.key == request.clientMsgId && $0.author == author }
         if known == nil {
             guard allowance > 0 else { return limited }
@@ -804,10 +810,13 @@ final class Device {
     }
 
     /// The process dies, and the app starts again over the same files and Keychain. No time passes for the stored
-    /// waits, however slow the machine is.
-    func restart(workspace: String = "team", stepsLeft: Int? = nil, online: Bool = true) async {
+    /// waits, however slow the machine is. Without [keepsWaits] they are left as they are on the device, for a test
+    /// about the time while the app is closed.
+    func restart(
+        workspace: String = "team", stepsLeft: Int? = nil, online: Bool = true, keepsWaits: Bool = true
+    ) async {
         app.life.end()
-        keepStoredWaits()
+        if keepsWaits { keepStoredWaits() }
         app = Run(self, stepsLeft: stepsLeft)
         if online { await open(workspace) }
     }

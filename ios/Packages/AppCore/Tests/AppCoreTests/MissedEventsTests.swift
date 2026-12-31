@@ -292,7 +292,8 @@ struct MissedEventsTests {
         await server.fail(.http, times: 3)
         directory.applyMessage(channelID: channel, seq: Int64(await server.post(3)), own: false)
         for (index, pause) in [2, 4, 8, 16].enumerated() {
-            #expect(await eventually { clock.waiting == 1 })
+            // Not the wait of the failed load for its other lists.
+            #expect(await eventually { await directory.wantsReload && clock.waiting == 1 })
             clock.advance(by: .seconds(pause) - .milliseconds(1))
             #expect(clock.waiting == 1)
             // More messages do not hurry it.

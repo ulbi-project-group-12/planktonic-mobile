@@ -3629,12 +3629,16 @@ struct RefusedAskerTests {
         #expect(await until { feed.names[grace] != nil })
     }
 
-    /// Runs on, and counts the seconds in which the channel is closed.
-    private func closedSeconds(_ world: RecoveryWorld, of seconds: Int) async -> Int {
+    /// Runs on, and counts the seconds in which the channel is closed. [pagesComeIn]: the read that opens it needs no more
+    /// time of the clock, unless it waits for a pause. No request being out does not tell that it is over: it may be
+    /// about to leave, or its answer still on the way to the feed. So a second counts if the channel does not open while
+    /// the clock stands.
+    private func closedSeconds(_ world: RecoveryWorld, of seconds: Int, pagesComeIn: Bool = false) async -> Int {
         var closed = 0
         for _ in 0..<seconds {
             await world.pass(seconds: 1)
             #expect(await until { await world.server.out == 0 })
+            if pagesComeIn, await until({ !world.feed.isClosed }) { continue }
             if world.feed.isClosed { closed += 1 }
         }
         return closed
@@ -3655,11 +3659,11 @@ struct RefusedAskerTests {
             world.store.apply(.reconnecting)
             world.directory.noteDisconnected()
             let connect = Task { await world.store.connect() }
-            closed += await closedSeconds(world, of: every)
+            closed += await closedSeconds(world, of: every, pagesComeIn: true)
             await connect.value
         }
         #expect(closed <= 3 && feed.closings == 3, "closed \(closed) s, \(feed.closings) times")
-        #expect(await closedSeconds(world, of: 130) == 0)
+        #expect(await closedSeconds(world, of: 130, pagesComeIn: true) == 0)
         #expect(world.seqs() == [1, 2, 3])
         // The page alone still tells that the access is lost, and later that it is back.
         await world.server.set(readable: false)
