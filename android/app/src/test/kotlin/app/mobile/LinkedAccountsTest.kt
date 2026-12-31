@@ -7,6 +7,7 @@ import app.mobile.auth.AuthRepository
 import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.LinkStep
+import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.LinkedAccountsFailure
 import app.mobile.auth.LinkedAccountsQuestion
 import app.mobile.auth.LinkedAccountsState
@@ -15,15 +16,21 @@ import app.mobile.auth.Pkce
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.Tokens
+import app.mobile.di.AppModule
 import java.io.IOException
+import java.net.URISyntaxException
 import java.time.OffsetDateTime
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -579,6 +586,47 @@ class LinkedAccountsTest {
 
         assertEquals("octocat", state.github?.login)
         assertFalse(state.loading)
+    }
+
+    /** A second request would unlink an account that was linked after the first. */
+    @Test
+    fun anUnlinkIsSentOnceAlsoWhenA503AsksForItAgainAtOnce() = runBlocking {
+        var linked = true
+        val octocat = """{"email":"octocat@example.com","linkedAt":"2026-12-01T10:00:00Z","login":"octocat","provider":"github"}"""
+        RepeatingServer(store, onDelete = { linked = false }) { if (linked) "[$octocat]" else "[]" }.use { proxy ->
+            val accounts = LinkedAccounts(
+                SessionApi(api), AppModule.linkedAccountsApi(proxy.regular), AppModule.singleShotLinkedAccountsApi(proxy.singleShot),
+                pending, redirects, store.signIns, "app.example.dev", CoroutineScope(Dispatchers.Unconfined),
+            )
+            accounts.enter()
+            withTimeout(10_000) { accounts.state.first { it.github != null && !it.loading } }
+            accounts.ask(LinkedAccountsQuestion.UNLINK)
+            accounts.confirm(LinkedAccountsQuestion.UNLINK)
+            withTimeout(10_000) { accounts.state.first { it.github == null && it.step == LinkStep.IDLE } }
+
+            assertEquals(1, proxy.requests.count { it.startsWith("DELETE") })
+        }
+    }
+
+    @Test
+    fun anAnswerThatCannotBeReadIsAFailedLoad() = runBlocking {
+        val good = """{"email":"octocat@example.com","linkedAt":"2026-12-01T10:00:00Z","login":"octocat","provider":"github"}"""
+        for (body in listOf("[$good]", "[${good.replace("2026-12-01T10", "yesterday")}]")) {
+            val accounts = linkedAccounts(store, list = answering(body).create(LinkedAccountsApi::class.java))
+            accounts.enter()
+            // The thread of the last round may still hold the sign-in lock: then the load has not even begun here.
+            val read = withTimeout(10_000) { accounts.state.first { it.loaded || it.loadFailure != null } }
+            assertFalse(read.loading)
+            assertEquals(body, LinkedAccountsFailure.GENERAL.takeIf { body != "[$good]" }, read.loadFailure)
+        }
+
+        // The address of GitHub's page.
+        api.linkStartAnswer = { throw URISyntaxException("a b", "space") }
+        accounts.enter()
+        accounts.link()
+        val failed = withTimeout(10_000) { accounts.state.first { it.actionFailure != null } }
+        assertEquals(LinkedAccountsFailure.GENERAL, failed.actionFailure)
+        assertEquals(LinkStep.IDLE, failed.step)
     }
 
     @Test

@@ -58,7 +58,7 @@ class EmptyKeyStore : KeyStoreSpi() {
     override fun engineLoad(stream: InputStream?, password: CharArray?) = Unit
 }
 
-private class EmptyKeyStoreProvider : Provider("AndroidKeyStore", 1.0, "") {
+internal class EmptyKeyStoreProvider : Provider("AndroidKeyStore", 1.0, "") {
     init {
         putService(object : Service(this, "KeyStore", "AndroidKeyStore", EmptyKeyStore::class.java.name, null, null) {
             override fun newInstance(constructorParameter: Any?): Any = EmptyKeyStore()

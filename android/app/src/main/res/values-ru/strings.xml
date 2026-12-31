@@ -617,6 +617,34 @@
     <string name="linked_accounts_error_offline">Проверьте подключение к сети и попробуйте ещё раз.</string>
     <string name="linked_accounts_error_general">Запрос не выполнен. Попробуйте ещё раз чуть позже.</string>
 
+    <!-- The account's sessions (UL-715); the texts of the web's account.devices. -->
+    <string name="devices_title">Устройства</string>
+    <string name="devices_hint">Где вы сейчас вошли в аккаунт. Текущую сессию можно завершить только кнопкой «Выйти».</string>
+    <string name="devices_loading">Загрузка списка сессий</string>
+    <string name="devices_load_failed">Не удалось загрузить устройства</string>
+    <string name="devices_list">Активные сессии</string>
+    <string name="devices_unknown">Неизвестное устройство</string>
+    <string name="devices_current">Это устройство</string>
+    <string name="devices_signed_in">Вход: %1$s</string>
+    <string name="devices_last_active">Активность: %1$s</string>
+    <string name="devices_just_now">только что</string>
+    <string name="devices_end">Завершить</string>
+    <string name="devices_end_label">Завершить сессию: %1$s</string>
+    <string name="devices_end_others">Завершить все, кроме текущего</string>
+    <string name="devices_ending">Завершение сессий</string>
+    <string name="devices_end_title">Завершить сессию?</string>
+    <string name="devices_end_body">Устройство «%1$s» выйдет из аккаунта. Войти на нём снова можно в любой момент.</string>
+    <string name="devices_end_others_title">Завершить все остальные сессии?</string>
+    <string name="devices_end_others_body">Со всех устройств, кроме этого, будет выполнен выход из аккаунта. Войти снова можно в любой момент.</string>
+    <string name="devices_ended">Сессия завершена</string>
+    <string name="devices_ended_others">Остальные сессии завершены</string>
+    <string name="devices_end_failed">Не удалось завершить сессию</string>
+    <string name="devices_end_unconfirmed">Неясно, завершилась ли сессия</string>
+    <string name="devices_error_rate_limited">Слишком много попыток. Попробуйте ещё раз чуть позже.</string>
+    <string name="devices_error_offline">Проверьте подключение к сети и попробуйте ещё раз.</string>
+    <string name="devices_error_unconfirmed">Ответ сервера не пришёл. Загрузите список ещё раз, чтобы проверить.</string>
+    <string name="devices_error_general">Запрос не выполнен. Попробуйте ещё раз чуть позже.</string>
+
     <!-- Notification settings (UL-675). -->
     <string name="quiet_title">Уведомления</string>
     <string name="quiet_row_active">Не беспокоить до %1$s</string>

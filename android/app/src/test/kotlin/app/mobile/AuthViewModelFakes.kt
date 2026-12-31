@@ -55,4 +55,4 @@ fun linkedAccounts(
     list: LinkedAccountsApi = FakeLinkedAccountsApi(),
     pending: PendingGitHubStore = EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()),
     scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
-) = LinkedAccounts(SessionApi(github), SessionApi(list), pending, redirects, store.signIns, "app.example.dev", scope)
+) = LinkedAccounts(SessionApi(github), SessionApi(list), SessionApi(list), pending, redirects, store.signIns, "app.example.dev", scope)
