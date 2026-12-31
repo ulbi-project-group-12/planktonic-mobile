@@ -262,6 +262,20 @@ class SecurityScreenTest {
     }
 
     @Test
+    fun backWhileTheSetupIsOutBringsNoDialogOverTheStatus() {
+        val gate = CompletableDeferred<Unit>()
+        server.before = { if (it == "setup") gate.await() }
+        show()
+        tap("Enable two-factor authentication")
+        tap("I have an app")
+        back()
+        gate.complete(Unit)
+        compose.waitForIdle()
+        compose.onNodeWithText("Disabled").assertExists()
+        compose.onNodeWithText("Confirm it’s you").assertDoesNotExist()
+    }
+
+    @Test
     fun aRotationKeepsTheStepAndWhatWasTyped() {
         toKey()
         val secret = server.pending

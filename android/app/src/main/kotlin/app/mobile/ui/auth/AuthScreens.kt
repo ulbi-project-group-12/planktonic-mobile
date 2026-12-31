@@ -562,6 +562,8 @@ fun TwoFactorScreen(
             singleLine = true,
             isError = form.result == AuthResult.TwoFactorInvalid,
             keyboardOptions = KeyboardOptions(
+                // Or the keyboard may learn the code.
+                autoCorrectEnabled = false,
                 keyboardType = if (recovery) KeyboardType.Ascii else KeyboardType.NumberPassword,
                 imeAction = ImeAction.Done,
             ),

@@ -245,7 +245,7 @@ private fun QuestionDialog(question: TwoFactorQuestion, state: TwoFactorState, t
                     supportingText = { Text(stringResource(R.string.security_code_hint)) },
                     singleLine = true,
                     isError = state.failure == TwoFactorFailure.WRONG_CODE,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.SmsOtpCode },
                 )
                 FailureOrWait(state.failure, state.manageRetryAt, left)

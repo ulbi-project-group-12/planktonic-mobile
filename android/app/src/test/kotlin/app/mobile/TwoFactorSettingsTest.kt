@@ -216,6 +216,15 @@ class TwoFactorSettingsTest {
         assertTrue(old != state.codes!!.codes)
         assertFalse(state.codes!!.turnedOn)
         assertNull(state.question)
+        two.ask(TwoFactorQuestion.TURN_OFF)
+        assertNull("the codes are closed first", state.question)
+        server.enabled = false
+        two.reload()
+        two.openSetup()
+        assertNull(state.step)
+        two.closeCodes()
+        two.openSetup()
+        assertEquals(SetupStep.INTRO, state.step)
     }
 
     @Test
@@ -374,6 +383,135 @@ class TwoFactorSettingsTest {
         server.turnOn()
         two.enter()
         assertEquals(MissingCodes.TURNED_ON, state.missing)
+    }
+
+    /** A declined proof brings no answer, so it cannot settle the one that was lost before. */
+    @Test
+    fun aLostAnswerStaysRememberedOverADeclinedProof() {
+        for (leaves in listOf(true, false)) {
+            server.enabled = false
+            toCode()
+            server.after = { throw IOException() }
+            two.confirm(APP_CODE)
+            assertEquals(TwoFactorFailure.UNCONFIRMED, state.failure)
+            loseNothing()
+            server.recent = false
+            // The server asks for the proof first.
+            two.confirm(APP_CODE)
+            assertNotNull(two.reauthentication.state.value)
+            if (!leaves) two.reauthentication.cancel()
+            two.leave()
+            assertNull(two.reauthentication.state.value)
+            two.enter()
+            assertEquals("made and never shown", MissingCodes.TURNED_ON, state.missing)
+            answer(TwoFactorQuestion.NEW_CODES)
+            assertNull(state.missing)
+            two.closeCodes()
+            two.leave()
+        }
+    }
+
+    @Test
+    fun aReadDuringTheProofCountsOnceItIsDeclined() {
+        toCode()
+        server.recent = false
+        two.confirm(APP_CODE)
+        server.turnOn()
+        two.reload()
+        two.onReturned()
+        assertEquals("nothing is read during a change", 1, server.sent("status"))
+        two.reauthentication.cancel()
+        two.onReturned()
+        assertEquals(MissingCodes.TURNED_ON, state.missing)
+        assertNull(state.step)
+    }
+
+    @Test
+    fun aReadThatWasOutCountsOnceTheProofIsDeclined() {
+        toCode()
+        val read = CompletableDeferred<Unit>()
+        server.before = { if (it == "status") read.await() }
+        two.reload()
+        server.recent = false
+        two.confirm(APP_CODE)
+        server.turnOn()
+        read.complete(Unit)
+        assertEquals("the codes may still come", SetupStep.VERIFY, state.step)
+        two.reauthentication.cancel()
+        assertEquals(MissingCodes.TURNED_ON, state.missing)
+        assertNull(state.step)
+    }
+
+    /** Also when the code itself is refused or lost, and no other read gets through. */
+    @Test
+    fun aReadThatWasOutCountsOnceTheCodeHasFailed() {
+        for (error in listOf(refusal(429, "auth.too_many_two_factor_attempts", 30), IOException())) {
+            server.enabled = false
+            toCode()
+            val read = CompletableDeferred<Unit>()
+            val code = CompletableDeferred<Unit>()
+            server.before = {
+                if (it == "status") read.await()
+                if (it == "confirm") code.await().also { throw error }
+            }
+            two.reload()
+            two.confirm(APP_CODE)
+            server.turnOn()
+            read.complete(Unit)
+            assertEquals(SetupStep.VERIFY, state.step)
+            server.before = { if (it == "status") throw IOException() }
+            code.complete(Unit)
+            assertEquals(MissingCodes.TURNED_ON, state.missing)
+            assertNull(state.step)
+            loseNothing()
+            server.enabled = false
+            two.reload()
+            two.leave()
+            clock.elapsed += 60_000
+        }
+    }
+
+    @Test
+    fun aStepBackClosesTheDialogOfTheSetup() {
+        two.enter()
+        two.openSetup()
+        two.start()
+        assertNotNull(two.reauthentication.state.value)
+        two.back()
+        assertNull(two.reauthentication.state.value)
+        assertNull(state.task)
+        assertNull(state.step)
+    }
+
+    @Test
+    fun aRefusedSetupThatWasLeftAsksNothing() {
+        for (leave in listOf(two::back, two::leave)) {
+            two.enter()
+            two.openSetup()
+            val gate = CompletableDeferred<Unit>()
+            server.before = { if (it == "setup") gate.await() }
+            two.start()
+            leave()
+            gate.complete(Unit)
+            assertNull(two.reauthentication.state.value)
+            two.enter()
+            assertNull(two.reauthentication.state.value)
+            assertNull(state.task)
+            loseNothing()
+        }
+    }
+
+    @Test
+    fun aRefusedCodeWhoseScreenWasLeftAsksNothing() {
+        toCode()
+        server.recent = false
+        val gate = CompletableDeferred<Unit>()
+        server.before = { if (it == "confirm") gate.await() }
+        two.confirm(APP_CODE)
+        two.leave()
+        gate.complete(Unit)
+        assertNull(two.reauthentication.state.value)
+        assertEquals(TwoFactorState(), state)
     }
 
     @Test
@@ -701,20 +839,36 @@ class TwoFactorSettingsTest {
             var server = FakeSecurityServer("ACCA")
             val clock = ElapsedClock()
             val held = mutableListOf<CompletableDeferred<Unit>>()
-            val step: suspend (String) -> Unit = {
+            fun step(vararg statuses: Int): suspend (String) -> Unit = {
                 if (random.nextInt(3) == 0) CompletableDeferred<Unit>().also(held::add).await()
                 when (random.nextInt(9)) {
                     0 -> throw SocketTimeoutException()
-                    1 -> throw httpError(listOf(400, 403, 429, 500).random(random))
+                    1 -> throw httpError(statuses.random(random))
                 }
             }
+            val before = step(400, 403, 429, 500)
+            // What has worked is not refused; its answer can only be lost.
+            val after = step(500, 502)
             val routed = RoutedSecurityServer { server }
             val two = routed.settings(store, clock)
-            server.before = step
-            server.after = step
+            server.before = before
+            server.after = after
             var account = 0
             var taps = 0
             var seen = emptyList<String>()
+            // Half of them begin at the code: few random orders get that far.
+            if (seed % 2 == 0) {
+                server.before = {}
+                server.after = {}
+                server.recent = true
+                two.enter()
+                two.openSetup()
+                two.start()
+                two.connected()
+                server.before = before
+                server.after = after
+                taps += 1
+            }
             suspend fun look() {
                 val state = two.state.value
                 state.key?.let { assertTrue("$say: this account's key", it.secret.startsWith(server.name)) }
@@ -728,7 +882,7 @@ class TwoFactorSettingsTest {
             }
             repeat(60) {
                 val state = two.state.value
-                when (random.nextInt(18)) {
+                when (random.nextInt(20)) {
                     0, 1 -> two.enter()
                     2 -> if (random.nextInt(3) == 0) two.leave()
                     3 -> two.onReturned()
@@ -748,13 +902,14 @@ class TwoFactorSettingsTest {
                             store.save(Tokens("a$account", "r$account"))
                         }
                         server = FakeSecurityServer("ACC${'A' + account}").also {
-                            it.before = step
-                            it.after = step
+                            it.before = before
+                            it.after = after
                         }
                         seen = emptyList()
                         taps = 0
                     }
                     16 -> clock.elapsed += 30_000
+                    17, 18 -> server.recent = false
                     else -> if (held.isNotEmpty()) held.removeAt(random.nextInt(held.size)).complete(Unit)
                 }
                 look()

@@ -895,7 +895,7 @@ Versions without a path in their filter leave its links to the browser.
   the screen starts from the status.
 - **"Confirm it's you"** (UL-717): `Reauthentication.confirmed` wraps a request that may be refused with
   `auth.reauth_required`, shows `ReauthDialog` (password, or a code by email) and repeats the request once; a second refusal
-  is a failure. A new user of it injects its own `Reauthentication`, shows the dialog on its screen and calls `cancel` when
+  is a failure. `wanted` says whether the user is still at that step: nothing is asked otherwise. A new user of it injects its own `Reauthentication`, shows the dialog on its screen and calls `cancel` when
   that is left and `reset` in its `SignOutHook`.
 - **User-Agent** (UL-715): `app/<version> (Android <major>)` on every request to the api. The api stores the system of
   a new session from it, and every device list shows it; sessions from before stay "Unknown device" until the next

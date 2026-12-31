@@ -86,24 +86,28 @@ class Reauthentication @Inject constructor(
 
     /**
      * [action], and once more after the user confirmed. Null when they did not. A second refusal is thrown like any
-     * other: it is never asked twice for one action.
+     * other: it is never asked twice for one action. [wanted] is read under the sign-in lock before the question: false
+     * when the user has left the action meanwhile, and null comes back unasked.
      */
-    suspend fun <T : Any> confirmed(work: SignedIn, action: suspend () -> T): T? {
+    suspend fun <T : Any> confirmed(work: SignedIn, wanted: () -> Boolean = { true }, action: suspend () -> T): T? {
         try {
             return action()
         } catch (error: HttpException) {
             if (!needsReauth(error)) throw error
         }
-        return if (work.ask()) action() else null
+        return if (work.ask(wanted)) action() else null
     }
 
-    private suspend fun SignedIn.ask(): Boolean {
+    private suspend fun SignedIn.ask(wanted: () -> Boolean): Boolean {
         val answer = CompletableDeferred<Boolean>()
-        write {
+        val asks = write {
+            if (!wanted()) return@write false
             asked?.complete(false)
             asked = answer
             current.value = kept.copy(letter = kept.letter.takeIf { clock.elapsedRealtime() < letterGoodUntil })
+            true
         }
+        if (!asks) return false
         work { readMethod(answer) }
         try {
             return answer.await()

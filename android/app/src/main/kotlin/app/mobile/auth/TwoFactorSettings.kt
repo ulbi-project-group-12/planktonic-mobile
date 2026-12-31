@@ -116,8 +116,14 @@ class TwoFactorSettings @Inject constructor(
     /** Counts the reads: an answer never replaces a later one's, nor what a change has told since. */
     private var loads = 0
 
-    /** The answer to a code of the setup was lost: should two-factor turn out to be on, its codes were never shown. */
+    /**
+     * The answer to a code of the setup was lost: should two-factor turn out to be on, its codes were never shown. Until
+     * they are shown or that is told; a read that says "off" does not end it, the lost request may still arrive.
+     */
     private var confirmLost = false
+
+    /** A code of the setup is out, and its answer may still bring the codes. */
+    private var codesAwaited = false
 
     /** The screen is up; after a rotation it still is. */
     fun enter() = work { if (write { !visible.also { visible = true } }) load() }
@@ -129,7 +135,6 @@ class TwoFactorSettings @Inject constructor(
 
     /** The user left the screen, and with it the setup. A request that is out goes on. */
     fun leave() {
-        reauthentication.cancel()
         work {
             write {
                 visible = false
@@ -137,6 +142,8 @@ class TwoFactorSettings @Inject constructor(
                 tidy()
             }
         }
+        // After it, or a refusal in between would open the dialog again.
+        reauthentication.cancel()
     }
 
     /** What the next visit finds: codes not saved yet, what must still be told, and what is out. */
@@ -148,11 +155,12 @@ class TwoFactorSettings @Inject constructor(
         )
     }
 
-    fun openSetup() = change { if (it.status?.enabled == false && it.task == null) it.copy(step = SetupStep.INTRO, failure = null, turnedOff = false) else it }
+    /** Not over codes that are still shown, like [ask]: they are closed first. */
+    fun openSetup() = change { if (it.status?.enabled == false && it.task == null && it.codes == null) it.copy(step = SetupStep.INTRO, failure = null, turnedOff = false) else it }
 
     /** One step back, and from the first one out. The key stays good, so a way back and forth asks for no other. */
     fun back() {
-        if (state.value.task == TwoFactorTask.START) reauthentication.cancel()
+        val starting = state.value.task == TwoFactorTask.START
         change {
             when {
                 it.task == TwoFactorTask.CONFIRM -> it
@@ -161,13 +169,14 @@ class TwoFactorSettings @Inject constructor(
                 else -> it.copy(step = null, key = null, failure = null)
             }
         }
+        if (starting) reauthentication.cancel()
     }
 
     /** From the first step to the key. */
     fun start() = work {
         val asks = begin(TwoFactorTask.START, { it.setupRetryAt }) { it.step == SetupStep.INTRO && it.key == null }
         if (!asks) return@work write { current.update { if (it.step == SetupStep.INTRO && it.key != null) it.copy(step = SetupStep.CONNECT, failure = null) else it } }
-        val reply = reply { reauthentication.confirmed(this) { changeApi { authTwoFactorSetupStart() } } }
+        val reply = reply { reauthentication.confirmed(this, { openAt(SetupStep.INTRO) }) { changeApi { authTwoFactorSetupStart() } } }
         finish {
             when {
                 // Closed meanwhile.
@@ -185,31 +194,41 @@ class TwoFactorSettings @Inject constructor(
     /** The first code of the authenticator turns two-factor on. */
     fun confirm(code: String) = work {
         if (!begin(TwoFactorTask.CONFIRM, { it.setupRetryAt }) { it.step == SetupStep.VERIFY }) return@work
-        // This answer may bring them after all.
-        val lostBefore = write { confirmLost.also { confirmLost = false } }
-        val reply = reply { reauthentication.confirmed(this) { changeApi { authTwoFactorSetupConfirm(AuthTwoFactorSetupConfirmRequest(code)) } } }
+        write { codesAwaited = true }
+        val reply = reply {
+            reauthentication.confirmed(this, { openAt(SetupStep.VERIFY) }) { changeApi { authTwoFactorSetupConfirm(AuthTwoFactorSetupConfirmRequest(code)) } }
+        }
+        write {
+            codesAwaited = false
+            if (reply is Reply.Failed && reply.unclear) confirmLost = true
+        }
         if (reply is Reply.Ok) {
-            finish { reply.value?.let { answer -> it.showing(answer.recoveryCodes, turnedOn = true) } ?: it }
+            finish { reply.value?.let { answer -> it.showing(answer.recoveryCodes, turnedOn = true) } ?: it.settled() }
             // The server has signed the others out.
             if (reply.value != null) devices.reload()
             return@work
         }
         reply as Reply.Failed
-        write { confirmLost = reply.unclear || lostBefore }
         if (reply.unclear) {
             val read = load()
-            finish { if (it.step == null) it else it.refused(reply, read) }
+            finish { if (it.step == null) it else it.refused(reply, read).settled() }
         } else {
-            finish { it.refused(reply) }
+            finish { it.refused(reply).settled() }
             if (reply.code == ALREADY_ON) load()
         }
     }
+
+    /** The dialog may open for [step] only while the user is there. */
+    private fun openAt(step: SetupStep) = visible && current.value.step == step
+
+    /** What a read has said while the codes were awaited counts now that they did not come. */
+    private fun TwoFactorState.settled() = if (status?.enabled == true) knowing(status) else this
 
     /** The user has saved the codes, or closes them without. */
     fun closeCodes() = change { it.copy(codes = null) }
 
     fun ask(question: TwoFactorQuestion) =
-        change { if (it.status?.enabled == true && it.task == null) it.copy(question = question, failure = null, turnedOff = false) else it }
+        change { if (it.status?.enabled == true && it.task == null && it.codes == null) it.copy(question = question, failure = null, turnedOff = false) else it }
 
     fun dismissQuestion() = change { if (it.task == null) it.copy(question = null, failure = null) else it }
 
@@ -257,6 +276,7 @@ class TwoFactorSettings @Inject constructor(
         visible = false
         loads += 1
         confirmLost = false
+        codesAwaited = false
         current.value = TwoFactorState()
         reauthentication.reset()
     }
@@ -302,8 +322,8 @@ class TwoFactorSettings @Inject constructor(
             // The setup may go on; a question about what is off may not.
             return copy(status = status, question = null, missing = null, failure = failure.takeIf { step != null && it != TwoFactorFailure.UNCONFIRMED })
         }
-        val awaited = task == TwoFactorTask.CONFIRM && !answered
-        val over = codes == null && (confirmLost || (step != null && !awaited))
+        val awaited = codesAwaited && !answered
+        val over = codes == null && !awaited && (confirmLost || step != null)
         if (!over) return copy(status = status, failure = failure.takeIf { it != TwoFactorFailure.UNCONFIRMED })
         confirmLost = false
         return copy(status = status, step = null, key = null, failure = null, missing = missing ?: MissingCodes.TURNED_ON)
