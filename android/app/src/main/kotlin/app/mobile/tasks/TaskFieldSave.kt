@@ -243,8 +243,14 @@ internal class TaskRefusal(error: Throwable) {
         }
     }
 
-    /** The server does not have the task for the reader. */
-    val loss: TaskFailure? = if (status == 404) (if (code == "task.not_found") TaskFailure.TASK_GONE else TaskFailure.PROJECT_GONE) else null
+    private val isOfAccount = status == 403 && isOfAccount(code)
+
+    /** The server does not have the task, or the project, for the reader. Who may read the tasks of a project may also save them. */
+    val loss: TaskFailure? = when {
+        status == 404 -> if (code == "task.not_found") TaskFailure.TASK_GONE else TaskFailure.PROJECT_GONE
+        status == 403 && !isOfAccount -> TaskFailure.FORBIDDEN
+        else -> null
+    }
 
     val failure: TaskSaveFailure = when {
         status == null -> if (error.neverLeft()) TaskSaveFailure.OFFLINE else TaskSaveFailure.NO_ANSWER
@@ -252,6 +258,7 @@ internal class TaskRefusal(error: Throwable) {
         status == 400 && code == "task.assignee_not_member" -> TaskSaveFailure.NOT_A_MEMBER
         status == 400 && code == "task.column_not_in_project" -> TaskSaveFailure.NO_SUCH_COLUMN
         status == 400 -> TaskSaveFailure.INVALID
+        // Of the account, and nothing to repeat now either.
         status == 403 -> TaskSaveFailure.FORBIDDEN
         status == 429 -> TaskSaveFailure.TOO_MANY
         else -> TaskSaveFailure.UNAVAILABLE

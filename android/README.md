@@ -222,7 +222,21 @@ Versions without a path in their filter leave its links to the browser.
   `tasks/TaskRepository.kt` belongs to one sign-in and workspace and keeps tasks in memory only: they are
   not stored for offline use. What is loaded stays on screen, also when a refresh fails; a 403 or 404
   takes the project or task off the screen until a read asked later succeeds, also a task that an older list
-  answer still has. This is the deliberate exception
+  answer still has.
+  - A refusal counts whoever hears it (UL-1095). A 404 or 403 of the workspace (its lists, people, presence, saved messages, the
+    choice of it) closes all its projects; a project's channel list, a new channel, a save, a new task and the pickers close that
+    project, and so does a project list that lacks it or says that the reader is not in it (`canCreateChannel`). Requests about
+    other people count only with `workspace.not_found`. A 403 with a code of the account (`auth.`, `platform.`, `impersonation.`),
+    a refusal of the message a task is made from, no connection, a 5xx and a time limit close nothing. All of them end in
+    `TaskRepository.workspaceRefused` and `projectRefused`; a new request about a workspace goes through `hearingWorkspace`.
+  - `tasks/TaskAccess.kt` keeps it for the sign-in, also for a workspace that is not on screen, by the moments of asking and
+    hearing. A refusal asked for before the reader was last let in closes nothing, and what is open is read once. Any other
+    closes, and each one heard makes what is out by then worthless. Only a list, a card or a project list asked for after the
+    last refusal was heard opens. `WorkspaceTasks.block` says whether and why a project is closed.
+  - What is refused is read again by itself a few times at most (`WorkspaceTaskStore.begin`): then only the reader, an event, a
+    reconnect or the next project list asks. A new task is not sent for a closed project, also after a wait for a token or from
+    another workspace; a press there reads the list first and sends only if that let the reader in. Typed texts stay.
+  This is the deliberate exception
   to Room as the source of truth: the API hands out one unpaged project list whose membership and versions
   only the server knows, there is no offline task write to reconcile, and a stale copied list must never
   stand in for access the server has since taken away. Reads of one list or card never overlap (one out,
@@ -279,7 +293,7 @@ Versions without a path in their filter leave its links to the browser.
   the sheet says that the channel may exist, reads the list once and names a channel of that name that the project did not
   have before, with "Open it"; nothing is opened by itself. A name is unique in the workspace, so another press cannot
   make a second channel of it. A 403 or 404 takes the right or the project off the chats until a list asked later says otherwise
-  (`ProjectRepository.observeForChannels`); the tasks go only by the list. A 429 is waited out. The text is kept like that of a new task (`NewChannelDrafts.kt`):
+  (`ProjectRepository.observeForChannels`), and the project's tasks as well. A 429 is waited out. The text is kept like that of a new task (`NewChannelDrafts.kt`):
   through rotation, a workspace switch and the process's end, until it is sent, dismissed or signed out. With it is saved
   one list of the channels from before the first lost answer, of at most 6 000 characters for all drafts; a longer one is not
   saved, and the next process says that a channel may exist without naming one. No event announces a new channel: others see it

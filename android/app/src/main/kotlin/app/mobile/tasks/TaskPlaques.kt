@@ -65,6 +65,9 @@ class TaskPlaques @Inject constructor() {
     private val known = mutableMapOf<Scope, Known>()
     private val losses = mutableMapOf<Scope, Long>()
 
+    /** When each workspace was refused last, with all its projects (UL-1095). */
+    private val placeLosses = mutableMapOf<String, Long>()
+
     /** The latest moment of a history page that had the project or the task. */
     private val proofs = mutableMapOf<Scope, Long>()
     private val listings = mutableMapOf<String, Listing>()
@@ -169,11 +172,11 @@ class TaskPlaques @Inject constructor() {
     /** Nothing asked for before a loss shows. What was only [isTold], by no page, waits for one that proves the loss over. */
     private fun mayShow(slug: String?, task: MessageTask, asked: Long, isTold: Boolean = false): Boolean {
         // The workspace is not known yet: a loss in any of them hides it.
-        if (slug == null) return losses.keys.none { it.scope == task.projectKey || it.scope == task.key }
+        if (slug == null) return placeLosses.isEmpty() && losses.keys.none { it.scope == task.projectKey || it.scope == task.key }
         val project = Scope(slug, task.projectKey)
         val unlisted = listings[slug]?.takeIf { task.projectKey !in it.projects }?.asked ?: 0
         val one = Scope(slug, task.key)
-        return isOver(project, maxOf(losses[project] ?: 0, unlisted), asked, isTold) && isOver(one, losses[one] ?: 0, asked, isTold)
+        return isOver(project, maxOf(losses[project] ?: 0, placeLosses[slug] ?: 0, unlisted), asked, isTold) && isOver(one, losses[one] ?: 0, asked, isTold)
     }
 
     private fun isOver(scope: Scope, boundary: Long, asked: Long, isTold: Boolean) =
@@ -335,6 +338,13 @@ class TaskPlaques @Inject constructor() {
         doubts
     }
 
+    /** The same of the whole workspace. Its rows are read again also when the reader is let in, see [regain]. */
+    fun loseAll(slug: String) = change {
+        val doubts = pages.values.map { it.channelId } + added.values.map { it.channelId }
+        placeLosses[slug] = ++moment
+        doubts.filter { slugs[it] == slug }
+    }
+
     /** A list of all projects, asked for at [askedAt]. A page asked for later knows better than it. */
     fun listed(slug: String, projects: Set<String>, askedAt: Long) = change {
         val old = listings[slug]
@@ -388,7 +398,7 @@ class TaskPlaques @Inject constructor() {
     /** The session is over. */
     fun clear() = change {
         floor = ++moment
-        for (all in listOf(slugs, known, losses, proofs, listings, regains, pages, added, refusals, readAt)) all.clear()
+        for (all in listOf(slugs, known, losses, placeLosses, proofs, listings, regains, pages, added, refusals, readAt)) all.clear()
         asked.clear()
         deleted.clear()
         emptySet()

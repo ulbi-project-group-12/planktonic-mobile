@@ -266,6 +266,7 @@ private fun newTaskFailureText(failure: NewTaskFailure): Int = when (failure) {
     NewTaskFailure.DESCRIPTION_TOO_LONG -> R.string.task_validation_description_too_long
     NewTaskFailure.FORBIDDEN -> R.string.task_create_forbidden
     NewTaskFailure.PROJECT_GONE -> R.string.task_project_not_found
+    NewTaskFailure.WORKSPACE_GONE -> R.string.task_workspace_not_found
     NewTaskFailure.REFUSED -> R.string.task_create_failed
     NewTaskFailure.OFFLINE -> R.string.error_offline
     NewTaskFailure.NOT_OPENED -> R.string.task_create_not_opened

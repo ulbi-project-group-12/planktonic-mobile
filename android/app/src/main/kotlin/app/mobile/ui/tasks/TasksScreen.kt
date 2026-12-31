@@ -43,8 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -157,10 +159,12 @@ fun TaskListPane(
             }
         }
         ConnectionBanner(connection)
-        val waitingForList = project != null && list?.items == null && list?.failure == null
-        PullToRefreshBox(isRefreshing = state.projects == null || waitingForList, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+        val waitingForList = !state.tasks.isRefused && project != null && list?.items == null && list?.failure == null
+        PullToRefreshBox(isRefreshing = (state.projects == null && !state.tasks.isRefused) || waitingForList, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize()) {
                 when {
+                    // Also when the projects could not be read: that is why.
+                    state.tasks.isRefused -> item(key = "refused") { FailureMessage(TaskFailure.WORKSPACE_GONE, onRefresh) }
                     state.projectsFailed && state.projects.isNullOrEmpty() -> item(key = "projects-failed") {
                         ProjectListFailure(onRefresh)
                     }
@@ -341,11 +345,17 @@ private fun FailureMessage(failure: TaskFailure?, onRetry: () -> Unit) {
             when (failure) {
                 TaskFailure.FORBIDDEN -> stringResource(R.string.task_list_forbidden)
                 TaskFailure.PROJECT_GONE -> stringResource(R.string.task_project_not_found)
+                TaskFailure.WORKSPACE_GONE -> stringResource(R.string.task_workspace_not_found)
                 else -> stringResource(R.string.task_list_load_failed)
             },
             textAlign = TextAlign.Center,
             color = if (failure?.isLoss == true) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            // The rows can go while they are read, by an answer to something else.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+        if (failure == TaskFailure.WORKSPACE_GONE) {
+            Text(stringResource(R.string.task_workspace_not_found_hint), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
     }
 }

@@ -79,6 +79,9 @@ class TaskTextRandomTest {
         var names = 0
         val lossMarks = keys.associateWith { 0 }.toMutableMap()
         var projectLoss = 0
+        /** The newest read that let the reader in: a refusal asked for before it closes nothing (UL-1095). */
+        var admitted = 0
+        var isClosed = false
         var out = mutableMapOf<Pair<String, TaskField>, String>()
         // A request that left goes on there when the process ends.
         val remoteScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
@@ -95,6 +98,7 @@ class TaskTextRandomTest {
                 .copy(author = InviteList200ResponseInnerCreatedBy(id = ME, name = "$number"))
         }
         fun loseProject() {
+            isClosed = true
             projectLoss = ask
             keys.forEach { lossMarks[it] = ask }
         }
@@ -105,8 +109,14 @@ class TaskTextRandomTest {
             val value = if (access) answer(number) else null
             delay(random.nextLong(0, 40))
             if (!online) throw UnknownHostException()
-            if (value != null) return value
-            if (asked == visit && number > projectLoss) loseProject()
+            if (value != null) {
+                if (asked == visit && number > projectLoss) {
+                    admitted = maxOf(admitted, number)
+                    isClosed = false
+                }
+                return value
+            }
+            if (isClosed || number > admitted) loseProject()
             throw httpError(403, """{"code":"task.read_forbidden"}""")
         }
         api.byKey = { _, _, key -> read { json(key, it) } }

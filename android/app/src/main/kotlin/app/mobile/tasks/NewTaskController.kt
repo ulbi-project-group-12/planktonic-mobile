@@ -3,6 +3,7 @@ package app.mobile.tasks
 import app.mobile.auth.NotSentException
 import app.mobile.auth.SINGLE_SHOT_TIMEOUT_MS
 import app.mobile.auth.SignInChangedException
+import app.mobile.chats.peekCode
 import app.mobile.data.CreateAttempt
 import app.mobile.data.CreateAttempts
 import app.mobile.data.CreateFailure
@@ -62,6 +63,9 @@ enum class NewTaskFailure {
     DESCRIPTION_TOO_LONG,
     FORBIDDEN,
     PROJECT_GONE,
+
+    /** The whole workspace. */
+    WORKSPACE_GONE,
     REFUSED,
     OFFLINE,
 
@@ -250,12 +254,18 @@ class NewTaskController(
 
     /**
      * Asked in one step with the request's departure, and once more after a wait for a new token: see [isBarred], and
-     * nothing is made in a project that was lost. That of no message leaves as it always did.
+     * nothing is made in a project that was lost, by itself or with its workspace, also when the reader has left it (UL-1095).
      */
     private suspend fun mayLeave(projectKey: String, since: TaskLosses, isRepeat: Boolean): Boolean {
-        if (source == null) return true
-        sourceNow()?.let(::noteSource)
-        return !isBarred(isRepeat) && store.epoch(projectKey) == since.epoch
+        if (source != null) sourceNow()?.let(::noteSource)
+        return !isBarred(isRepeat) && store.block(projectKey) == null && store.epoch(projectKey) == since.epoch
+    }
+
+    private fun lossFailure(loss: TaskFailure?): NewTaskFailure? = when (loss) {
+        TaskFailure.FORBIDDEN -> NewTaskFailure.FORBIDDEN
+        TaskFailure.PROJECT_GONE -> NewTaskFailure.PROJECT_GONE
+        TaskFailure.WORKSPACE_GONE -> NewTaskFailure.WORKSPACE_GONE
+        else -> null
     }
 
     private val isShown: Boolean get() = !closed && isOnScreen()
@@ -338,20 +348,19 @@ class NewTaskController(
 
     /** This request made nothing. */
     private fun refused(error: Exception, projectKey: String, isRepeat: Boolean) {
-        val status = (error as? HttpException)?.code()
-        val isOfSource = source != null && status != null && TaskFailure.errorCode(error.response()?.errorBody()?.string()) == "task.source_message_forbidden"
+        val answer = error as? HttpException
+        val status = answer?.code()
+        val isOfSource = source != null && answer?.peekCode() == "task.source_message_forbidden"
         // What became of the message is for its channel to say.
         if (isOfSource) tasks.plaques.doubt(source.channelId)
         val failure = when {
-            error is NotSentException -> if (isBarred(isRepeat)) NewTaskFailure.SOURCE_GONE else NewTaskFailure.PROJECT_GONE
+            error is NotSentException -> if (isBarred(isRepeat)) NewTaskFailure.SOURCE_GONE else lossFailure(store.block(projectKey)) ?: NewTaskFailure.PROJECT_GONE
             isOfSource -> NewTaskFailure.SOURCE_GONE
             status == null -> NewTaskFailure.OFFLINE
-            status == 403 -> NewTaskFailure.FORBIDDEN
-            status == 404 -> NewTaskFailure.PROJECT_GONE
-            else -> NewTaskFailure.REFUSED
+            // The project is closed by it, and read again: see [TaskRepository.projectRefused].
+            else -> lossFailure(projectLossOf(error)) ?: NewTaskFailure.REFUSED
         }
         change { it.copy(failure = failure) }
-        if (status == 404 && !isOfSource) store.readList(projectKey)
     }
 
     /**
@@ -367,13 +376,14 @@ class NewTaskController(
             if (store.state.value.server(route) == null) {
                 val returns = store.returns(route.projectKey)
                 val asked = store.cardsAsked()
+                store.begin(route.projectKey)
                 withTimeoutOrNull(deadlineMs) { store.readNamed(route)?.join() }
                 if (!isShown) return false
                 if (store.state.value.server(route) == null) {
                     val refusal = store.state.value.cards[route.taskKey]?.failure
                     // The answer to a read from before the press says nothing. Let into the project since: the refusal may be the older news.
                     if (refusal?.isLoss == true && store.isCardRefused(route, asked) && store.returns(route.projectKey) == returns) attempt.earlierIsGone(id)
-                    else change { it.copy(failure = if (refusal == TaskFailure.OFFLINE) NewTaskFailure.NOT_OPENED_OFFLINE else NewTaskFailure.NOT_OPENED) }
+                    else change { it.copy(failure = if (store.cardFailure(route) == TaskFailure.OFFLINE) NewTaskFailure.NOT_OPENED_OFFLINE else NewTaskFailure.NOT_OPENED) }
                     return false
                 }
             }
@@ -401,12 +411,14 @@ class NewTaskController(
 
     /**
      * A sheet restored after the process ended, or whose project was just lost, has no list yet: the press waits for
-     * it instead of being refused: a project that was lost takes no task. False when nothing may be sent; the state says why.
+     * it instead of being refused: a project that was lost takes no task. Only the list itself lets it: what other answers say of
+     * the project is not enough. False when nothing may be sent; the state says why.
      */
     private suspend fun hasAwaitedList(projectKey: String): Boolean {
         change { it.copy(waiting = true) }
         try {
             val refused = store.state.value.lists[projectKey]?.failure?.isLoss == true
+            store.begin(projectKey)
             val read = store.readList(projectKey)
             val list = withTimeoutOrNull(deadlineMs) {
                 if (refused) read?.join()
@@ -414,12 +426,7 @@ class NewTaskController(
             }
             if (!isShown) return false
             if (list?.items != null) return true
-            val failure = when (list?.failure) {
-                TaskFailure.FORBIDDEN -> NewTaskFailure.FORBIDDEN
-                TaskFailure.PROJECT_GONE -> NewTaskFailure.PROJECT_GONE
-                TaskFailure.OFFLINE -> NewTaskFailure.OFFLINE
-                else -> NewTaskFailure.REFUSED
-            }
+            val failure = lossFailure(list?.failure) ?: if (list?.failure == TaskFailure.OFFLINE) NewTaskFailure.OFFLINE else NewTaskFailure.REFUSED
             change { it.copy(failure = failure) }
             return false
         } finally {

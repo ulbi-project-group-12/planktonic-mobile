@@ -12,6 +12,8 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.MessageEntity
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -98,6 +100,7 @@ class SavedRepository @Inject constructor(
     private val savedApi: SessionApi<SavedMessagesApi>,
     private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
+    private val tasks: TaskRepository? = null,
 ) : SignOutHook {
     private class Evidence(val at: Long, val saved: Boolean?)
 
@@ -607,7 +610,7 @@ class SavedRepository @Inject constructor(
                 var read = 0
                 do {
                     val at = ledger.nextMoment()
-                    val page = savedApi { savedMessageList(list.slug, cursor, PAGE_LIMIT) }
+                    val page = hearingWorkspace(tasks, list.slug) { savedApi { savedMessageList(list.slug, cursor, PAGE_LIMIT) } }
                     page.items.mapNotNull(::entryOf).forEach { rows[it.messageId] = Row(at, it) }
                     page.items.mapTo(ids) { "${it.message.id}" }
                     cursor = page.nextCursor

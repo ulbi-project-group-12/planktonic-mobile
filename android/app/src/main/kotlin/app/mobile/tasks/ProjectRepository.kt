@@ -43,7 +43,7 @@ class ProjectRepository @Inject constructor() : SignOutHook {
 
     /**
      * The same for the chats: without the project, or the right to create a channel, that a creation was refused for
-     * (UL-619). That is the answer of one route: what takes a task is said by the list alone.
+     * (UL-619). The picker of the tasks goes on naming it: what shows there is for [TaskAccess].
      */
     fun observeForChannels(signIn: Int, slug: String): Flow<List<Project>?> = state(signIn, slug).map { it.forChannels }.distinctUntilChanged()
 

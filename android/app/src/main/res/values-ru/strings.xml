@@ -885,6 +885,8 @@
     <string name="task_list_refresh_failed_hint">Показан последний загруженный список. Проверьте соединение и попробуйте ещё раз.</string>
     <string name="task_list_forbidden">Вы не можете видеть задачи этого проекта</string>
     <string name="task_project_not_found">Проект не найден</string>
+    <string name="task_workspace_not_found">Пространство не найдено</string>
+    <string name="task_workspace_not_found_hint">Пространство удалено, или у вас больше нет к нему доступа.</string>
     <string name="task_status_todo">Сделать</string>
     <string name="task_status_in_progress">В работе</string>
     <string name="task_status_review">На проверке</string>

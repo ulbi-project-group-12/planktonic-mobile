@@ -860,6 +860,8 @@
     <string name="task_list_refresh_failed_hint">Showing the last loaded list. Check your connection and try again.</string>
     <string name="task_list_forbidden">You can’t see the tasks of this project</string>
     <string name="task_project_not_found">Project not found</string>
+    <string name="task_workspace_not_found">Workspace not found</string>
+    <string name="task_workspace_not_found_hint">The workspace was deleted, or you no longer have access to it.</string>
     <string name="task_status_todo">To do</string>
     <string name="task_status_in_progress">In progress</string>
     <string name="task_status_review">Review</string>
