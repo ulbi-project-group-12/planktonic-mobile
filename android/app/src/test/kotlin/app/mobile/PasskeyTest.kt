@@ -4,6 +4,8 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.PasskeyApi
+import app.mobile.auth.PasskeyFlags
+import app.mobile.auth.PasskeyListAnswer
 import app.mobile.auth.PasskeySignInApi
 import app.mobile.auth.PasskeyOutcome
 import app.mobile.auth.PasskeyPrompt
@@ -47,6 +49,10 @@ class FakePasskeyApi : PasskeySignInApi, PasskeyApi {
     var registrationOptionsAnswer: suspend () -> JsonObject = { Json.parseToJsonElement("""{"options":$CREATION_OPTIONS}""").jsonObject }
     var registerAnswer: () -> JsonObject = { JsonObject(emptyMap()) }
 
+    override suspend fun list() = PasskeyListAnswer(emptyList(), PasskeyFlags(password = true, code = false))
+
+    override suspend fun delete(id: String, body: JsonObject) = JsonObject(emptyMap())
+
     override suspend fun signInOptions(): JsonObject = signInOptionsAnswer()
 
     override suspend fun signIn(body: JsonObject): TokenResponse {
@@ -73,7 +79,7 @@ class PasskeyTest {
         store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
         FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns)
     private val api = FakePasskeyApi()
-    private val passkeys = PasskeyRepository(api, SessionApi(api), store.signIns, store, auth)
+    private val passkeys = PasskeyRepository(api, SessionApi(api), store.signIns, store, auth, passkeySettings(store, api))
 
     @Before
     fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())

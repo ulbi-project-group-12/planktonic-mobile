@@ -81,7 +81,6 @@ import app.mobile.settings.Appearance
 import app.mobile.ui.auth.AuthViewModel
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.Notice
-import app.mobile.ui.auth.PasskeyPromptHost
 import app.mobile.ui.auth.PasswordField
 import app.mobile.ui.auth.ResultText
 import app.mobile.ui.auth.rememberRetryCountdown
@@ -92,8 +91,7 @@ import java.util.TimeZone
 private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS, SECURITY, DEVICES, NOTIFICATIONS, SAVED }
 
 /**
- * The profile tab (UL-713): the account with its edit action, the email confirmation and passkey
- * cards, the settings and sign-out. The editor and the settings replace the tab's content, as the
+ * The profile tab (UL-713): the account with its edit action, the email confirmation card, the settings and sign-out. The editor and the settings replace the tab's content, as the
  * sheets of iOS's ProfileView do. [saved] is the list of saved messages (UL-606); without it there is no way to one.
  */
 @Composable
@@ -125,7 +123,12 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
         ProfileScreen.EDIT -> user?.let { key(it.id) { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) } }
         ProfileScreen.SETTINGS -> SettingsScreen(profileViewModel, onBack = { screen = ProfileScreen.MAIN })
         ProfileScreen.LINKED_ACCOUNTS -> LinkedAccountsScreen(viewModel<LinkedAccountsViewModel>().accounts, onBack = { screen = ProfileScreen.MAIN })
-        ProfileScreen.SECURITY -> SecurityScreen(viewModel<SecurityViewModel>().twoFactor, onBack = { screen = ProfileScreen.MAIN })
+        ProfileScreen.SECURITY -> {
+            val passkeys = viewModel<PasskeysViewModel>().passkeys
+            SecurityScreen(viewModel<SecurityViewModel>().twoFactor, onBack = { screen = ProfileScreen.MAIN }) { twoFactorOn ->
+                PasskeysSection(passkeys, authViewModel, twoFactorOn)
+            }
+        }
         ProfileScreen.DEVICES -> DevicesScreen(viewModel<DevicesViewModel>().devices, onBack = { screen = ProfileScreen.MAIN })
         ProfileScreen.SAVED -> saved?.invoke { screen = ProfileScreen.MAIN }
         ProfileScreen.NOTIFICATIONS -> NotificationSettingsScreen(quietTime, user?.timeZone, onBack = { screen = ProfileScreen.MAIN })
@@ -182,8 +185,8 @@ internal fun ProfileMainScreen(
                     Notice.EMAIL_CONFIRMED -> NoticeText(stringResource(R.string.verify_confirmed))
                     Notice.CONFIRMATION_SENT -> NoticeText(stringResource(R.string.verify_sent))
                     Notice.ALREADY_SIGNED_IN -> NoticeText(stringResource(R.string.email_link_already_signed_in))
-                    Notice.PASSKEY_ADDED -> NoticeText(stringResource(R.string.passkey_added))
-                    null -> Unit
+                    // Said on the Security screen, where passkeys are added.
+                    Notice.PASSKEY_ADDED, null -> Unit
                 }
                 if (user != null && !user.emailVerified) {
                     val form by authViewModel.form.collectAsStateWithLifecycle()
@@ -196,9 +199,6 @@ internal fun ProfileMainScreen(
                         onResend = authViewModel::resendConfirmation,
                     )
                 }
-                val addPasskeyForm by authViewModel.addPasskeyForm.collectAsStateWithLifecycle()
-                PasskeyPromptHost(authViewModel, creating = true)
-                AddPasskeyCard(addPasskeyForm, authViewModel::addPasskey)
                 val signingOut by authViewModel.signingOut.collectAsStateWithLifecycle()
                 SignOutButton(signingOut, onSignOut)
             }
@@ -252,7 +252,7 @@ internal fun BarTitle(text: Int) {
 internal val BelowContent = 96.dp
 
 @Composable
-private fun NoticeText(text: String) {
+internal fun NoticeText(text: String) {
     Text(text, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
 }
 
@@ -626,47 +626,6 @@ private fun ConfirmEmailCard(
             }
             TextButton(onClick = onResend, enabled = !form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.verify_resend))
-            }
-        }
-    }
-}
-
-/**
- * Adding a passkey (UL-533). The api asks for the password when the account has one and the
- * two-factor code when it is on; an account with neither leaves both empty.
- */
-@Composable
-private fun AddPasskeyCard(form: FormState, onAdd: (String, String) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    // Not saved with the instance state: a password stays in memory only.
-    var password by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.passkey_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.passkey_body), style = MaterialTheme.typography.bodyMedium)
-            if (open) {
-                PasswordField(password, R.string.field_password, ImeAction.Next, ContentType.Password) { password = it }
-                // Six digits, or a recovery code with letters (XXXX-XXXX).
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text(stringResource(R.string.passkey_code_label)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(stringResource(R.string.passkey_reauth_hint), style = MaterialTheme.typography.bodySmall)
-                // A 429 (too many re-authentication attempts) waits out its Retry-After like the other forms.
-                val retryIn = rememberRetryCountdown(form.result)
-                ResultText(form.result, retryIn)
-                Button(onClick = { onAdd(password, code) }, enabled = !form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.passkey_add))
-                }
-            } else {
-                OutlinedButton(onClick = { open = true }, enabled = !form.busy, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.passkey_add))
-                }
             }
         }
     }

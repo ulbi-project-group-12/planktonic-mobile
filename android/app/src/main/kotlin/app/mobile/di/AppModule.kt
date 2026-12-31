@@ -28,6 +28,7 @@ import app.mobile.auth.GoogleApi
 import app.mobile.auth.KeystoreCipher
 import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.PasskeyApi
+import app.mobile.auth.PasskeySettings
 import app.mobile.auth.PasskeySignInApi
 import app.mobile.auth.PendingGitHubStore
 import app.mobile.auth.PreferencesSecretFile
@@ -294,6 +295,10 @@ object AppModule {
     fun passkeyApi(retrofit: SessionRetrofit): SessionApi<PasskeyApi> = retrofit.create(PasskeyApi::class.java)
 
     @Provides
+    @SingleShot
+    fun singleShotPasskeyApi(@SingleShot retrofit: SessionRetrofit): SessionApi<PasskeyApi> = retrofit.create(PasskeyApi::class.java)
+
+    @Provides
     fun githubApi(retrofit: Retrofit): GithubApi = retrofit.create(GithubApi::class.java)
 
     @Provides
@@ -371,4 +376,8 @@ interface RepositoryModule {
     @Binds
     @IntoSet
     fun twoFactorSignOut(twoFactor: TwoFactorSettings): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun passkeysSignOut(passkeys: PasskeySettings): SignOutHook
 }

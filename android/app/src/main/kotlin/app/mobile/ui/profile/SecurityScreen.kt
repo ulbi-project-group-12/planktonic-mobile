@@ -91,9 +91,12 @@ import javax.inject.Inject
 @HiltViewModel
 class SecurityViewModel @Inject constructor(val twoFactor: TwoFactorSettings) : ViewModel()
 
-/** Two-factor authentication (UL-717), as the web's Security page: the status, then the setup or the codes in its place. */
+/**
+ * The Security screen, as the web's: two-factor authentication (UL-717), its status and then the setup or the codes in
+ * its place, and under the status [passkeys] (UL-719), which is told whether two-factor is on.
+ */
 @Composable
-internal fun SecurityScreen(twoFactor: TwoFactorSettings, onBack: () -> Unit) {
+internal fun SecurityScreen(twoFactor: TwoFactorSettings, onBack: () -> Unit, passkeys: @Composable (twoFactorOn: Boolean?) -> Unit = {}) {
     val state by twoFactor.state.collectAsStateWithLifecycle()
     val signIn by twoFactor.signIn.collectAsStateWithLifecycle(null)
     val activity = LocalActivity.current
@@ -117,7 +120,7 @@ internal fun SecurityScreen(twoFactor: TwoFactorSettings, onBack: () -> Unit) {
     when {
         codes != null -> RecoveryCodesPage(codes, heading, onClose = twoFactor::closeCodes)
         step != null -> SetupPage(step, state, twoFactor, heading)
-        else -> StatusPage(state, twoFactor, heading, onBack)
+        else -> StatusPage(state, twoFactor, heading, onBack, passkeys)
     }
     state.question?.let { QuestionDialog(it, state, twoFactor) }
     ReauthDialog(twoFactor.reauthentication)
@@ -172,7 +175,13 @@ internal fun SecurityPage(@StringRes title: Int, heading: FocusRequester, onBack
 }
 
 @Composable
-private fun StatusPage(state: TwoFactorState, twoFactor: TwoFactorSettings, heading: FocusRequester, onBack: () -> Unit) {
+private fun StatusPage(
+    state: TwoFactorState,
+    twoFactor: TwoFactorSettings,
+    heading: FocusRequester,
+    onBack: () -> Unit,
+    passkeys: @Composable (twoFactorOn: Boolean?) -> Unit,
+) {
     val snackbar = remember { SnackbarHostState() }
     News(snackbar, if (state.turnedOff) R.string.security_turned_off else null)
     SecurityPage(R.string.security_two_factor, heading, onBack, snackbar) {
@@ -210,6 +219,8 @@ private fun StatusPage(state: TwoFactorState, twoFactor: TwoFactorSettings, head
                 Text(stringResource(R.string.action_retry))
             }
         }
+        // Once the status has its place, or what is under it would move under a finger.
+        if (status != null || state.loadFailure != null) passkeys(status?.enabled)
     }
 }
 

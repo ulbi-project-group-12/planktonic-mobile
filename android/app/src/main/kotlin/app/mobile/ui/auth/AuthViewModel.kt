@@ -34,6 +34,10 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -161,8 +165,19 @@ class AuthViewModel @Inject constructor(
     /** Adding a passkey on the signed-in home, apart from the email confirmation's [form]. */
     val addPasskeyForm: StateFlow<FormState> = addPasskeyState.asStateFlow()
 
-    /** Adding a passkey; a sign-in with one is [formJob]. */
-    private var addPasskeyJob: Job? = null
+    /** The parent of the work of adding passkeys, for a sign-out to end; a sign-in with one is [formJob]. */
+    private val addPasskeyJobs = SupervisorJob(viewModelScope.coroutineContext[Job])
+
+    /** Counts the attempts to add one, and the screen being left: an older answer to the options shows nothing. */
+    private var addAttempt = 0
+
+    private val addOptionsState = MutableStateFlow(0)
+
+    /** Counts the options that have arrived: the server has used the code sent for them. */
+    val addOptions: StateFlow<Int> = addOptionsState.asStateFlow()
+
+    /** Set once the new passkey is on its way to the server. */
+    private var registerJob: Job? = null
 
     init {
         // First of all: what follows may already have something to say to this sign-in.
@@ -184,7 +199,7 @@ class AuthViewModel @Inject constructor(
                     emailLinkAddress.value = null
                 }
                 if (it == null) {
-                    addPasskeyJob?.cancel()
+                    addPasskeyJobs.cancelChildren()
                     passkeyState.value = null
                     addPasskeyState.value = FormState()
                     destinationState.value = null
@@ -245,7 +260,8 @@ class AuthViewModel @Inject constructor(
         if (addPasskeyState.value.busy || passkeyState.value != null) return
         addPasskeyState.value = FormState(busy = true)
         noticeState.value = null
-        addPasskeyJob = startPasskey(addPasskeyState) { passkeys.registrationOptions(password, code) }
+        val attempt = ++addAttempt
+        startPasskey(addPasskeyState, addPasskeyJobs, { attempt == addAttempt }) { passkeys.registrationOptions(password, code) }
     }
 
     /** The prompt's answer, from the screen. */
@@ -255,17 +271,40 @@ class AuthViewModel @Inject constructor(
         when (prompt) {
             is PasskeyPrompt.SignIn -> formJob = viewModelScope.launch { finish(formState, twoFactorOr { passkeys.signIn(outcome) }) }
             is PasskeyPrompt.Create -> {
-                addPasskeyJob = viewModelScope.launch {
+                val job = viewModelScope.launch(addPasskeyJobs, CoroutineStart.LAZY) {
                     val result = passkeys.register(outcome)
                     finish(addPasskeyState, result)
                     if (result == AuthResult.Success) noticeState.value = Notice.PASSKEY_ADDED
                 }
+                registerJob = job
+                job.start()
             }
         }
     }
 
-    private fun startPasskey(state: MutableStateFlow<FormState>, options: suspend () -> PasskeyStart) = viewModelScope.launch {
-        when (val start = options()) {
+    /**
+     * The user left the screen that adds passkeys: no prompt comes up over another one, and what was said there is
+     * over. A request for the options goes on all the same, since a 429 to it has to be waited out. A passkey already
+     * made goes on to the server, and its outcome waits for the next visit.
+     */
+    fun leaveAddPasskey() {
+        if (noticeState.value == Notice.PASSKEY_ADDED) noticeState.value = null
+        if (registerJob?.isActive == true) return
+        addAttempt += 1
+        if (passkeyState.value is PasskeyPrompt.Create) passkeyState.value = null
+        addPasskeyState.value = FormState()
+    }
+
+    private fun startPasskey(
+        state: MutableStateFlow<FormState>,
+        parent: CoroutineContext = EmptyCoroutineContext,
+        wanted: () -> Boolean = { true },
+        options: suspend () -> PasskeyStart,
+    ) = viewModelScope.launch(parent) {
+        val start = options()
+        if (!wanted()) return@launch
+        if (start is PasskeyStart.Prompt && start.prompt is PasskeyPrompt.Create) addOptionsState.value += 1
+        when (start) {
             is PasskeyStart.Prompt -> passkeyState.value = start.prompt
             is PasskeyStart.Failed -> finish(state, start.result)
         }
@@ -533,7 +572,7 @@ class AuthViewModel @Inject constructor(
         // Nothing of this session must go on into the signed-out screen.
         formJob?.cancel()
         formState.value = FormState()
-        addPasskeyJob?.cancel()
+        addPasskeyJobs.cancelChildren()
         passkeyState.value = null
         googleState.value = null
         addPasskeyState.value = FormState()

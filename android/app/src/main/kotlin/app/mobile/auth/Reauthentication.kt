@@ -84,6 +84,9 @@ class Reauthentication @Inject constructor(
     private var kept = ReauthState()
     private var letterGoodUntil = 0L
 
+    /** Counts the letters that may have been sent: a proof puts away only the one it was sent for. */
+    private var letters = 0
+
     /**
      * [action], and once more after the user confirmed. Null when they did not. A second refusal is thrown like any
      * other: it is never asked twice for one action. [wanted] is read under the sign-in lock before the question: false
@@ -135,6 +138,7 @@ class Reauthentication @Inject constructor(
                 if (reply.status == 429) noteLetter(kept.letter ?: ReauthLetter.MAYBE_SENT, reply.retryAfterMs ?: DEFAULT_WAIT_MS)
                 if (reply.unclear && reply.code != MAIL_UNAVAILABLE) noteLetter(ReauthLetter.MAYBE_SENT, null)
             }
+            if (reply is Reply.Ok || (reply as Reply.Failed).unclear && reply.code != MAIL_UNAVAILABLE) letters += 1
             // The letter and the wait are the account's: a dialog opened since shows them too. The rest is this one's.
             change { it.copy(letter = goodLetter(), resendAt = kept.resendAt) }
             if (asked === answer) change { it.copy(busy = false, failure = (reply as? Reply.Failed)?.let(::failureOf)) }
@@ -172,12 +176,13 @@ class Reauthentication @Inject constructor(
 
     private fun prove(proof: AuthReauthRequest) = work {
         val answer = begin { it.retryAt } ?: return@work
+        val sentFor = write { letters }
         val reply = reply { proofApi { authReauth(proof) } }
         // A code works once: after a lost answer the server is asked whether it has worked.
         val confirmed = reply is Reply.Ok || ((reply as Reply.Failed).unclear && reply { api { authReauthStatus() } }.let { it is Reply.Ok && it.value.expiresAt != null })
         val closed = write {
-            if (confirmed) kept = kept.copy(letter = null)
-            if (reply is Reply.Failed && reply.status == 429) kept = kept.copy(retryAt = clock.elapsedRealtime() + (reply.retryAfterMs ?: DEFAULT_WAIT_MS))
+            if (confirmed && letters == sentFor) kept = kept.copy(letter = null)
+            if (reply is Reply.Failed && reply.status == 429) kept = kept.copy(retryAt = later(kept.retryAt, clock.elapsedRealtime() + (reply.retryAfterMs ?: DEFAULT_WAIT_MS)))
             // As in [sendCode].
             change { it.copy(letter = goodLetter(), retryAt = kept.retryAt) }
             if (asked !== answer) return@write null
@@ -214,9 +219,12 @@ class Reauthentication @Inject constructor(
 
     private fun noteLetter(letter: ReauthLetter, waitMs: Long?) {
         val now = clock.elapsedRealtime()
-        kept = kept.copy(letter = letter, resendAt = waitMs?.let { now + it } ?: kept.resendAt)
+        kept = kept.copy(letter = letter, resendAt = waitMs?.let { later(kept.resendAt, now + it) } ?: kept.resendAt)
         letterGoodUntil = now + CODE_TTL_MS
     }
+
+    /** A late answer never shortens a wait that a newer one has named. */
+    private fun later(kept: Long?, named: Long) = maxOf(kept ?: named, named)
 
     private fun failureOf(failed: Reply.Failed): ReauthFailure = when {
         failed.status == null -> ReauthFailure.OFFLINE

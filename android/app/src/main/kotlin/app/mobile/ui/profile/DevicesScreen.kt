@@ -163,11 +163,11 @@ internal fun DevicesScreen(devices: DeviceSessions, onBack: () -> Unit) {
 }
 
 /**
- * The button that had the focus went with its session: the list's heading takes it, for TalkBack and a
+ * The button that had the focus went with its row: the list's heading takes it, for TalkBack and a
  * keyboard. Under a finger the page would only scroll.
  */
 @Composable
-private fun FocusAfter(ended: SessionsToEnd?, heading: FocusRequester) {
+internal fun FocusAfter(ended: Any?, heading: FocusRequester) {
     val context = LocalContext.current
     val input = LocalInputModeManager.current
     // A rotation moves nothing.
@@ -225,15 +225,21 @@ private fun SessionCard(session: DeviceSession, now: Instant, busy: Boolean, ena
                     stringResource(R.string.devices_last_active, lastActive(session.lastActiveAt, now)),
                 ).forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            if (!session.isCurrent) EndButton(stringResource(R.string.devices_end), stringResource(R.string.devices_end_label, name), busy, enabled, onEnd)
+            if (!session.isCurrent) EndButton(stringResource(R.string.devices_end), stringResource(R.string.devices_end_label, name), busy, enabled, onClick = onEnd)
         }
     }
 }
 
 /** Keeps its size and its place while the request runs, and with them TalkBack's focus. */
 @Composable
-private fun EndButton(text: String, label: String?, busy: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val ending = stringResource(R.string.devices_ending)
+internal fun EndButton(
+    text: String,
+    label: String?,
+    busy: Boolean,
+    enabled: Boolean,
+    ending: String = stringResource(R.string.devices_ending),
+    onClick: () -> Unit,
+) {
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,

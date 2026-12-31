@@ -917,11 +917,23 @@ Versions without a path in their filter leave its links to the browser.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for
   Android 13 and older) over the api's WebAuthn routes (UL-530). The api's options go to the prompt
   as they are and the prompt's JSON answer goes back as it is (`auth/Passkeys.kt`). Signing in uses
-  a discoverable passkey, so no email is typed; adding one (signed-in home) re-authenticates with the
+  a discoverable passkey, so no email is typed; adding one (the Security screen) re-authenticates with the
   password and the two-factor code when the account has them. A closed prompt says nothing.
   Needs the server's `PASSKEY_EXTRA_ORIGINS` to list `android:apk-key-hash:<base64url sha256 of the
 signing certificate>` for each signing key, and the site's `assetlinks.json` (UL-494) to grant
   `get_login_creds` to the same fingerprints.
+- **Passkey list and removal** (UL-719, `auth/PasskeySettings.kt`, `ui/profile/PasskeysSection.kt`, under two-factor on
+  the Security screen): the name, when each was added and last used, whether it is synced, in the device's date format.
+  The removal takes its proof in its own request, so it has its own dialog, not "Confirm it's you": exactly the password
+  and code the list's `reauthentication` names, `{}` when neither (a sign-in of the last ten minutes stands in). The
+  request is sent once. A 404 `auth.passkey_not_found` is a removal; after a lost answer the list is read again and
+  "removed" is never claimed. A 429 is waited out also over a closed dialog or screen, and holds adding too when the
+  attempts are counted together. Both requests of adding are sent once, and the list is read again after each try.
+  Leaving the screen drops a prompt on its way, not a passkey already on its way to the server, and not the request
+  for the options, whose 429 is still waited out. The server cannot take
+  the passkey out of the device's password manager, so the screen says to delete it there too. At 20 passkeys (the api's
+  limit) adding is off. While the add card asks for a
+  code the window is secure (no screenshots): a recovery code is typed in the open. Dates are read as text: one that cannot be read hides its line, not the list.
 - **Google sign-in** (UL-529): Credential Manager's "Sign in with Google"
   (`GetSignInWithGoogleOption`, `com.google.android.libraries.identity.googleid`) with a single-use
   nonce from `POST /api/auth/google/nonce`; the ID token goes to `POST /api/auth/google` (UL-526).

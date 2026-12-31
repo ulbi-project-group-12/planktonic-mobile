@@ -694,6 +694,8 @@ fun ResultText(result: AuthResult?, retryIn: Int) {
         AuthResult.PasskeyRejected -> stringResource(R.string.error_passkey_rejected)
         AuthResult.ReauthenticationFailed -> stringResource(R.string.error_reauthentication_failed)
         AuthResult.PasskeyLimit -> stringResource(R.string.error_passkey_limit)
+        AuthResult.PasskeyNeedsSignIn -> stringResource(R.string.error_passkey_needs_sign_in)
+        AuthResult.PasskeyUnconfirmed -> stringResource(R.string.error_passkey_unconfirmed)
         AuthResult.GoogleCancelled -> return
         AuthResult.AppleCancelled -> stringResource(R.string.error_apple_cancelled)
         AuthResult.AppleUnavailable -> stringResource(R.string.error_apple_unavailable)
