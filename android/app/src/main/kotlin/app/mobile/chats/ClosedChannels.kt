@@ -84,7 +84,14 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     /** Channels that are closed with their workspace, by id, as the last process left them. */
     internal val placed: Map<String, String> = written.filter { WORKSPACE in it }.associate { it.substringBefore(WORKSPACE) to it.substringAfter(WORKSPACE) } - ""
-    private val workspacesState = MutableStateFlow(written.filter { it.startsWith(WORKSPACE) }.associate { it.substring(1) to 0L })
+    @Volatile
+    private var withWorkspace = placed
+    private val writtenWorkspaces = written.filter { it.startsWith(WORKSPACE) }.mapTo(mutableSetOf()) { it.substring(1) }
+    private val workspacesState = MutableStateFlow((writtenWorkspaces + placed.values).associateWith { 0L })
+    private val goneState = MutableStateFlow(placed.values.toSet() - writtenWorkspaces)
+
+    /** Those of [workspaces] that the server's list of all workspaces lacks: nobody asks about them until it has them again, and the file has only their channels. */
+    val goneWorkspaces: StateFlow<Set<String>> = goneState.asStateFlow()
 
     /** The refused workspaces by slug, and when their newest refusal was heard: nothing of them shows. */
     val workspaces: StateFlow<Map<String, Long>> = workspacesState.asStateFlow()
@@ -96,11 +103,11 @@ class ClosedChannels(private val file: SecretFile? = null) {
     /** Those of [ids] that the server refused: they are asked about, and again when a refusal is heard meanwhile. */
     val closings: StateFlow<Map<String, Closing>> = closingsState.asStateFlow()
 
-    /** [ids] and [closings] of one moment: read one after the other, they may lie on both sides of a refusal. */
-    class Snapshot(val ids: Set<String>, val closings: Map<String, Closing>)
+    /** [ids], [closings] and what [workspaceOf] says, of one moment: read one after the other, they may lie on both sides of a refusal. */
+    class Snapshot(val ids: Set<String>, val closings: Map<String, Closing>, val withWorkspace: Map<String, String>)
 
     @Synchronized
-    fun snapshot() = Snapshot(idsState.value, closingsState.value)
+    fun snapshot() = Snapshot(idsState.value, closingsState.value, withWorkspace)
 
     /** Let in while [set] has not been told yet, see [openings]. */
     private val letIn = mutableSetOf<String>()
@@ -295,6 +302,19 @@ class ClosedChannels(private val file: SecretFile? = null) {
     /** Where a list of a workspace goes, see [ReactionLedger.listed]. */
     internal var onWorkspaceListed: (slug: String, channelIds: List<String>, askedAt: Long) -> Unit = { _, _, _ -> }
 
+    /** By slug, how often a workspace was closed in this process. Not how often it was refused while it was closed. */
+    @Volatile
+    var workspaceClosings = emptyMap<String, Int>()
+        private set
+
+    fun closingsOf(slug: String): Int = workspaceClosings[slug] ?: 0
+
+    /** The slug of the refused workspace that the channel is closed with, also when it was lost before: a list of that tells of it, and nobody asks about it alone. */
+    fun workspaceOf(channelId: String): String? = withWorkspace[channelId.lowercase()]
+
+    /** Where the server's list of all workspaces goes, asked for at a moment of the [ReactionLedger]. */
+    internal var onWorkspaces: (slugs: Set<String>, askedAt: Long) -> Unit = { _, _ -> }
+
     fun isRefusedWorkspace(slug: String?): Boolean = slug in workspaces.value
 
     /** Whether a list of [slug] that was asked for at [askedAt] is newer than the last refusal. */
@@ -316,7 +336,10 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     /** Under the lock of the ledger. [stored]: those of which something may be on the device in the next process. */
     @Synchronized
-    internal fun set(ids: Set<String>, refused: Map<String, Closing>, stored: Set<String>, workspaces: Map<String, Long> = emptyMap()) {
+    internal fun set(ids: Set<String>, refused: Map<String, Closing>, stored: Set<String>, workspaces: Map<String, Long> = emptyMap(), withWorkspace: Map<String, String> = emptyMap(), gone: Set<String> = emptySet()) {
+        this.withWorkspace = withWorkspace
+        goneState.value = gone
+        for (slug in workspaces.keys - workspacesState.value.keys) workspaceClosings += slug to closingsOf(slug) + 1
         workspacesState.value = workspaces.toMap()
         closingsState.value = refused.toMap()
         if (idsState.value != ids) idsState.value = ids.toSet()
@@ -325,7 +348,7 @@ class ClosedChannels(private val file: SecretFile? = null) {
             openingsState.update { all -> all + letIn.associateWith { ++openingsCounted } }
             letIn.clear()
         }
-        this.stored = stored.mapTo(mutableSetOf()) { id -> refused[id]?.workspace?.let { id + WORKSPACE + it } ?: id } + workspaces.keys.map { WORKSPACE + it }
+        this.stored = stored.mapTo(mutableSetOf()) { id -> withWorkspace[id]?.let { id + WORKSPACE + it } ?: id } + (workspaces.keys - gone).map { WORKSPACE + it }
         write()
     }
 

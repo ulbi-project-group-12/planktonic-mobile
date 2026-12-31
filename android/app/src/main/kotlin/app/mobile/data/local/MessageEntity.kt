@@ -205,6 +205,13 @@ abstract class MessageDao {
     @Query("SELECT channelId FROM channel_history")
     abstract suspend fun loadedChannels(): List<String>
 
+    /** Those of [storedChannels] that no stored list has: nothing here tells of which workspace they are. */
+    @Query("SELECT channelId FROM messages WHERE channelId NOT IN (SELECT id FROM conversations) UNION SELECT channelId FROM channel_history WHERE channelId NOT IN (SELECT id FROM conversations)")
+    abstract suspend fun storedUnlisted(): List<String>
+
+    @Query("SELECT DISTINCT id FROM conversations WHERE id IN (:channelIds)")
+    abstract suspend fun listedOf(channelIds: Collection<String>): List<String>
+
     /** Every channel with a message or a loaded feed here; `kept_messages` are nobody's channel. */
     @Query("SELECT channelId FROM messages UNION SELECT channelId FROM channel_history")
     abstract suspend fun storedChannels(): List<String>

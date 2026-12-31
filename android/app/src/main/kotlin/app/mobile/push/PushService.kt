@@ -4,6 +4,7 @@ import app.mobile.auth.TokenStore
 import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
+import app.mobile.workspace.WorkspaceRepository
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import dagger.hilt.android.AndroidEntryPoint
@@ -29,6 +30,9 @@ class PushService : FirebaseMessagingService() {
     @Inject
     lateinit var closedChannels: ClosedChannels
 
+    @Inject
+    lateinit var workspaces: WorkspaceRepository
+
     override fun onNewToken(token: String) {
         registrar.onNewToken(token)
     }
@@ -36,11 +40,15 @@ class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         // Signed out (a sign-out the server did not hear of yet): another account's message is not shown.
         val session = tokens.session.value ?: return
-        val channelId = PushExtras.target(message.data::get)?.channelId
+        val target = PushExtras.target(message.data::get)
+        val channelId = target?.channelId
         // Only its members get one. At most a question that is out is asked again: a late push keeps no lost channel.
         channelId?.let(access::notePush)
         // Nothing of it shows until it is read again (UL-1055).
-        fun isClosed() = channelId != null && channelId in closedChannels
+        // Nor of a refused workspace, whose channel may be new here (UL-1100). A push is no read. A database that fails must not cost the notification.
+        val slug = target?.takeIf { closedChannels.workspaces.value.isNotEmpty() }
+            ?.let { runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { workspaces.slugOf(it.workspaceId) } } }.getOrNull() }
+        fun isClosed() = channelId != null && channelId in closedChannels || slug != null && closedChannels.isRefusedWorkspace(slug)
         if (isClosed()) return
         val notification = message.notification ?: return
         // Some launchers aggregate Notification.number over the active notifications. Ours are

@@ -10,6 +10,7 @@ import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.WorkspaceGetPresence200Response
 import app.mobile.auth.SessionApi
+import app.mobile.auth.SignedIn
 import app.mobile.auth.Tokens
 import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ClosedChannels
@@ -37,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -86,37 +88,89 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
     /** Held before its answer is handed over: by the name of the request. */
     val gates = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
 
+    /** Requests about a channel that get a 500, by name. */
+    val failing = mutableSetOf<String>()
+
     // The model.
     var clock = 0
 
-    /** By slug, when the newest refusal was heard that nothing asked for later had been let in before. */
+    /** By slug, when the newest refusal was heard, whenever it had been asked for. */
     val refusedAt = mutableMapOf<String, Int>()
 
-    /** By slug and list, when the newest one that was let in had been asked for. */
-    private val listedAt = mutableMapOf<Pair<String, String>, Int>()
+    val everRefused = mutableSetOf<String>()
+
+    /** By slug, when the first refusal was heard since the workspace was open. */
+    private val closedSince = mutableMapOf<String, Int>()
+
+    /** Refused workspaces that the server's list of all lacked in an earlier process: the next one has only their channels, until a list has them again. */
+    val forgotten = mutableSetOf<String>()
+    private val goneNow = mutableSetOf<String>()
+
+    /** Whether the server's list of all workspaces has only those of [memberOf]. */
+    var dropsLeft = false
+
+    /** Channels that were opened in their workspace, as the shell does it. The next process knows it of those that were closed with it. */
+    private val opened = mutableSetOf<UUID>()
+
+    /** The app knows of which workspace it is. */
+    private suspend fun isPlaced(id: UUID) = id in opened || db.conversationDao().channelRows("$id").isNotEmpty()
+
+    /** One read of the whole list: when its first request went out, and which of [LISTS] were let in. */
+    private class Refresh(val at: Int) {
+        val lists = mutableSetOf<String>()
+    }
+
+    /** By the work that asks: the lists of two reads are never one. */
+    private val refreshes = java.util.IdentityHashMap<Any, Refresh>()
+
+    /** By slug, when the newest read had been asked for that was let in with all of [LISTS]. */
+    private val listedAt = mutableMapOf<String, Int>()
     private val pagedAt = mutableMapOf<UUID, Int>()
+
+    /** When the newest "no such channel" was heard while its workspace was not refused, or nobody knew of which it is: the word on the channel itself, which may take its texts. */
+    val lostAloneAt = mutableMapOf<UUID, Int>()
 
     /** Sent to a workspace that had been refused, by what the app had heard. */
     val leaked = mutableListOf<String>()
 
     /** No list of the workspace can have opened it. */
-    fun mustBeClosed(slug: String): Boolean = refusedAt[slug]?.let { at -> LISTS.any { (listedAt[slug to it] ?: 0) <= at } } == true
+    fun mustBeClosed(slug: String): Boolean = refusedAt[slug]?.let { at -> (listedAt[slug] ?: 0) <= at } == true
 
-    fun mustBeClosed(id: UUID): Boolean = mustBeClosed(slugOf(id)) && (pagedAt[id] ?: 0) <= refusedAt.getValue(slugOf(id))
+    /** Of a channel that nobody can place, its own page speaks until the workspace was open again: it is not asked about after each refusal. */
+    suspend fun mustBeClosed(id: UUID): Boolean =
+        mustBeClosed(slugOf(id)) && (pagedAt[id] ?: 0) <= (if (isPlaced(id)) refusedAt else closedSince).getValue(slugOf(id))
+
+    /** False when the open workspace cannot be this one: the server's list lacked it. */
+    suspend fun openFeed(id: UUID): Boolean {
+        val slug = slugOf(id)
+        if (db.workspaceDao().observeAll().first().none { it.slug == slug }) return false
+        current.set(slug)
+        // The shell opens it once the screens show that workspace.
+        test.runCurrent()
+        opened += id
+        process.feed.open("$id")
+        return true
+    }
 
     private suspend fun <T> ofWorkspace(slug: String, name: String, block: () -> T): T {
         val at = ++clock
         asked.merge("$slug $name", 1, Int::plus)
         val signIn = tokens.signIns.current
         val app = process
+        val refresh = if (name in LISTS) refreshes.getOrPut(currentCoroutineContext()[SignedIn]!!) { Refresh(at) } else null
         val failure = trouble?.invoke() ?: answers["$slug $name"]?.invoke() ?: if (slug in memberOf) null else refusal()
         val result = if (failure == null) block() else null
         gates["$slug $name"]?.await()
         if (isSlow) delay(random.nextLong(0, 4_000))
         if (signIn == tokens.signIns.current && app === process) {
-            if (failure == null) listedAt.merge(slug to name, at, ::maxOf)
+            if (failure == null) {
+                if (refresh != null && refresh.lists.add(name) && refresh.lists.containsAll(LISTS)) listedAt.merge(slug, refresh.at, ::maxOf)
+            }
             else if (failure is retrofit2.HttpException && failure.code() in setOf(403, 404) && "auth." !in failure.response()?.errorBody()?.source()?.peek()?.readUtf8().orEmpty()) {
-                if (refusedAt[slug].let { it != null && (listedAt[slug to "projects"] ?: 0) <= it } || at > (listedAt[slug to "projects"] ?: 0)) refusedAt[slug] = ++clock
+                val isNew = !mustBeClosed(slug)
+                refusedAt[slug] = ++clock
+                everRefused += slug
+                if (isNew) closedSince[slug] = clock
             }
         }
         if (failure != null) throw failure
@@ -128,10 +182,11 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         val at = ++clock
         asked.merge("$id $name", 1, Int::plus)
         val app = process
-        val failure = trouble?.invoke() ?: if (slugOf(id) in memberOf && id !in hidden) null else noChannel()
+        val failure = trouble?.invoke() ?: if ("$id $name" in failing) httpError(500) else if (slugOf(id) in memberOf && id !in hidden) null else noChannel()
         val result = if (failure == null) block() else null
         gates["$id $name"]?.await()
         if (isSlow) delay(random.nextLong(0, 4_000))
+        if (failure is retrofit2.HttpException && failure.code() == 404 && app === process && (!mustBeClosed(slugOf(id)) || !isPlaced(id))) lostAloneAt[id] = ++clock
         if (failure == null && app === process && name == "page") pagedAt.merge(id, at, ::maxOf)
         if (failure != null) throw failure
         @Suppress("UNCHECKED_CAST")
@@ -143,7 +198,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
             ofChannel(channelId, "page") { fake.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
 
         override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner {
-            if (mustBeClosed(channelId) && db.conversationDao().channelRows("$channelId").isNotEmpty()) leaked += messagesCreateRequest.body.orEmpty()
+            if (mustBeClosed(channelId)) leaked += messagesCreateRequest.body.orEmpty()
             return ofChannel(channelId, "send") {
                 val key = messagesCreateRequest.clientMsgId
                 val stored = fake.server.firstOrNull { it.clientMsgId == key } ?: run {
@@ -158,7 +213,24 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
 
     private fun projectOf(slug: String) = slug.uppercase()
     private val workspaceApi = object : app.mobile.api.apis.WorkspaceApi by FakeWorkspaceApi() {
-        override suspend fun workspaceList() = slugs.map { workspace(it) }
+        override suspend fun workspaceList(): List<app.mobile.api.models.WorkspaceList200ResponseInner> {
+            val at = ++clock
+            asked.merge("workspaces", 1, Int::plus)
+            val app = process
+            trouble?.takeIf { dropsLeft }?.let { throw it() }
+            val listed = slugs.filter { !dropsLeft || it in memberOf }
+            if (isSlow && dropsLeft) delay(random.nextLong(0, 4_000))
+            if (app === process) for (slug in slugs) {
+                if (slug in listed) {
+                    goneNow -= slug
+                    if (forgotten.remove(slug)) refusedAt -= slug
+                } else if (at > (refusedAt[slug] ?: Int.MAX_VALUE)) {
+                    goneNow += slug
+                }
+            }
+            return listed.map { workspace(it) }
+        }
+
         override suspend fun projectList(slug: String) = ofWorkspace(slug, "projects") { listOf(project(projectOf(slug))) }
         override suspend fun workspaceListMembers(slug: String) = ofWorkspace(slug, "members") { listOf(member("$slug person")) }
         override suspend fun workspaceGetPresence(slug: String) = ofWorkspace(slug, "presence") { WorkspaceGetPresence200Response(emptyList()) }
@@ -171,6 +243,9 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         override suspend fun channelListDirectMessages(slug: String): List<ChannelListDirectMessages200ResponseInner> = ofWorkspace(slug, "directs") {
             listOf(directMessage("$slug friend").copy(channelId = channels.getValue(slug)[2]))
         }
+
+        override suspend fun channelOpenDirectMessage(slug: String, channelOpenDirectMessageRequest: app.mobile.api.models.ChannelOpenDirectMessageRequest): app.mobile.api.models.ChannelOpenDirectMessage200Response =
+            ofWorkspace(slug, "open direct") { error("not made here") }
 
         override suspend fun channelListGroupConversations(slug: String) = ofWorkspace(slug, "groups") { emptyList<app.mobile.api.models.ChannelListGroupConversations200ResponseInner>() }
         override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: app.mobile.api.models.ChannelCreateRequest): app.mobile.api.models.ChannelUpdate200Response =
@@ -200,11 +275,11 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
             access, removals, projects, tasks, presence, closed,
         )
         val workspaces = WorkspaceRepository(
-            db.workspaceDao(), current, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, access, tasks = tasks,
+            db.workspaceDao(), current, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, access, tasks = tasks, closed = closed,
         )
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(1), removals = removals, tasks = tasks, presence = presence)
         val realtime = FakeRealtime(onState = messages::noteConnection)
-        val feed = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1L })
+        val feed = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1L }, drafts = app.mobile.ui.feed.Drafts(messages, tokens.signIns, Clock { test.testScheduler.currentTime }, scope))
         val pushOpen = PendingPushOpen()
         val chats = ChatsViewModel(
             workspaces, conversations, realtime, pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns, closed = closed, tasks = tasks), departed, projects, closed,
@@ -216,7 +291,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         )
 
         suspend fun start() {
-            workspaces.refresh()
+            runCatching { workspaces.refresh() }
             begin()
             scope.launch { feed.items.collect {} }
             scope.launch { chats.list.collect {} }
@@ -250,6 +325,8 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
     suspend fun restart() {
         process.end()
         preferences.restart()
+        opened.retainAll { mustBeClosed(slugOf(it)) }
+        forgotten += goneNow
         start()
     }
 
@@ -264,10 +341,14 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
             process.messages.onSignOut()
             tokens.save(null)
         }
-        for (all in listOf(refusedAt, listedAt, pagedAt)) all.clear()
+        // The first list of the next account may be refused before this returns.
+        check(process.closed.ids.value.isEmpty() && process.closed.workspaces.value.isEmpty())
+        for (all in listOf(refusedAt, closedSince, listedAt, pagedAt)) all.clear()
+        opened.clear()
+        for (all in listOf(goneNow, forgotten, everRefused)) all.clear()
         tokens.signIns.change { tokens.save(Tokens("next", "next")) }
         db.currentUserDao().replace(CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC"))
-        process.workspaces.refresh()
+        runCatching { process.workspaces.refresh() }
         process.begin()
     }
 
@@ -295,6 +376,14 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
     /** Asks for the workspace by something that is no list of its chats. */
     fun people(slug: String) = process.scope.launch { runCatching { process.conversations.members(slug) } }
 
+    /** Room cannot say what is in a workspace while [block] runs. */
+    fun withoutLookup(block: () -> Unit) {
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("ALTER TABLE conversations RENAME TO conversations_away")
+        block()
+        sql.execSQL("ALTER TABLE conversations_away RENAME TO conversations")
+    }
+
     fun drain(id: UUID) = process.scope.launch { runCatching { process.messages.drain("$id") } }
 
     suspend fun rows(id: UUID) = db.messageDao().observe("$id").first()
@@ -306,7 +395,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         connect()
         later(10_000)
         for (id in all - hidden) runCatching { process.messages.refreshLatest("$id") }
-        process.feed.open("${channels.getValue("team")[0]}")
+        openFeed(channels.getValue("team")[0])
         later(10_000)
     }
 

@@ -12,6 +12,7 @@ import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ClosedChannels
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import app.mobile.tasks.TaskRepository
@@ -114,6 +115,7 @@ class WorkspaceRepository @Inject constructor(
     private val signIns: SignIns,
     private val access: ChannelAccess = ChannelAccess(),
     private val tasks: TaskRepository? = null,
+    private val closed: ClosedChannels? = null,
 ) : SignOutHook {
     val workspaces: Flow<List<Workspace>> =
         dao.observeAll().map { rows -> rows.map { Workspace(it.slug, it.name) } }.distinctUntilChanged()
@@ -127,8 +129,12 @@ class WorkspaceRepository @Inject constructor(
 
     /** Replaces the stored list with the server's; throws when the request fails. */
     suspend fun refresh() = signIns.bound {
+        val askedAt = closed?.nextMoment() ?: 0
         val list = workspaceApi { workspaceList() }
-        write { store(list) }
+        write {
+            store(list)
+            closed?.onWorkspaces(list.map { it.slug }.toSet(), askedAt)
+        }
     }
 
     private suspend fun store(list: List<WorkspaceList200ResponseInner>) {
@@ -143,8 +149,10 @@ class WorkspaceRepository @Inject constructor(
      * stored list no workspace is open, and one alone would pass for all of them: then the whole list is stored.
      */
     suspend fun find(slug: String): String? = signIns.bound {
+        val askedAt = closed?.nextMoment() ?: 0
         val list = workspaceApi { workspaceList() }
         write {
+            closed?.onWorkspaces(list.map { it.slug }.toSet(), askedAt)
             // Looked at after the answer: the app's first load may have opened a workspace meanwhile.
             if (workspaces.first().isEmpty()) {
                 store(list)

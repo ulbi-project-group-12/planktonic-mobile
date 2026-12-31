@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -134,8 +135,9 @@ class RealtimeSync @Inject constructor(
     /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
     private val owedLists = ConcurrentHashMap<String, Long>()
 
-    /** By workspace, how often it was refused in this connection while it was open, see [followRefusedWorkspaces]. */
-    private val workspaceTries = ConcurrentHashMap<String, Int>()
+    /** By workspace, how often it had closed before this connection, see [followRefusedWorkspaces]. */
+    @Volatile
+    private var closingsBefore = emptyMap<String, Int>()
 
     @Volatile
     private var currentUserId: String? = null
@@ -184,6 +186,7 @@ class RealtimeSync @Inject constructor(
         scope.launch { followClosed() }
         scope.launch { followRefusedWorkspaces() }
         scope.launch { askOtherWorkspaces() }
+        scope.launch { closeUnlisted() }
         scope.launch { sendAtOpenings() }
         scope.launch { answerPresses() }
         scope.launch {
@@ -309,18 +312,32 @@ class RealtimeSync @Inject constructor(
 
     /**
      * The open workspace was refused (UL-1100), maybe to another request than its list: that is read then, as after a failed read of it, with the
-     * same growing pause until it is let in. When the list lets the reader in and something else refuses them each time, no more than
-     * [WORKSPACE_TRIES] times in a connection: the two would close and open it without end.
+     * same growing pause until it is let in. When the list lets the reader in and something else refuses them each time, the two would close and
+     * open it without end: after [WORKSPACE_TRIES] times in a connection each next list waits, longer each time.
      */
     private suspend fun followRefusedWorkspaces() = keepCollecting {
-        combine(messages.closedChannels.workspaces, workspaces.current) { refused, workspace -> workspace?.slug?.takeIf { it in refused } }.distinctUntilChanged().collect { slug ->
-            if (slug != null && workspaceTries.merge(slug, 1, Int::plus)!! <= WORKSPACE_TRIES) oweList(slug, listReads.get())
+        val closed = messages.closedChannels
+        combine(closed.workspaces, workspaces.current) { refused, workspace -> workspace?.slug?.takeIf { it in refused }?.let { it to closed.closingsOf(it) } }.distinctUntilChanged().collectLatest { now ->
+            val (slug, closings) = now ?: return@collectLatest
+            val more = closings - (closingsBefore[slug] ?: 0) - WORKSPACE_TRIES
+            if (more > 0) delay((LONGEST_SETTLE_PAUSE_MS shl minOf(more - 1, 10)).coerceAtMost(LostChannels.LONGEST_PAUSE_MS))
+            oweList(slug, listReads.get())
         }
     }
 
-    /** Of the refused workspaces that are not open nobody else asks the lists, and what is not sent there waits: at each connect, then with a growing pause. */
+    /** Room could not say which channels a refused workspace has: it is asked again with a growing pause, also without a connection. */
+    private suspend fun closeUnlisted() = messages.unlisted.map { it.isNotEmpty() }.distinctUntilChanged().collectLatest { isOwed ->
+        var pause = FIRST_SETTLE_PAUSE_MS
+        while (isOwed) {
+            signIns.boundOr(Unit) { messages.closeUnlisted() }
+            delay(pause)
+            pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
+        }
+    }
+
+    /** Of the refused workspaces that are not open nobody else asks the lists, and what is not sent there waits: at each connect, then with a growing pause. Not those that the server's list of workspaces lacks. */
     private suspend fun askOtherWorkspaces() = keepCollecting {
-        combine(listsServed, messages.closedChannels.workspaces, workspaces.current) { served, refused, workspace -> if (served) refused.keys - workspace?.slug else emptySet() }
+        combine(listsServed, messages.closedChannels.workspaces, messages.closedChannels.goneWorkspaces, workspaces.current) { served, refused, gone, workspace -> if (served) refused.keys - gone - workspace?.slug else emptySet() }
             .distinctUntilChanged().collectLatest { others ->
                 var pause = LostChannels.FIRST_PAUSE_MS
                 while (others.isNotEmpty()) {
@@ -338,7 +355,8 @@ class RealtimeSync @Inject constructor(
      * outlive a failed read, and nothing else would ask again. One that the server refuses waits for
      * [lostChannels]. One coroutine per channel, so one that cannot be read holds up no other; it waits while
      * nothing is missing, and without a connection, since the next one catches up. The pauses vary, so
-     * feeds that failed together do not all ask together, and only [REPAIRS_AT_ONCE] ask at one time.
+     * feeds that failed together do not all ask together, and only [REPAIRS_AT_ONCE] ask at one time. One that is closed with its workspace
+     * waits for that (UL-1100).
      */
     private suspend fun repairFeeds() {
         val watched = mutableSetOf<String>()
@@ -346,8 +364,8 @@ class RealtimeSync @Inject constructor(
         messages.behind.collect { channels ->
             for (channelId in channels.filter(watched::add)) {
                 scope.launch {
-                    combine(connected, messages.behind) { up, behind ->
-                        if (up && channelId in behind) Repair.BEHIND else Repair.NONE
+                    combine(connected, messages.behind, messages.closedChannels.closings) { up, behind, _ ->
+                        if (up && channelId in behind && messages.closedChannels.workspaceOf(channelId) == null) Repair.BEHIND else Repair.NONE
                     }.distinctUntilChanged().collectLatest { repair ->
                         when (repair) {
                             Repair.NONE -> Unit
@@ -415,7 +433,7 @@ class RealtimeSync @Inject constructor(
                 failure = failure ?: error
             }
         }
-        workspaceTries.clear()
+        closingsBefore = messages.closedChannels.workspaceClosings
         step { messages.resumeSending() }
         val before = listReads.get()
         var slug: String? = null
@@ -862,12 +880,14 @@ class RealtimeSync @Inject constructor(
      */
     private suspend fun readList(slug: String): Boolean {
         val read = listReads.incrementAndGet()
+        val closings = messages.closedChannels.closingsOf(slug)
         return try {
             conversations.refresh(slug)
             answeredReads.update { it + (slug to maxOf(it[slug] ?: 0, read)) }
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
-            // The workspace was refused while the list was out: only one that is asked for now opens it (UL-1100).
-            if (messages.closedChannels.isRefusedWorkspace(slug)) oweList(slug, read)
+            // The workspace was refused while the list was out: only one that is asked for now opens it (UL-1100). Not when it was open meanwhile and
+            // closed again: [followRefusedWorkspaces] and [askOtherWorkspaces] count that.
+            if (messages.closedChannels.let { it.isRefusedWorkspace(slug) && it.closingsOf(slug) == closings }) oweList(slug, read)
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1008,7 +1028,6 @@ class RealtimeSync @Inject constructor(
         currentUserId = null
         lostChannels.reset()
         owedLists.clear()
-        workspaceTries.clear()
         pendingLock.withLock {
             pendingMessages.clear()
             pendingDropped = false

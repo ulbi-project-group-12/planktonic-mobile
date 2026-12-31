@@ -380,10 +380,11 @@ class TaskRepository @Inject constructor(
         if (workspaceRefused(slug, askedAt)) onWorkspaceRefused(slug)
     }
 
-    /** The part of the tasks. False when the reader was let in by something asked later. */
+    /** The part of the tasks. It closes whenever it was asked for (UL-1100). False without a sign-in. */
     fun workspaceRefused(slug: String, askedAt: Long): Boolean {
         val kept = access(slug) ?: return false
-        return synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) } != TaskAccess.Heard.OUTDATED
+        synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) }
+        return true
     }
 
     /** The same for one project, see [projectLossOf]. [listsFollow]: the list of projects is being read, or will be, by the caller. */
@@ -685,16 +686,14 @@ class WorkspaceTaskStore internal constructor(
     internal fun workspaceHeardLocked(heard: TaskAccess.Heard) {
         val open = openProjectsLocked().flatMap(::openReadsLocked)
         val reads = if (heard == TaskAccess.Heard.STILL_CLOSED) open.filter { it in reading } else open
-        if (heard != TaskAccess.Heard.OUTDATED) {
-            val value = mutableState.value
-            mutableState.value = value.copy(
-                lists = value.lists.mapValues { ProjectTasks(failure = TaskFailure.WORKSPACE_GONE) },
-                cards = value.cards.mapValues { TaskCardState(failure = TaskFailure.WORKSPACE_GONE) },
-                columns = emptyMap(),
-                people = emptyMap(),
-            )
-            showAccessLocked()
-        }
+        val value = mutableState.value
+        mutableState.value = value.copy(
+            lists = value.lists.mapValues { ProjectTasks(failure = TaskFailure.WORKSPACE_GONE) },
+            cards = value.cards.mapValues { TaskCardState(failure = TaskFailure.WORKSPACE_GONE) },
+            columns = emptyMap(),
+            people = emptyMap(),
+        )
+        showAccessLocked()
         if (reads.isNotEmpty() && mayReadLocked(WORKSPACE)) reads.forEach(::start)
         // Nothing is open here: some read has to tell all the same.
         if (open.isEmpty() && heard == TaskAccess.Heard.CLOSED) reloadListsLocked(WORKSPACE)

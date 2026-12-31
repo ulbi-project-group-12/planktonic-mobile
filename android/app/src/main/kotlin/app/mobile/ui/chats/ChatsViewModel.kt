@@ -217,6 +217,9 @@ class ChatsViewModel @Inject constructor(
     private var form: Form? = null
     private var formJob: Job? = null
 
+    /** Reads the people again on the return of the workspace. Beside what hears of refusals, which waits for no request. */
+    private var peopleJob: Job? = null
+
     /** Whose picker a request was made for. */
     private data class Asked(val slug: String, val generation: Int)
 
@@ -244,10 +247,11 @@ class ChatsViewModel @Inject constructor(
             closedChannels.workspaces.map { it.keys }.distinctUntilChanged().collect { refused ->
                 val isBack = form?.slug.let { it in before && it !in refused }
                 before = refused
+                peopleJob?.cancel()
                 when (val state = newMessageState.value) {
                     is NewMessageState.Ready -> {
                         show(state)
-                        if (isBack && !state.opening) refreshPeople()
+                        if (isBack && !state.opening) peopleJob = launch { refreshPeople() }
                     }
                     NewMessageState.Failed -> show(state)
                     NewMessageState.WorkspaceGone -> if (isBack) startNewMessage()
@@ -462,6 +466,8 @@ class ChatsViewModel @Inject constructor(
         val current = form.slug
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
         if (!ready.canSubmit) return
+        // The screen may not have heard of it yet.
+        if (closedChannels.isRefusedWorkspace(current)) return show(ready)
         if (ready.isGroup) {
             form.sending = form.attempt.begin(ready.picked, form.opening) ?: return
         }
@@ -628,7 +634,7 @@ class ChatsViewModel @Inject constructor(
 
     /** "Try again" of the sheet: of a refused workspace its list decides, and what was ticked stays. */
     fun retryNewMessage() {
-        if (newMessageState.value is NewMessageState.Ready) refresh() else startNewMessage()
+        if (closedChannels.isRefusedWorkspace(form?.slug)) refresh() else startNewMessage()
     }
 
     /** Null when they cannot be read: the list on screen stays. */

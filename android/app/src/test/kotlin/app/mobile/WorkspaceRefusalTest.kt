@@ -7,6 +7,7 @@ import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ReactionLedger
 import app.mobile.chats.SavedRepository
 import app.mobile.chats.SendResult
+import app.mobile.data.local.MessageEntity
 import app.mobile.ui.chats.NewMessageState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -34,12 +35,12 @@ import org.robolectric.annotation.Config
 class WorkspaceRefusalTest {
     @After fun reset() = Dispatchers.resetMain()
 
-    private fun world(prepare: WorkspaceRefusalWorld.() -> Unit = {}, block: suspend WorkspaceRefusalWorld.() -> Unit) = runTest {
+    private fun world(prepare: WorkspaceRefusalWorld.() -> Unit = {}, isOpen: Boolean = true, block: suspend WorkspaceRefusalWorld.() -> Unit) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val world = WorkspaceRefusalWorld(this)
         try {
             world.prepare()
-            world.open()
+            if (isOpen) world.open()
             world.block()
         } finally {
             world.close()
@@ -154,23 +155,318 @@ class WorkspaceRefusalTest {
         assertEquals("team", process.closed.closings.value.getValue(made).workspace)
     }
 
-    /** The reader was let in by what was asked for later. */
-    @Test
-    fun aRefusalOlderThanTheListClosesNothing() = world {
-        disconnect()
+    /** Asked for before a list that was let in, and heard after it. Nobody knows which of the two the server gave last. The next list waits for what is returned. */
+    private fun WorkspaceRefusalWorld.refusedLate(slug: String): CompletableDeferred<Unit> {
         val gate = CompletableDeferred<Unit>()
+        gates["$slug members"] = gate
+        answers["$slug members"] = WorkspaceRefusalWorld::noWorkspace
+        people(slug)
+        later(1)
+        list(slug)
+        later(1)
+        gates.clear()
+        answers.clear()
+        val next = CompletableDeferred<Unit>()
+        gates["$slug projects"] = next
+        gate.complete(Unit)
         asked.clear()
-        gates["team members"] = gate
-        answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+        later(1)
+        return next
+    }
+
+    /** The reader is out: also of a workspace that is not open. */
+    @Test
+    fun aRefusalOlderThanTheListClosesToo() = world {
+        for (slug in slugs) {
+            val list = refusedLate(slug)
+            assertTrue(slug, process.closed.isRefusedWorkspace(slug))
+            assertTrue(channels.getValue(slug).all { "$it" in process.closed })
+            list.complete(Unit)
+            later(60_000)
+        }
+    }
+
+    /** The reader has just joined: one list, and all is there again. */
+    @Test
+    fun aLateRefusalCostsAReaderWhoIsInOneList() = world {
+        for (slug in slugs) {
+            refusedLate(slug).complete(Unit)
+            later(3_600_000)
+            isClosed()
+            assertEquals("$slug $asked", 1, asked["$slug projects"])
+            assertEquals(teamNames, process.names())
+        }
+    }
+
+    /** The one list fails, and nobody else asks. */
+    @Test
+    fun theListAfterALateRefusalIsOwedUntilItIsAnswered() = world {
+        for (slug in slugs) for (failure in listOf(WorkspaceRefusalWorld::offline, { httpError(500) })) {
+            val list = refusedLate(slug)
+            for (each in WorkspaceRefusalWorld.LISTS) answers["$slug $each"] = failure
+            isClosed(slug)
+            // Asked for before the failures began: this one is refused in part.
+            list.complete(Unit)
+            later(60_000)
+            isClosed(slug)
+            assertTrue("$asked", asked.getValue("$slug projects") in 2..6)
+            answers.clear()
+            later(130_000)
+            isClosed()
+        }
+    }
+
+    @Test
+    fun aShortClosingTakesNoTypedText() = world {
+        process.feed.composer("${team[0]}").set(app.mobile.ui.feed.ComposerText("half a sentence"))
+        process.newChannel.start("TEAM")
+        process.newChannel.updateName("design")
+        process.chats.startNewMessage()
+        later(1)
+        val person = (process.chats.newMessage.value as NewMessageState.Ready).members.single().userId
+        process.chats.togglePerson(person)
+        process.chats.searchPeople("team")
+        val list = refusedLate("team")
+        isClosed("team")
+        list.complete(Unit)
+        later(60_000)
+        isClosed()
+        assertEquals("half a sentence", process.feed.draftOf("${team[0]}"))
+        assertEquals("design" to "Team", process.newChannel.state.value?.let { it.name to it.projectName })
+        assertEquals(setOf(person) to "team", (process.chats.newMessage.value as NewMessageState.Ready).let { it.picked to it.query })
+        restart()
+        process.feed.open("${team[0]}")
+        later(10_000)
+        assertEquals("half a sentence", process.feed.draftOf("${team[0]}"))
+    }
+
+    /** The first sign-in: a notification opens a channel, the first list fails in part, and then the workspace is refused. */
+    private suspend fun WorkspaceRefusalWorld.openedWithoutList() {
+        answers["team directs"] = { httpError(500) }
+        start()
+        connect()
+        later(10)
+        process.feed.open("${team[0]}")
+        later(10_000)
+        assertEquals(3, process.feed.items.value?.size)
+        answers.clear()
+        memberOf -= "team"
+        later(60_000)
+        assertTrue(process.closed.isRefusedWorkspace("team"))
+    }
+
+    @Test
+    fun aChannelThatNoListHasHadClosesWithItsWorkspace() = world(isOpen = false) {
+        openedWithoutList()
+        assertNull(process.feed.items.value)
+        asked.clear()
+        process.messages.send("${team[0]}", "waits")
+        drain(team[0])
+        connect()
+        later(3_600_000)
+        assertNull(asked["${team[0]} send"])
+        assertNull("the list tells of it", asked["${team[0]} page"])
+        assertNull(process.feed.items.value)
+        assertEquals("waits", rows(team[0]).last().body)
+        trouble = WorkspaceRefusalWorld::offline
+        restart()
+        process.feed.open("${team[0]}")
+        later(60_000)
+        assertNull(process.feed.items.value)
+        trouble = null
+        memberOf += "team"
+        connect()
+        later(20_000)
+        assertEquals(listOf("waits"), process.feed.items.value?.map { it.body }?.takeLast(1))
+        assertEquals(1, asked["${team[0]} send"])
+    }
+
+    @Test
+    fun aChannelThatIsOpenedInARefusedWorkspaceIsClosedAtOnce() = world(isOpen = false) {
+        answers["team directs"] = { httpError(500) }
+        start()
+        memberOf -= "team"
         people("team")
         later(1)
-        list("team")
+        gates["${team[0]} page"] = CompletableDeferred()
+        assertTrue(openFeed(team[0]))
         later(1)
+        assertEquals("team", process.closed.workspaceOf("${team[0]}"))
+    }
+
+    /** Nobody knows of which workspace it is. */
+    @Test
+    fun nothingLeavesForAChannelThatNobodyCanPlace() = world {
+        trouble = WorkspaceRefusalWorld::offline
+        process.messages.send("${team[0]}", "waits")
+        restart()
+        db.openHelper.writableDatabase.execSQL("DELETE FROM conversations")
+        later(1)
+        trouble = null
+        memberOf -= "team"
+        withoutLookup {
+            people("team")
+            later(1)
+        }
+        assertEquals("nobody knows it yet", emptySet<String>(), process.closed.ids.value)
+        // The question about the channel itself is out.
+        gates["${team[0]} page"] = CompletableDeferred()
+        asked.clear()
+        drain(team[0])
+        later(1)
+        assertNull(asked["${team[0]} send"])
+        assertTrue("${team[0]}" in process.closed)
+        assertEquals("waits", rows(team[0]).last().body)
+    }
+
+    @Test
+    fun aChannelThatNoListHasHadIsNoneOfAnotherWorkspace() = world(isOpen = false) {
+        answers["team directs"] = { httpError(500) }
+        start()
+        assertTrue(openFeed(team[0]))
+        later(1)
+        memberOf -= "other"
+        people("other")
+        later(1)
+        assertTrue(process.closed.isRefusedWorkspace("other"))
+        assertEquals(emptySet<String>(), process.closed.ids.value)
+    }
+
+    /** In the next process nobody knows where it was opened: it may be of the refused workspace, or of another one. */
+    @Test
+    fun aStoredChannelThatNobodyCanPlaceIsAskedAboutOnce() = world(isOpen = false) {
+        start()
+        for (id in listOf(team[0], other[0])) process.messages.refreshLatest("$id")
+        trouble = WorkspaceRefusalWorld::offline
+        restart()
+        db.openHelper.writableDatabase.execSQL("DELETE FROM conversations")
+        trouble = null
+        memberOf -= "team"
+        asked.clear()
+        val gate = CompletableDeferred<Unit>()
+        for (id in all) gates["$id page"] = gate
+        people("team")
+        later(1)
+        assertTrue(listOf(team[0], other[0]).all { "$it" in process.closed })
         gate.complete(Unit)
+        connect()
+        later(3_600_000)
+        assertTrue("$asked", asked.getValue("team projects") > 3)
+        assertTrue("${team[0]}" in process.closed || rows(team[0]).isEmpty())
+        assertFalse("${other[0]}" in process.closed)
+        assertEquals(3, rows(other[0]).size)
+        assertTrue("$asked", asked.getValue("${other[0]} page") <= 3)
+        assertTrue("$asked", asked.getValue("${team[0]} page") <= 3)
+    }
+
+    /** Nothing of it is stored yet: its first page is on its way, and may be older than the refusal. */
+    @Test
+    fun aChannelThatNobodyCanPlaceClosesAlsoBeforeItsFirstPage() = world(isOpen = false) {
+        answers["team directs"] = { httpError(500) }
+        start()
+        val page = CompletableDeferred<Unit>()
+        gates["${team[0]} page"] = page
+        val read = process.scope.launch { runCatching { process.messages.refreshLatest("${team[0]}") } }
         later(1)
-        assertEquals(1, asked["team members"])
+        memberOf -= "team"
+        people("team")
+        later(1)
+        assertTrue("${team[0]}" in process.closed)
+        page.complete(Unit)
+        later(1)
+        assertTrue(read.isCompleted)
+        assertTrue("${team[0]}" in process.closed)
+    }
+
+    /** Nothing of it is stored, only its page was read. */
+    @Test
+    fun anEmptyChannelThatNobodyCanPlaceClosesToo() = world(isOpen = false) {
+        answers["team directs"] = { httpError(500) }
+        start()
+        fake.server.removeAll { it.channelId == team[0] }
+        process.messages.refreshLatest("${team[0]}")
+        memberOf -= "team"
+        people("team")
+        later(1)
+        assertTrue("${team[0]}" in process.closed)
+    }
+
+    /** Room could not name them at the refusal, and the workspace is open by the time it can. */
+    @Test
+    fun aWorkspaceThatIsBackClosesNoChannelOfOthers() = world(isOpen = false) {
+        start()
+        process.messages.refreshLatest("${other[0]}")
+        trouble = WorkspaceRefusalWorld::offline
+        restart()
+        db.openHelper.writableDatabase.execSQL("DELETE FROM conversations")
+        // Each screen has its rows.
+        later(10_000)
+        trouble = WorkspaceRefusalWorld::noWorkspace
+        withoutLookup {
+            people("team")
+            later(1)
+        }
+        process.closed.onWorkspaceListed("team", emptyList(), process.closed.nextMoment())
+        later(200_000)
+        assertEquals(emptySet<String>(), process.closed.workspaces.value.keys)
+        assertEquals(0, process.closed.lastRefusal("${other[0]}"))
+    }
+
+    /** Each time heard beside the list. Without a return of the reader the pace is that of any other refused workspace. */
+    @Test
+    fun itComesBackAfterAnyNumberOfRefusals() = world {
+        repeat(5) { round ->
+            memberOf -= "team"
+            people("team")
+            later(1)
+            isClosed("team")
+            memberOf += "team"
+            later(600_000)
+            assertEquals("round $round", emptySet<String>(), process.closed.workspaces.value.keys)
+        }
+    }
+
+    @Test
+    fun aWorkspaceThatTheServerNoLongerListsIsNotAskedAbout() = world {
+        dropsLeft = true
+        memberOf -= "other"
+        people("other")
+        later(1)
+        isClosed("other")
+        val sent = process.messages.send("${other[1]}", "waits")
+        assertEquals(SendResult.Queued, sent)
+        process.workspaces.refresh()
+        asked.clear()
+        later(3_600_000)
+        assertNull("$asked", asked["other projects"])
+        isClosed("other")
+        repeat(2) {
+            restart()
+            connect()
+            later(3_600_000)
+            assertNull("$asked", asked["other projects"])
+            assertTrue(other.all { "$it" in process.closed })
+        }
+        assertEquals("waits", rows(other[1]).last().body)
+        memberOf += "other"
+        process.workspaces.refresh()
+        later(60_000)
         isClosed()
-        assertEquals(teamNames, process.names())
+        assertEquals(1, asked["${other[1]} send"])
+    }
+
+    /** Nothing of it is here: the file does not grow with each workspace that was left. */
+    @Test
+    fun theFileForgetsAWorkspaceThatIsGone() {
+        val file = FakePreferences().file("closed")
+        val ledger = ReactionLedger(closing = ClosedChannels(file))
+        ledger.refuseWorkspace("team", emptyList())
+        assertEquals("@team", file.read()?.decodeToString())
+        // Asked for before the refusal was heard.
+        ledger.workspacesListed(emptySet(), askedAt = 0)
+        assertEquals("@team", file.read()?.decodeToString())
+        ledger.workspacesListed(emptySet(), ledger.nextMoment())
+        assertNull(file.read())
     }
 
     /** Its row is gone or cannot be read, and its messages are on the screen all the same. */
@@ -303,16 +599,75 @@ class WorkspaceRefusalTest {
     fun twoReadsThatContradictEachOtherAreNoLoop() = world {
         answers["team presence"] = WorkspaceRefusalWorld::noWorkspace
         disconnect()
-        connect()
-        later(600_000)
         asked.clear()
+        connect()
+        later(55_000)
+        // That of the connect, and three rounds.
+        assertTrue("$asked", asked.getValue("team projects") <= 4)
+        later(1_000_000)
+        asked.clear()
+        // Seldom from then on, but for ever: the reader may be in.
         later(3_600_000)
-        assertTrue("$asked", asked.values.sum() == 0)
+        assertTrue("$asked", asked.getValue("team projects") in 5..7)
         answers.clear()
         disconnect()
         connect()
         later(10_000)
         isClosed()
+    }
+
+    /** The answer to a list that was out while the workspace opened and closed again asks for no round beyond the three. */
+    @Test
+    fun aListThatWasOvertakenTwiceAddsNoRound() = world {
+        fun refused() {
+            answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+            people("team")
+            later(1)
+            answers.clear()
+        }
+        repeat(2) {
+            refused()
+            later(20_000)
+            isClosed()
+        }
+        val out = CompletableDeferred<Unit>()
+        gates["team directs"] = out
+        asked.clear()
+        refused()
+        later(20_000)
+        assertEquals("$asked", 1, asked["team projects"])
+        isClosed("team")
+        gates.clear()
+        list("team")
+        later(1)
+        isClosed()
+        refused()
+        isClosed("team")
+        asked.clear()
+        out.complete(Unit)
+        later(50_000)
+        assertNull("$asked", asked["team projects"])
+        later(200_000)
+        isClosed()
+    }
+
+    /** Refused again while the list is out: that opens nothing, and nobody else asks. */
+    @Test
+    fun aListThatWasOvertakenByARefusalIsAskedForAgain() = world {
+        for (slug in slugs) {
+            val list = refusedLate(slug)
+            assertEquals("$slug $asked", 1, asked["$slug projects"])
+            answers["$slug members"] = WorkspaceRefusalWorld::noWorkspace
+            people(slug)
+            later(1)
+            answers.clear()
+            gates.clear()
+            list.complete(Unit)
+            later(1)
+            isClosed(slug)
+            later(20_000)
+            isClosed()
+        }
     }
 
     @Test
@@ -465,6 +820,216 @@ class WorkspaceRefusalTest {
         assertEquals(app.mobile.ui.chats.ProjectAccess.GONE to true, process.newChannel.state.value!!.let { it.access to it.isWorkspaceGone })
     }
 
+    /** The people are read again on the return: a refusal meanwhile is told at once all the same. */
+    @Test
+    fun newMessageHidesItsPeopleAlsoWhileTheyAreReadAgain() = world {
+        process.chats.startNewMessage()
+        later(1)
+        process.chats.togglePerson((process.chats.newMessage.value as NewMessageState.Ready).members.single().userId)
+        disconnect()
+        memberOf -= "team"
+        list("team")
+        later(1)
+        memberOf += "team"
+        gates["team members"] = CompletableDeferred()
+        asked.clear()
+        list("team")
+        later(1)
+        assertEquals(1, asked["team members"])
+        assertFalse((process.chats.newMessage.value as NewMessageState.Ready).isRefused)
+        val gate = gates.remove("team members")!!
+        memberOf -= "team"
+        list("team")
+        later(1)
+        val closed = process.chats.newMessage.value as NewMessageState.Ready
+        assertTrue(closed.isRefused)
+        assertFalse(closed.canSubmit)
+        gate.complete(Unit)
+        later(1)
+        assertTrue((process.chats.newMessage.value as NewMessageState.Ready).isRefused)
+        // And back: the read of the second return is the one that counts.
+        memberOf += "team"
+        list("team")
+        later(1)
+        assertTrue((process.chats.newMessage.value as NewMessageState.Ready).canSubmit)
+    }
+
+    /** Pressed before the screen has heard of it. */
+    @Test
+    fun newMessageAsksForNothingInARefusedWorkspace() = world {
+        disconnect()
+        process.chats.startNewMessage()
+        later(1)
+        process.chats.togglePerson((process.chats.newMessage.value as NewMessageState.Ready).members.single().userId)
+        process.messages.reactions.refuseWorkspace("team", team.map { "$it" })
+        assertTrue((process.chats.newMessage.value as NewMessageState.Ready).canSubmit)
+        process.chats.submitNewMessage()
+        later(1)
+        assertNull(asked["team open direct"])
+        val closed = process.chats.newMessage.value as NewMessageState.Ready
+        assertTrue(closed.isRefused && !closed.opening && closed.picked.size == 1)
+    }
+
+    /** The people let the reader in, and only the list opens the workspace. */
+    @Test
+    fun tryAgainOfNewMessageAsksForTheList() = world {
+        disconnect()
+        memberOf -= "team"
+        process.chats.startNewMessage()
+        later(1)
+        assertEquals(NewMessageState.WorkspaceGone, process.chats.newMessage.value)
+        memberOf += "team"
+        process.chats.retryNewMessage()
+        later(1)
+        isClosed()
+        assertFalse((process.chats.newMessage.value as NewMessageState.Ready).isRefused)
+    }
+
+    /** Room fails when the refusal is heard, in a process that has read nothing: sends wait, and the channels close once Room can say which they are. */
+    @Test
+    fun channelsThatCouldNotBeLookedUpCloseLater() = world {
+        trouble = WorkspaceRefusalWorld::offline
+        restart()
+        later(1)
+        trouble = null
+        memberOf -= "team"
+        withoutLookup {
+            people("team")
+            later(1)
+        }
+        process.messages.send("${team[0]}", "waits")
+        assertEquals(setOf("team"), process.closed.workspaces.value.keys)
+        assertEquals("nobody knows them yet", emptySet<String>(), process.closed.ids.value)
+        drain(team[0])
+        later(1)
+        assertNull(asked["${team[0]} send"])
+        assertEquals(listOf(app.mobile.data.local.MessageStatus.PENDING), rows(team[0]).filter { it.id == null }.map { it.status })
+        later(5_000)
+        isClosed("team")
+        memberOf += "team"
+        list("team")
+        later(1)
+        isClosed()
+        drain(team[0])
+        later(1)
+        assertTrue(fake.server.any { it.body == "waits" })
+    }
+
+    /** Or the next process takes it for one that went out before. */
+    @Test
+    fun noTryIsNotedOfAMessageThatIsHeld() = world(isOpen = false) {
+        start()
+        list("team")
+        later(10)
+        trouble = WorkspaceRefusalWorld::offline
+        restart()
+        later(1)
+        trouble = null
+        memberOf -= "team"
+        withoutLookup {
+            people("team")
+            later(1)
+        }
+        process.messages.send("${team[0]}", "waits")
+        drain(team[0])
+        later(1)
+        assertNull(asked["${team[0]} send"])
+        assertEquals(listOf(MessageEntity.NEVER_SENT), rows(team[0]).map { it.writtenAfterSeq })
+    }
+
+    /** What a page has let in since the refusal is not held. */
+    @Test
+    fun aChannelThatItsPageOpenedSendsInARefusedWorkspace() = world {
+        disconnect()
+        answers["team members"] = WorkspaceRefusalWorld::noWorkspace
+        people("team")
+        later(1)
+        process.messages.refreshLatest("${team[0]}")
+        assertFalse("${team[0]}" in process.closed)
+        assertTrue(process.closed.isRefusedWorkspace("team"))
+        process.messages.send("${team[0]}", "goes")
+        drain(team[0])
+        later(1)
+        assertTrue(fake.server.any { it.body == "goes" })
+    }
+
+    @Test
+    fun aConnectAsksForNoChannelOfARefusedWorkspace() = world {
+        memberOf -= "team"
+        people("team")
+        later(1)
+        disconnect()
+        asked.clear()
+        connect()
+        later(1_000)
+        assertNotNull(asked["team projects"])
+        assertEquals(emptyList<String>(), team.map { "$it page" }.filter { it in asked })
+        assertTrue(other.all { "$it page" in asked })
+        memberOf += "team"
+        later(70_000)
+        assertTrue("what was missed is read on the return", team.all { "$it page" in asked })
+    }
+
+    /** Its own page was let in while the workspace is refused, and is refused now: that may be the word on the workspace again. */
+    @Test
+    fun aTextInAChannelThatItsPageOpenedStaysAfterTheNextRefusal() = world {
+        memberOf -= "team"
+        people("team")
+        later(1)
+        for (list in WorkspaceRefusalWorld.LISTS) answers["team $list"] = WorkspaceRefusalWorld::noWorkspace
+        memberOf += "team"
+        process.messages.refreshLatest("${team[1]}")
+        assertFalse("${team[1]}" in process.closed)
+        memberOf -= "team"
+        process.messages.send("${team[1]}", "waits")
+        drain(team[1])
+        later(3_600_000)
+        assertEquals("waits", rows(team[1]).lastOrNull()?.body)
+        answers.clear()
+        memberOf += "team"
+        later(700_000)
+        isClosed()
+    }
+
+    /** It was lost by itself before, and a list had it once more: what is written there now goes with no word on the workspace. */
+    @Test
+    fun aTextInAChannelThatWasLostBeforeStaysToo() = world {
+        disconnect()
+        process.messages.reactions.forget(listOf("${team[1]}"))
+        memberOf -= "team"
+        people("team")
+        later(1)
+        assertEquals(SendResult.Queued, process.messages.send("${team[1]}", "waits"))
+        asked.clear()
+        connect()
+        later(120_000)
+        assertNull(asked["${team[1]} page"])
+        assertEquals(listOf("waits"), rows(team[1]).filter { it.id == null }.map { it.body })
+        assertEquals(emptyList<String>(), process.messages.lostTexts.all.value.map { it.text })
+    }
+
+    /** One whose read had failed before is not repaired meanwhile, and is after. */
+    @Test
+    fun aFeedOfARefusedWorkspaceIsNotRepaired() = world {
+        disconnect()
+        val gate = "${team[1]} page"
+        failing += gate
+        connect()
+        later(3_000)
+        assertTrue("${team[1]}" in process.messages.behind.value)
+        memberOf -= "team"
+        people("team")
+        later(1)
+        asked.clear()
+        later(300_000)
+        assertNull(asked[gate])
+        failing.clear()
+        memberOf += "team"
+        later(120_000)
+        assertNotNull(asked[gate])
+        assertEquals(emptySet<String>(), process.messages.behind.value)
+    }
+
     /** The press itself may be what hears it. */
     @Test
     fun newChannelNamesNothingAndKeepsItsText() = world {
@@ -539,6 +1104,29 @@ class WorkspaceRefusalTest {
         assertNull(closed.closings.value.getValue("c").workspace)
     }
 
+    /** Whichever of two lists of all workspaces comes last, the one asked for later counts. */
+    @Test
+    fun anOlderListOfWorkspacesChangesNothing() {
+        val closed = ClosedChannels()
+        val ledger = ReactionLedger(closing = closed)
+        ledger.refuseWorkspace("team", emptyList())
+        val (older, newer) = List(2) { ledger.nextMoment() }
+        ledger.workspacesListed(setOf("team"), newer)
+        ledger.workspacesListed(emptySet(), older)
+        assertEquals(emptySet<String>(), closed.goneWorkspaces.value)
+    }
+
+    @Test
+    fun aPageAskedForBeforeTheSecondRefusalOpensNothing() {
+        val closed = ClosedChannels()
+        val ledger = ReactionLedger(closing = closed)
+        ledger.refuseWorkspace("team", listOf("a"))
+        val page = ledger.asking("a")
+        ledger.refuseWorkspace("team", listOf("a"))
+        ledger.take("a", emptyList(), page)
+        assertEquals(setOf("a"), closed.ids.value)
+    }
+
     /** What the server said of one channel after the list was asked for is the newer word on it. */
     @Test
     fun aChannelRefusedAfterTheListWasAskedForStaysClosed() {
@@ -592,6 +1180,19 @@ class WorkspaceRefusalTest {
         ledger.forget(listOf("a"))
         ledger.refuseWorkspace("team", listOf("a"))
         assertEquals(setOf("a"), ClosedChannels(file).ids.value)
+    }
+
+    /** Or it would be asked about alone, and its "not found" may be only that of the workspace. */
+    @Test
+    fun aRemovedChannelThatAnOlderListBringsBelongsToTheWorkspace() {
+        val closed = ClosedChannels()
+        val ledger = ReactionLedger(closing = closed)
+        ledger.forget(listOf("one"))
+        val askedAt = ledger.nextMoment()
+        ledger.refuseWorkspace("team", emptyList())
+        assertNull(closed.workspaceOf("one"))
+        ledger.listed("team", listOf("one"), askedAt)
+        assertEquals("team", closed.workspaceOf("one"))
     }
 
     @Test

@@ -343,6 +343,7 @@ class MessageRepository @Inject constructor(
         plaques.onDoubt = ::doubt
         closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> noteRefused(channelId, ask, signIn, onlyIfHere) }
         closedChannels.onRefusedInWrite = { channelId, refusal -> refuseInWrite(channelId, refusal.ask, refusal) }
+        closedChannels.onWorkspaces = { slugs, askedAt -> reactions.workspacesListed(slugs, askedAt) }
         closedChannels.onWorkspaceListed = { slug, channelIds, askedAt -> reactions.listed(slug, channelIds.map { it.lowercase() }, askedAt) }
         tasks?.onWorkspaceRefused = ::refuseWorkspaceInWrite
     }
@@ -857,17 +858,80 @@ class MessageRepository @Inject constructor(
         if (isNews) doubt(channelId)
     }
 
-    /** The whole workspace was refused (UL-1100). Nothing is deleted: what is not sent waits in the closed channels. */
+    private val unlistedState = MutableStateFlow(closedChannels.workspaces.value.keys - closedChannels.goneWorkspaces.value)
+
+    /** Refused workspaces of which Room has not said which channels they have: [closeUnlisted] asks again. After a start that is each of them. */
+    val unlisted: StateFlow<Set<String>> = unlistedState.asStateFlow()
+
+    /**
+     * The whole workspace was refused (UL-1100). Nothing is deleted: what is not sent waits in the closed channels. So does a channel here of
+     * which nobody knows the workspace: it may be of this one, and closes as one that was refused by itself, so `LostChannels` asks about it.
+     */
     private suspend fun refuseWorkspaceInWrite(slug: String) {
-        val listed = try {
-            dao.channelsOf(slug)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Those that were read are known without Room, and the list shows nothing of the workspace.
-            emptyList()
+        val listed = channelsOf(slug)
+        reactions.refuseWorkspace(slug, plaques.channelsOf(slug) + listed.orEmpty()).forEach(::doubt)
+        val isWhole = closeStrangers(slug)
+        // Those that were read are known without Room, and the list shows nothing of the workspace. No other one is sent to, see [isHeld].
+        unlistedState.update { if (listed == null || !isWhole) it + slug else it - slug }
+    }
+
+    /** By Room, in lower case; null when it fails. */
+    private suspend fun channelsOf(slug: String): List<String>? = orNull { dao.channelsOf(slug).map { it.lowercase() } }
+
+    private suspend fun <T> orNull(read: suspend () -> T): T? = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Closes the channels here that no list has and that were never opened in a workspace. Once for each closing of [slug], whatever their own pages say. False when Room fails. */
+    private suspend fun closeStrangers(slug: String): Boolean {
+        val stored = orNull { dao.storedUnlisted().map { it.lowercase() } }
+        val read = reactions.read()
+        val unlisted = if (read.isEmpty()) emptySet() else orNull { dao.listedOf(read) }?.let { read - it.map(String::lowercase).toSet() }.orEmpty()
+        closeStrangers(stored.orEmpty() + unlisted, slug)
+        return stored != null
+    }
+
+    private fun closeStrangers(channelIds: Collection<String>, slug: String? = null) =
+        reactions.unasked(channelIds.filterTo(mutableSetOf()) { !plaques.knowsPlace(it) }, slug).forEach { refuseInWrite(it, ChannelAsk.Press) }
+
+    /** The reader opens the channel in the workspace [slug]: until a list has it nothing else tells of which it is (UL-1100). */
+    suspend fun noteOpened(channelId: String, slug: String) = signIns.boundOr(Unit) {
+        write {
+            if (!plaques.knowsPlace(channelId)) plaques.place(orNull { dao.workspaceOf(channelId) } ?: slug, listOf(channelId))
+            plaques.placeOf(channelId)?.takeIf(closedChannels::isRefusedWorkspace)?.let { closeWith(it, listOf(channelId.lowercase())) }
         }
-        reactions.refuseWorkspace(slug, plaques.channelsOf(slug) + listed.map { it.lowercase() }).forEach(::doubt)
+    }
+
+    /** Closes the channels of the workspaces in [unlisted], as far as Room can name them by now. */
+    suspend fun closeUnlisted() = signIns.bound {
+        write {
+            for (slug in unlistedState.value) {
+                // Open again: nothing is to be closed.
+                val isOver = !closedChannels.isRefusedWorkspace(slug)
+                if (!isOver) closeWith(slug, channelsOf(slug) ?: continue)
+                if (isOver || closeStrangers(slug)) unlistedState.update { it - slug }
+            }
+        }
+    }
+
+    /** Those of a refused workspace that were not closed with it, but for what a page has let in since. */
+    private fun closeWith(slug: String, channelIds: List<String>) {
+        val before = closedChannels.ids.value
+        reactions.listed(slug, channelIds, askedAt = 0)
+        channelIds.filter { it !in before && it in closedChannels }.forEach(::doubt)
+    }
+
+    /** Nothing leaves for the channel: it is closed, or should be with its workspace, or with any if nobody knows its own. Throws when Room cannot say. */
+    suspend fun isHeld(channelId: String): Boolean {
+        val id = channelId.lowercase()
+        if (id in closedChannels || closedChannels.workspaces.value.isEmpty()) return id in closedChannels
+        val slug = dao.workspaceOf(channelId) ?: plaques.placeOf(id)
+        if (slug == null) closeStrangers(listOf(id)) else if (closedChannels.isRefusedWorkspace(slug)) closeWith(slug, listOf(id))
+        return id in closedChannels
     }
 
     /** The same of a write, whose refusal may also be about the right to write: only "no such channel" counts. */
@@ -1600,14 +1664,14 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun mayLeave(message: MessageEntity, maySend: () -> Boolean, onHeld: () -> Unit): Boolean {
         val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
-        if (message.channelId in closedChannels || !maySend()) return false.also { onHeld() }
+        if (isHeld(message.channelId) || !maySend()) return false.also { onHeld() }
         return signIns.mayLeave(row.authorId, row.signInId)
     }
 
     private suspend fun SignedIn.sendPending(channelId: String, maySend: () -> Boolean): DrainResult {
         val user = signIns.user.value ?: return DrainResult.Done
         for (message in dao.pending(channelId, user, signIns.currentId ?: return DrainResult.Done)) {
-            if (channelId in closedChannels || !maySend()) return DrainResult.Retry
+            if (isHeld(channelId) || !maySend()) return DrainResult.Retry
             if (message.writtenAfterSeq == MessageEntity.NEVER_SENT) {
                 // On disk before the request, or nothing would tell the next process that one went out.
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
@@ -1957,10 +2021,14 @@ class MessageRepository @Inject constructor(
         schedulePendingAttachmentsRepair(channelId)
     }
 
-    /** Every feed loaded here catches up, and those that could not be loaded; one that fails does not stop the others. */
+    /**
+     * Every feed loaded here catches up, and those that could not be loaded; one that fails does not stop the others. Not those that are
+     * closed with their workspace (UL-1100): its list tells of all, and those it opens are read then, see [catchUpOpened].
+     */
     suspend fun catchUpAll() = signIns.bound {
         var failure: Exception? = null
         for (channelId in dao.loadedChannels() union runMutex.withLock { unopened.toSet() }) {
+            if (closedChannels.workspaceOf(channelId) != null) continue
             try {
                 catchUp(channelId)
             } catch (cancelled: CancellationException) {

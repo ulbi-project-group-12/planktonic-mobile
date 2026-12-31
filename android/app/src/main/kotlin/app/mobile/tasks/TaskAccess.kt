@@ -50,14 +50,15 @@ internal suspend fun <T> SignedIn.hearingWorkspace(
  * Whether the reader is let into one workspace and its projects, as far as the answers of a sign-in say (UL-1095). It
  * belongs to the sign-in like [UnsavedTasks], under the same lock: a visit to another workspace takes nothing back.
  *
- * All moments are of one counter. A question has the moment it was asked, a refusal also the one it was heard. A refusal
- * closes unless the reader was let in by a question asked later than its own. What is closed opens only by a question that
+ * All moments are of one counter. A question has the moment it was asked, a refusal also the one it was heard. A refusal of a
+ * project closes unless the reader was let in by a question asked later than its own. One of the workspace closes always (UL-1100):
+ * of two answers nobody knows which one the server gave last, and hiding too much costs one read. What is closed opens only by a question that
  * was asked after the last refusal was heard: what was on its way meanwhile can be older than the refusal, whichever was
  * asked first.
  */
 internal class TaskAccess(private val now: () -> Long) {
     enum class Heard {
-        /** The reader was let in later: nothing closes, but some read has to say which is so. */
+        /** Of a project only: the reader was let in by something asked later. Nothing closes, but some read has to say which is so. */
         OUTDATED,
         CLOSED,
         STILL_CLOSED,
@@ -70,9 +71,10 @@ internal class TaskAccess(private val now: () -> Long) {
         var reason: TaskFailure? = null
         var losses = 0
 
-        fun refuse(reason: TaskFailure, askedAt: Long, now: () -> Long): Heard {
+        /** [always]: also when the reader was let in by something asked later. */
+        fun refuse(reason: TaskFailure, askedAt: Long, now: () -> Long, always: Boolean = false): Heard {
             val wasClosed = this.reason != null
-            if (!wasClosed && askedAt <= admitted) return Heard.OUTDATED
+            if (!always && !wasClosed && askedAt <= admitted) return Heard.OUTDATED
             heard = now()
             losses += 1
             // The newer question has the reason, whichever is heard last.
@@ -109,7 +111,8 @@ internal class TaskAccess(private val now: () -> Long) {
     /** How often the project was lost, by itself or with its workspace. It only grows, so an answer from before a loss is told by it. */
     fun losses(projectKey: String): Int = workspace.losses + (projects[projectKey]?.losses ?: 0)
 
-    fun refuseWorkspace(askedAt: Long): Heard = workspace.refuse(TaskFailure.WORKSPACE_GONE, askedAt, now)
+    /** Never [Heard.OUTDATED]. */
+    fun refuseWorkspace(askedAt: Long): Heard = workspace.refuse(TaskFailure.WORKSPACE_GONE, askedAt, now, always = true)
 
     fun refuse(projectKey: String, reason: TaskFailure, askedAt: Long): Heard = gate(projectKey).refuse(reason, askedAt, now)
 

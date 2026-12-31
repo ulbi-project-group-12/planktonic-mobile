@@ -564,6 +564,18 @@ class ThreadComposerTest {
         assertEquals(replyBodies(1..3) + "not sent!", model.lines())
     }
 
+    /** Room could not say which channels a refused workspace has, so this one is not closed yet (UL-1100). */
+    @Test
+    fun aReplyIsHeldInARefusedWorkspace() = threadWorld {
+        val model = shown()
+        base.messages.reactions.refuseWorkspace("team", emptyList())
+        assertFalse(base.channel in base.messages.closedChannels)
+        send(model, "mine")
+        now()
+        assertEquals(emptyList<String>(), api.created.map { it.first })
+        assertTrue(base.channel in base.messages.closedChannels)
+    }
+
     /** A reply and a saved edit that go with the channel are told; what was only typed is not, nor anything after a leave (UL-1055). */
     @Test
     fun aLossTellsWhatWasJustSent() = threadWorld {

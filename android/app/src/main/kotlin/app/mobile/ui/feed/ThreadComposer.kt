@@ -434,7 +434,7 @@ class ThreadComposer internal constructor(
     /** The channel is in the lists, not archived and not closed. Not known, since Room failed, is no. */
     private suspend fun takesReplies(): Boolean = try {
         // The look at Room first: it takes a moment, in which the channel may be closed or left.
-        conversations.observeListed(channelId).first()?.archived == false && !hasLeft() && channelId !in messages.closedChannels
+        conversations.observeListed(channelId).first()?.archived == false && !messages.isHeld(channelId) && !hasLeft() && channelId !in messages.closedChannels
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

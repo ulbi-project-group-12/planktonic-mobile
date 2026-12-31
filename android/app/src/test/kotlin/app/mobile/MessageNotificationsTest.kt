@@ -68,6 +68,30 @@ class MessageNotificationsTest {
         assertEquals("not for a leave", 0, access.count(channel))
     }
 
+    /** Its channel may be one that nobody here has heard of (UL-1100). */
+    @Test
+    fun aPushOfARefusedWorkspaceIsNotShown() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        MessageNotifications.createChannel(context)
+        val closed = ClosedChannels()
+        ReactionLedger(closing = closed).refuseWorkspace("team", emptyList())
+        val rows = FakeWorkspaceDao()
+        rows.rows.value = listOf("team", "other").map { app.mobile.data.local.WorkspaceEntity(it, idOf(it).toString(), it, 0) }
+        val service = Robolectric.buildService(PushService::class.java).get()
+        service.tokens = signedInStore()
+        service.access = ChannelAccess()
+        service.closedChannels = closed
+        service.workspaces = app.mobile.workspace.WorkspaceRepository(
+            rows, MemoryCurrentWorkspaceStore("other"), app.mobile.workspace.PendingInvite(), SessionApi(FakeWorkspaceApi()), SessionApi(FakeInviteApi()), signedInStore().signIns,
+        )
+        fun push(slug: String) = service.onMessageReceived(
+            RemoteMessage(bundleOf("type" to "message", "workspaceId" to idOf(slug).toString(), "channelId" to idOf("$slug new").toString(), "gcm.n.e" to "1", "gcm.notification.title" to "Ada", "gcm.notification.body" to "hi")),
+        )
+        listOf("team", "other").forEach(::push)
+        assertEquals(listOf(idOf("other new").toString()), context.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag })
+    }
+
     /** They name it and quote it (UL-1055). */
     @Test
     fun nothingOfAClosedChannelStaysOrComes() {

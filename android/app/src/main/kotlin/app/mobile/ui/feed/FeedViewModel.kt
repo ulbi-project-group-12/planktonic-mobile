@@ -1204,6 +1204,8 @@ class FeedViewModel @Inject constructor(
 
     private suspend fun openChannel(id: String, generation: Int, messageSeq: Long?) {
         try {
+            // The shell shows only channels of the open workspace.
+            orNull { slug.first() }?.let { messages.noteOpened(id, it) }
             val unread = orNull { conversations.observeUnread(id).first() }
             val me = orNull { messages.observeCurrentUserId().first() }
             val initialRows = orNull { messages.observe(id).first() }.orEmpty()
