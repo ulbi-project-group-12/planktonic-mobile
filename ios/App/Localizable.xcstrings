@@ -7953,6 +7953,16 @@
         }
       }
     },
+    "The messages that mention you are in channels that are not available to you.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщения, где вас упомянули, — в каналах, которые вам сейчас недоступны."
+          }
+        }
+      }
+    },
     "Nobody has mentioned you in this workspace yet.": {
       "localizations": {
         "ru": {

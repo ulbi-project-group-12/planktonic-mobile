@@ -62,7 +62,9 @@ struct MyWorkView: View {
                 if store.tasksFailure != nil {
                     failureRow("Couldn\u{2019}t refresh your tasks") { store.readTasks() }
                 }
-                if groups.isEmpty {
+                if groups.isEmpty, store.tasksAreCut {
+                    if store.tasksFailure == nil { loading("Loading your tasks") }
+                } else if groups.isEmpty {
                     Text("No open tasks assigned to you in this workspace yet.").foregroundStyle(.secondary)
                 }
             } header: {
@@ -129,8 +131,14 @@ struct MyWorkView: View {
                 if store.mentionsFailure != nil {
                     failureRow("Couldn\u{2019}t refresh your mentions") { store.readMentions() }
                 }
-                if mentions.isEmpty, !store.hasMore, store.mentionsFailure == nil {
+                switch store.mentionsNote {
+                case .nobody:
                     Text("Nobody has mentioned you in this workspace yet.").foregroundStyle(.secondary)
+                case .allHidden:
+                    Text("The messages that mention you are in channels that are not available to you.")
+                        .foregroundStyle(.secondary)
+                case .reading: loading("Loading your mentions")
+                case nil: EmptyView()
                 }
                 ForEach(mentions) { mention in row(mention) }
                 if store.moreFailed {

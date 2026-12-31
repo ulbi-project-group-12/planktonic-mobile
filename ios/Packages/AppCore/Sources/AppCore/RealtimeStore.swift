@@ -705,6 +705,7 @@ public final class RealtimeStore {
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
             if event.name == "message:deleted" { messageDeleted(message.channelId, feed.id) }
             directory.savedMessagesList?.applyMessage(feed)
+            directory.tasks?.myWork.messageChanged(feed.id, isDeleted: event.name == "message:deleted")
             if let open = directory.keptFeed(message.channelId) {
                 open.replace(feed)
                 if event.name == "message:updated" {
@@ -728,6 +729,7 @@ public final class RealtimeStore {
             guard let changed = try? event.argument(ReplyChangedEvent.self), let reply = changed.reply.threadReply
             else { return }
             directory.keptFeed(changed.reply.channelId)?.apply(changed: reply, rootID: changed.reply.parentId)
+            directory.tasks?.myWork.messageChanged(changed.reply.id, isDeleted: event.name == "thread:reply:deleted")
         case "file:ready":
             guard let ready = try? event.argument(FileReadyEventPayload.self), let settlement = ready.settlement,
                 let feed = directory.keptFeed(ready.channelId)

@@ -8,6 +8,10 @@ import Testing
 private let me = "00000000-0000-4000-8000-000000000001"
 private let channel = "0190f5c4-0000-7000-8000-0000000000c1"
 private let other = "0190f5c4-0000-7000-8000-0000000000c2"
+/// Of the project API.
+private let third = "0190f5c4-0000-7000-8000-0000000000c3"
+private let direct = "0190f5c4-0000-7000-8000-0000000000d1"
+private let group = "0190f5c4-0000-7000-8000-0000000000e1"
 private let root = "0190f5c4-0000-7000-9000-0000000000f0"
 private let base = "/api/workspaces/team"
 private let tasksPath = "\(base)/my-tasks"
@@ -16,18 +20,27 @@ private let olderPath = "\(mentionsPath)?cursor=next"
 
 private func uuid(_ number: Int) -> String { "0190f5c4-0000-7000-a000-\(String(format: "%012d", number))" }
 
-private func taskJSON(_ project: String, _ number: Int, status: String = "TODO", due: String = "null") -> String {
-    #"{"id":"\#(uuid(number + (project == "API" ? 100 : 0)))","key":"\#(project)-\#(number)","number":\#(number),"title":"Fix it","status":"\#(status)","column":{"id":"\#(uuid(900))","name":"To do","category":"\#(status)"},"priority":"MEDIUM","dueAt":\#(due),"project":{"key":"\#(project)","name":"\#(project) project"}}"#
+private func taskJSON(
+    _ project: String, _ number: Int, status: String = "TODO", due: String = "null", title: String = "Fix it"
+) -> String {
+    #"{"id":"\#(uuid(number + (project == "API" ? 100 : 0)))","key":"\#(project)-\#(number)","number":\#(number),"title":"\#(title)","status":"\#(status)","column":{"id":"\#(uuid(900))","name":"To do","category":"\#(status)"},"priority":"MEDIUM","dueAt":\#(due),"project":{"key":"\#(project)","name":"\#(project) project"}}"#
 }
 
 private func mentionJSON(
-    _ number: Int, channelID: String = channel, kind: String = "USER", seq: String? = "7", thread: String? = nil,
-    excerpt: String = "hi @Ada"
+    _ number: Int, channelID: String = channel, type: String = "PUBLIC", kind: String = "USER", seq: String? = "7",
+    thread: String? = nil, excerpt: String = "hi @Ada"
 ) -> String {
     let seqJSON = seq.map { "\"\($0)\"" } ?? "null"
     let threadJSON = thread.map { "\"\($0)\"" } ?? "null"
-    return #"{"id":"\#(uuid(500 + number))","kind":"\#(kind)","createdAt":"2026-12-10T10:00:00.000Z","message":{"id":"\#(uuid(700 + number))","channelId":"\#(channelID)","seq":\#(seqJSON),"threadRootId":\#(threadJSON),"excerpt":"\#(excerpt)","author":{"id":"\#(me)","name":"Grace"}},"channel":{"id":"\#(channelID)","name":"general","type":"PUBLIC"}}"#
+    return #"{"id":"\#(uuid(500 + number))","kind":"\#(kind)","createdAt":"2026-12-10T10:00:00.000Z","message":{"id":"\#(uuid(700 + number))","channelId":"\#(channelID)","seq":\#(seqJSON),"threadRootId":\#(threadJSON),"excerpt":"\#(excerpt)","author":{"id":"\#(me)","name":"Grace"}},"channel":{"id":"\#(channelID)","name":"general","type":"\#(type)"}}"#
 }
+
+private func channelJSON(_ id: String, isArchived: Bool = false) -> String {
+    #"{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(isArchived ? "\"2026-12-10T10:00:00.000Z\"" : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+}
+
+private let directJSON = #"[{"channelId":"\#(direct)","peer":{"userId":"\#(uuid(1))","name":"Grace","active":false},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
+private let groupJSON = #"[{"channelId":"\#(group)","participants":[],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
 
 private func json(_ rows: String...) -> String { "[\(rows.joined(separator: ","))]" }
 
@@ -45,6 +58,11 @@ private actor WorkServer {
     var older = (200, pageJSON([]))
     var channels = [channel, other]
     var projects = ["WEB", "API"]
+    /// What the lists of the workspace are refused with.
+    var listsRefusal: (Int, String)?
+    var directRefusal: (Int, String)?
+    /// Of the task list of the project WEB.
+    var webTasks = refusal(404)
     private var held: [String: (arrived: Flag, release: Flag)] = [:]
 
     func update(_ change: @Sendable (isolated WorkServer) -> Void) { change(self) }
@@ -61,16 +79,19 @@ private actor WorkServer {
         case tasksPath: answer = tasks
         case mentionsPath: answer = mentions
         case olderPath: answer = older
+        case "\(base)/projects/WEB/tasks": answer = webTasks
+        case "\(base)/direct-messages" where directRefusal != nil: answer = directRefusal!
+        case _ where path.hasPrefix(base) && listsRefusal != nil: answer = listsRefusal!
         case "\(base)/projects":
             let rows = projects.enumerated().map {
                 #"{"id":"\#(uuid(800 + $0.offset))","name":"\#($0.element)","key":"\#($0.element)","description":"","canCreateChannel":false}"#
             }
             answer = (200, "[\(rows.joined(separator: ","))]")
-        case "\(base)/projects/API/channels": answer = (200, "[]")
+        case "\(base)/projects/API/channels": answer = (200, json(channelJSON(third, isArchived: true)))
+        case "\(base)/direct-messages": answer = (200, directJSON)
+        case "\(base)/group-conversations": answer = (200, groupJSON)
         case "\(base)/projects/WEB/channels":
-            let rows = channels.map {
-                #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
-            }
+            let rows = channels.map { channelJSON($0) }
             answer = (200, "[\(rows.joined(separator: ","))]")
         case _ where path.hasSuffix("direct-messages"), _ where path.hasSuffix("group-conversations"),
             "/api/workspaces/other/projects":
@@ -95,12 +116,14 @@ private struct WorkWorld {
     let navigation = AppNavigation()
     let realtime: RealtimeStore
     let clock = ManualClock()
+    /// Of the directory and its lists.
+    let listClock = ManualClock()
 
     init() {
         let server = server
         transport = ScriptedTransport { path, _, _ in await server.answer(path) }
         session = client(transport, tokens)
-        directory = ChannelDirectory(client: session, clock: ManualClock())
+        directory = ChannelDirectory(client: session, clock: listClock)
         realtime = RealtimeStore(
             apiBaseURL: configuration.apiBaseURL, directory: directory, currentUserID: { me },
             token: { nil }, refreshToken: {})
@@ -120,6 +143,20 @@ private struct WorkWorld {
     }
 
     func reads(_ path: String) async -> Int { await transport.count(path) }
+
+    /// `message:updated`, `message:deleted`.
+    func messageEvent(_ name: String, _ number: Int) async {
+        await event(
+            name,
+            #"{"message":{"id":"\#(uuid(700 + number))","channelId":"\#(channel)","seq":"7","authorId":"\#(me)","clientMsgId":"\#(uuid(600))","body":"new","createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"deletedAt":null,"deletedByModerator":false,"version":2}}"#)
+    }
+
+    /// `thread:reply:updated`, `thread:reply:deleted`.
+    func replyEvent(_ name: String, _ number: Int) async {
+        await event(
+            name,
+            #"{"reply":{"id":"\#(uuid(700 + number))","parentId":"\#(root)","threadSeq":1,"channelId":"\#(channel)","authorId":"\#(me)","clientMsgId":"\#(uuid(600))","body":"new","createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"deletedAt":null,"deletedByModerator":false,"version":2}}"#)
+    }
 
     func event(_ name: String, _ payload: String) async {
         await realtime.handle(SocketEvent(payload: #"["\#(name)",\#(payload)]"#)!)
@@ -375,6 +412,17 @@ struct MyWorkTests {
         #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
         #expect(await world.reads(tasksPath) == 2)
         #expect(await world.reads(mentionsPath) == 2)
+        // An old one of the lists is no answer to these reads: it is asked about each time.
+        store.listsRefused(askedAt: 1)
+        #expect(store.isRefused)
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && store.tasks?.count == 3)
+    }
+
+    @Test func aRefusalOlderThanTheListsSaysNothingToAScreenNeverOpened() async throws {
+        let store = try await WorkWorld().store()
+        store.listsRefused(askedAt: 1)
+        #expect(!store.isRefused && !store.isReading)
     }
 
     @Test func aRemovedChannelTakesItsMentionsAndALaterListDoesNotBringThemBack() async throws {
@@ -383,13 +431,20 @@ struct MyWorkTests {
             $0.mentions = (200, pageJSON([mentionJSON(1), mentionJSON(2, channelID: other)]))
         }
         let store = try await world.opened()
-        await world.server.update { $0.channels = [other] }
+        await world.server.update {
+            $0.channels = [other]
+            $0.mentions = (200, pageJSON([mentionJSON(2, channelID: other)]))
+        }
         await world.event("channel:removed", #"{"channelIds":["\#(channel)"]}"#)
+        #expect(await until { !store.isReading })
         #expect(store.shownMentions?.map(\.channelID) == [other])
         // Back in the channel: the old rows stay away until the mentions are read.
         await world.server.update { $0.channels = [channel, other] }
         await world.directory.load(workspace: "team")
         #expect(store.shownMentions?.map(\.channelID) == [other])
+        await world.server.update {
+            $0.mentions = (200, pageJSON([mentionJSON(1), mentionJSON(2, channelID: other)]))
+        }
         await store.refresh().value
         #expect(store.shownMentions?.count == 2)
     }
@@ -438,7 +493,7 @@ struct MyWorkTests {
         await world.event("project:removed", #"{"workspaceSlug":"team","projectKey":"WEB"}"#)
         #expect(await until { !store.isReading })
         #expect(store.tasks?.map(\.key) == ["API-1"])
-        #expect(store.mentions == nil)
+        #expect(store.mentions == [] && store.mentionsFailure == .unavailable && store.mentionsNote == nil)
     }
 
     @Test func aProjectListAskedBeforeItsLossBringsNoRow() async throws {
@@ -507,7 +562,7 @@ struct MyWorkTests {
         await gate.release.raise()
         await held.value
         #expect(await until { !store.isReading })
-        #expect(store.mentions == nil && !store.hasMore && !store.loadingMore)
+        #expect(store.mentions == [] && store.mentionsNote == nil && !store.loadingMore)
     }
 
     @Test func aSecondPressOfShowOlderAsksNothingMore() async throws {
@@ -575,6 +630,36 @@ struct MyWorkTests {
         #expect(store.tasks?.count == 3)
     }
 
+    /// The first page takes 20 of the 30 seconds, so the next one has 10.
+    @Test func allPagesOfARefreshShareTheLimit() async throws {
+        let world = WorkWorld()
+        await world.server.update {
+            $0.mentions = (200, pageJSON([mentionJSON(1)], next: "next"))
+            $0.older = (200, pageJSON([mentionJSON(2)]))
+        }
+        let store = try await world.opened()
+        await store.showOlder().value
+        #expect(await until { world.clock.waiting == 0 })
+        let first = await world.server.hold(mentionsPath)
+        let held = store.readMentions()
+        await first.arrived.untilRaised()
+        #expect(await until { world.clock.waiting == 1 })
+        world.clock.advance(by: .seconds(20))
+        let refused = refusal(404)
+        await world.server.update { $0.older = refused }
+        let second = await world.server.hold(olderPath)
+        await first.release.raise()
+        await second.arrived.untilRaised()
+        #expect(await until { world.clock.waiting == 1 })
+        world.clock.advance(by: .seconds(10))
+        #expect(await until { !store.isReading })
+        #expect(store.mentionsFailure == .offline && store.mentions?.count == 2 && !store.isRefused)
+        await second.release.raise()
+        await held.value
+        #expect(await until { store.isRefused })
+        #expect(store.mentions == nil && store.tasks == nil)
+    }
+
     @Test func aRefusalAfterTheLimitStillCounts() async throws {
         let world = WorkWorld()
         let store = try await world.store()
@@ -589,5 +674,696 @@ struct MyWorkTests {
         #expect(!store.isRefused)
         await gate.release.raise()
         #expect(await until { store.isRefused })
+    }
+
+    // MARK: the lists of the directory
+
+    @Test func aLateTaskAnswerBringsNothingOfAProjectThatTheListsLack() async throws {
+        let world = WorkWorld()
+        let store = try await world.store()
+        let gate = await world.server.hold(tasksPath)
+        let held = store.readTasks()
+        await gate.arrived.untilRaised()
+        await world.server.update {
+            $0.projects = ["WEB"]
+            $0.tasks = (503, "{}")
+        }
+        #expect(await world.directory.load(workspace: "team"))
+        await gate.release.raise()
+        await held.value
+        #expect(store.tasks?.map(\.key) == ["WEB-1", "WEB-2"])
+        #expect(await world.reads(tasksPath) == 2)
+    }
+
+    /// The section is open before the first lists are there, and they lack a channel and a project.
+    @Test(arguments: [false, true])
+    func theFirstListsTakeWhatTheyLack(late: Bool) async throws {
+        let world = WorkWorld()
+        let lists = await world.server.hold("\(base)/projects")
+        let load = Task { await world.directory.load(workspace: "team") }
+        await lists.arrived.untilRaised()
+        let store = try #require(world.directory.tasks).myWork
+        store.clock = world.clock
+        let tasksGate = late ? await world.server.hold(tasksPath) : nil
+        let gate = late ? await world.server.hold(mentionsPath) : nil
+        let held = store.refresh()
+        if let gate, let tasksGate {
+            await gate.arrived.untilRaised()
+            await tasksGate.arrived.untilRaised()
+        } else {
+            await held.value
+            #expect(store.shownMentions?.count == 1 && store.tasks?.count == 3)
+        }
+        await world.server.update {
+            $0.channels = [other]
+            $0.mentions = (503, "{}")
+            $0.tasks = (503, "{}")
+        }
+        await lists.release.raise()
+        #expect(await load.value)
+        await tasksGate?.release.raise()
+        await gate?.release.raise()
+        await held.value
+        #expect(await until { !store.isReading })
+        #expect(store.mentions == [])
+        #expect(await world.reads(mentionsPath) == 2)
+    }
+
+    /// Made or joined after the lists were asked for: the read that has it is newer than they are.
+    @Test func whatOlderListsLackStaysWhenItWasReadLater() async throws {
+        let world = WorkWorld()
+        await world.server.update {
+            $0.channels = [other]
+            $0.projects = ["WEB"]
+        }
+        let store = try await world.store()
+        await store.refresh().value
+        #expect(store.tasks?.count == 3 && store.shownMentions?.count == 1)
+        #expect(await world.reads(tasksPath) == 1)
+        // The same lists again: they are newer than the rows, which are read again and come back.
+        await world.directory.load(workspace: "team")
+        #expect(await until { !store.isReading })
+        #expect(store.tasks?.count == 3 && store.shownMentions?.count == 1)
+        #expect(await world.reads(tasksPath) == 2)
+    }
+
+    /// Lists without it, then lists with it, then an answer from before both.
+    @Test func anAnswerOlderThanAPassedLossIsAskedAgain() async throws {
+        let world = WorkWorld()
+        let store = try #require(await { await world.directory.load(workspace: "team"); return world.directory.tasks }()).myWork
+        store.clock = world.clock
+        let (tasksGate, gate) = (await world.server.hold(tasksPath), await world.server.hold(mentionsPath))
+        let held = store.refresh()
+        await tasksGate.arrived.untilRaised()
+        await gate.arrived.untilRaised()
+        await world.server.update {
+            $0.tasks = (503, "{}")
+            $0.mentions = (503, "{}")
+            $0.channels = [other]
+            $0.projects = ["WEB"]
+        }
+        await world.directory.load(workspace: "team")
+        await world.server.update {
+            $0.channels = [channel, other]
+            $0.projects = ["WEB", "API"]
+        }
+        await world.directory.load(workspace: "team")
+        await tasksGate.release.raise()
+        await gate.release.raise()
+        await held.value
+        #expect(store.tasks?.map(\.key) == ["WEB-1", "WEB-2"])
+        #expect(store.mentions == [])
+    }
+
+    /// A direct message, a group, and a channel that is archived: only the lists say what is lost.
+    @Test func listsThatHaveTheChannelsTakeNothing() async throws {
+        let world = WorkWorld()
+        await world.server.update {
+            $0.mentions = (200, pageJSON([
+                mentionJSON(1, channelID: direct, type: "DM"), mentionJSON(2, channelID: group, type: "GROUP"),
+                mentionJSON(3, channelID: third), mentionJSON(4, channelID: channel.uppercased()),
+            ]))
+        }
+        let store = try await world.opened()
+        for _ in 0..<3 { await world.directory.load(workspace: "team") }
+        #expect(!store.isReading)
+        #expect(store.tasks?.count == 3 && store.shownMentions?.count == 4)
+        #expect(await world.reads(tasksPath) == 1)
+        #expect(await world.reads(mentionsPath) == 1)
+    }
+
+    @Test(arguments: [403, 404])
+    func aRefusalOfTheListsClosesBothHalvesUntilALaterReadSucceeds(status: Int) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let refused = refusal(status)
+        await world.server.update {
+            $0.tasks = (503, "{}")
+            $0.mentions = (503, "{}")
+            $0.listsRefusal = refused
+        }
+        #expect(await world.directory.load(workspace: "team") == false)
+        world.directory.noteReconnected()
+        #expect(await until { !store.isReading })
+        #expect(store.isRefused && store.tasks == nil && store.mentions == nil)
+        // The lists are let in again: both halves are read by themselves.
+        await world.server.update {
+            $0.tasks = (200, json(taskJSON("WEB", 1)))
+            $0.mentions = (200, pageJSON([mentionJSON(1)]))
+            $0.listsRefusal = nil
+        }
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+    }
+
+    /// Each list tells the refusal for itself, also after a read asked for later was let in.
+    @Test func aRefusalOfTheListsOlderThanAnAnswerIsAskedAbout() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let refused = refusal(404)
+        await world.server.update { $0.listsRefusal = refused }
+        let first = await world.server.hold("\(base)/projects")
+        let second = await world.server.hold("\(base)/direct-messages")
+        let load = Task { await world.directory.load(workspace: "team") }
+        await first.arrived.untilRaised()
+        await second.arrived.untilRaised()
+        await store.refresh().value
+        for gate in [first, second] {
+            await gate.release.raise()
+            #expect(await until { !store.isReading && !store.isRefused })
+        }
+        _ = await load.value
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+    }
+
+    /// Another list failed, and five seconds later the load has given up.
+    @Test func aRefusalOfAListThatNobodyWaitsForStillCounts() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        let refused = refusal(404)
+        await world.server.update {
+            $0.listsRefusal = (503, "{}")
+            $0.directRefusal = refused
+        }
+        let gate = await world.server.hold("\(base)/direct-messages")
+        let load = Task { await world.directory.load(workspace: "team") }
+        await gate.arrived.untilRaised()
+        #expect(await until { world.listClock.waiting == 1 })
+        world.listClock.advance(by: RestOfLists.limit)
+        #expect(await load.value == false)
+        #expect(!store.isRefused)
+        await gate.release.raise()
+        #expect(await until { store.isRefused })
+        #expect(store.tasks == nil && store.mentions == nil)
+    }
+
+    // MARK: what must end, and what must be true
+
+    /// A read that ran out of time is refused in the end, while a later one is out that lets the reader in.
+    @Test(arguments: [tasksPath, mentionsPath])
+    func anOldRefusalDuringALaterReadIsAskedAbout(slow: String) async throws {
+        let world = WorkWorld()
+        let store = try await world.store()
+        func read() -> Task<Void, Never> { slow == tasksPath ? store.readTasks() : store.readMentions() }
+        let refused = refusal(404)
+        await world.server.update { if slow == tasksPath { $0.tasks = refused } else { $0.mentions = refused } }
+        let first = await world.server.hold(slow)
+        let old = read()
+        await first.arrived.untilRaised()
+        #expect(await until { world.clock.waiting == 1 })
+        world.clock.advance(by: MyWorkStore.limit)
+        await old.value
+        await world.server.update {
+            $0.tasks = (200, json(taskJSON("WEB", 1)))
+            $0.mentions = (200, pageJSON([mentionJSON(1)]))
+        }
+        let second = await world.server.hold(slow)
+        let held = read()
+        await second.arrived.untilRaised()
+        await first.release.raise()
+        #expect(await until { store.isRefused })
+        await second.release.raise()
+        await held.value
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+    }
+
+    @Test(arguments: [tasksPath, mentionsPath])
+    func aHalfThatWasOutDuringTheRefusalIsReadWhenTheOtherIsLetIn(slow: String) async throws {
+        let world = WorkWorld()
+        let store = try await world.store()
+        let gate = await world.server.hold(slow)
+        let held = slow == tasksPath ? store.readTasks() : store.readMentions()
+        await gate.arrived.untilRaised()
+        let refused = refusal(404)
+        await world.server.update { if slow == tasksPath { $0.mentions = refused } else { $0.tasks = refused } }
+        await (slow == tasksPath ? store.readMentions() : store.readTasks()).value
+        #expect(store.isRefused)
+        await world.server.update {
+            $0.tasks = (200, json(taskJSON("WEB", 1)))
+            $0.mentions = (200, pageJSON([mentionJSON(1)]))
+        }
+        await (slow == tasksPath ? store.readMentions() : store.readTasks()).value
+        await gate.release.raise()
+        await held.value
+        #expect(await until { !store.isReading })
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+    }
+
+    @Test(arguments: ["message:deleted", "thread:reply:deleted"], [false, true])
+    func aDeletedMessageLeavesAndAnOlderAnswerDoesNotBringItBack(event: String, late: Bool) async throws {
+        let world = WorkWorld()
+        await world.server.update { $0.mentions = (200, pageJSON([mentionJSON(1), mentionJSON(2)])) }
+        let store = late ? try await world.store() : try await world.opened()
+        let gate = late ? await world.server.hold(mentionsPath) : nil
+        let held = late ? store.readMentions() : nil
+        await gate?.arrived.untilRaised()
+        if event.hasPrefix("message") { await world.messageEvent(event, 1) } else { await world.replyEvent(event, 1) }
+        await gate?.release.raise()
+        await held?.value
+        #expect(store.mentions?.map(\.id) == [uuid(502)])
+        #expect(await world.reads(mentionsPath) == 1)
+    }
+
+    @Test(arguments: ["message:updated", "thread:reply:updated"], [false, true])
+    func anEditedMessageIsReadAgainAndAnotherOneIsNot(event: String, late: Bool) async throws {
+        let world = WorkWorld()
+        let store = late ? try await world.store() : try await world.opened()
+        let gate = late ? await world.server.hold(mentionsPath) : nil
+        let held = late ? store.readMentions() : nil
+        await gate?.arrived.untilRaised()
+        await world.server.update { $0.mentions = (200, pageJSON([mentionJSON(1, excerpt: "new")])) }
+        for number in [2, 1] {
+            if event.hasPrefix("message") { await world.messageEvent(event, number) } else { await world.replyEvent(event, number) }
+            if number == 2, !late { #expect(!store.isReading) }
+        }
+        await gate?.release.raise()
+        await held?.value
+        #expect(await until { !store.isReading })
+        #expect(store.mentions?.map(\.shownExcerpt) == ["new"])
+        #expect(await world.reads(mentionsPath) == 2)
+    }
+
+    /// The project was open in "Projects", so each reconnect reads its list and is refused.
+    @Test(arguments: [403, 404])
+    func aKnownLossOfAProjectTakesNothingMoreOnAReconnect(status: Int) async throws {
+        let world = WorkWorld()
+        await world.server.update { $0.mentions = (200, pageJSON([mentionJSON(1, channelID: other)])) }
+        let store = try await world.opened()
+        let tasks = try #require(world.directory.tasks)
+        let refused = refusal(status)
+        await world.server.update {
+            $0.projects = ["API"]
+            $0.tasks = (200, json(taskJSON("API", 1)))
+            $0.webTasks = refused
+            // Of a direct message and of the other project.
+            $0.mentions = (200, pageJSON([mentionJSON(3, channelID: direct, type: "DM"), mentionJSON(4, channelID: third)]))
+        }
+        await tasks.readList("WEB").value
+        await world.directory.load(workspace: "team")
+        await store.refresh().value
+        #expect(await until { !store.isReading && !tasks.isReading })
+        #expect(store.mentions?.count == 2)
+        let (taskReads, mentionReads) = (await world.reads(tasksPath), await world.reads(mentionsPath))
+        for _ in 0..<2 {
+            world.directory.noteReconnected()
+            #expect(await until { !store.isReading && !tasks.isReading })
+        }
+        #expect(await world.reads(tasksPath) == taskReads + 2)
+        #expect(await world.reads(mentionsPath) == mentionReads + 2)
+        #expect(store.mentions?.count == 2)
+    }
+
+    @Test func mentionsOfAnotherProjectStayWhenOneIsLost() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        await world.server.update { $0.mentions = (503, "{}") }
+        await world.event("project:removed", #"{"workspaceSlug":"team","projectKey":"API"}"#)
+        #expect(await until { !store.isReading })
+        #expect(store.mentions?.count == 1)
+        #expect(await world.reads(mentionsPath) == 1)
+    }
+
+    @Test func theNoteInPlaceOfMentionsTellsTheTruth() async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        #expect(store.mentionsNote == nil)
+        world.directory.noteRefused(channel, askedAt: SavedOrder.next())
+        #expect(store.mentionsNote == .allHidden)
+        await world.server.update { $0.mentions = (200, pageJSON([])) }
+        await store.refresh().value
+        #expect(store.mentionsNote == .nobody)
+        // A loss took the only one: nobody knows yet that none is left.
+        await world.server.update { $0.mentions = (200, pageJSON([mentionJSON(2, channelID: other)])) }
+        await store.refresh().value
+        await world.server.update { $0.mentions = (200, pageJSON([])) }
+        let gate = await world.server.hold(mentionsPath)
+        world.directory.forget(channels: [other])
+        #expect(store.mentions == [] && store.mentionsNote == .reading)
+        await gate.release.raise()
+        #expect(await until { !store.isReading })
+        #expect(store.mentionsNote == .nobody)
+    }
+
+    @Test func noTasksIsSaidOnlyWhenTheServerSaidIt() async throws {
+        let world = WorkWorld()
+        await world.server.update { $0.tasks = (200, json(taskJSON("WEB", 1))) }
+        let store = try await world.opened()
+        await world.server.update { $0.tasks = (200, "[]") }
+        let gate = await world.server.hold(tasksPath)
+        await world.event("project:removed", #"{"workspaceSlug":"team","projectKey":"WEB"}"#)
+        #expect(store.tasks == [] && store.tasksAreCut)
+        await gate.release.raise()
+        #expect(await until { !store.isReading })
+        #expect(store.tasks == [] && !store.tasksAreCut)
+    }
+}
+
+/// Holds every answer until the test lets it go. What it says is of the moment it came in, or of the one it leaves.
+/// Each row of "My work" carries the number of the request that brought it.
+private actor ChaosServer {
+    struct Held {
+        let path: String
+        let visit: Int
+        let isEarly: Bool
+        let early: (Int, String)
+        let number: Int
+        var end: CheckedContinuation<(Int, String), Never>
+    }
+
+    var projects: Set<String> = ["API", "WEB"]
+    var channels: Set<String> = [channel, other]
+    var deleted: Set<Int> = []
+    var version = 1
+    var isMember = true
+    /// How many of the next answers of "My work", or of all, fail.
+    var failing = 0
+    var failsLists = false
+    var visit = 0
+    var isFree = false
+    private(set) var asked = 0
+    private var held: [Held] = []
+
+    func update(_ change: @Sendable (isolated ChaosServer) -> Void) { change(self) }
+    var heldCount: Int { held.count }
+
+    private func says(_ path: String, _ number: Int) -> (Int, String) {
+        let isMine = path.contains("/my-")
+        if failing > 0, isMine || failsLists {
+            failing -= 1
+            return (503, "{}")
+        }
+        if path.hasPrefix("/api/workspaces/other") { return (200, isMine && path.contains("mentions") ? pageJSON([]) : "[]") }
+        guard isMember else { return refusal(404) }
+        func mention(_ id: Int, _ channelID: String, _ type: String = "PUBLIC") -> [String] {
+            deleted.contains(id) ? [] : [mentionJSON(id, channelID: channelID, type: type, excerpt: "\(number)/\(version)")]
+        }
+        let web = projects.contains("WEB")
+        switch path {
+        case tasksPath:
+            let rows = projects.sorted().map { taskJSON($0, 1, title: "\(number)") }
+            return (200, "[\(rows.joined(separator: ","))]")
+        case mentionsPath:
+            let inWeb = web && channels.contains(channel) ? mention(1, channel) : []
+            let inAPI = projects.contains("API") ? mention(3, third) : []
+            return (200, pageJSON(inWeb + inAPI + mention(4, direct, "DM"), next: "next"))
+        case olderPath: return (200, pageJSON(web && channels.contains(other) ? mention(2, other) : []))
+        case "\(base)/projects":
+            let rows = projects.sorted().map {
+                #"{"id":"\#(uuid($0 == "API" ? 800 : 801))","name":"\#($0)","key":"\#($0)","description":"","canCreateChannel":false}"#
+            }
+            return (200, "[\(rows.joined(separator: ","))]")
+        case "\(base)/projects/API/channels" where projects.contains("API"): return (200, json(channelJSON(third)))
+        case "\(base)/projects/WEB/channels" where web:
+            return (200, "[\(channels.sorted().map { channelJSON($0) }.joined(separator: ","))]")
+        case "\(base)/projects/WEB/tasks" where web: return (200, "[]")
+        case "\(base)/direct-messages": return (200, directJSON)
+        case "\(base)/group-conversations": return (200, groupJSON)
+        default: return refusal(404)
+        }
+    }
+
+    func answer(_ path: String) async -> (Int, String) {
+        asked += 1
+        let number = asked
+        let early = says(path, number)
+        if isFree { return early }
+        return await withCheckedContinuation {
+            held.append(Held(path: path, visit: visit, isEarly: number % 3 != 0, early: early, number: number, end: $0))
+        }
+    }
+
+    /// The path, the status and the visit of the answer that went.
+    func release(_ pick: Int, _ path: String?) -> (path: String, status: Int, visit: Int)? {
+        guard !held.isEmpty else { return nil }
+        let one = held.remove(at: held.firstIndex { $0.path == path } ?? pick % held.count)
+        let answer = one.isEarly || one.early.0 == 503 ? one.early : says(one.path, one.number)
+        one.end.resume(returning: answer)
+        return (one.path, answer.0, one.visit)
+    }
+}
+
+/// Reads, events, lists, refusals, workspaces and sign-ins in any order. The rule: once something is heard to be lost,
+/// nothing of it shows but from a request that went out after that.
+@MainActor
+private final class WorkChaos {
+    private var random: ChaosRandom
+    private let seed: UInt64
+    private let server = ChaosServer()
+    private let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+    private let directory: ChannelDirectory
+    private let realtime: RealtimeStore
+    private let clock = ManualClock()
+    private var store: MyWorkStore?
+    private var retired: [MyWorkStore] = []
+    private var visit = 0
+    private var log: [String] = []
+    /// The number of the last request that went out before the loss was heard: of a project, a channel, a message, or
+    /// of all ("").
+    private var heard: [String: Int] = [:]
+    private var seenLists = 0
+
+    init(seed: UInt64) {
+        self.seed = seed
+        random = ChaosRandom(state: seed)
+        let server = server
+        let session: SessionClient = client(ScriptedTransport { path, _, _ in await server.answer(path) }, tokens)
+        directory = ChannelDirectory(client: session, clock: ManualClock())
+        realtime = RealtimeStore(
+            apiBaseURL: configuration.apiBaseURL, directory: directory, currentUserID: { me }, token: { nil },
+            refreshToken: {})
+    }
+
+    private var text: Comment { "seed \(seed): \(log.joined(separator: ", "))" }
+    private func pick(_ count: Int) -> Int { Int.random(in: 0..<count, using: &random) }
+
+    /// Until nothing new is asked for.
+    private func quiet() async {
+        var (last, same) = (-1, 0)
+        for _ in 0..<200 where same < 3 {
+            for _ in 0..<8 { await Task.yield() }
+            try? await Task.sleep(for: .microseconds(100))
+            let now = await server.asked
+            (last, same) = (now, now == last ? same + 1 : 0)
+        }
+    }
+
+    private func load(_ slug: String = "team") {
+        Task { await directory.load(workspace: slug) }
+    }
+
+    private func adopt() {
+        guard let new = directory.tasks?.myWork, new !== store else { return }
+        if let store { retired.append(store) }
+        store = new
+        new.clock = clock
+        heard = [:]
+    }
+
+    private func event(_ name: String, _ payload: String) {
+        Task { await realtime.handle(SocketEvent(payload: #"["\#(name)",\#(payload)]"#)!) }
+    }
+
+    private func note(_ lost: [String], _ number: Int) { for one in lost { heard[one] = number } }
+
+    /// What shows and may not.
+    private func forbidden() -> [String] {
+        guard let store else { return [] }
+        func isOld(_ number: Int, _ keys: String...) -> Bool { (keys + [""]).contains { number <= heard[$0] ?? 0 } }
+        var found: [String] = []
+        for task in store.tasks ?? [] where isOld(Int(task.title)!, task.projectKey) { found.append("\(task.key) of \(task.title)") }
+        for mention in store.shownMentions ?? [] {
+            let number = Int(mention.excerpt.prefix { $0 != "/" })!
+            let project = mention.channelID == third ? "API" : mention.channelID == direct ? "" : "WEB"
+            if isOld(number, mention.channelID, project, mention.messageID) { found.append("\(mention.channelID) of \(number)") }
+        }
+        if !store.isReading, !store.isRefused, store.wasOpened {
+            if store.tasks == nil || store.tasksAreCut, store.tasksFailure == nil { found.append("the tasks hang") }
+            if store.mentions == nil || store.mentionsNote == .reading, store.mentionsFailure == nil { found.append("the mentions hang") }
+        }
+        if retired.contains(where: { $0.tasks != nil || $0.mentions != nil }) { found.append("rows of another visit") }
+        return found
+    }
+
+    /// The machine may be slow: only what stays is wrong.
+    private func check() async {
+        for _ in 0..<40 where !forbidden().isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        let found = forbidden()
+        #expect(found.isEmpty, text)
+    }
+
+    private func release(_ path: String? = nil) async {
+        let before = await server.asked
+        guard let gone = await server.release(pick(1000), path) else { return }
+        log.append("\(gone.path.replacingOccurrences(of: base, with: "")) \(gone.status)")
+        await quiet()
+        guard gone.visit == visit, let store else { return }
+        if gone.status == 404, !gone.path.contains("/projects/") { note([""], before) }
+        if gone.path.hasSuffix("/WEB/tasks"), gone.status == 404, directory.tasks?.lists["WEB"]?.failure?.isLoss == true {
+            note(["WEB"], before)
+        }
+        guard directory.listsAnswered(after: seenLists), store === directory.tasks?.myWork else { return }
+        while directory.listsAnswered(after: seenLists) { seenLists += 1 }
+        let (keys, ids) = (directory.projects.map(\.key), directory.filterChannels.values.joined().map(\.id))
+        note(["API", "WEB"].filter { !keys.contains($0) } + [channel, other, third].filter { !ids.contains($0) }, before)
+    }
+
+    private func step() async {
+        let number = await server.asked
+        switch pick(34) {
+        case 0:
+            let one = [channel, other][pick(2)]
+            log.append("- \(one.suffix(2))")
+            await server.update { $0.channels.remove(one) }
+            if pick(2) == 0 {
+                log.append("told")
+                note([one], number)
+                event("channel:removed", #"{"channelIds":["\#(one)"]}"#)
+            }
+        case 1:
+            let key = ["API", "WEB"][pick(2)]
+            log.append("- \(key)")
+            await server.update { $0.projects.remove(key) }
+            if pick(2) == 0 {
+                log.append("told")
+                note([key], number)
+                event("project:removed", #"{"workspaceSlug":"team","projectKey":"\#(key)"}"#)
+            }
+        case 2, 3:
+            log.append("all back")
+            await server.update { ($0.projects, $0.channels) = (["API", "WEB"], [channel, other]) }
+            if pick(2) == 0 { event("project:added", #"{"workspaceSlug":"team","projectKey":"WEB"}"#) }
+        case 4, 5, 6:
+            log.append("lists")
+            load()
+        case 7, 8, 9:
+            log.append("refresh")
+            store?.refresh()
+        case 10: store?.showOlder()
+        case 11:
+            log.append("task event")
+            event("task:updated", #"{"workspaceSlug":"team","task":{"key":"WEB-1","projectKey":"WEB","title":"t","status":"TODO"},"version":2}"#)
+        case 12:
+            let isLists = pick(3) == 0
+            log.append(isLists ? "one fails" : "one of mine fails")
+            await server.update { ($0.failing, $0.failsLists) = (1, isLists) }
+        case 13:
+            log.append("in or out")
+            await server.update { $0.isMember.toggle() }
+        case 14:
+            log.append("30 s")
+            clock.advance(by: MyWorkStore.limit)
+        case 15:
+            log.append("reconnect")
+            directory.noteReconnected()
+        case 16:
+            log.append("reads WEB")
+            directory.tasks?.readList("WEB")
+        case 17:
+            let id = pick(4) + 1
+            log.append("deletes \(id)")
+            note([uuid(700 + id)], number)
+            await server.update { $0.deleted.insert(id) }
+            event("message:deleted", message(id))
+        case 18:
+            log.append("edits")
+            await server.update { $0.version += 1 }
+            for id in 1...4 { event("message:updated", message(id)) }
+        case 19 where pick(3) == 0:
+            log.append("another workspace and back")
+            visit += 1
+            await server.update { $0.visit += 1 }
+            load("other")
+            await quiet()
+            adopt()
+            load()
+        case 20 where pick(3) == 0:
+            log.append("another account")
+            visit += 1
+            await server.update { $0.visit += 1 }
+            tokens.save(SessionTokens(accessToken: "b\(visit)", refreshToken: "s\(visit)"))
+            directory.reset()
+            load()
+        default: return await release()
+        }
+        await quiet()
+        adopt()
+    }
+
+    private func message(_ id: Int) -> String {
+        #"{"message":{"id":"\#(uuid(700 + id))","channelId":"\#(channel)","seq":"7","authorId":"\#(me)","clientMsgId":"\#(uuid(600))","body":"new","createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"deletedAt":null,"deletedByModerator":false,"version":2}}"#
+    }
+
+    func run() async {
+        load()
+        await quiet()
+        adopt()
+        store?.refresh()
+        await quiet()
+        if pick(2) == 0 {
+            // The section is there before the lists, and something is lost in between.
+            for path in [tasksPath, mentionsPath] { await release(path) }
+            log.append("before the lists")
+            let (one, key) = ([channel, other][pick(2)], ["", "API"][pick(2)])
+            await server.update {
+                $0.channels.remove(one)
+                $0.projects.remove(key)
+            }
+        }
+        for _ in 0..<50 {
+            await step()
+            await check()
+        }
+        // All answers go, and the reader looks once more.
+        log.append("the end")
+        await server.update { ($0.isMember, $0.failing) = (true, 0) }
+        directory.noteReconnected()
+        load()
+        await quiet()
+        while await server.heldCount > 0 {
+            await release()
+            await check()
+        }
+        // No refusal from before outlives them.
+        let failed = log.drop { $0 != "the end" }.contains { $0.contains("/my-") && $0.hasSuffix("503") }
+        if !failed { #expect(await until { store?.isRefused != true }, text) }
+        await server.update { $0.isFree = true }
+        #expect(await directory.load(workspace: "team"), text)
+        guard let store else { return }
+        await store.refresh().value
+        await quiet()
+        #expect(await until { !store.isReading }, text)
+        await check()
+        let (projects, channels, deleted, version) = await (server.projects, server.channels, server.deleted, server.version)
+        #expect(store.tasks.map { Set($0.map(\.projectKey)) } == projects, text)
+        var there: Set<Int> = [4]
+        if projects.contains("API") { there.insert(3) }
+        if projects.contains("WEB"), channels.contains(channel) { there.insert(1) }
+        let ids = Set((store.shownMentions ?? []).map(\.id)).subtracting([uuid(502)])
+        #expect(ids == Set(there.subtracting(deleted).map { uuid(500 + $0) }), text)
+        #expect((store.shownMentions ?? []).allSatisfy { $0.excerpt.hasSuffix("/\(version)") }, text)
+        directory.reset()
+        #expect(store.tasks == nil && store.mentions == nil, text)
+    }
+}
+
+private struct ChaosRandom: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+@MainActor
+struct MyWorkOrderTests {
+    /// 40 orders. A longer run: more parts.
+    @Test(arguments: 0..<8) func noOrderShowsWhatIsKnownToBeLost(part: UInt64) async {
+        for seed in 0..<5 { await WorkChaos(seed: part * 5 + UInt64(seed)).run() }
     }
 }

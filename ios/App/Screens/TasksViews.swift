@@ -24,8 +24,8 @@ struct TasksRootView: View {
                 )
                 .id(slug)
                 .navigationTitle("My work")
-            } else if navigation.tasksSegment == .projects, let slug = workspaces.currentSlug, let store = directory.tasks, store.workspaceSlug == slug,
-                directory.loadedSlug == slug
+            } else if navigation.tasksSegment == .projects, let slug = workspaces.currentSlug,
+                let store = directory.tasks, store.workspaceSlug == slug, directory.loadedSlug == slug
             {
                 if let key = navigation.taskProject(in: slug, of: directory.projects.map(\.key)) {
                     TaskListView(store: store, navigation: navigation, projectKey: key, pushes: pushes)

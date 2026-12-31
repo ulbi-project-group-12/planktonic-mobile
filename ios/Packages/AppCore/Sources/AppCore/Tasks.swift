@@ -293,10 +293,22 @@ public final class TaskStore {
 
     // MARK: what the directory says is gone
 
-    /// The reader lost these channels (lowercased ids), by an event or by a list that lacks them.
+    /// The lists of the workspace have come: these are all its projects and channels. [lost]: the channels (lowercased
+    /// ids) that the ones before had.
+    func listed(projects: Set<String>, channels: Set<String>, lost: Set<String>, askedAt: Int, answeredAt: Int) {
+        dropSources(of: lost)
+        keepProjects(projects)
+        myWork.listed(projects: projects, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
+    }
+
+    /// The reader lost these channels (lowercased ids), by an event or by leaving them.
     func channelsLost(_ channels: Set<String>) {
-        guard !channels.isEmpty else { return }
         myWork.channelsLost(channels)
+        dropSources(of: channels)
+    }
+
+    private func dropSources(of channels: Set<String>) {
+        guard !channels.isEmpty else { return }
         lossCount += 1
         for channel in channels { channelLosses[channel] = lossCount }
         for (key, card) in cards where card.source?.channelID.map({ channels.contains($0.lowercased()) }) == true {
@@ -307,7 +319,7 @@ public final class TaskStore {
 
     /// A read of the projects succeeded and these are all of them. What is kept or asked of another one
     /// goes, and the server is asked again: the event of the removal may have been missed.
-    func keepProjects(_ listed: Set<String>) {
+    private func keepProjects(_ listed: Set<String>) {
         var held = Set(lists.filter { $0.value.items != nil }.keys)
         for (key, card) in cards where card.item != nil {
             held.insert(String(key.prefix { $0 != "-" }))
@@ -315,7 +327,6 @@ public final class TaskStore {
         // Kept from an earlier visit to the workspace, and not read since.
         for key in edits.keys { held.insert(String(key.prefix { $0 != "-" })) }
         held.formUnion(unsaved.ledger.shownProjects)
-        held.formUnion(myWork.projectKeys)
         for read in reading.keys {
             switch read {
             case .list(let project): held.insert(project)
@@ -323,7 +334,7 @@ public final class TaskStore {
             case .columns(let project), .people(let project): held.insert(project)
             }
         }
-        for project in held.subtracting(listed) { askAnew(project) }
+        for project in held.subtracting(listed) { askAnew(project, byLists: true) }
     }
 
     // MARK: reads
@@ -452,7 +463,9 @@ public final class TaskStore {
         for route in shownRoutes where route.projectKey == projectKey { readCard(route) }
     }
 
-    private func askAnew(_ projectKey: String) {
+    /// [byLists]: "My work" hears of the lists itself, with when they came.
+    private func askAnew(_ projectKey: String, byLists: Bool = false) {
+        if !byLists { myWork.projectLost(projectKey) }
         drop(projectKey, failure: nil)
         read(projectKey)
     }
@@ -648,7 +661,7 @@ public final class TaskStore {
     /// Everything kept of a project goes; [failure] says why, nil while it is asked again.
     private func drop(_ projectKey: String, failure: TaskFailure?) {
         epochs[projectKey, default: 0] += 1
-        myWork.projectLost(projectKey)
+        if failure != nil { myWork.projectLost(projectKey) }
         unsaved.ledger.lose(projectKey)
         refuseEdits { $0.hasPrefix("\(projectKey)-") }
         columns[projectKey] = nil

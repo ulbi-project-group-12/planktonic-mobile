@@ -482,8 +482,11 @@ public final class ChannelDirectory {
             let listedIDs = Set(listedNow.map { $0.lowercased() })
             outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
             lostChannels.noteMissing(lost.map { $0.lowercased() })
-            tasks?.channelsLost(Set(lost.map { $0.lowercased() }))
-            tasks?.keepProjects(Set(listed.map(\.key)))
+            tasks?.listed(
+                projects: Set(listed.map(\.key)), channels: listedIDs, lost: Set(lost.map { $0.lowercased() }),
+                askedAt: askedAt,
+                answeredAt: channels.values.map(\.answeredAt).reduce(
+                    max(projectsAnsweredAt, directAnsweredAt, groupsAnsweredAt), max))
             savedMessagesList?.forget(
                 channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
                     switch source {
@@ -570,6 +573,7 @@ public final class ChannelDirectory {
         if let error = result.failure {
             if Self.isRefusal(error) {
                 if load == generation { presence?.listsRefused(askedAt: askedAt) }
+                if let ticket, isCurrent(ticket) { tasks?.myWork.listsRefused(askedAt: askedAt) }
             } else if !Self.isCancellation(error) {
                 rest.oneFailed()
             }
@@ -582,6 +586,7 @@ public final class ChannelDirectory {
     private func failedLate(_ error: any Error, askedAt: Int, _ ticket: RequestTicket?) {
         guard Self.isRefusal(error), let ticket, isCurrent(ticket) else { return }
         presence?.listsRefused(askedAt: askedAt)
+        tasks?.myWork.listsRefused(askedAt: askedAt)
     }
 
     private func noteAnswer() -> Int {
