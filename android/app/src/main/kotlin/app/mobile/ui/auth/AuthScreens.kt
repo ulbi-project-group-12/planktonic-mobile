@@ -75,6 +75,7 @@ import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.ForwardHost
 import app.mobile.ui.feed.ForwardNoticeHost
 import app.mobile.ui.feed.ForwardViewModel
+import app.mobile.ui.feed.OpenRequest
 import app.mobile.ui.feed.PinsRoute
 import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadTextsViewModel
@@ -83,6 +84,7 @@ import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.saved.SavedRoute
 import app.mobile.ui.tasks.MadeTaskNotice
+import app.mobile.ui.tasks.MyWorkActions
 import app.mobile.ui.tasks.NewTaskHost
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksListDetail
@@ -148,7 +150,8 @@ fun SessionRoot(
                         ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))
                     },
                     workspaceSlug = workspaces.current?.slug,
-                    tasks = { backStack, adaptiveInfo, openChannel ->
+                    tasks = { backStack, adaptiveInfo, shell ->
+                        val mentions by tasksViewModel.mentions.collectAsStateWithLifecycle()
                         TasksListDetail(
                             backStack,
                             tasksUi,
@@ -160,8 +163,21 @@ fun SessionRoot(
                             onRefresh = tasksViewModel::refresh,
                             onNewTask = tasksViewModel::startNewTask,
                             card = { route, showBack, onBack ->
-                                TaskCardRoute(route, tasksViewModel, showBack, onBack, openChannel)
+                                TaskCardRoute(route, tasksViewModel, showBack, onBack, { shell.open(OpenRequest(it)) })
                             },
+                            section = shell.section,
+                            onSection = shell.onSection,
+                            mentions = mentions,
+                            myWork = MyWorkActions(
+                                onShow = tasksViewModel::showMyWork,
+                                onHide = tasksViewModel::hideMyWork,
+                                onRefresh = tasksViewModel::refreshMyWork,
+                                onRetryTasks = tasksViewModel::reloadMyTasks,
+                                onRetryMentions = tasksViewModel::reloadMentions,
+                                onOlder = tasksViewModel::loadOlderMentions,
+                                onOpenMessage = shell.open,
+                                conversationName = { host.chats.rowOf(it)?.name },
+                            ),
                         )
                     },
                     openedTask = openedTask,

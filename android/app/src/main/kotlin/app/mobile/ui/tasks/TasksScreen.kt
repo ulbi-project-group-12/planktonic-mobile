@@ -58,6 +58,7 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import app.mobile.R
+import app.mobile.chats.MentionListState
 import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.Project
 import app.mobile.tasks.TaskColumn
@@ -101,6 +102,11 @@ fun TasksListDetail(
     onRefresh: () -> Unit,
     onNewTask: () -> Unit,
     card: @Composable (TaskRoute, Boolean, () -> Unit) -> Unit,
+    section: TasksSection = TasksSection.PROJECTS,
+    /** Null: there is nothing to choose. */
+    onSection: ((TasksSection) -> Unit)? = null,
+    mentions: MentionListState? = null,
+    myWork: MyWorkActions = MyWorkActions(),
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     val twoPane = directive.maxHorizontalPartitions > 1
@@ -125,6 +131,10 @@ fun TasksListDetail(
                     onRefresh,
                     onNewTask,
                     onOpen = { backStack.openTask(it.projectKey, it.taskKey) },
+                    section,
+                    onSection,
+                    mentions,
+                    myWork,
                 )
             }
             entry<TaskKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
@@ -146,12 +156,22 @@ fun TaskListPane(
     onRefresh: () -> Unit,
     onNewTask: () -> Unit,
     onOpen: (TaskRoute) -> Unit,
+    section: TasksSection = TasksSection.PROJECTS,
+    onSection: ((TasksSection) -> Unit)? = null,
+    mentions: MentionListState? = null,
+    myWork: MyWorkActions = MyWorkActions(),
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        TopAppBar(title = title)
+        if (onSection != null) TasksSections(section, onSection)
+        if (section == TasksSection.MY_WORK) {
+            ConnectionBanner(connection)
+            MyWorkList(state.tasks, mentions, now, selected, onOpen, myWork)
+            return@Column
+        }
         val project = state.selectedProject
         val list = project?.let { state.tasks.lists[it] }
         val rows = remember(state.tasks, project) { project?.let(state.tasks::rows) }.orEmpty()
-        TopAppBar(title = title)
         // A row of their own: a long project name and a large font leave the workspace switcher its room.
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             // A workspace that is closed names nothing of what is in it.
@@ -337,7 +357,7 @@ private fun ProjectListFailure(onRetry: () -> Unit) {
 }
 
 @Composable
-private fun FailureMessage(failure: TaskFailure?, onRetry: () -> Unit) {
+internal fun FailureMessage(failure: TaskFailure?, onRetry: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -363,7 +383,7 @@ private fun FailureMessage(failure: TaskFailure?, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun CenteredMessage(text: String, progress: Boolean = false) {
+internal fun CenteredMessage(text: String, progress: Boolean = false) {
     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
         if (progress) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

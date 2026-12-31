@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MentionListState
+import app.mobile.chats.MentionRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.realtime.ConnectionState
@@ -82,6 +84,7 @@ class TasksViewModel @Inject constructor(
     savedTexts: SavedTexts = SavedTexts(),
     clock: Clock = Clock(System::currentTimeMillis),
     private val messages: MessageRepository? = null,
+    private val mentioned: MentionRepository? = null,
 ) : ViewModel() {
     val connection: StateFlow<ConnectionState> = realtime.state
 
@@ -272,19 +275,71 @@ class TasksViewModel @Inject constructor(
         pickChanges.value += 1
     }
 
+    /** The reader's mentions in the place on screen (UL-661); null while nothing is known of them. Their tasks are in [ui]. */
+    val mentions: StateFlow<MentionListState?> = combine(mentioned?.list ?: flowOf(null), place) { state, current -> state?.takeIf { it.slug == current?.slug } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Screens that show "My work": during a change of the layout the next one may come before the last one goes. */
+    private var myWorkScreens = 0
+    private var showingMyWork: Job? = null
+
+    /** "My work" came on screen; it follows the place until [hideMyWork]. */
+    fun showMyWork() {
+        if (++myWorkScreens > 1) return
+        showingMyWork = viewModelScope.launch {
+            place.collect { current ->
+                if (current == null) return@collect
+                tasks.showMine(current.slug, true)
+                mentioned?.openList(current.slug)
+            }
+        }
+    }
+
+    fun hideMyWork() {
+        if (--myWorkScreens > 0) return
+        showingMyWork?.cancel()
+        showingMyWork = null
+        place.value?.let { tasks.showMine(it.slug, false) }
+        mentioned?.closeList()
+    }
+
+    /** Both halves. A list of the chats opens what is closed there, and is asked for only then. */
+    fun refreshMyWork() {
+        val current = place.value ?: return
+        tasks.readMine(current.slug)
+        mentioned?.openList(current.slug)
+        if (ui.value.tasks.isRefused || mentions.value?.isClosed == true) refreshChats(current)
+    }
+
+    fun reloadMyTasks() {
+        place.value?.let { tasks.readMine(it.slug) }
+    }
+
+    fun reloadMentions() {
+        val current = place.value ?: return
+        mentioned?.openList(current.slug)
+        if (mentions.value?.isClosed == true) refreshChats(current)
+    }
+
+    fun loadOlderMentions() {
+        mentioned?.loadOlder()
+    }
+
+    private fun refreshChats(current: Stay) = viewModelScope.launch {
+        try {
+            conversations.refresh(current.slug)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The project list's own failure is kept with it, and the task list has its own.
+        }
+    }
+
     /** Pull to refresh: the project list comes through the conversation refresh; tasks are read directly. */
     fun refresh() {
         val current = place.value ?: return
         val project = shown.value.takeIf { it.place == current }?.let(::selectedIn)
-        viewModelScope.launch {
-            try {
-                conversations.refresh(current.slug)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The project list's own failure is kept with it, and the task list has its own.
-            }
-        }
+        refreshChats(current)
         if (project != null) tasks.readList(current.slug, project)
     }
 

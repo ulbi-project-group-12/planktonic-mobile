@@ -141,7 +141,7 @@ class NewConversationShellTest {
                 onPlace = host.onPlace,
                 onOpen = host.onOpen,
                 onPick = host.onPick,
-                tasks = { _, _, openChannel -> Button({ openChannel(idOf("general").toString()) }) { Text("channel of a task") } },
+                tasks = { _, _, shell -> Button({ shell.open(OpenRequest(idOf("general").toString())) }) { Text("channel of a task") } },
                 conversation = { id, _ ->
                     // As the feed does, once.
                     val requests = LocalOpenRequests.current
