@@ -407,7 +407,7 @@ class ChannelRemovalRetryTest {
         val app = process()
         app.lostWithoutDeletion()
         messageDao.deleteChannelFailure = null
-        for (unclear in listOf(httpError(404), httpError(403), httpError(500), IOException("offline"))) {
+        for (unclear in listOf(httpError(404), httpError(403), bareError(404), bareError(403), httpError(500), IOException("offline"))) {
             messagesApi.listFailure = { unclear }
             app.conversations.refresh("team")
             runCurrent()

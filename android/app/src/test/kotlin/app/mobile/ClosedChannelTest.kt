@@ -123,7 +123,7 @@ class ClosedChannelTest {
     fun whatIsNoWordOnTheChannelHidesNothing() {
         val codes = listOf("message.not_found", "pin.not_found", "auth.required", "impersonation.forbidden", "platform.blocked")
         val errors = codes.flatMap { code -> listOf(403, 404).map { status -> { httpError(status, """{"code":"$code"}""") } } } +
-            listOf(429, 500, 503, 408).map { status -> { httpError(status) } } + { IOException("offline") }
+            listOf(429, 500, 503, 408).map { status -> { httpError(status) } } + listOf(403, 404).map { status -> { bareError(status) } } + { IOException("offline") }
         feedTest {
             for (error in errors) {
                 refuses(error)

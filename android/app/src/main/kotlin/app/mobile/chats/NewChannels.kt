@@ -12,6 +12,7 @@ import app.mobile.di.SingleShot
 import app.mobile.files.UploadApiException
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.isOfAccount
+import app.mobile.tasks.isBareRefusal
 import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.neverLeft
 import app.mobile.tasks.projectLossOf
@@ -94,6 +95,9 @@ class NewChannels @Inject constructor(
 
     private fun refusalOf(error: HttpException): CreateChannelResult = when (val status = error.code()) {
         400 -> fieldRefusal(error)
+        // Of a proxy, maybe after the api had the request.
+        403 if isBareRefusal(status, error.peekCode()) -> CreateChannelResult.Unknown
+        404 if isBareRefusal(status, error.peekCode()) -> CreateChannelResult.Unknown
         403 -> if (error.isOfAccount()) CreateChannelResult.Refused else CreateChannelResult.Forbidden
         404 -> CreateChannelResult.Gone
         409 -> CreateChannelResult.NameTaken

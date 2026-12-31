@@ -7,7 +7,9 @@ import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ReactionLedger
 import app.mobile.chats.SavedRepository
 import app.mobile.chats.SendResult
+import app.mobile.data.CreateFailure
 import app.mobile.data.local.MessageEntity
+import app.mobile.tasks.isRefusal
 import app.mobile.ui.chats.NewMessageState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +90,7 @@ class WorkspaceRefusalTest {
 
     @Test
     fun whatIsNoRefusalClosesNothing() = world {
-        val troubles = listOf(WorkspaceRefusalWorld::offline, { httpError(500) }, { httpError(503) }, { httpError(408) }, { httpError(429) }, WorkspaceRefusalWorld::ofAccount, { httpError(403, """{"code":"platform.blocked"}""") })
+        val troubles = listOf(WorkspaceRefusalWorld::offline, { httpError(500) }, { httpError(503) }, { httpError(408) }, { httpError(429) }, WorkspaceRefusalWorld::ofAccount, { bareError(403) }, { bareError(404) }, { httpError(403, """{"code":"platform.blocked"}""") })
         for (each in troubles) {
             trouble = each
             list("team")
@@ -854,6 +856,143 @@ class WorkspaceRefusalTest {
         assertTrue((process.chats.newMessage.value as NewMessageState.Ready).canSubmit)
     }
 
+    /** Asked for before the refusal, and answered when the workspace is open again. */
+    @Test
+    fun peopleOfBeforeARefusalAreNotShown() = world {
+        disconnect()
+        for (failure in listOf(null, { httpError(500) })) {
+            val old = CompletableDeferred<Unit>()
+            gates["team members"] = old
+            failure?.let { answers["team members"] = it }
+            process.chats.startNewMessage()
+            later(1)
+            gates.clear()
+            answers.clear()
+            // In one step, so that the screen hears of neither.
+            process.messages.reactions.refuseWorkspace("team", emptyList())
+            process.closed.onWorkspaceListed("team", emptyList(), process.closed.nextMoment())
+            asked.clear()
+            old.complete(Unit)
+            later(1)
+            assertEquals("one fresh read", 1, asked["team members"])
+            assertEquals(1, (process.chats.newMessage.value as NewMessageState.Ready).members.size)
+            process.chats.dismissNewMessage()
+        }
+    }
+
+    @Test
+    fun aSheetThatStillLoadsClosesWithTheWorkspace() = world {
+        disconnect()
+        val old = CompletableDeferred<Unit>()
+        gates["team members"] = old
+        process.chats.startNewMessage()
+        later(1)
+        gates.clear()
+        memberOf -= "team"
+        people("team")
+        later(1)
+        assertEquals(NewMessageState.WorkspaceGone, process.chats.newMessage.value)
+        old.complete(Unit)
+        later(1)
+        assertEquals(NewMessageState.WorkspaceGone, process.chats.newMessage.value)
+        memberOf += "team"
+        asked.clear()
+        list("team")
+        later(1)
+        assertEquals(1, asked["team members"])
+        assertTrue(process.chats.newMessage.value is NewMessageState.Ready)
+    }
+
+    /** The press was before the refusal: its answer unticks nobody and tells nothing. */
+    @Test
+    fun anAnswerToAPressOfBeforeARefusalTellsNothing() = world {
+        disconnect()
+        process.chats.startNewMessage()
+        later(1)
+        val person = (process.chats.newMessage.value as NewMessageState.Ready).members.single().userId
+        process.chats.togglePerson(person)
+        val old = CompletableDeferred<Unit>()
+        gates["team open direct"] = old
+        answers["team open direct"] = { httpError(403, "{\"code\":\"channel.dm_self\"}") }
+        process.chats.submitNewMessage()
+        later(1)
+        memberOf -= "team"
+        people("team")
+        later(1)
+        memberOf += "team"
+        list("team")
+        later(1)
+        asked.clear()
+        old.complete(Unit)
+        later(1)
+        val ready = process.chats.newMessage.value as NewMessageState.Ready
+        assertEquals(setOf(person) to null, ready.picked to ready.failed)
+        assertFalse(ready.opening)
+        assertEquals("one fresh read", 1, asked["team members"])
+    }
+
+    /** Neither the rows nor the failure of an older read show, and one read follows. */
+    @Test
+    fun savedMessagesOfBeforeARefusalAreNotShown() = world {
+        disconnect()
+        val api = FakeSavedApi(fake.server).apply { readable += all }
+        val saved = SavedRepository(process.messages, process.conversations, SessionApi(api), tokens.signIns, process.scope, process.tasks)
+        api.savedMessageSave(team[0], fake.server.first { it.channelId == team[0] }.id)
+        for (failure in listOf(null, httpError(500))) {
+            saved.closeList()
+            api.asked.clear()
+            api.holds = true
+            failure?.let { api.failures += it }
+            saved.openList("team")
+            later(1)
+            val old = api.asked.single()
+            memberOf -= "team"
+            people("team")
+            later(1)
+            assertNull(saved.list.value?.entries)
+            memberOf += "team"
+            list("team")
+            later(1)
+            assertEquals("one fresh read", 2, api.asked.size)
+            old.gate.complete(Unit)
+            later(1)
+            assertNull("only the fresh one counts", saved.list.value?.entries)
+            assertFalse(saved.list.value!!.failed)
+            assertTrue(saved.list.value!!.loading)
+            api.holds = false
+            api.asked.last().gate.complete(Unit)
+            later(1)
+            assertEquals(1, saved.list.value?.entries?.size)
+            assertFalse(saved.list.value!!.loading)
+            assertEquals(2, api.asked.size)
+        }
+    }
+
+    /** Its "not found" may be only that of the refused workspace, whichever that is. */
+    @Test
+    fun aTextInAChannelThatNobodyCanPlaceStaysWhileAnyWorkspaceIsRefused() = world {
+        trouble = WorkspaceRefusalWorld::offline
+        process.messages.send("${team[0]}", "waits")
+        restart()
+        db.openHelper.writableDatabase.execSQL("DELETE FROM conversations")
+        later(1)
+        trouble = null
+        memberOf -= listOf("team", "other")
+        people("other")
+        later(1)
+        asked.clear()
+        connect()
+        later(3_600_000)
+        assertEquals("waits", rows(team[0]).last().body)
+        assertTrue("${team[0]}" in process.closed)
+        assertTrue("$asked", (asked["${team[0]} page"] ?: 0) in 1..3)
+        assertNull(asked["${team[0]} send"])
+        memberOf += listOf("team", "other")
+        later(1_300_000)
+        assertEquals(1, asked["${team[0]} send"])
+        isClosed()
+    }
+
     /** Pressed before the screen has heard of it. */
     @Test
     fun newMessageAsksForNothingInARefusedWorkspace() = world {
@@ -1114,6 +1253,18 @@ class WorkspaceRefusalTest {
         ledger.workspacesListed(setOf("team"), newer)
         ledger.workspacesListed(emptySet(), older)
         assertEquals(emptySet<String>(), closed.goneWorkspaces.value)
+    }
+
+    /** The one rule: a refusal has a code of the api, and not one of the account. */
+    @Test
+    fun onlyTheApisOwnWordIsARefusal() {
+        for (status in listOf(403, 404)) {
+            for (code in listOf("workspace.not_found", "project.not_found", "channel.not_found", "access.forbidden", "resource.not_found")) assertTrue(code, isRefusal(status, code))
+            for (code in listOf(null, "", " ", "auth.required", "platform.blocked", "impersonation.forbidden")) assertFalse("$status $code", isRefusal(status, code))
+            assertEquals(CreateFailure.Lost, CreateFailure.of(bareError(status), "used", "id"))
+            assertEquals(CreateFailure.Refused, CreateFailure.of(httpError(status), "used", "id"))
+        }
+        for (status in listOf(null, 400, 401, 409, 429, 500)) assertFalse("$status", isRefusal(status, "workspace.not_found"))
     }
 
     @Test

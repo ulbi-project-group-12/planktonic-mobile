@@ -191,6 +191,35 @@ class TaskAccessTest {
         }
     }
 
+    /** A proxy or a deploy answers in place of the api: that is no word on the project. */
+    @Test
+    fun aRefusalWithoutACodeHidesNoProject() = runTest {
+        for (status in listOf(403, 404)) {
+            val by = { bareError(status) }
+            val requests = mapOf<String, suspend (TasksProcess) -> Unit>(
+                "tasks" to { it.taskApi.list = { _, _ -> throw by() }; it.tasks.readList("team", "WEB") },
+                "card" to { it.taskApi.byKey = { _, _, _ -> throw by() }; it.tasks.readCard("team", web) },
+                "channels" to { it.channelsApi.channels = { throw by() }; refresh(it) },
+                "save" to { it.taskApi.update = { _, _, _ -> throw by() }; save(it) },
+                "new task" to {
+                    it.taskApi.create = { _, _, _ -> throw by() }
+                    it.viewModel.pickProject("WEB")
+                    it.viewModel.startNewTask()
+                    it.viewModel.updateNewTaskTitle("typed")
+                    it.viewModel.submitNewTask()
+                },
+            )
+            for ((name, ask) in requests) {
+                val process = process()
+                ask(process)
+                runCurrent()
+                assertShown(process, web, core)
+                assertFalse("$name $status", process.now.isRefused)
+                process.tasks.onSignOut()
+            }
+        }
+    }
+
     // Whoever else hears it
 
     /** The other repositories that ask about the workspace, told to the same [TasksProcess.tasks]. */
@@ -248,6 +277,7 @@ class TaskAccessTest {
             { httpError(500) }, { httpError(503) }, { httpError(429) }, { httpError(408) }, { UnknownHostException() }, { IOException("reset") },
             { SerializationException("unreadable") },
             { httpError(403, """{"code":"auth.email_not_verified"}""") }, { httpError(403, """{"code":"platform.user_blocked"}""") }, { httpError(403, """{"code":"impersonation.read_only"}""") },
+            { httpError(404, """{"code":"auth.session_not_found"}""") }, { bareError(403) }, { bareError(404) }, { httpError(404, "{}") }, { httpError(404, """{"code":""}""") },
         )
         for (name in Others(process(), this).asks.keys) for ((index, failure) in failures.withIndex()) {
             val process = process()
@@ -269,7 +299,7 @@ class TaskAccessTest {
     @Test
     fun aRefusedNewChannelHidesTheProject() = runTest {
         for ((status, code, isShown) in listOf(
-            Triple(403, "channel.create_forbidden", false), Triple(404, "project.not_found", false), Triple(403, "auth.email_not_verified", true), Triple(500, "x", true),
+            Triple(403, "channel.create_forbidden", false), Triple(404, "project.not_found", false), Triple(403, "auth.email_not_verified", true), Triple(500, "x", true), Triple(403, "", true), Triple(404, "", true),
         )) {
             val process = process()
             hold(process)

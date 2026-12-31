@@ -20,6 +20,8 @@ import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
 import app.mobile.tasks.refusesWorkspace
+import app.mobile.tasks.isBareRefusal
+import app.mobile.tasks.isRefusal
 import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.projectLossOf
 import kotlinx.coroutines.CancellationException
@@ -588,7 +590,7 @@ class ConversationRepository @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HttpException) {
-            if (error.code() == 404) false else null
+            if (error.code() == 404 && error.isRefusal()) false else null
         } catch (_: Exception) {
             null
         }
@@ -621,7 +623,7 @@ class ConversationRepository @Inject constructor(
                 MentionPeople(members.map { MentionCandidate(it.userId.toString(), it.name) }, offersHere = true)
             }
         } catch (error: HttpException) {
-            if (error.code() == 403 || error.code() == 404) null else throw error
+            if (isBareRefusal(error.code(), error.peekCode()) || error.code() != 403 && error.code() != 404) throw error else null
         }
     }
 
@@ -648,7 +650,7 @@ class ConversationRepository @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HttpException) {
-            return@boundOr if (error.code() == 403 || error.code() == 404) OpenResult.Forbidden else OpenResult.Unavailable
+            return@boundOr if ((error.code() == 403 || error.code() == 404) && !isBareRefusal(error.code(), error.peekCode())) OpenResult.Forbidden else OpenResult.Unavailable
         } catch (_: IOException) {
             return@boundOr OpenResult.Offline
         }

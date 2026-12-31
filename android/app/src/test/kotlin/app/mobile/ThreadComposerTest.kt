@@ -277,7 +277,7 @@ class ThreadComposerTest {
 
     @Test
     fun afterAFailureThoseBehindDoNotOvertake() {
-        for (error in listOf(offline(), httpError(429, """{"code":"rate_limited","retryAfterMs":30000}"""), httpError(500), httpError(401), httpError(408))) threadWorld {
+        for (error in listOf(offline(), httpError(429, """{"code":"rate_limited","retryAfterMs":30000}"""), httpError(500), httpError(401), httpError(408), bareError(403), bareError(404))) threadWorld {
             val model = shown()
             val gate = holdWrites()
             fail(error)

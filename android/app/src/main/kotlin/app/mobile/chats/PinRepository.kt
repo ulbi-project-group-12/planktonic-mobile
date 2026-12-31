@@ -505,7 +505,7 @@ class PinRepository @Inject constructor(
         val status = answer?.status
         val code = answer?.code.orEmpty()
         val failed = if (write.on) PinNotice.Kind.PIN_FAILED else PinNotice.Kind.UNPIN_FAILED
-        val isUnclear = status == null || status >= 500 || status == 408
+        val isUnclear = answer == null || answer.isUnclear
         if (answer?.isChannelRefusal == true) messages.noteRefused(write.channelId, ChannelAsk.Press, signIn)
         synchronized(lock) {
             checkChannel()

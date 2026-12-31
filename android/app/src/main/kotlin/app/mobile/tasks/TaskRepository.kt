@@ -138,6 +138,8 @@ enum class TaskFailure {
             is HttpException -> when {
                 // Of the account: it says nothing of the project.
                 error.isOfAccount() -> UNAVAILABLE
+                // Of something before the api, which says nothing at all.
+                isBareRefusal(error.code(), error.peekCode()) -> UNAVAILABLE
                 error.code() == 403 -> FORBIDDEN
                 error.code() == 404 && error.peekCode() == "task.not_found" -> TASK_GONE
                 error.code() == 404 -> PROJECT_GONE

@@ -131,11 +131,42 @@ class StoredRepliesTest {
         }
     }
 
+    /** Its workspace is refused when the process starts, and no list has had the channel (UL-1100). */
+    @Test
+    fun aReplyHeldByItsWorkspaceGoesOnTheReturnOrSaysThatItDidNot() {
+        for (isNamed in listOf(true, false)) world {
+            val first = Process(this)
+            api.writes += fate(IOException("lost"))
+            api.heldWrite = CompletableDeferred()
+            first.send("one")
+            first.end()
+            api.heldWrite = null
+            val answer = base.workspaceApi.projects
+            base.workspaceApi.projects = { throw httpError(404, "{\"code\":\"workspace.not_found\"}") }
+            val next = Process(this)
+            next.messages.reactions.refuseWorkspace("team", listOf(base.channel))
+            now()
+            assertEquals(DrainResult.Retry, next.pass())
+            assertEquals(listOf("one…") to 1, next.lines() to api.created.size)
+            base.workspaceApi.projects = answer
+            isListed = isNamed
+            next.list()
+            assertEquals(emptySet<String>(), next.messages.closedChannels.workspaces.value.keys)
+            if (isNamed) {
+                assertEquals(listOf("one"), bodies())
+                assertTrue(next.unsent().isEmpty())
+            } else {
+                assertEquals(DrainResult.Done, next.pass(last = true))
+                assertEquals("not on its way for ever", listOf("one!"), next.lines())
+            }
+        }
+    }
+
     /** Each failure is on the disk at once, and the next process shows it as it was. */
     @Test
     fun aFailedReplyComesBackWithItsKindOfFailure() {
         val kinds = listOf(
-            IOException("offline") to ReplyFailure.STOPPED, httpError(500) to ReplyFailure.STOPPED, httpError(401) to ReplyFailure.STOPPED,
+            IOException("offline") to ReplyFailure.STOPPED, httpError(500) to ReplyFailure.STOPPED, bareError(403) to ReplyFailure.STOPPED, bareError(404) to ReplyFailure.STOPPED, httpError(401) to ReplyFailure.STOPPED,
             limited(60_000) to ReplyFailure.STOPPED, httpError(400) to ReplyFailure.REFUSED, noRight() to ReplyFailure.REFUSED,
             httpError(409) to ReplyFailure.FINAL, noMessage() to ReplyFailure.FINAL, noChannel() to ReplyFailure.REFUSED,
         )

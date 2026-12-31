@@ -1,6 +1,7 @@
 package app.mobile.files
 
 import app.mobile.auth.GitHubSignIn
+import app.mobile.tasks.isBareRefusal
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -167,7 +168,7 @@ fun uploadFailureOf(error: Exception, now: Long): UploadFailure = when (error) {
         error.status == 429 -> UploadFailure(UploadFailureReason.RATE_LIMITED, error.code, now + (error.retryAfterMs ?: DEFAULT_WAIT_MS))
         // The file, not the channel: a new upload helps.
         error.code == "file.not_found" -> UploadFailure(UploadFailureReason.FAILED, error.code)
-        error.status == 403 || error.status == 404 -> UploadFailure(UploadFailureReason.FORBIDDEN, error.code)
+        (error.status == 403 || error.status == 404) && !isBareRefusal(error.status, error.code) -> UploadFailure(UploadFailureReason.FORBIDDEN, error.code)
         error.status == 413 -> UploadFailure(UploadFailureReason.TOO_LARGE, error.code)
         error.status == 415 -> UploadFailure(UploadFailureReason.TYPE, error.code)
         else -> UploadFailure(UploadFailureReason.FAILED, error.code)

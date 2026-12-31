@@ -348,7 +348,7 @@ class ChannelMembersTest {
         api.roster = { answer() }
         api.invite = {
             real(it)
-            throw httpError(502)
+            throw bareError(403)
         }
         viewModel.invite(user("Linus").toString(), "Linus")
         runCurrent()

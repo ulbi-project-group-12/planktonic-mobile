@@ -309,6 +309,15 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     fun closingsOf(slug: String): Int = workspaceClosings[slug] ?: 0
 
+    /** By slug, when the newest refusal of a workspace was heard in this process, open again or not. */
+    @Volatile
+    private var workspacesRefusedAt = emptyMap<String, Long>()
+
+    fun workspaceRefusedAt(slug: String): Long = workspacesRefusedAt[slug] ?: 0
+
+    /** An answer to what was asked at [askedAt], by [nextMoment], may be older than a refusal of the workspace: it says nothing, and what it was for is asked once more. */
+    fun isOutdated(slug: String, askedAt: Long): Boolean = workspaceRefusedAt(slug) > askedAt
+
     /** The slug of the refused workspace that the channel is closed with, also when it was lost before: a list of that tells of it, and nobody asks about it alone. */
     fun workspaceOf(channelId: String): String? = withWorkspace[channelId.lowercase()]
 
@@ -340,6 +349,7 @@ class ClosedChannels(private val file: SecretFile? = null) {
         this.withWorkspace = withWorkspace
         goneState.value = gone
         for (slug in workspaces.keys - workspacesState.value.keys) workspaceClosings += slug to closingsOf(slug) + 1
+        workspacesRefusedAt += workspaces
         workspacesState.value = workspaces.toMap()
         closingsState.value = refused.toMap()
         if (idsState.value != ids) idsState.value = ids.toSet()

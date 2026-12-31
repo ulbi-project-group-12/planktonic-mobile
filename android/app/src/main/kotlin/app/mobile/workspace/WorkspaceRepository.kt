@@ -17,6 +17,7 @@ import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isBareRefusal
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -275,6 +276,9 @@ class WorkspaceRepository @Inject constructor(
             val code = json?.get("code")?.jsonPrimitive?.contentOrNull
             val issue = ((json?.get("issues") as? JsonArray)?.firstOrNull() as? JsonObject)?.get("code")?.jsonPrimitive?.contentOrNull
             return when (status) {
+                // Not the api's word on the workspace.
+                403 if isBareRefusal(status, code) -> WorkspaceResult.Unavailable
+                404 if isBareRefusal(status, code) -> WorkspaceResult.Unavailable
                 400 -> WorkspaceResult.Invalid(issue ?: code)
                 403 -> WorkspaceResult.Forbidden
                 404 -> WorkspaceResult.NotFound

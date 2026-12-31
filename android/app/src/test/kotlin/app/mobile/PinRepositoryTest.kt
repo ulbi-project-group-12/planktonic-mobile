@@ -870,7 +870,7 @@ class PinRepositoryTest {
 
     @Test
     fun aLostAnswerIsSettledByTheNextRead() {
-        for (failure in listOf(IOException(), httpError(503), httpError(408))) {
+        for (failure in listOf(IOException(), httpError(503), httpError(408), bareError(403), bareError(404))) {
             for (isDone in listOf(true, false)) {
                 pinWorld(before = { pinned(1) }) {
                     server.writes += failure to isDone

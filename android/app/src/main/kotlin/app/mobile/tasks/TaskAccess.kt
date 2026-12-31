@@ -14,8 +14,19 @@ internal fun isOfAccount(code: String?): Boolean = OF_ACCOUNT.any { code?.starts
 
 internal fun HttpException.isOfAccount(): Boolean = code() == 403 && isOfAccount(peekCode())
 
+/**
+ * Something before the api answered, as a proxy or a deploy: the api gives each 403 and 404 a [code]. It decides nothing, as a 5xx, and the
+ * api may have done what it was asked.
+ */
+internal fun isBareRefusal(status: Int?, code: String?): Boolean = (status == 403 || status == 404) && code.isNullOrBlank()
+
+/** The api refused the reader the place that was asked for. The one rule for workspaces, projects and channels; which of them it was, the callers tell by the [code]. */
+internal fun isRefusal(status: Int?, code: String?): Boolean = (status == 403 || status == 404) && !isBareRefusal(status, code) && !isOfAccount(code)
+
+internal fun HttpException.isRefusal(): Boolean = isRefusal(code(), peekCode())
+
 /** The answer to a read of a whole workspace says that the reader is not in it. */
-internal fun HttpException.refusesWorkspace(): Boolean = code() == 404 || (code() == 403 && !isOfAccount())
+internal fun HttpException.refusesWorkspace(): Boolean = isRefusal()
 
 /** The same of a request that also names other people, or asks for a right: only the workspace's own "not found" is about the reader. */
 internal fun HttpException.namesNoWorkspace(): Boolean = code() == 404 && peekCode() == "workspace.not_found"

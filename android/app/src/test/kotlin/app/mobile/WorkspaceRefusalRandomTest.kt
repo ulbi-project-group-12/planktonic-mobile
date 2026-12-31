@@ -80,9 +80,9 @@ class WorkspaceRefusalRandomTest {
                     12 -> { log += "open ${world.all.indexOf(id)}"; if (world.openFeed(id)) open = id }
                     13 -> { log += "no network"; world.disconnect(); world.trouble = WorkspaceRefusalWorld::offline }
                     14 -> {
-                        val trouble = listOf(500, 429, 403).random(random)
+                        val trouble = listOf(500, 429, 403, 404).random(random)
                         log += "trouble $trouble"
-                        world.trouble = { if (trouble == 403) WorkspaceRefusalWorld.ofAccount() else httpError(trouble) }
+                        world.trouble = { if (trouble == 403) WorkspaceRefusalWorld.ofAccount() else if (trouble == 404) bareError(404) else httpError(trouble) }
                     }
                     15 -> { log += "well"; world.trouble = null; world.connect() }
                     16, 17 -> {

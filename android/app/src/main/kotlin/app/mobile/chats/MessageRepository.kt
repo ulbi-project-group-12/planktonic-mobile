@@ -44,6 +44,7 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.tasks.TaskPlaques
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isBareRefusal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -918,6 +919,13 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /**
+     * Some workspace is refused, and nobody knows of which one the channel is: its own "not found" may be only that of the workspace.
+     * Also when Room cannot say.
+     */
+    suspend fun mayBeOfRefused(channelId: String): Boolean =
+        closedChannels.workspaces.value.isNotEmpty() && !plaques.knowsPlace(channelId) && orNull { dao.workspaceOf(channelId) } == null
+
     /** Those of a refused workspace that were not closed with it, but for what a page has let in since. */
     private fun closeWith(slug: String, channelIds: List<String>) {
         val before = closedChannels.ids.value
@@ -1713,10 +1721,11 @@ class MessageRepository @Inject constructor(
                 continue
             } catch (error: HttpException) {
                 // A clear no: as if it had not gone out.
-                if (isFirst && error.code() in 400..499 && error.code() != 408) noteNotSent(message.clientMsgId)
+                val isBare = isBareRefusal(error.code(), error.peekCode())
+                if (isFirst && error.code() in 400..499 && error.code() != 408 && !isBare) noteNotSent(message.clientMsgId)
                 // The replies wait for it too; the next pass is later than that anyway.
                 if (error.code() == 429) sendLimit.note(UploadApiException.of(error).retryAfterMs, clock.elapsedRealtime())
-                if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
+                if (isBare || error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 noteLost(channelId, error)
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
                     write { refuseFiles(message) }
@@ -1860,6 +1869,8 @@ class MessageRepository @Inject constructor(
             } catch (error: HttpException) {
                 noteLost(before.channelId, error)
                 when (error.code()) {
+                    403 if isBareRefusal(error.code(), error.peekCode()) -> WindowChangeResult.Unavailable
+                    404 if isBareRefusal(error.code(), error.peekCode()) -> WindowChangeResult.Unavailable
                     400, 413, 422 -> WindowChangeResult.Refused
                     401 -> WindowChangeResult.Unauthorized
                     403 -> WindowChangeResult.Forbidden

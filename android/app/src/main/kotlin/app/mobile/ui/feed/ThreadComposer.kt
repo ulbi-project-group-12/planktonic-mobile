@@ -17,6 +17,8 @@ import app.mobile.chats.ThreadRepository
 import app.mobile.chats.ThreadWork
 import app.mobile.chats.draftKey
 import app.mobile.chats.isChannelRefusal
+import app.mobile.chats.isUnclear
+import app.mobile.chats.peekCode
 import app.mobile.auth.LastSignIn
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
@@ -28,6 +30,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.ReplyFailure
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.tasks.isBareRefusal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -401,12 +404,12 @@ class ThreadComposer internal constructor(
         noteRefusal(refusal, place, ofReply = false, isRead = false)
         if (stored != null) return noteStored(stored)
         val status = refusal?.status
-        val isUnclear = status == null || status == 408 || status >= 500
+        val isUnclear = refusal == null || refusal.isUnclear
         if (writtenState.value.unsent.none { it.clientMsgId == reply.clientMsgId }) {
             if (!isUnclear && !reply.maybeStored) messages.noteNotSent(reply.clientMsgId)
             return
         }
-        val isRefusal = status in REFUSALS
+        val isRefusal = !isUnclear && status in REFUSALS
         // The key was used for another text, the root is a reply itself, or it is deleted.
         val isFinal = status == 409 || status == 404 && refusal?.code == "message.not_found"
         writeUnsent { all ->
@@ -532,6 +535,8 @@ class ThreadComposer internal constructor(
         null -> if (error is IOException) ChangeResult.Offline else ChangeResult.Unavailable
         400, 413, 422 -> ChangeResult.Refused
         401 -> ChangeResult.Unauthorized
+        403 if refusal.isUnclear -> ChangeResult.Unavailable
+        404 if refusal.isUnclear -> ChangeResult.Unavailable
         403 -> ChangeResult.Forbidden
         404 -> ChangeResult.Gone
         409 -> ChangeResult.Conflict
@@ -564,7 +569,7 @@ class ThreadComposer internal constructor(
                     try {
                         threads.delete(channelId, rootId, replyId)
                     } catch (error: HttpException) {
-                        isForbidden = error.code() == 403
+                        isForbidden = error.code() == 403 && !isBareRefusal(403, error.peekCode())
                         throw error
                     }
                 }

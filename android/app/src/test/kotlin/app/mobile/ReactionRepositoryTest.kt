@@ -112,9 +112,9 @@ class ReactionRepositoryTest {
 
     @Test
     fun aServerErrorIsReadAgainToo() {
-        for (status in listOf(408, 503)) reactionWorld {
+        for (error in listOf(httpError(408), httpError(503), bareError(403), bareError(404))) reactionWorld {
             val before = reads
-            server.failures += httpError(status)
+            server.failures += error
             tap("👍", 3)
             settle()
             assertEquals(listOf("", before + 1), listOf(chips(3), reads))

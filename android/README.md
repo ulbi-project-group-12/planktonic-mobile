@@ -227,6 +227,7 @@ Versions without a path in their filter leave its links to the browser.
     choice of it) closes all its projects and its chats (UL-1100, below), and neither the tab nor the sheet of a message names them any more; a project's channel list, a new channel, a save, a new task and the pickers close that
     project, and so does a project list that lacks it or says that the reader is not in it (`canCreateChannel`), and `project:removed` of any workspace. Requests about
     other people count only with `workspace.not_found`. A 403 with a code of the account (`auth.`, `platform.`, `impersonation.`),
+    a 403 or 404 without a code (of a proxy or a deploy, since the api gives each a code: `isRefusal` in `tasks/TaskAccess.kt`, the one rule for workspaces, projects and channels),
     a refusal of the message a task is made from, no connection, a 5xx and a time limit close nothing. All of them end in
     `TaskRepository.workspaceRefused` and `projectRefused`; a new request about a workspace goes through `hearingWorkspace`.
   - `tasks/TaskAccess.kt` keeps it for the sign-in, also for a workspace that is not on screen, by the moments of asking and
@@ -447,7 +448,8 @@ Versions without a path in their filter leave its links to the browser.
     beside the channels and `ClosedChannels.workspaces` tells them, for the next process too. A whole list of the workspace that is asked for after the last refusal was
     heard opens it and the channels it names, and those send what waited. An older list opens nothing, and what it brings is closed as well. Such channels are not asked about one by one,
     not at a connect either, and nothing of them is deleted. A channel that no list has had is of the workspace it was opened in; one that nobody can place closes as one refused by itself, once for
-    each closing of the workspace, and `LostChannels` asks about it. While Room cannot say which channels there are, `MessageRepository.isHeld` looks before each send. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
+    each closing of the workspace, and `LostChannels` asks about it. Its "not found" deletes nothing while any workspace is refused. An answer to what "New message" or "Saved" asked before the
+    last refusal changes nothing there (`ClosedChannels.isOutdated`), and one read follows once the workspace is open. While Room cannot say which channels there are, `MessageRepository.isHeld` looks before each send. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
     reader in and another request refuses them each time, each next list after three such times in a connection waits, from a minute to 10. A refused workspace that the server's list of all
     workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again.
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it

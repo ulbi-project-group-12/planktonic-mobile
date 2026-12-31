@@ -23,6 +23,7 @@ import app.mobile.realtime.RealtimeSync.RemovalCause
 import app.mobile.realtime.RealtimeSync.RemovalResult
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isBareRefusal
 import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.neverLeft
 import kotlinx.coroutines.CancellationException
@@ -387,9 +388,9 @@ class GroupMembership(
         throw ended
     } catch (error: HttpException) {
         when {
-            error.isChannelNotFound() -> false.also { heard.isRefused = true }
+            error.saysNoChannel() -> false.also { heard.isRefused = true }
             // A 408 is a proxy giving up on the answer, not a refusal.
-            error.code() in 400..499 && error.code() != 404 && error.code() != 408 -> true
+            error.code() in 400..499 && error.code() != 404 && error.code() != 408 && !isBareRefusal(error.code(), error.peekCode()) -> true
             else -> null
         }
     } catch (_: Exception) {

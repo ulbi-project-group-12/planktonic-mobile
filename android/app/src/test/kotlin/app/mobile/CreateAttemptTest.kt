@@ -40,7 +40,7 @@ class CreateAttemptTest {
             UnknownHostException(), ConnectException(), NotSentException(),
         )
         for (error in refusals) assertEquals("$error", CreateFailure.Refused, of(error))
-        val lost = listOf(httpError(408), httpError(500), httpError(502), httpError(504), SocketTimeoutException(), IOException(), SerializationException("unreadable"))
+        val lost = listOf(httpError(408), httpError(500), httpError(502), httpError(504), bareError(403), bareError(404), SocketTimeoutException(), IOException(), SerializationException("unreadable"))
         for (error in lost) assertEquals("$error", CreateFailure.Lost, of(error))
     }
 

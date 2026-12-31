@@ -136,6 +136,9 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
     /** No list of the workspace can have opened it. */
     fun mustBeClosed(slug: String): Boolean = refusedAt[slug]?.let { at -> (listedAt[slug] ?: 0) <= at } == true
 
+    /** Nothing here tells the app of a forgotten one, and no screen leads to its channels. Whatever is left of it keeps it in the file. */
+    private fun isKnown(slug: String) = slug !in forgotten || process.closed.isRefusedWorkspace(slug)
+
     /** Of a channel that nobody can place, its own page speaks until the workspace was open again: it is not asked about after each refusal. */
     suspend fun mustBeClosed(id: UUID): Boolean =
         mustBeClosed(slugOf(id)) && (pagedAt[id] ?: 0) <= (if (isPlaced(id)) refusedAt else closedSince).getValue(slugOf(id))
@@ -166,7 +169,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
             if (failure == null) {
                 if (refresh != null && refresh.lists.add(name) && refresh.lists.containsAll(LISTS)) listedAt.merge(slug, refresh.at, ::maxOf)
             }
-            else if (failure is retrofit2.HttpException && failure.code() in setOf(403, 404) && "auth." !in failure.response()?.errorBody()?.source()?.peek()?.readUtf8().orEmpty()) {
+            else if (failure is retrofit2.HttpException && failure.code() in setOf(403, 404) && failure.response()?.errorBody()?.source()?.peek()?.readUtf8().orEmpty().let { "\"code\"" in it && "auth." !in it }) {
                 val isNew = !mustBeClosed(slug)
                 refusedAt[slug] = ++clock
                 everRefused += slug
@@ -186,7 +189,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         val result = if (failure == null) block() else null
         gates["$id $name"]?.await()
         if (isSlow) delay(random.nextLong(0, 4_000))
-        if (failure is retrofit2.HttpException && failure.code() == 404 && app === process && (!mustBeClosed(slugOf(id)) || !isPlaced(id))) lostAloneAt[id] = ++clock
+        if (failure is retrofit2.HttpException && failure.code() == 404 && failure.response()?.errorBody()?.source()?.peek()?.readUtf8().orEmpty().contains("channel.not_found") && app === process && (if (isPlaced(id) || process.tasks.plaques.placeOf("$id") == slugOf(id)) !mustBeClosed(slugOf(id)) else slugs.none { mustBeClosed(it) && isKnown(it) })) lostAloneAt[id] = ++clock
         if (failure == null && app === process && name == "page") pagedAt.merge(id, at, ::maxOf)
         if (failure != null) throw failure
         @Suppress("UNCHECKED_CAST")
@@ -198,7 +201,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
             ofChannel(channelId, "page") { fake.messagesList(channelId, afterSeq, beforeSeq, aroundSeq, aroundMessageId, limit) }
 
         override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner {
-            if (mustBeClosed(channelId)) leaked += messagesCreateRequest.body.orEmpty()
+            if (mustBeClosed(channelId) && (isPlaced(channelId) || isKnown(slugOf(channelId)))) leaked += messagesCreateRequest.body.orEmpty()
             return ofChannel(channelId, "send") {
                 val key = messagesCreateRequest.clientMsgId
                 val stored = fake.server.firstOrNull { it.clientMsgId == key } ?: run {

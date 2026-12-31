@@ -172,6 +172,8 @@ class MessageEditingTest {
             httpError(422) to EditProblem.REFUSED,
             httpError(500) to EditProblem.UNAVAILABLE,
             httpError(503) to EditProblem.UNAVAILABLE,
+            bareError(403) to EditProblem.UNAVAILABLE,
+            bareError(404) to EditProblem.UNAVAILABLE,
             IllegalArgumentException("not JSON") to EditProblem.UNAVAILABLE,
             rateLimited(null) to EditProblem.RATE_LIMITED,
         )

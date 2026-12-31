@@ -13,6 +13,7 @@ import app.mobile.chats.ChannelAsk
 import app.mobile.chats.CHANNEL_NOT_FOUND
 import app.mobile.chats.ChannelAccess
 import app.mobile.chats.isChannelRefusal
+import app.mobile.chats.isUnclear
 import app.mobile.chats.DepartedChats
 import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
@@ -351,7 +352,7 @@ class AttachmentUploads @Inject constructor(
 
     /** `complete` says that the file is gone, never arrived or was refused for good. */
     private fun needsNewUpload(error: UploadApiException): Boolean =
-        error.status == 404 || error.code == "file.not_uploaded" || error.code == "file.rejected"
+        error.status == 404 && !error.isUnclear || error.code == "file.not_uploaded" || error.code == "file.rejected"
 
     private fun progress(entry: Entry, percent: Int) {
         val state = UploadState.Uploading(percent)

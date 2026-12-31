@@ -111,6 +111,12 @@ internal class LostChannels(
 
     /** The number of the last question about each channel, by lowercase id. */
     private val turns = mutableMapOf<String, Int>()
+
+    /**
+     * Not found while one of these workspaces was refused, and nobody knows of which one the channel is, by lowercase id. Nothing of it is
+     * deleted (UL-1100), and it is asked about again only when others are refused or its workspace is known.
+     */
+    private val unsure = mutableMapOf<String, Set<String>>()
     private var questions = 0
 
     private var listAsk: Job? = null
@@ -174,6 +180,7 @@ internal class LostChannels(
     fun reset() = synchronized(pauses) {
         drop { true }
         turns.clear()
+        unsure.clear()
         limits.forEach { it.cancel() }
         limits.clear()
         guessedLimit = 0
@@ -220,7 +227,10 @@ internal class LostChannels(
                     ChannelAnswer.Refused -> RemovalCause.REFUSAL
                     else -> null
                 }
-                val result = if (cause == null) RemovalResult.NOTHING_DELETED
+                val refused = messages.closedChannels.workspaces.value.keys
+                val isUnsure = cause != null && note == null && messages.mayBeOfRefused(candidate.id)
+                if (isUnsure) synchronized(pauses) { unsure[candidate.id.lowercase()] = refused }
+                val result = if (cause == null || isUnsure) RemovalResult.NOTHING_DELETED
                 else sync.removeMembership(candidate.id, cause, isAsNoted) { now ->
                     // Without a note the channel's "not found" may only be that of the workspace, which was refused meanwhile: nothing is deleted.
                     now == asked && sync.notices(candidate.id) == notices && (note != null || messages.closedChannels.workspaceOf(candidate.id) == null)
@@ -316,7 +326,8 @@ internal class LostChannels(
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
         val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true
         val listed = if (hasList) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
-        return stored.filter { it.lowercase() !in now.withWorkspace }.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
+        val all = messages.closedChannels.workspaces.value.keys
+        return stored.filter { it.lowercase() !in now.withWorkspace && !(synchronized(pauses) { unsure[it.lowercase()] } == all && messages.mayBeOfRefused(it)) }.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
     /** What comes after a question that deleted nothing or was not asked to its end. [removal]: the channel is gone. [isOver]: Room failed. */

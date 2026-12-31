@@ -416,7 +416,7 @@ class ChannelInviteTest {
         assertEquals(AcceptResult.FAILED, viewModel.result)
 
         channelsApi.byId = { throw IOException("offline") }
-        for (failure in listOf(IOException("lost"), httpError(502), httpError(408), httpError(404), notFound("invite.not_found"))) {
+        for (failure in listOf(IOException("lost"), httpError(502), httpError(408), httpError(404), bareError(403), bareError(404), notFound("invite.not_found"))) {
             channelsApi.accept = { throw failure }
             viewModel.accept()
             advanceUntilIdle()

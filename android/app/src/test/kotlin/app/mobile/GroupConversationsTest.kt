@@ -881,7 +881,7 @@ class GroupConversationsTest {
 
     /** Answers that say nothing about the leave. */
     private val unclear: List<() -> Exception> = listOf(
-        { httpError(404, "<html>no route</html>") }, { httpError(404) }, { httpError(408) }, { httpError(502) },
+        { httpError(404, "<html>no route</html>") }, { httpError(404) }, { bareError(403) }, { httpError(408) }, { httpError(502) },
         { SocketTimeoutException() }, { IOException("offline") },
     )
 

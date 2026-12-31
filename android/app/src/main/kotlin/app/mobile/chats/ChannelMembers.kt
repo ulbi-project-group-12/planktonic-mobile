@@ -137,6 +137,7 @@ class ChannelMembers @Inject constructor(
         } catch (error: HttpException) {
             val refusal = UploadApiException.of(error)
             when (refusal.status) {
+                403 if refusal.isUnclear -> MemberChange.Unclear
                 403 -> MemberChange.Forbidden
                 404 -> when (refusal.code) {
                     CHANNEL_NOT_FOUND -> MemberChange.Lost
@@ -158,6 +159,7 @@ class ChannelMembers @Inject constructor(
         if (error is CancellationException || error is SignInChangedException) throw error
         if (error !is HttpException) return MembersRead.Failed()
         val refusal = UploadApiException.of(error)
+        if (refusal.isUnclear) return MembersRead.Failed()
         return when (refusal.status) {
             403, 404 -> MembersRead.Refused(lost = refusal.code == CHANNEL_NOT_FOUND)
             429 -> MembersRead.Failed(refusal.retryAfterMs)
