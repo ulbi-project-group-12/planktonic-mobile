@@ -352,4 +352,59 @@ class ReauthenticationTest {
         job.cancel()
         assertNull(state)
     }
+
+    @Test
+    fun aLateAnswerShortensNoLongerWaitForLetters() {
+        server.hasPassword = false
+        val gate = CompletableDeferred<Unit>()
+        server.after = { if (it == "letter") gate.await() }
+        act()
+        reauth.sendCode()
+        reauth.cancel()
+        act()
+        server.before = { if (it == "letter") throw refusal(429, "auth.too_many_reauth_codes", 7_200) }
+        reauth.sendCode()
+        val long = state!!.resendAt!!
+        gate.complete(Unit)
+        assertEquals(long, state!!.resendAt)
+    }
+
+    @Test
+    fun aLateAnswerShortensNoLongerWaitForProofs() {
+        server.hasPassword = false
+        val gate = CompletableDeferred<Unit>()
+        act()
+        server.before = {
+            if (it == "proof") {
+                gate.await()
+                throw httpError(429)
+            }
+        }
+        reauth.confirmCode("111111")
+        reauth.cancel()
+        act()
+        server.before = { if (it == "proof") throw refusal(429, "auth.too_many_reauth_attempts", 900) }
+        reauth.confirmCode("111111")
+        val long = state!!.retryAt!!
+        gate.complete(Unit)
+        assertEquals(long, state!!.retryAt)
+    }
+
+    @Test
+    fun aLateProofHidesNoNewerLetter() {
+        server.hasPassword = false
+        val gate = CompletableDeferred<Unit>()
+        // The action is refused whatever the window says: the late proof has opened it on the server.
+        val refused = suspend { throw refusal(403, "auth.reauth_required") }
+        act(refused)
+        reauth.sendCode()
+        server.after = { if (it == "proof") gate.await() }
+        reauth.confirmCode(LETTER_CODE)
+        reauth.cancel()
+        act(refused)
+        clock.elapsed += 60_000
+        reauth.sendCode()
+        gate.complete(Unit)
+        assertEquals(ReauthLetter.SENT, state!!.letter)
+    }
 }
