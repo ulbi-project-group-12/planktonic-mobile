@@ -553,7 +553,7 @@
     <string name="error_passkey_rejected">Ключ доступа не принят. Возможно, его удалили. Войдите другим способом.</string>
     <string name="error_reauthentication_failed">Неверный пароль или код, либо ключ не удалось проверить. Попробуйте ещё раз.</string>
     <string name="error_passkey_limit">У аккаунта уже максимум ключей доступа. Удалите один, чтобы добавить новый.</string>
-    <string name="error_account_deactivated">Этот аккаунт отключён.</string>
+    <string name="error_account_deactivated">Аккаунт заблокирован. Напишите в поддержку.</string>
     <string name="error_github_no_verified_email">У аккаунта GitHub нет подтверждённого основного адреса.</string>
     <string name="error_github_no_deliverable_email">GitHub не предоставил подтверждённый адрес, на который можно получать письма.</string>
     <string name="error_github_email_unverified">Этот адрес ещё не подтверждён здесь. Сначала подтвердите его ссылкой из письма, затем привяжите GitHub.</string>

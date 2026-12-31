@@ -157,6 +157,7 @@ class AppleSignInTest {
             refusal(401, """{"code":"auth.two_factor_required","twoFactorTicket":"t-1"}"""),
         )
         assertEquals(AuthResult.ExternalRefused("auth.external_account_taken"), refusal(403, """{"code":"auth.external_account_taken"}"""))
+        assertEquals(AuthResult.AccountDeactivated, refusal(403, """{"code":"auth.account_blocked"}"""))
         assertEquals(AuthResult.AppleUnavailable, refusal(503, "{}"))
         assertNull(store.tokens.value)
     }

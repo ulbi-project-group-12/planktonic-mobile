@@ -120,6 +120,15 @@ class PasskeyTest {
         api.signInAnswer = { throw httpError(429, """{"code":"auth.too_many_passkey_requests","retryAfterSeconds":60}""") }
         assertEquals(AuthResult.RateLimited(60), passkeys.signIn(PasskeyOutcome.Answered(ASSERTION)))
 
+        api.signInAnswer = { throw httpError(403, """{"code":"auth.account_blocked"}""") }
+        assertEquals(AuthResult.AccountDeactivated, passkeys.signIn(PasskeyOutcome.Answered(ASSERTION)))
+
+        // Another 403, or one without a code, is shown as before.
+        api.signInAnswer = { throw httpError(403, """{"code":"auth.other"}""") }
+        assertEquals(AuthResult.ReauthenticationFailed, passkeys.signIn(PasskeyOutcome.Answered(ASSERTION)))
+        api.signInAnswer = { throw httpError(403) }
+        assertEquals(AuthResult.ReauthenticationFailed, passkeys.signIn(PasskeyOutcome.Answered(ASSERTION)))
+
         api.signInOptionsAnswer = { throw httpError(503) }
         assertEquals(PasskeyStart.Failed(AuthResult.PasskeyUnavailable), passkeys.signInOptions())
 
@@ -164,6 +173,17 @@ class PasskeyTest {
         // Adding, a 401 is the session, not the passkey.
         api.registerAnswer = { throw httpError(401) }
         assertEquals(AuthResult.Unavailable, passkeys.register(PasskeyOutcome.Answered(ATTESTATION)))
+    }
+
+    @Test
+    fun aBlockedAccountIsSaidWhenAddingAPasskeyAndTheSessionStays() = runTest {
+        store.save(Tokens("a", "r"))
+        api.registrationOptionsAnswer = { throw httpError(403, """{"code":"auth.account_blocked"}""") }
+        assertEquals(PasskeyStart.Failed(AuthResult.AccountDeactivated), passkeys.registrationOptions("p", ""))
+
+        api.registerAnswer = { throw httpError(403, """{"code":"auth.account_blocked"}""") }
+        assertEquals(AuthResult.AccountDeactivated, passkeys.register(PasskeyOutcome.Answered(ATTESTATION)))
+        assertEquals(Tokens("a", "r"), store.tokens.value)
     }
 
     private fun viewModel() = authViewModel(auth, store, passkeys = passkeys)

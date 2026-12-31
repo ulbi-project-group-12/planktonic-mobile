@@ -69,6 +69,19 @@ class AuthRepositoryTest {
     }
 
     @Test
+    fun aBlockedAccountIsSaidAtPasswordSignIn() = runTest {
+        login.answer = { throw httpError(403, """{"code":"auth.account_blocked"}""") }
+        assertEquals(AuthResult.AccountDeactivated, repository.signIn("a@b.c", "x"))
+
+        // Another refusal, or one without a code, is shown as before.
+        login.answer = { throw httpError(403, """{"code":"auth.other"}""") }
+        assertEquals(AuthResult.Unavailable, repository.signIn("a@b.c", "x"))
+        login.answer = { throw httpError(403) }
+        assertEquals(AuthResult.Unavailable, repository.signIn("a@b.c", "x"))
+        assertNull(store.tokens.value)
+    }
+
+    @Test
     fun signInFailuresMapToResults() = runTest {
         login.answer = { throw httpError(401, """{"statusCode":401,"message":"Invalid email or password"}""") }
         assertEquals(AuthResult.InvalidCredentials, repository.signIn("a@b.c", "x"))

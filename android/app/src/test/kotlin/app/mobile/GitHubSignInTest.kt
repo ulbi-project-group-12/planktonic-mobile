@@ -217,6 +217,7 @@ class GitHubSignInTest {
         }
 
         assertEquals(AuthResult.GitHubRefused("auth.github_unlinked"), refusal(403, """{"code":"auth.github_unlinked"}"""))
+        assertEquals(AuthResult.AccountDeactivated, refusal(403, """{"code":"auth.account_blocked"}"""))
         assertEquals(AuthResult.GitHubExpired, refusal(400, """{"code":"auth.github_state_invalid"}"""))
         assertEquals(AuthResult.AccountDeactivated, refusal(401, """{"code":"auth.unauthorized"}"""))
         assertEquals(AuthResult.GitHubUnavailable, refusal(502, """{"code":"auth.github_upstream"}"""))

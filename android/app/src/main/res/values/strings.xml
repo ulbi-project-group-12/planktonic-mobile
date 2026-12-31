@@ -528,7 +528,7 @@
     <string name="error_passkey_rejected">This passkey was not accepted. It may have been removed. Sign in another way.</string>
     <string name="error_reauthentication_failed">Wrong password or code, or the passkey could not be checked. Try again.</string>
     <string name="error_passkey_limit">This account already has the most passkeys it can hold. Remove one to add another.</string>
-    <string name="error_account_deactivated">This account is deactivated.</string>
+    <string name="error_account_deactivated">This account is blocked. Contact support.</string>
     <string name="error_github_no_verified_email">Your GitHub account has no verified primary email address.</string>
     <string name="error_github_no_deliverable_email">GitHub did not provide a verified email address that can receive mail.</string>
     <string name="error_github_email_unverified">This email is not confirmed here yet. Confirm it with the link from the letter first, then link GitHub.</string>

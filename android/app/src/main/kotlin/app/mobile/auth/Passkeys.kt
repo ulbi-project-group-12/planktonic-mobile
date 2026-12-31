@@ -211,6 +211,7 @@ class PasskeyRepository @Inject constructor(
                 reply.unclear -> AuthResult.PasskeyUnconfirmed
                 reply.status == null -> AuthResult.Offline
                 reply.status == 429 -> AuthResult.RateLimited(reply.retryAfterMs?.let { (it / 1_000).toInt() })
+                reply.code == AuthRepository.ACCOUNT_BLOCKED -> AuthResult.AccountDeactivated
                 else -> passkeyErrorResult(reply.status, null, adding = true)
             }
         }
@@ -279,6 +280,7 @@ class PasskeyRepository @Inject constructor(
             status == 401 && !adding -> AuthResult.PasskeyRejected
             status == 401 -> AuthResult.Unavailable
             status == 403 && GitHubSignIn.errorCode(body) == PasskeySettings.RECENT_SIGN_IN -> AuthResult.PasskeyNeedsSignIn
+            status == 403 && GitHubSignIn.errorCode(body) == AuthRepository.ACCOUNT_BLOCKED -> AuthResult.AccountDeactivated
             status == 403 -> AuthResult.ReauthenticationFailed
             status == 409 -> AuthResult.PasskeyLimit
             status == 503 -> AuthResult.PasskeyUnavailable
