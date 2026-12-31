@@ -1334,6 +1334,11 @@ public final class ChannelDirectory {
         return kept
     }
 
+    /// `project:removed` of a workspace that is not on screen: something may wait to be sent there.
+    func projectRemoved(_ projectKey: String, elsewhere slug: String) {
+        unsavedTasks[slug]?.shut(projectKey, reason: .projectGone)
+    }
+
     /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
     func isSameSignIn(_ ticket: RequestTicket) -> Bool { sessionClient.signIn == ticket.signIn }
 

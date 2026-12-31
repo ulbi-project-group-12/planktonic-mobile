@@ -303,7 +303,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   a stray refusal costs one read; then an event, a reconnect, later lists or the reader ask. A picker refused again
   after that closes the project again and is not asked by itself any more, so nothing goes round. "My work" is asked after
   the project's own reads. Typed text is kept as below. "Create task" in a lost project reads its list first and sends only
-  if that very read succeeds.
+  if that very read succeeds. The refusals belong to the sign-in (`UnsavedTasks`), not to a visit: whatever waits for a token
+  asks them before it leaves, however often the reader switches, and each visit starts with them. Only an answer asked after
+  a refusal was heard takes it back.
 - **Events** are hints: `task:updated` and `task:created` read the loaded list and the open card again, `project:removed`
   and `project:added` the project and the list of projects, a reconnect every list opened so far and the
   cards on screen. The realtime handler starts these

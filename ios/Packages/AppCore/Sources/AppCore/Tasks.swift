@@ -227,14 +227,7 @@ public final class TaskStore {
     public private(set) var columns: [String: TaskChoices<TaskColumn>] = [:]
     public private(set) var people: [String: TaskChoices<TaskPerson>] = [:]
     /// The server refused the workspace to some request, and nothing asked later has let the reader in.
-    public private(set) var isRefused = false
-    /// The projects that were lost, until a read of theirs, or lists asked later, let the reader in.
-    private var closed: [String: Closure] = [:]
-    private struct Closure {
-        /// When the question was asked that the loss is the answer to; for an event, when it came.
-        let askedAt: Int
-        let reason: TaskFailure
-    }
+    public var isRefused: Bool { unsaved.workspaceClosure != nil }
     /// The saves that run or failed, and what is typed (`TaskEditing.swift`). It was there before this
     /// store and stays after it.
     let unsaved: UnsavedTasks
@@ -249,8 +242,6 @@ public final class TaskStore {
     @ObservationIgnored private var epochs: [String: Int] = [:]
     /// The same for all of them: how often the workspace was refused.
     @ObservationIgnored private var refusals = 0
-    /// When the last refusal of the workspace was asked for.
-    @ObservationIgnored private var refusalAskedAt = 0
     /// When the newest question was asked whose answer let the reader into the workspace.
     @ObservationIgnored private var admittedAt = 0
     /// The same for each project, by its own reads.
@@ -298,7 +289,6 @@ public final class TaskStore {
         columns = [:]
         people = [:]
         shown = [:]
-        // `isRefused` and `closed` stay: a new task that waits for a token still asks them before it leaves.
     }
 
     var isLive: Bool { !retired && directory?.isCurrent(ticket) == true }
@@ -343,9 +333,7 @@ public final class TaskStore {
     }
 
     /// Why nothing may be sent to the project now. Nil: the reader is in it, for all that is known.
-    func block(of projectKey: String) -> TaskFailure? {
-        isRefused ? .workspaceGone : closed[projectKey]?.reason
-    }
+    func block(of projectKey: String) -> TaskFailure? { unsaved.block(of: projectKey) }
 
     // MARK: what the directory says is gone
 
@@ -364,10 +352,10 @@ public final class TaskStore {
         for project in held().union(before).subtracting(joined) where readAt[project, default: 0] < answeredAt {
             askAnew(project, reason: projects.contains(project) ? .forbidden : .projectGone, byLists: true)
         }
-        let back = closed.filter { joined.contains($0.key) && $0.value.askedAt < askedAt }.keys
-        for project in back { closed[project] = nil }
+        let back = unsaved.closed.filter { joined.contains($0.key) && $0.value.heardAt < askedAt }.keys
+        for project in back { _ = unsaved.open(project) }
         // Also what is empty because its read failed for a reason of its own.
-        if !letIn(askedAt: askedAt) { for project in joined where closed[project] == nil { readMissing(of: project) } }
+        if !letIn(askedAt: askedAt) { for project in joined where unsaved.closed[project] == nil { readMissing(of: project) } }
         myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
     }
 
@@ -385,12 +373,12 @@ public final class TaskStore {
             if !isRefused { readOpen() }
             return
         }
-        let wasRefused = isRefused
+        let known = unsaved.workspaceClosure
+        let wasRefused = known != nil
         // The other lists of one load, all of them refused, or the late word of an older question.
-        guard !wasRefused || askedAt > refusalAskedAt else { return }
-        isRefused = true
+        if let known, askedAt <= known.askedAt { return }
+        unsaved.workspaceClosure = .init(askedAt: askedAt, reason: .workspaceGone)
         refusals += 1
-        refusalAskedAt = askedAt
         refuseEdits { _ in true }
         lists = lists.mapValues { _ in ProjectList() }
         cards = cards.mapValues { _ in Card() }
@@ -409,8 +397,8 @@ public final class TaskStore {
     @discardableResult
     private func letIn(askedAt: Int) -> Bool {
         admittedAt = max(admittedAt, askedAt)
-        guard isRefused, askedAt > refusalAskedAt else { return false }
-        isRefused = false
+        guard let known = unsaved.workspaceClosure, askedAt > known.heardAt else { return false }
+        unsaved.workspaceClosure = nil
         unsaved.ledger.rereadRefused()
         for project in Set(lists.keys).union(shownRoutes.map(\.projectKey)) { readMissing(of: project) }
         return true
@@ -444,7 +432,7 @@ public final class TaskStore {
     func projectRefused(_ projectKey: String, _ failure: TaskFailure, askedAt: Int, listsFollow: Bool = false) {
         guard isLive else { return }
         if isOutdated(projectKey, askedAt: askedAt) {
-            if closed[projectKey] == nil { read(projectKey) }
+            if unsaved.closed[projectKey] == nil { read(projectKey) }
             return
         }
         askAnew(projectKey, reason: failure, askedAt: askedAt)
@@ -463,13 +451,7 @@ public final class TaskStore {
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
         guard isLive, failure.isLoss, failure != .taskGone, !isOutdated(projectKey, askedAt: askedAt) else { return }
         guard block(of: projectKey) != nil else { return projectRefused(projectKey, failure, askedAt: askedAt) }
-        shut(projectKey, reason: failure, askedAt: askedAt)
-    }
-
-    /// The late word of an older question changes neither when the project was closed nor why.
-    private func shut(_ projectKey: String, reason: TaskFailure, askedAt: Int) {
-        if let known = closed[projectKey], known.askedAt > askedAt { return }
-        closed[projectKey] = Closure(askedAt: askedAt, reason: reason)
+        unsaved.shut(projectKey, reason: failure, askedAt: askedAt)
     }
 
     /// Whether the reader was let into the project by an answer to a question asked after [askedAt].
@@ -480,7 +462,7 @@ public final class TaskStore {
     /// A read of the project's own, asked at [askedAt], succeeded.
     private func letIn(to projectKey: String, askedAt: Int) {
         readAt[projectKey] = max(readAt[projectKey, default: 0], askedAt)
-        let wasClosed = closed.removeValue(forKey: projectKey) != nil
+        let wasClosed = unsaved.open(projectKey)
         if !letIn(askedAt: askedAt), wasClosed { readMissing(of: projectKey) }
     }
 
@@ -949,7 +931,7 @@ public final class TaskStore {
     /// that the loss is the answer to.
     private func drop(_ projectKey: String, failure: TaskFailure?, reason: TaskFailure = .projectGone, askedAt: Int) {
         epochs[projectKey, default: 0] += 1
-        shut(projectKey, reason: failure ?? reason, askedAt: askedAt)
+        unsaved.shut(projectKey, reason: failure ?? reason, askedAt: askedAt)
         if failure != nil { myWork.projectLost(projectKey) }
         unsaved.ledger.lose(projectKey)
         refuseEdits { $0.hasPrefix("\(projectKey)-") }
@@ -1401,11 +1383,9 @@ public final class NewTask: Identifiable {
     private func create(_ content: NewTaskContent, key: String) async throws -> TaskItem {
         let (client, slug, message) = (store.client, store.workspaceSlug, source?.message.id)
         // Without a message it leaves also after a switch of the workspace: the person pressed it. Not for a project that
-        // was lost before the switch, or since the reader came back: that is known to the store that shows the workspace
-        // now. It is the one that was sent to: the form has none once that is not offered.
+        // was lost in this visit or a later one. It is the one that was sent to: the form has none once that is not offered.
         let mayLeave: @Sendable () async -> Bool = { @MainActor in
-            self.store.block(of: content.projectKey) == nil
-                && self.store.unsaved.store?.block(of: content.projectKey) == nil && self.sourceBlock == nil
+            self.store.block(of: content.projectKey) == nil && self.sourceBlock == nil
                 && (self.source == nil || self.store.isLive)
         }
         let post = Departure.$mayLeave.withValue(mayLeave) {
