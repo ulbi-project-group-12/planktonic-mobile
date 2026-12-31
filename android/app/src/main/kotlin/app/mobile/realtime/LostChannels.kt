@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
  * - those with something on the device that no stored list has: the removal was missed without a connection (UL-889);
  * - those that the server refuses ([app.mobile.chats.ClosedChannels]), also when an older list still has them, as that of a
  *   workspace which is not open. A refusal that passes heals here, and nowhere else is it asked about again (UL-1055).
+ *   Not those that were closed with their whole workspace (UL-1100): its list opens them, and one request tells of all.
  *
  * All of these are only reasons to ask. The server sends no event for a return, so its answer counts only for the
  * [RealtimeSync.Membership] it was asked about:
@@ -220,7 +221,8 @@ internal class LostChannels(
                 }
                 val result = if (cause == null) RemovalResult.NOTHING_DELETED
                 else sync.removeMembership(candidate.id, cause, isAsNoted) { now ->
-                    now == asked && sync.notices(candidate.id) == notices
+                    // Without a note the channel's "not found" may only be that of the workspace, which was refused meanwhile: nothing is deleted.
+                    now == asked && sync.notices(candidate.id) == notices && (note != null || closings()[candidate.id.lowercase()]?.workspace == null)
                 }
                 if (result != RemovalResult.NOTHING_DELETED) {
                     removed = true
@@ -313,7 +315,7 @@ internal class LostChannels(
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
         val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true
         val listed = if (hasList) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
-        return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
+        return stored.filter { now.closings[it.lowercase()]?.workspace == null }.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
     /** What comes after a question that deleted nothing or was not asked to its end. [removal]: the channel is gone. [isOver]: Room failed. */

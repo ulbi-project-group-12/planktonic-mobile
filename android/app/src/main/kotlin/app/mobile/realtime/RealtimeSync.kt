@@ -134,6 +134,9 @@ class RealtimeSync @Inject constructor(
     /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
     private val owedLists = ConcurrentHashMap<String, Long>()
 
+    /** By workspace, how often it was refused in this connection while it was open, see [followRefusedWorkspaces]. */
+    private val workspaceTries = ConcurrentHashMap<String, Int>()
+
     @Volatile
     private var currentUserId: String? = null
 
@@ -179,6 +182,8 @@ class RealtimeSync @Inject constructor(
         // Feeds of every workspace are read, also when its list is old.
         scope.launch { messages.refused.collect { if (it.isNotEmpty()) lostChannels.ask() } }
         scope.launch { followClosed() }
+        scope.launch { followRefusedWorkspaces() }
+        scope.launch { askOtherWorkspaces() }
         scope.launch { sendAtOpenings() }
         scope.launch { answerPresses() }
         scope.launch {
@@ -302,6 +307,30 @@ class RealtimeSync @Inject constructor(
         }
     }
 
+    /**
+     * The open workspace was refused (UL-1100), maybe to another request than its list: that is read then, as after a failed read of it, with the
+     * same growing pause until it is let in. When the list lets the reader in and something else refuses them each time, no more than
+     * [WORKSPACE_TRIES] times in a connection: the two would close and open it without end.
+     */
+    private suspend fun followRefusedWorkspaces() = keepCollecting {
+        combine(messages.closedChannels.workspaces, workspaces.current) { refused, workspace -> workspace?.slug?.takeIf { it in refused } }.distinctUntilChanged().collect { slug ->
+            if (slug != null && workspaceTries.merge(slug, 1, Int::plus)!! <= WORKSPACE_TRIES) oweList(slug, listReads.get())
+        }
+    }
+
+    /** Of the refused workspaces that are not open nobody else asks the lists, and what is not sent there waits: at each connect, then with a growing pause. */
+    private suspend fun askOtherWorkspaces() = keepCollecting {
+        combine(listsServed, messages.closedChannels.workspaces, workspaces.current) { served, refused, workspace -> if (served) refused.keys - workspace?.slug else emptySet() }
+            .distinctUntilChanged().collectLatest { others ->
+                var pause = LostChannels.FIRST_PAUSE_MS
+                while (others.isNotEmpty()) {
+                    others.forEach { slug -> if (slug != null) readList(slug) }
+                    delay(pause)
+                    pause = minOf(pause * 2, LostChannels.LONGEST_PAUSE_MS)
+                }
+            }
+    }
+
     private enum class Repair { NONE, BEHIND }
 
     /**
@@ -386,6 +415,7 @@ class RealtimeSync @Inject constructor(
                 failure = failure ?: error
             }
         }
+        workspaceTries.clear()
         step { messages.resumeSending() }
         val before = listReads.get()
         var slug: String? = null
@@ -836,6 +866,8 @@ class RealtimeSync @Inject constructor(
             conversations.refresh(slug)
             answeredReads.update { it + (slug to maxOf(it[slug] ?: 0, read)) }
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
+            // The workspace was refused while the list was out: only one that is asked for now opens it (UL-1100).
+            if (messages.closedChannels.isRefusedWorkspace(slug)) oweList(slug, read)
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -976,6 +1008,7 @@ class RealtimeSync @Inject constructor(
         currentUserId = null
         lostChannels.reset()
         owedLists.clear()
+        workspaceTries.clear()
         pendingLock.withLock {
             pendingMessages.clear()
             pendingDropped = false
@@ -984,6 +1017,8 @@ class RealtimeSync @Inject constructor(
     }
 
     companion object {
+        /** See [followRefusedWorkspaces]. */
+        private const val WORKSPACE_TRIES = 3
         const val MESSAGE_NEW = "message:new"
         const val MESSAGE_UPDATED = "message:updated"
         const val MESSAGE_DELETED = "message:deleted"

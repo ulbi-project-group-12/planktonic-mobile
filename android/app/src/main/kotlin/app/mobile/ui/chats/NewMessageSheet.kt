@@ -103,10 +103,11 @@ fun NewMessageContent(
                     Text(stringResource(R.string.error_offline), color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                 }
-                is NewMessageState.Ready -> People(state, onToggle, onSearch, onOpenEarlier)
+                NewMessageState.WorkspaceGone -> WorkspaceGone(onRetry)
+                is NewMessageState.Ready -> if (state.isRefused) WorkspaceGone(onRetry) else People(state, onToggle, onSearch, onOpenEarlier)
             }
         }
-        if (state is NewMessageState.Ready && state.members.isNotEmpty()) SubmitButton(state, onSubmit)
+        if (state is NewMessageState.Ready && state.members.isNotEmpty() && !state.isRefused) SubmitButton(state, onSubmit)
     }
 }
 

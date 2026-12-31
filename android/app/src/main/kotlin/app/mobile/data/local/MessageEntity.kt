@@ -171,6 +171,9 @@ abstract class MessageDao {
     @Query("SELECT workspaceSlug FROM conversations WHERE id = :channelId LIMIT 1")
     abstract suspend fun workspaceOf(channelId: String): String?
 
+    @Query("SELECT id FROM conversations WHERE workspaceSlug = :slug")
+    abstract suspend fun channelsOf(slug: String): List<String>
+
     @Query("SELECT * FROM messages WHERE id = :id")
     abstract fun observeById(id: String): Flow<MessageEntity?>
 

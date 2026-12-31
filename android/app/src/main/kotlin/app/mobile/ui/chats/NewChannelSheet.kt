@@ -115,6 +115,7 @@ fun NewChannelForm(state: NewChannelState, actions: NewChannelActions) {
             state.access == ProjectAccess.LOADING -> Message(stringResource(R.string.new_channel_loading))
             // Also on a sheet opened during the wait, which has no failure of its own.
             state.resting -> Message(stringResource(R.string.new_channel_rate_limited))
+            state.isWorkspaceGone -> Message(stringResource(R.string.task_workspace_not_found))
             state.access == ProjectAccess.GONE -> Message(stringResource(R.string.new_channel_gone))
             state.access == ProjectAccess.FORBIDDEN -> Message(stringResource(R.string.new_channel_forbidden))
             state.failure != null && !state.failure.isOfName && !state.failure.isOfDescription && state.failure !in SAID_ELSEWHERE ->

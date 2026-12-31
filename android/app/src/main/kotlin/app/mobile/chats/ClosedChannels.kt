@@ -58,12 +58,18 @@ sealed interface ChannelAsk {
     }
 }
 
-/** A closed channel: when its newest refusal was heard, when the newest one of a page or the read mark was (0: none since it closed), and since when it is closed. */
-data class Closing(val at: Long, val pagesAt: Long, val since: Long = at)
+/**
+ * A closed channel: when its newest refusal was heard, when the newest one of a page or the read mark was (0: none since it closed), and since when it is closed.
+ * [workspace]: the slug of the refused workspace that it is closed with (UL-1100). A list of that opens it, and nobody asks about it alone.
+ */
+data class Closing(val at: Long, val pagesAt: Long, val since: Long = at, val workspace: String? = null)
 
 /**
  * The channels of which nothing shows (UL-1055), by id in lower case: the server refused the reader, or they were removed. Each opens
  * again with a read of its messages that was asked for after that, see [ReactionLedger], the only one that changes this.
+ *
+ * So are the [workspaces] that the server refused, with all their channels (UL-1100): a whole list of the workspace that was asked
+ * for after the last refusal was heard opens it and the channels it names.
  *
  * [file] keeps those that may have something in Room for the next process; null: they end with the process.
  */
@@ -75,10 +81,17 @@ class ClosedChannels(private val file: SecretFile? = null) {
     /** On the disk, and what should be there. */
     private var written: Set<String> = file?.read()?.decodeToString()?.split('\n').orEmpty().filterTo(mutableSetOf()) { it.isNotEmpty() }
     private var stored = written
-    private val idsState = MutableStateFlow(written)
+
+    /** Channels that are closed with their workspace, by id, as the last process left them. */
+    internal val placed: Map<String, String> = written.filter { WORKSPACE in it }.associate { it.substringBefore(WORKSPACE) to it.substringAfter(WORKSPACE) } - ""
+    private val workspacesState = MutableStateFlow(written.filter { it.startsWith(WORKSPACE) }.associate { it.substring(1) to 0L })
+
+    /** The refused workspaces by slug, and when their newest refusal was heard: nothing of them shows. */
+    val workspaces: StateFlow<Map<String, Long>> = workspacesState.asStateFlow()
+    private val idsState = MutableStateFlow(written.mapTo(mutableSetOf()) { it.substringBefore(WORKSPACE) } - "")
     val ids: StateFlow<Set<String>> = idsState.asStateFlow()
 
-    private val closingsState = MutableStateFlow(written.associateWith { Closing(at = 0, pagesAt = 0) })
+    private val closingsState = MutableStateFlow(idsState.value.associateWith { Closing(at = 0, pagesAt = 0, workspace = placed[it]) })
 
     /** Those of [ids] that the server refused: they are asked about, and again when a refusal is heard meanwhile. */
     val closings: StateFlow<Map<String, Closing>> = closingsState.asStateFlow()
@@ -279,6 +292,14 @@ class ClosedChannels(private val file: SecretFile? = null) {
         for ((id, refusal) in refused) onRefusedInWrite(id, refusal)
     }
 
+    /** Where a list of a workspace goes, see [ReactionLedger.listed]. */
+    internal var onWorkspaceListed: (slug: String, channelIds: List<String>, askedAt: Long) -> Unit = { _, _, _ -> }
+
+    fun isRefusedWorkspace(slug: String?): Boolean = slug in workspaces.value
+
+    /** Whether a list of [slug] that was asked for at [askedAt] is newer than the last refusal. */
+    internal fun opensWorkspace(slug: String, askedAt: Long): Boolean = askedAt > (workspaces.value[slug] ?: return true)
+
     private val pressesFlow = MutableSharedFlow<String>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** The reader asks to try again: `RealtimeSync` reads the channel. */
@@ -295,7 +316,8 @@ class ClosedChannels(private val file: SecretFile? = null) {
 
     /** Under the lock of the ledger. [stored]: those of which something may be on the device in the next process. */
     @Synchronized
-    internal fun set(ids: Set<String>, refused: Map<String, Closing>, stored: Set<String>) {
+    internal fun set(ids: Set<String>, refused: Map<String, Closing>, stored: Set<String>, workspaces: Map<String, Long> = emptyMap()) {
+        workspacesState.value = workspaces.toMap()
         closingsState.value = refused.toMap()
         if (idsState.value != ids) idsState.value = ids.toSet()
         // After [ids]: whoever hears of it finds the channel open.
@@ -303,7 +325,7 @@ class ClosedChannels(private val file: SecretFile? = null) {
             openingsState.update { all -> all + letIn.associateWith { ++openingsCounted } }
             letIn.clear()
         }
-        this.stored = stored.toSet()
+        this.stored = stored.mapTo(mutableSetOf()) { id -> refused[id]?.workspace?.let { id + WORKSPACE + it } ?: id } + workspaces.keys.map { WORKSPACE + it }
         write()
     }
 
@@ -323,5 +345,8 @@ class ClosedChannels(private val file: SecretFile? = null) {
     companion object {
         /** See [mayAsk]. */
         const val REFUSED_TRIES = 3
+
+        /** In the file: "id", "id@slug" for one that is closed with its workspace, and "@slug". Neither an id nor a slug has it. */
+        private const val WORKSPACE = "@"
     }
 }

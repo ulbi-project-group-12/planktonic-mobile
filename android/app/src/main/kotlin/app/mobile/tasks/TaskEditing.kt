@@ -191,13 +191,14 @@ class UnsavedTasks internal constructor(
     // What was refused, by whatever request, under [lock]
 
     /** See [TaskRepository.workspaceRefused]. */
-    internal fun workspaceRefusedLocked(askedAt: Long) {
+    internal fun workspaceRefusedLocked(askedAt: Long): TaskAccess.Heard {
         val heard = access.refuseWorkspace(askedAt)
         if (heard != TaskAccess.Heard.OUTDATED) {
             plaques.loseAll(place.slug)
             refuseLocked { true }
         }
         store?.workspaceHeardLocked(heard)
+        return heard
     }
 
     /**

@@ -210,6 +210,9 @@ class TaskPlaques @Inject constructor() {
 
     // What the server tells.
 
+    /** The channels known to be in the workspace [slug], in lower case. */
+    fun channelsOf(slug: String): Set<String> = synchronized(lock) { slugs.filterValues { it == slug }.keys.toSet() }
+
     fun knowsPlace(channelId: String): Boolean = synchronized(lock) { channelId.lowercase() in slugs }
 
     /** These channels are listed in the workspace [slug]. A refused one is read again, once. */

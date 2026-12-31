@@ -19,6 +19,7 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.refusesWorkspace
 import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.projectLossOf
 import kotlinx.coroutines.CancellationException
@@ -277,7 +278,7 @@ class ConversationRepository @Inject constructor(
     private suspend fun <T> SignedIn.hearing(slug: String, asked: Long, read: suspend () -> T): T = try {
         hearingWorkspace(tasks, slug, ask = read)
     } catch (error: HttpException) {
-        if (error.code() in PresenceRepository.REFUSALS) write { presence?.listRefused(slug, asked) }
+        if (error.refusesWorkspace()) write { presence?.listRefused(slug, asked) }
         throw error
     }
 
@@ -287,10 +288,10 @@ class ConversationRepository @Inject constructor(
         return try {
             read()
         } catch (error: HttpException) {
-            if (error.code() in PresenceRepository.REFUSALS) {
+            if (error.refusesWorkspace()) {
                 write {
                     presence?.listRefused(slug, asked)
-                    if (error.namesNoWorkspace()) tasks?.workspaceRefused(slug, askedAt) else projectLossOf(error)?.let { tasks?.projectRefused(slug, projectKey, it, askedAt) }
+                    if (error.namesNoWorkspace()) tasks?.closeWorkspace(slug, askedAt) else projectLossOf(error)?.let { tasks?.projectRefused(slug, projectKey, it, askedAt) }
                 }
             }
             throw error
@@ -380,8 +381,12 @@ class ConversationRepository @Inject constructor(
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // Whoever hears a refusal looks for the channel in a write too: before this one it is told here, after it the channel is found.
                 closed.noteListed(rows.map { it.id }, refusalsAsked)
+                // The whole workspace was refused since (UL-1100): what this brings closes before it shows, or opens once it is stored.
+                val opens = closed.opensWorkspace(slug, refusalsAsked)
+                if (!opens) closed.onWorkspaceListed(slug, rows.map { it.id }, refusalsAsked)
                 // The list and what is known of it change together or, when Room fails, not at all.
                 store(slug, rows, request, requestedAt)
+                if (opens) closed.onWorkspaceListed(slug, rows.map { it.id }, refusalsAsked)
                 readProjectsState.update { it + (slug to projectKeys) }
                 peersState.update { known -> known - people.keys + people.mapNotNull { (id, peer) -> peer?.let { id to it } } }
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
@@ -603,7 +608,7 @@ class ConversationRepository @Inject constructor(
         val id = UUID.fromString(channelId)
         try {
             // Opened before the list said what it is: the channel itself tells.
-            val details = if (row?.kind == ConversationKind.CHANNEL) null else with(closed) { telling(channelId, ChannelAsk.NAMES, isWhole = false) { channelsApi { channelGetById(place, id) } } }
+            val details = if (row?.kind == ConversationKind.CHANNEL) null else with(closed) { telling(channelId, ChannelAsk.NAMES, isWhole = false) { hearingWorkspace(tasks, place, HttpException::namesNoWorkspace) { channelsApi { channelGetById(place, id) } } } }
             if (details != null && details.type in CONVERSATION_TYPES) {
                 closed.noteAnswered(channelId, ChannelAsk.NAMES, begun)
                 val people = listOfNotNull(details.directMessagePeer) + details.groupParticipants.orEmpty()
@@ -612,7 +617,7 @@ class ConversationRepository @Inject constructor(
                     offersHere = details.type != DIRECT_MESSAGE,
                 )
             } else {
-                val members = with(closed) { telling(channelId, ChannelAsk.NAMES) { channelsApi { channelListMembers(place, id) } } }.members
+                val members = with(closed) { telling(channelId, ChannelAsk.NAMES) { hearingWorkspace(tasks, place, HttpException::namesNoWorkspace) { channelsApi { channelListMembers(place, id) } } } }.members
                 MentionPeople(members.map { MentionCandidate(it.userId.toString(), it.name) }, offersHere = true)
             }
         } catch (error: HttpException) {
@@ -692,6 +697,7 @@ class ConversationRepository @Inject constructor(
                     if (asked != null && (isOutSince(channelId, asked) || (!isFound && (droppedAt[channelId] ?: -1) > asked.at))) return@withLock false
                     // As in a list: refused since the request went out, it closes before it shows.
                     if (asked != null) closed.noteListed(listOf(channelId), asked.refusals)
+                    if (asked != null && !closed.opensWorkspace(slug, asked.refusals)) closed.onWorkspaceListed(slug, listOf(channelId), asked.refusals)
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)

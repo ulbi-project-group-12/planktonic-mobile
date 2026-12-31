@@ -88,6 +88,8 @@ sealed interface NewMessageState {
         val waits: Boolean = false,
         /** What is out is not a new conversation: the group of [notice] is being opened. */
         val finding: Boolean = false,
+        /** The server refuses the workspace (UL-1100): none of its people is shown. */
+        val isRefused: Boolean = false,
     ) : NewMessageState {
         /** The people the search leaves on screen. */
         val shown: List<Member> get() = members.filter { it.name.contains(query.trim(), ignoreCase = true) }
@@ -95,7 +97,7 @@ sealed interface NewMessageState {
         /** One person is a direct message, never a group. */
         val isGroup: Boolean get() = picked.size > 1
 
-        val canSubmit: Boolean get() = !opening && picked.size in 1..GROUP_MAX_OTHERS && !(isGroup && waits)
+        val canSubmit: Boolean get() = !opening && !isRefused && picked.size in 1..GROUP_MAX_OTHERS && !(isGroup && waits)
 
         /** A group's POST is out: the sheet stays, or nothing would tell the user what came of it. */
         val creating: Boolean get() = opening && isGroup && !finding
@@ -105,13 +107,22 @@ sealed interface NewMessageState {
     }
 
     data object Failed : NewMessageState
+
+    /** The same, and the server refuses the whole workspace. */
+    data object WorkspaceGone : NewMessageState
 }
 
 /** GROUP_CONVERSATION_MAX_OTHER_PARTICIPANTS in packages/contracts. */
 const val GROUP_MAX_OTHERS = 49
 
 /** The sections of the list, and the rows of the archived channels it leaves out (UL-834). */
-data class ChatsList(val sections: List<ChannelSection>, val archived: List<ChannelRow>, val slug: String?)
+data class ChatsList(
+    val sections: List<ChannelSection>,
+    val archived: List<ChannelRow>,
+    val slug: String?,
+    /** The server refuses the workspace (UL-1100): nothing of it is told. */
+    val isRefused: Boolean = false,
+)
 
 /**
  * The chats tab of the current workspace (UL-516). The list comes from Room; it is refreshed when the
@@ -156,10 +167,11 @@ class ChatsViewModel @Inject constructor(
             shown.map { OfSignIn<ChatsList?>(signIn, it) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-        .onlyFor(combine(signIns.changes, closedChannels.ids, ::Pair), { it.told() }) { signIns.current }
+        .onlyFor(combine(signIns.changes, closedChannels.ids, closedChannels.workspaces, ::Triple), { it.told() }) { signIns.current }
 
-    /** Without the names of the channels that are closed now. */
+    /** Without the names of the channels that are closed now, and with nothing of a refused workspace. */
     private fun ChatsList.told(): ChatsList {
+        if (closedChannels.isRefusedWorkspace(slug)) return ChatsList(emptyList(), emptyList(), slug, isRefused = true)
         fun List<ChannelRow>.told() = map { if (it.id in closedChannels) it.untold() else it }
         return copy(sections = sections.map { it.copy(rows = it.rows.told()) }, archived = archived.told())
     }
@@ -226,6 +238,23 @@ class ChatsViewModel @Inject constructor(
         }
         // The people and a request that is out belong to the workspace they were asked in (UL-625).
         viewModelScope.launch { slug.drop(1).collect { cancelNewMessage() } }
+        // An open "New message" names nobody of a refused workspace. What was ticked and typed stays, and the people are read again on the return.
+        viewModelScope.launch {
+            var before = emptySet<String>()
+            closedChannels.workspaces.map { it.keys }.distinctUntilChanged().collect { refused ->
+                val isBack = form?.slug.let { it in before && it !in refused }
+                before = refused
+                when (val state = newMessageState.value) {
+                    is NewMessageState.Ready -> {
+                        show(state)
+                        if (isBack && !state.opening) refreshPeople()
+                    }
+                    NewMessageState.Failed -> show(state)
+                    NewMessageState.WorkspaceGone -> if (isBack) startNewMessage()
+                    NewMessageState.Loading, null -> Unit
+                }
+            }
+        }
         // A tapped notification (UL-520): its workspace, then its conversation.
         viewModelScope.launch { pushOpen.opening.filterNotNull().collectLatest { openFromPush() } }
         // The activity keeps this model across accounts: the last one's sheet and errors go.
@@ -338,7 +367,12 @@ class ChatsViewModel @Inject constructor(
 
     private fun show(state: NewMessageState?) {
         val now = form
-        newMessageState.value = if (state is NewMessageState.Ready && now != null) state.told(now) else state
+        newMessageState.value = when {
+            now == null -> state
+            state is NewMessageState.Ready -> state.told(now).copy(isRefused = closedChannels.isRefusedWorkspace(now.slug))
+            state == NewMessageState.Failed && closedChannels.isRefusedWorkspace(now.slug) -> NewMessageState.WorkspaceGone
+            else -> state
+        }
         if (state == null) {
             formJob?.cancel()
             form = null
@@ -583,6 +617,18 @@ class ChatsViewModel @Inject constructor(
     } catch (_: Exception) {
         // It exists on the server; the list read brings it.
         true
+    }
+
+    /** Nobody who was ticked is dropped: the list may be the one that lacks them. */
+    private suspend fun refreshPeople() {
+        val asked = Asked(form?.slug ?: return, pickerGeneration)
+        val members = reloadedMembers(asked.slug) ?: return
+        if (asked.stillCurrent) updateReady { it.copy(members = members) }
+    }
+
+    /** "Try again" of the sheet: of a refused workspace its list decides, and what was ticked stays. */
+    fun retryNewMessage() {
+        if (newMessageState.value is NewMessageState.Ready) refresh() else startNewMessage()
     }
 
     /** Null when they cannot be read: the list on screen stays. */

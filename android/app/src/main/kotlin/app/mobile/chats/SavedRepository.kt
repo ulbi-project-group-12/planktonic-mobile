@@ -14,6 +14,7 @@ import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.isOfAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -669,7 +670,7 @@ class SavedRepository @Inject constructor(
         if (list.reading !== reading) return
         list.reading = null
         if (reading.isOlder) list.olderFailed = true else list.failed = true
-        if (answer?.status in REFUSALS) {
+        if (answer?.status in REFUSALS && !isOfAccount(answer?.code)) {
             list.rows = null
             list.cursor = null
             list.pages = 0
@@ -744,14 +745,14 @@ class SavedRepository @Inject constructor(
         listState.value = listing?.run {
             SavedListState(
                 slug = slug,
-                entries = this.rows?.values?.filter { row ->
+                entries = this.rows?.takeUnless { closed.isRefusedWorkspace(slug) }?.values?.filter { row ->
                     val channel = channel(row.entry.message.channelId)
                     // Kept while the channel is closed: a list is no read of its messages, which alone opens it.
                     row.at > bar(channel) && !ledger.isRefused(channel.id) && evidence(channel, row.entry.messageId, row)?.saved != false
                 }?.map { row -> row.entry.copy(isRemoving = writes[row.entry.messageId]?.wish == false) }
                     ?.sortedWith(compareByDescending<SavedEntry> { it.savedAt }.thenByDescending { it.messageId }),
                 loading = reading?.isOlder == false || isWanted || isAsked,
-                failed = failed,
+                failed = failed || closed.isRefusedWorkspace(slug),
                 hasOlder = cursor != null,
                 loadingOlder = reading?.isOlder == true || isOlderWanted,
                 olderFailed = olderFailed,

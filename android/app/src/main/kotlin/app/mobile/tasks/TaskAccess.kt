@@ -28,7 +28,7 @@ internal fun projectLossOf(error: Throwable): TaskFailure? =
     if (error is HttpException && error.peekCode() in OF_MESSAGE) null else TaskFailure.of(error).takeIf { it == TaskFailure.FORBIDDEN || it == TaskFailure.PROJECT_GONE }
 
 /**
- * A request about the whole workspace [slug], whatever it is for: when it is refused, the tasks there close (UL-1095).
+ * A request about the whole workspace [slug], whatever it is for: when it is refused, the tasks there close (UL-1095), and its chats (UL-1100).
  * Called outside of a `write`.
  */
 internal suspend fun <T> SignedIn.hearingWorkspace(
@@ -41,7 +41,7 @@ internal suspend fun <T> SignedIn.hearingWorkspace(
     return try {
         ask()
     } catch (error: HttpException) {
-        if (isRefusal(error)) write { tasks.workspaceRefused(slug, askedAt) }
+        if (isRefusal(error)) write { tasks.closeWorkspace(slug, askedAt) }
         throw error
     }
 }

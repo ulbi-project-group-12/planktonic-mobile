@@ -343,6 +343,8 @@ class MessageRepository @Inject constructor(
         plaques.onDoubt = ::doubt
         closedChannels.onRefused = { channelId, ask, signIn, onlyIfHere -> noteRefused(channelId, ask, signIn, onlyIfHere) }
         closedChannels.onRefusedInWrite = { channelId, refusal -> refuseInWrite(channelId, refusal.ask, refusal) }
+        closedChannels.onWorkspaceListed = { slug, channelIds, askedAt -> reactions.listed(slug, channelIds.map { it.lowercase() }, askedAt) }
+        tasks?.onWorkspaceRefused = ::refuseWorkspaceInWrite
     }
 
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
@@ -853,6 +855,19 @@ class MessageRepository @Inject constructor(
         val isNews = reactions.refuse(channelId.lowercase(), ask, heard?.at)
         plaques.refuse(listOf(channelId), heard?.tasksAt)
         if (isNews) doubt(channelId)
+    }
+
+    /** The whole workspace was refused (UL-1100). Nothing is deleted: what is not sent waits in the closed channels. */
+    private suspend fun refuseWorkspaceInWrite(slug: String) {
+        val listed = try {
+            dao.channelsOf(slug)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Those that were read are known without Room, and the list shows nothing of the workspace.
+            emptyList()
+        }
+        reactions.refuseWorkspace(slug, plaques.channelsOf(slug) + listed.map { it.lowercase() }).forEach(::doubt)
     }
 
     /** The same of a write, whose refusal may also be about the right to write: only "no such channel" counts. */

@@ -103,6 +103,9 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         /** After a removal: something of it is on the device all the same. */
         var hasRows = false
 
+        /** The slug of the refused workspace that it is closed with (UL-1100): a list of that opens it. */
+        var workspace: String? = null
+
         /** The messages that have been read or written since. */
         val readBack = mutableSetOf<String>()
 
@@ -134,7 +137,10 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
 
     /** By channel, in the order tapped. */
     private val queues = mutableMapOf<String, MutableList<ReactionToggle>>()
-    private val refusals = closing.ids.value.associateWithTo(mutableMapOf()) { Refusal(++moment) }
+    private val refusals = closing.ids.value.associateWithTo(mutableMapOf()) { id -> Refusal(++moment).also { it.workspace = closing.placed[id] } }
+
+    /** The refused workspaces by slug, and when the newest refusal was heard. */
+    private val workspaces = closing.workspaces.value.keys.associateWithTo(mutableMapOf()) { ++moment }
 
     /** The channel of each read of a history that is out, by when it was asked for. */
     private val readsOut = mutableMapOf<Long, String>()
@@ -153,7 +159,12 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     private fun <T> change(block: () -> T): T = synchronized(lock) {
         block().also {
             val closed = refusals.filterValues { !it.over }
-            closing.set(closed.keys, refused = closed.filterValues { !it.isRemoval }.mapValues { Closing(it.value.at, it.value.pagesAt, it.value.since) }, stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys)
+            closing.set(
+                closed.keys,
+                refused = closed.filterValues { !it.isRemoval }.mapValues { (_, it) -> Closing(it.at, it.pagesAt, it.since, it.workspace) },
+                stored = closed.filterValues { !it.isRemoval || it.hasRows }.keys,
+                workspaces,
+            )
             changesState.value += 1
         }
     }
@@ -399,6 +410,56 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
     }
 
     /**
+     * The server refused the whole workspace [slug], and that is heard now (UL-1100): it closes with [channelIds], all that are known
+     * to be in it. Those that are closed by themselves already are opened by its next list as well: that is the newer word. Not
+     * those that were lost. Returns the ones that were open.
+     */
+    fun refuseWorkspace(slug: String, channelIds: Collection<String>): List<String> = change {
+        workspaces[slug] = ++moment
+        channelIds.distinct().filter { closeWith(slug, it, moment) }
+    }
+
+    private fun closeWith(slug: String, channelId: String, at: Long): Boolean {
+        closing.noteRefused(channelId, ChannelAsk.Press)
+        val known = refusals[channelId]?.takeIf { !it.over }
+        if (known != null) {
+            known.at = maxOf(known.at, at)
+            // One that was removed may have a row again, by a list: the next process has to know that it is closed.
+            known.hasRows = true
+            if (!known.isLoss) known.workspace = slug
+            return false
+        }
+        forgetChannel(channelId)
+        refusals[channelId] = Refusal(at, pagesAt = 0).also { it.workspace = slug }
+        return true
+    }
+
+    /**
+     * A whole list of the workspace [slug], asked for at [askedAt], has [channelIds]. After a refusal it opens the workspace and those of
+     * them that were closed with it; what it lacks is a closed channel as any other from then on. An older one opens nothing, and
+     * what it brings is closed too, but for what a page asked for later has let in.
+     */
+    fun listed(slug: String, channelIds: Collection<String>, askedAt: Long) {
+        synchronized(lock) { if (slug !in workspaces) return }
+        change {
+            val heardAt = workspaces.getValue(slug)
+            if (askedAt <= heardAt) {
+                // It may bring back the row of one that was removed, see [closeWith].
+                channelIds.forEach { refusals[it]?.hasRows = true }
+                channelIds.filter { id -> refusals[id].let { it == null || it.over && it.at < heardAt } }.forEach { closeWith(slug, it, heardAt) }
+                return@change
+            }
+            workspaces -= slug
+            for ((id, refusal) in refusals.filterValues { it.workspace == slug && !it.over }) {
+                refusal.workspace = null
+                if (id !in channelIds || askedAt <= refusal.at) continue
+                refusal.over = true
+                closing.noteLetIn(id)
+            }
+        }
+    }
+
+    /**
      * The server refused [ask] because of the channel, of which Room has nothing: that waits for a list, see [ClosedChannels.noteListed].
      * False when a page of it is out or has come since it was last forgotten: it may be on its way to a screen or to Room, so [refuse] it.
      */
@@ -496,7 +557,10 @@ class ReactionLedger(private val limit: Int = 1_000, private val closing: Closed
         floor = ++moment
         for (all in listOf(known, doubts, queues, unsaved, loaded)) all.clear()
         pageOnly.clear()
-        if (!keepsClosed) refusals.clear()
+        if (!keepsClosed) {
+            refusals.clear()
+            workspaces.clear()
+        }
         closing.forgetTries(null)
     }
 }

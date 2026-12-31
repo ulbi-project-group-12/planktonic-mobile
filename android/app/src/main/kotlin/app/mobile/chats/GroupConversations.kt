@@ -114,7 +114,7 @@ class NewGroups @Inject constructor(
     suspend fun find(slug: String, channelId: String): FoundGroup = signIns.bound {
         withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) {
             try {
-                val group = readApi { channelGetById(slug, UUID.fromString(channelId)) }
+                val group = hearingWorkspace(tasks, slug, HttpException::namesNoWorkspace) { readApi { channelGetById(slug, UUID.fromString(channelId)) } }
                 FoundGroup.Readable(group.groupParticipants.orEmpty().joinToString(", ") { it.name })
             } catch (cancelled: CancellationException) {
                 throw cancelled

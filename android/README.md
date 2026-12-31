@@ -224,7 +224,7 @@ Versions without a path in their filter leave its links to the browser.
   takes the project or task off the screen until a read asked later succeeds, also a task that an older list
   answer still has.
   - A refusal counts whoever hears it (UL-1095). A 404 or 403 of the workspace (its lists, people, presence, saved messages, the
-    choice of it) closes all its projects, and neither the tab nor the sheet of a message names them any more; a project's channel list, a new channel, a save, a new task and the pickers close that
+    choice of it) closes all its projects and its chats (UL-1100, below), and neither the tab nor the sheet of a message names them any more; a project's channel list, a new channel, a save, a new task and the pickers close that
     project, and so does a project list that lacks it or says that the reader is not in it (`canCreateChannel`), and `project:removed` of any workspace. Requests about
     other people count only with `workspace.not_found`. A 403 with a code of the account (`auth.`, `platform.`, `impersonation.`),
     a refusal of the message a task is made from, no connection, a 5xx and a time limit close nothing. All of them end in
@@ -432,7 +432,7 @@ Versions without a path in their filter leave its links to the browser.
   (`ui/feed/ClosedChannel.kt`). The button goes once the loss is certain: the channel was removed and a list read since lacks it.
   - `ReactionLedger` alone decides: a refusal counts from the moment it is heard (UL-1077), whatever was read since it was asked for, and
     only a read of the messages that is asked for after the newest refusal opens. Of two answers nobody knows which one the server gave
-    last, and hiding too much costs one read. `ClosedChannels` tells the screens. No list opens a channel, but one that names it is a reason to ask at once. Name and content come back together.
+    last, and hiding too much costs one read. `ClosedChannels` tells the screens. No list opens a channel that was refused by itself, but one that names it is a reason to ask at once. Name and content come back together.
     Rows of "Saved" that are read while the channel is closed are kept, and show when it opens.
   - 429, 5xx, 408 and no network close nothing, nor do the codes `message.*`, `pin.*`, `auth.*`, `impersonation.*`, `platform.*`, `workspace.*` and
     `project.*` (`isChannelRefusal`). Any other one closes, whoever asked: a page, the read mark, pins, saved messages, names, rights, members, a
@@ -442,6 +442,12 @@ Versions without a path in their filter leave its links to the browser.
     it. One of a channel of which nothing is here closes nothing, unless a list, or the answer to a request that made or found the conversation, lands that names it and was asked for before the refusal: then it
     closes as of when the refusal was heard. A page asked for later ends that too. The look for the channel, and what is noted when it is not here, are one write of the sign-in, as the storing of a list is, so neither falls between the steps of the other. A refusal that is heard while a group is being left may be the leave's own doing: it is told if the user turns out to be still in. Nobody asks about
     a channel while a leave of it is out; one that was refused meanwhile is asked about when the leave ends, however it ends.
+  - **A refused workspace closes its chats too** (UL-1100): what `TaskRepository.closeWorkspace` hears (UL-1095, the only place for it) closes the chat list,
+    "New message", "New channel", "Saved" and every channel of the workspace, with "Workspace not found" in place of the list. `ReactionLedger` keeps the refused workspaces
+    beside the channels and `ClosedChannels.workspaces` tells them, for the next process too. A whole list of the workspace that is asked for after the last refusal was
+    heard opens it and the channels it names, and those send what waited. An older list opens nothing, and what it brings is closed as well. Such channels are not asked about one by one,
+    and nothing of them is deleted. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
+    reader in and another request refuses them each time, that ends after three times in a connection.
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
     opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the
     channel for that one read; then no more (`ClosedChannels.mayAsk`), or a part that is refused for good would close it with every connect. A visit, "Try

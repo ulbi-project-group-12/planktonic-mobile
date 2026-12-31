@@ -369,13 +369,21 @@ class TaskRepository @Inject constructor(
         synchronized(kept.lock) { kept.listedLocked(listed, joined.map { it.uppercase() }.toSet(), asked) }
     }
 
+    /** The chats of a refused workspace close too (UL-1100). In the write that has heard it. */
+    internal var onWorkspaceRefused: suspend (slug: String) -> Unit = {}
+
     /**
      * The server refused the workspace to a request that went out at [askedAt], whatever it was for (UL-1095). The one place
-     * where such a word goes: whoever hears it calls this, see [hearingWorkspace].
+     * where such a word goes: whoever hears it calls this in a write, see [hearingWorkspace].
      */
-    fun workspaceRefused(slug: String, askedAt: Long) {
-        val kept = access(slug) ?: return
-        synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) }
+    suspend fun closeWorkspace(slug: String, askedAt: Long) {
+        if (workspaceRefused(slug, askedAt)) onWorkspaceRefused(slug)
+    }
+
+    /** The part of the tasks. False when the reader was let in by something asked later. */
+    fun workspaceRefused(slug: String, askedAt: Long): Boolean {
+        val kept = access(slug) ?: return false
+        return synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) } != TaskAccess.Heard.OUTDATED
     }
 
     /** The same for one project, see [projectLossOf]. [listsFollow]: the list of projects is being read, or will be, by the caller. */
