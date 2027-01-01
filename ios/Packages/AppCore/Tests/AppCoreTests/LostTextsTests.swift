@@ -1102,6 +1102,31 @@ struct LostTextsTests {
         #expect(try lost(device).shown.map(\.mayBeSent) == [true])
     }
 
+    /// The newer try is refused as clearly as the first (UL-1118): the next sign-in is as sure as this one.
+    @Test func aNewerTryThatIsRefusedTooIsSure() async throws {
+        let device = await started()
+        device.startFaults.hideLost = true
+        await device.restart()
+        device.startFaults = .init()
+        await device.app.directory.load(workspace: "team")
+        let id = try await write("text", on: device)
+        device.app.storage.faults.withLock { $0.hideLost = false }
+        device.app.session.outbox?.saveDrafts()
+        // More than one: each of them takes back the word of the one before.
+        for count in 2...3 {
+            await device.server.fail([.refused], in: general)
+            #expect(device.app.session.outbox?.prepareRetry(id, in: general) == true)
+            device.app.session.outbox?.startSending(in: general)
+            #expect(await until { await device.server.posts.count == count && device.app.unsent().map(\.delivery) == [.failed] })
+        }
+        await remove(on: device)
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+        await device.app.forceOut()
+        await device.app.signIn("ada")
+        #expect(device.told == ["text"])
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+    }
+
     /// Refused in an earlier run: still sure, as the device has the proof. Also over a session that the server ended.
     @Test(arguments: [false, true], [false, true]) func aRefusalOfAnEarlierRunIsSure(reply: Bool, ended: Bool) async throws {
         let device = await started()
