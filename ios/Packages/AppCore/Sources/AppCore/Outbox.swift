@@ -78,6 +78,8 @@ public final class Outbox {
     @ObservationIgnored private var untold: Set<String> = []
     /// Not to be sent, which the device could not store: held back at the start for a note, or not deleted.
     @ObservationIgnored private var unsaved: Set<String> = []
+    /// Whose records on the device say that nothing sends them by itself, whatever this run knows: a write may have been refused.
+    @ObservationIgnored private var resting: Set<String> = []
     /// The messages whose records were read at the start or written since; nil: there are no others.
     @ObservationIgnored private var seen: Set<String>?
     /// No question whether a channel is lost goes out before this: the server's time after a 429, for
@@ -149,7 +151,7 @@ public final class Outbox {
     public init(
         client: Client, accountID: String, signIn: String = "", storage: (any OutboxStorage)? = nil,
         draftStorage: (any DraftStorage)? = nil, lost carried: [LostText] = [], heardLost: Set<String> = [],
-        clock: any PauseClock = SystemPauseClock()
+        refusedLost: Set<String> = [], clock: any PauseClock = SystemPauseClock()
     ) {
         self.client = client
         self.accountID = accountID
@@ -160,7 +162,7 @@ public final class Outbox {
         if let storage { (records, complete, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         if !complete { seen = Set(records.map(\.clientMsgId)) }
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
-        lost = LostTexts(storage: storage, signIn: signIn, accountID: accountID, carried: carried, heard: heardLost)
+        lost = LostTexts(storage: storage, signIn: signIn, accountID: accountID, carried: carried, heard: heardLost, refused: refusedLost)
         let all = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
         // The app ended between the two steps of a loss: what is told waits no more.
         let told = lost.keys
@@ -175,6 +177,7 @@ public final class Outbox {
             sent: Set(all.flatMap { $0.drafts ?? [] }).union(told.subtracting(notStored)),
             sparing: notStored, clock: clock)
         unclear = Set(own.filter { $0.isUnsent != true }.map(\.clientMsgId))
+        resting = Set(own.filter { ($0.signIn ?? "") != signIn || Self.isResting($0) }.map(\.clientMsgId))
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -336,7 +339,21 @@ public final class Outbox {
     func store(_ reply: StoredMessage) throws {
         var record = reply
         record.isUnsent = isUnsent(reply.clientMsgId, failed: reply.failed)
-        try storage?.save(record)
+        try write(record)
+    }
+
+    private func write(_ record: StoredMessage) throws {
+        do { try storage?.save(record) } catch {
+            // The old one may be there still, or this one all the same.
+            if !Self.isResting(record) { resting.remove(record.clientMsgId) }
+            throw error
+        }
+        if Self.isResting(record) { resting.insert(record.clientMsgId) } else { resting.remove(record.clientMsgId) }
+    }
+
+    /// Nothing sends it after a restart but its own Retry. A failed reply goes with the next one in its thread, if it was not refused.
+    private static func isResting(_ record: StoredMessage) -> Bool {
+        record.failed && record.retryAt == nil && (record.rootId == nil || record.refused == true)
     }
 
     /// The server has the reply. As in `confirm`, also once the sign-in is over.
@@ -523,7 +540,7 @@ public final class Outbox {
         record.workspace = workspace(of: entry.channelID)
         record.picks = entry.picks
         record.isUnsent = isUnsent(record.clientMsgId, failed: record.failed)
-        try storage?.save(record)
+        try write(record)
     }
 
     /// The channel's own server time, while it is ahead.
@@ -792,28 +809,40 @@ public final class Outbox {
         let gone = entries.filter { channels.contains($0.channelID) }
         let unsent = Set(gone.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId))
         let all = channels.reduce(into: unsent) { $0.formUnion(notes.messages(of: $1)) }
-        let lost = all.subtracting(notStored)
+        // Only the notes name these. What cannot be read now was told as deleted, and goes.
+        let unseen = all.intersection(notStored).subtracting(unsent)
+        let read = unseen.isEmpty ? [] : storage?.load().filter { unseen.contains($0.clientMsgId) } ?? []
+        let untold = all.intersection(notStored).subtracting(unseen.subtracting(read.map(\.clientMsgId)))
+        let lost = all.subtracting(untold)
         notes.lose(channels, owing: lost)
         guard !all.isEmpty else { return }
-        untold.formUnion(all.intersection(notStored))
+        self.untold.formUnion(untold)
         entries.removeAll { all.contains($0.message.clientMsgId) }
         let done = erase(lost)
         for var entry in gone where !done.contains(entry.message.clientMsgId) {
-            let goesByItself = entry.message.delivery == .sending || entry.retryAt != nil
             entry.message.delivery = .failed
             entry.retryAt = nil
             // Its run of retries is over: what is written there later starts its own (UL-824).
             entry.attempts = 0
-            // A full disk takes no "failed", and the record would go out after a restart. It is told from memory.
-            if (try? save(entry)) == nil, goesByItself { try? storage?.delete(entry.message.clientMsgId) }
+            layToRest(entry.message.clientMsgId) { try save(entry) }
         }
         for var reply in replies where !done.contains(reply.clientMsgId) {
             // Its own Retry only, as the messages above.
-            let goesByItself = !reply.failed || reply.refused != true
             (reply.failed, reply.refused) = (true, true)
-            if (try? store(reply)) == nil, goesByItself { try? storage?.delete(reply.clientMsgId) }
+            layToRest(reply.clientMsgId) { try store(reply) }
+        }
+        for var record in read {
+            if Self.isResting(record) { resting.insert(record.clientMsgId) }
+            (record.failed, record.retryAt, record.attempts) = (true, nil, nil)
+            if record.rootId != nil { record.refused = true }
+            layToRest(record.clientMsgId) { try store(record) }
         }
         notes.settle(done)
+    }
+
+    /// A full disk takes no "failed", and the record that it has may go out after a restart. Then it goes, told from memory.
+    private func layToRest(_ clientMsgId: String, _ save: () throws -> Void) {
+        if (try? save()) == nil, !resting.contains(clientMsgId) { try? storage?.delete(clientMsgId) }
     }
 
     /// Marks and deletes. Returns those of which the device did at least one.
@@ -1056,8 +1085,9 @@ public final class Outbox {
                     feeds[channelID]?.feed?.showStored(message, restored: entry.restored)
                 }
             } catch {
-                guard !retired else { return }
+                // Also when the sign-in is over: what is told of it may be more certain now.
                 noteFailed(key, error)
+                guard !retired else { return }
                 // It has not left: the loop holds it, or sends it if the workspace is back.
                 if error.isHeldBack { continue }
                 noteRefusal(error, askedAt: askedAt, in: channelID)

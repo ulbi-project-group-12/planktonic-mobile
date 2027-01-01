@@ -190,6 +190,8 @@ public final class SessionStore {
     private var lostTexts: [String: [LostText]] = [:]
     /// Of them and of those on the device, what the server turned out to have after the end of its sign-in, by person.
     private(set) var heardLost: [String: Set<String>] = [:]
+    /// The same of what it turned out not to have.
+    private var refusedLost: [String: Set<String>] = [:]
     /// Where attachment downloads go; wiped with every sign-in and sign-out.
     private let attachmentsRoot: URL
     /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
@@ -613,12 +615,14 @@ public final class SessionStore {
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
                 draftStorage: draftStorage, lost: lostTexts.removeValue(forKey: user.id.lowercased()) ?? [],
-                heardLost: heardLost[user.id.lowercased()] ?? [], clock: clock)
+                heardLost: heardLost[user.id.lowercased()] ?? [], refusedLost: refusedLost[user.id.lowercased()] ?? [], clock: clock)
             outbox?.lost.onHeardLate = { [weak self, id = user.id.lowercased()] keys in
                 self?.heardLost[id, default: []].formUnion(keys)
-                // During a sign-out the ended outbox is still the current one: it would only say so again.
-                guard let outbox = self?.outbox, outbox.accountID.lowercased() == id, !outbox.lost.retired else { return }
-                outbox.lost.hear(keys)
+                self?.currentLost(of: id)?.hear(keys)
+            }
+            outbox?.lost.onRefusedLate = { [weak self, id = user.id.lowercased()] key in
+                self?.refusedLost[id, default: []].insert(key)
+                self?.currentLost(of: id)?.refuse(key)
             }
             outbox?.onStoredLate = { [weak self] in self?.outbox?.confirmLate($0, in: $1) }
             // "Sign out" was pressed before the profile came: nothing is sent or shown any more.
@@ -633,6 +637,11 @@ public final class SessionStore {
                 clearAtStart: true)
         }
         state = .signedIn(user)
+    }
+
+    /// Nil for another person. During a sign-out the ended outbox is still the current one: it would only say the same again.
+    private func currentLost(of accountID: String) -> LostTexts? {
+        outbox.flatMap { $0.accountID.lowercased() == accountID && !$0.lost.retired ? $0.lost : nil }
     }
 
     /// Nothing unsent is shown or sent after its sign-in. A sign-out by the person deletes their messages,

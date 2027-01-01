@@ -72,7 +72,7 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     var workspace: String? = nil
     /// The mentions in [body] by what the person picked: a text that goes with its channel is told without ids (UL-1105).
     var picks: [MentionPick]? = nil
-    /// The server cannot have it: each request with it was refused, or there was none. Nil: it may.
+    /// The server cannot have it: each request with it was refused, or there was none. Nil: it may. See `OutboxFiles.dropProof`.
     var isUnsent: Bool? = nil
 
     func asReply(to rootID: String) -> StoredMessage {
@@ -253,6 +253,14 @@ extension OutboxStorage {
     func dropLost(_ key: String, of accountID: String) {
         guard var lost = try? loadLost(of: accountID), lost.texts.contains(where: { $0.key == key }) else { return }
         lost.texts.removeAll { $0.key == key }
+        try? saveLost(lost)
+    }
+
+    /// The server has refused the only tries of it, and its sign-in is over.
+    func refuseLost(_ key: String, of accountID: String) {
+        guard var lost = try? loadLost(of: accountID), let index = lost.texts.firstIndex(where: { $0.key == key && $0.mayBeSent })
+        else { return }
+        lost.texts[index].mayBeSent = false
         try? saveLost(lost)
     }
 
@@ -472,7 +480,11 @@ public struct OutboxFiles: OutboxStorage {
         var complete = true
         for file in files {
             switch Self.content(of: file) {
-            case .record(let record): records.append(record)
+            case .record(var record):
+                if record.isUnsent == true, !FileManager.default.fileExists(atPath: proof(record.clientMsgId).path()) {
+                    record.isUnsent = nil
+                }
+                records.append(record)
             case .unknown: complete = false
             case .damaged: break
             }
@@ -481,12 +493,22 @@ public struct OutboxFiles: OutboxStorage {
     }
 
     public func save(_ message: StoredMessage) throws {
-        try folder.write(JSONEncoder().encode(message), to: file(message.clientMsgId))
+        let id = message.clientMsgId
+        if message.isUnsent != true { dropProof(id) }
+        try folder.write(JSONEncoder().encode(message), to: file(id))
+        if message.isUnsent == true { try? folder.write(Data(), to: proof(id)) }
     }
 
     public func delete(_ clientMsgId: String) throws {
+        dropProof(clientMsgId)
         try folder.remove(file(clientMsgId))
     }
+
+    /// `StoredMessage.isUnsent` holds only with this empty file beside the record. A full disk takes no new record before a Retry
+    /// goes out, but lets this go: without it nobody is told "was not sent" (UL-1105).
+    private static let proofExtension = "unsent"
+    private func proof(_ clientMsgId: String) -> URL { folder.file("\(clientMsgId).\(Self.proofExtension)") }
+    func dropProof(_ clientMsgId: String) { try? folder.remove(proof(clientMsgId)) }
 
     /// Not `.json`: `load` never reads it as a message.
     private var revokedFile: URL { folder.file("revoked.marks") }
@@ -560,6 +582,10 @@ public struct OutboxFiles: OutboxStorage {
                 left = true
                 continue
             }
+            // It stays with its record.
+            if file.pathExtension == Self.proofExtension,
+                FileManager.default.fileExists(atPath: self.file(file.deletingPathExtension().lastPathComponent).path())
+            { continue }
             guard case .damaged = Self.content(of: file) else {
                 left = true
                 continue

@@ -99,7 +99,12 @@ final class DeviceStorage: OutboxStorage {
     }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
-        guard life.step(), !faults.save, !fails() else { throw Broken() }
+        guard life.step() else { throw Broken() }
+        guard !faults.save, !fails() else {
+            // As `OutboxFiles.save` on a full disk: a file can still go.
+            if message.isUnsent != true, !faults.delete { files.dropProof(message.clientMsgId) }
+            throw Broken()
+        }
         try files.save(message)
         if faults.saveLate { throw Broken() }
     }
