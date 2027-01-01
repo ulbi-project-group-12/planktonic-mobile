@@ -191,7 +191,43 @@ struct NotificationCenterTests {
         #expect(await until { world.hidden.isEmpty })
     }
 
+    /// Opened again while nobody reads the list, the channel does not bring the old row back with it.
+    @Test func aChannelThatIsOpenAgainIsNoAnswer() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.directory.windowClosed(world.window)
+        world.server.instead["/api/channels/\(web)"] = refusal(404, "channel.not_found")
+        let feed = world.directory.feed(for: web, authorID: NotificationPlaces.me)!
+        feed.noteRefused()
+        #expect(await until { world.directory.isClosed(web) })
+        world.server.instead = [:]
+        await world.directory.retryClosed(feed)
+        #expect(!world.directory.isClosed(web) && world.hidden.contains(0) && world.hidden.contains(1))
+    }
+
+    @Test(arguments: ["channel:changed", "channel:updated", "direct-messages:changed"])
+    func aChannelEventOfAnotherWorkspaceHasHiddenRowsRead(name: String) async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = [ops]
+        await world.open()
+        #expect(world.hidden == [6])
+        world.server.lost["a"] = []
+        await world.event(#"["\#(name)",{"workspaceSlug":"side","channelId":"\#(ops)"}]"#)
+        #expect(await until { world.hidden.isEmpty })
+    }
+
     // MARK: the connection
+
+    /// The connection was lost before the list was first opened.
+    @Test func aListOpenedWithoutAConnectionGoesWithAFailedRead() async {
+        let world = NotificationWorld()
+        world.directory.noteDisconnected()
+        await world.open()
+        #expect(world.rows.count == 10)
+        world.server.instead[list] = (503, "{}")
+        await world.center.refreshed()
+        #expect(world.center.rows == nil && world.center.couldNotLoad)
+    }
 
     @Test func afterAConnectOldRowsStayTwoSeconds() async {
         let world = NotificationWorld()
@@ -318,7 +354,30 @@ struct NotificationCenterTests {
         #expect(!old.isReading && old.rows == nil)
     }
 
+    /// Also when nobody has said that the last one ended.
+    @Test func anotherSignInHasAListOfItsOwn() async {
+        let world = NotificationWorld()
+        await world.open()
+        let old = world.center!
+        world.tokens.save(SessionTokens(accessToken: "b2", refreshToken: "r2"))
+        let new = world.directory.notificationCenter()
+        #expect(new !== old && new?.rows == nil && old.rows == nil && !old.isLive)
+    }
+
     // MARK: pages
+
+    /// Two rows with one id would break the list on screen.
+    @Test func aRowThatComesTwiceShowsOnce() async {
+        let world = NotificationWorld()
+        await world.open(many(4), pageSize: 3)
+        let item = world.server.wire(world.server.items["a"]![1], "a", stamp: 1)
+        world.server.instead["cursor="] = (200, #"{"items":[\#(item)],"nextCursor":null}"#)
+        let ids = world.rows.map(\.id)
+        #expect(ids.last == world.server.items["a"]![1].id)
+        world.center.showOlder()
+        #expect(await until { !world.center.hasOlder && world.isStill })
+        #expect(world.rows.map(\.id) == ids)
+    }
 
     private func many(_ count: Int) -> [StoredNotification.About] { Array(repeating: .mention(channel: ops), count: count) }
 

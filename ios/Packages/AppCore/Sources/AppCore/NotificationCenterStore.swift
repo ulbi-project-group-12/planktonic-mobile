@@ -339,7 +339,6 @@ public final class NotificationCenterStore {
         }
         // First: what was lost meanwhile is asked for by the same next read as what waited.
         if takeLost() { isWanted = true }
-        listings = listings.mapValues { $0.suffix(1) }
         readOn()
     }
 
