@@ -71,6 +71,8 @@ final class NotificationServer {
     var pageSize = 3
     private(set) var held: [Held] = []
     private(set) var asked: [String] = []
+    /// When the newest page of notifications was made.
+    private(set) var listedAt = 0
     /// Requests whose answer has not left the server.
     var isHolding: Bool { !held.isEmpty }
 
@@ -142,6 +144,7 @@ final class NotificationServer {
             let page = older.prefix(pageSize)
             let next = older.count > pageSize ? "\"\(page.last!.id)\"" : "null"
             let stamp = SavedOrder.next()
+            listedAt = stamp
             return (200, #"{"items":[\#(page.map { wire($0, account, stamp: stamp) }.joined(separator: ","))],"nextCursor":\#(next)}"#)
         }
         if path == "/api/workspaces" {
