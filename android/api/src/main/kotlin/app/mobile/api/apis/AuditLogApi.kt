@@ -8,11 +8,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit200Response
-import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
-import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminAuditExport200Response
 import app.mobile.api.models.AdminAuditExportRequest
+import app.mobile.api.models.AdminReleaseAiGate400Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 
 interface AuditLogApi {
 

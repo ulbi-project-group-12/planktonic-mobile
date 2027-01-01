@@ -7,9 +7,9 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-import app.mobile.api.models.AdminAudit400Response
-import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AdminStats401Response
+import app.mobile.api.models.AdminReleaseAiGate400Response
+import app.mobile.api.models.AdminReleaseAiGate401Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
 import app.mobile.api.models.ChannelCreateGroupConversation409Response
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
@@ -209,22 +209,33 @@ interface ChannelsApi {
     @GET("api/workspaces/{slug}/channels/{channelId}/invites")
     suspend fun channelListInvites(@Path("slug") slug: kotlin.String, @Path("channelId") channelId: java.util.UUID): kotlin.collections.List<ChannelListInvites200ResponseInner>
 
+
+    /**
+    * enum for parameter includeBlocked
+    */
+    @Serializable
+    enum class IncludeBlockedChannelListMembers(val value: kotlin.String) {
+        @SerialName(value = "true") TRUE("true"),
+        @SerialName(value = "false") FALSE("false")
+    }
+
     /**
      * GET api/workspaces/{slug}/channels/{channelId}/members
      * List members of a project channel
-     * 
+     * Members whose account is blocked are not listed. With &#x60;includeBlocked&#x3D;true&#x60; a caller who may remove them gets them too, with &#x60;blocked: true&#x60;; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
      * Responses:
      *  - 200: Channel members
-     *  - 400: Invalid workspace slug or channel id
+     *  - 400: Invalid workspace slug, channel id or query parameter
      *  - 401: Authentication required
      *  - 404: Channel not found
      *
      * @param slug 
      * @param channelId 
+     * @param includeBlocked  (optional)
      * @return [ChannelListMembers200Response]
      */
     @GET("api/workspaces/{slug}/channels/{channelId}/members")
-    suspend fun channelListMembers(@Path("slug") slug: kotlin.String, @Path("channelId") channelId: java.util.UUID): ChannelListMembers200Response
+    suspend fun channelListMembers(@Path("slug") slug: kotlin.String, @Path("channelId") channelId: java.util.UUID, @Query("includeBlocked") includeBlocked: IncludeBlockedChannelListMembers? = null): ChannelListMembers200Response
 
     /**
      * POST api/workspaces/{slug}/direct-messages

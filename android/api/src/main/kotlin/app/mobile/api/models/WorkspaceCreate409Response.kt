@@ -23,7 +23,7 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit400ResponseIssuesInner
+import app.mobile.api.models.AdminReleaseAiGate400ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -48,7 +48,7 @@ data class WorkspaceCreate409Response (
     val error: kotlin.String,
 
     @SerialName(value = "issues")
-    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
+    val issues: kotlin.collections.List<AdminReleaseAiGate400ResponseIssuesInner>,
 
     @SerialName(value = "message")
     val message: kotlin.String,

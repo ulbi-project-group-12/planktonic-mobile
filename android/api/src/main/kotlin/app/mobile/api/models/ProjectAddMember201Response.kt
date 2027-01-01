@@ -29,31 +29,26 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param code
- * @param error
- * @param message
- * @param statusCode
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
+ * @param avatarUrl
+ * @param name
+ * @param role
+ * @param userId
  */
 @Serializable
 
-data class AdminAudit403Response (
+data class ProjectAddMember201Response (
 
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @Contextual @SerialName(value = "avatarUrl")
+    val avatarUrl: java.net.URI?,
 
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    @SerialName(value = "name")
+    val name: kotlin.String,
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+    @SerialName(value = "role")
+    val role: kotlin.String,
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
-
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+    @Contextual @SerialName(value = "userId")
+    val userId: java.util.UUID
 
 ) {
 

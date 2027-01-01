@@ -2,6 +2,7 @@ package app.mobile
 
 import app.mobile.api.apis.InviteApi
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.models.AdminTransferWorkspace200Response
 import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.InviteAccept200Response
 import app.mobile.api.models.InviteAcceptRequest
@@ -9,6 +10,7 @@ import app.mobile.api.models.InviteCreate201Response
 import app.mobile.api.models.InviteCreateRequest
 import app.mobile.api.models.InviteList200ResponseInner
 import app.mobile.api.models.InvitePreview200Response
+import app.mobile.api.models.ProjectAddMember201Response
 import app.mobile.api.models.ProjectAddMemberRequest
 import app.mobile.api.models.ProjectCreateRequest
 import app.mobile.api.models.ProjectGetByKey200Response
@@ -111,20 +113,20 @@ class FakeWorkspaceApi : WorkspaceApi {
     override suspend fun projectListMemberCandidates(slug: String, key: String): List<ProjectListMemberCandidates200ResponseInner> =
         unused()
 
-    override suspend fun projectListMembers(slug: String, key: String): List<ProjectListMembers200ResponseInner> = unused()
+    override suspend fun projectListMembers(slug: String, key: String, includeBlocked: WorkspaceApi.IncludeBlockedProjectListMembers?): List<ProjectListMembers200ResponseInner> = unused()
 
     override suspend fun projectAddMember(
         slug: String,
         key: String,
         projectAddMemberRequest: ProjectAddMemberRequest,
-    ): ProjectListMembers200ResponseInner = unused()
+    ): ProjectAddMember201Response = unused()
 
     override suspend fun projectChangeMemberRole(
         slug: String,
         key: String,
         userId: UUID,
         channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest,
-    ): ProjectListMembers200ResponseInner = unused()
+    ): ProjectAddMember201Response = unused()
 
     override suspend fun projectRemoveMember(slug: String, key: String, userId: UUID): Unit = unused()
 
@@ -139,9 +141,9 @@ class FakeWorkspaceApi : WorkspaceApi {
         slug: String,
         userId: UUID,
         inviteCreateRequest: InviteCreateRequest,
-    ): WorkspaceListMembers200ResponseInner = unused()
+    ): AdminTransferWorkspace200Response = unused()
 
-    override suspend fun workspaceListMembers(slug: String): List<WorkspaceListMembers200ResponseInner> {
+    override suspend fun workspaceListMembers(slug: String, includeBlocked: WorkspaceApi.IncludeBlockedWorkspaceListMembers?): List<WorkspaceListMembers200ResponseInner> {
         beforeMembers()
         return members(slug)
     }

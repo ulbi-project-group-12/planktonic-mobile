@@ -30,9 +30,10 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param body
- * @param sourceMessageId
  * @param title
  * @param clientRequestId
+ * @param sourceMessageId
+ * @param sourceThreadRootId
  */
 @Serializable
 
@@ -41,14 +42,17 @@ data class DecisionCreateRequest (
     @SerialName(value = "body")
     val body: kotlin.String,
 
-    @Contextual @SerialName(value = "sourceMessageId")
-    val sourceMessageId: java.util.UUID,
-
     @SerialName(value = "title")
     val title: kotlin.String,
 
     @SerialName(value = "clientRequestId")
-    val clientRequestId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null
+    val clientRequestId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null,
+
+    @SerialName(value = "sourceMessageId")
+    val sourceMessageId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null,
+
+    @SerialName(value = "sourceThreadRootId")
+    val sourceThreadRootId: app.mobile.json.Nullable<@Contextual java.util.UUID>? = null
 
 ) {
 

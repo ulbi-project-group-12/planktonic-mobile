@@ -7,12 +7,12 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
-import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminEnterMode429Response
 import app.mobile.api.models.AdminEnterModeRequest
 import app.mobile.api.models.AdminMode200Response
+import app.mobile.api.models.AdminReleaseAiGate400Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 
 interface AdminModeApi {
     /**

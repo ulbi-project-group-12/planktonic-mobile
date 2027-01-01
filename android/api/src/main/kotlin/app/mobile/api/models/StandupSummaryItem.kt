@@ -29,22 +29,18 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param key
- * @param status
- * @param title
+ * @param sources
+ * @param text
  */
 @Serializable
 
-data class TaskMentions200ResponseInner (
+data class StandupSummaryItem (
 
-    @SerialName(value = "key")
-    val key: kotlin.String,
+    @SerialName(value = "sources")
+    val sources: kotlin.collections.List<kotlin.Int>,
 
-    @SerialName(value = "status")
-    val status: kotlin.String,
-
-    @SerialName(value = "title")
-    val title: kotlin.String
+    @SerialName(value = "text")
+    val text: kotlin.String
 
 ) {
 
