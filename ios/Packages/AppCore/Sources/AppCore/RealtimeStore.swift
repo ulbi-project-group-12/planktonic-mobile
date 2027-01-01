@@ -232,6 +232,7 @@ private struct ProjectEvent: Decodable {
     let workspaceSlug: String
     let projectKey: String
 }
+private struct PullRequestsEvent: Decodable { let taskKeys: [String]? }
 /// The app sends it without `userId`.
 private struct TypingEvent: Decodable {
     let channelId: String
@@ -752,8 +753,9 @@ public final class RealtimeStore {
                 directory.noteChanged(channelID)
                 directory.keptFeed(channelID)?.noteMembershipChanged()
             }
-            guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
-            else { return }
+            guard let changed = try? event.argument(ChannelEvent.self) else { return }
+            // The lists say what it means for the workspace on screen.
+            guard changed.workspaceSlug == directory.workspaceSlug else { return directory.noteMayBeBack() }
             await reloadLists()
         // Shown as it came: `arrived`.
         case "typing": break
@@ -768,11 +770,16 @@ public final class RealtimeStore {
             directory.tasks?.handle(event)
             // The list of projects follows too, also for a project without channels.
             guard let changed = try? event.argument(ProjectEvent.self) else { return }
+            if event.name == "project:added" { directory.noteMayBeBack() }
             guard changed.workspaceSlug == directory.workspaceSlug else {
                 if event.name == "project:removed" { directory.projectRemoved(changed.projectKey, elsewhere: changed.workspaceSlug) }
                 return
             }
             directory.noteProjectsChanged()
+        // Null for the whole project: who sees its repository may have changed.
+        case "task:pull-requests:changed":
+            guard let changed = try? event.argument(PullRequestsEvent.self), changed.taskKeys == nil else { return }
+            directory.noteRepositoriesChanged()
         default:
             break
         }

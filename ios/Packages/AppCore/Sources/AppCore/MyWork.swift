@@ -352,6 +352,7 @@ public final class MyWorkStore {
     /// nothing, unless there are new rows that may be of it. Without [rereads] the caller calls `readDue`.
     func projectLost(_ projectKey: String, rereads: Bool = true) {
         lostProjects[projectKey.uppercased()] = SavedOrder.next()
+        directory?.projectLost(projectKey, ticket)
         takeLost(rereads: rereads)
     }
 

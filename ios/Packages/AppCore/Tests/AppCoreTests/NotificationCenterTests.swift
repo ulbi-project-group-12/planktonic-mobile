@@ -1,0 +1,452 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+private let web = NotificationPlaces.channels["team/WEB"]!
+private let api = NotificationPlaces.channels["team/API"]!
+private let ops = NotificationPlaces.channels["side/OPS"]!
+private let list = "/api/notifications"
+private func refusal(_ status: Int, _ code: String) -> (Int, String) { NotificationServer.refusal(status, code) }
+
+// The rows of `NotificationWorld.everything`: 0 mention, 1 reply, 2 replies (API), 3 task, 4 standup, 5 direct message in `team`;
+// 6 mention, 7 task, 8 replies in a direct message in `side`; 9 review.
+
+/// The list of the notification centre (UL-670): what may be shown, and when it is read.
+@MainActor
+struct NotificationCenterTests {
+    private func holdList(_ world: NotificationWorld) { world.server.holds = { $0.hasPrefix(list) } }
+
+    /// [cause] takes rows away: they stay in their places without text, one read follows, and its answer names them again.
+    private func takes(_ expected: [Int], _ cause: (NotificationWorld) async -> Void) async {
+        let world = NotificationWorld()
+        await world.open()
+        #expect(world.hidden.isEmpty && world.rows.count == 10)
+        let (ids, before) = (world.rows.map(\.id), world.server.count(list))
+        holdList(world)
+        await cause(world)
+        #expect(await until { world.server.isHeld(list) })
+        #expect(world.hidden == expected)
+        #expect(world.rows.map(\.id) == ids)
+        #expect(expected.allSatisfy { world.rows[$0].target == nil && world.rows[$0].place == nil })
+        world.server.release()
+        #expect(await until { world.hidden.isEmpty })
+        #expect(await world.settle())
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    @Test func aRefusedChannelTakesItsRowsUntilALaterRead() async {
+        // Whoever heard it, also of another workspace. The review may have been seen through it.
+        await takes([6, 9]) { $0.directory.noteRefused(ops, askedAt: 0) }
+        await takes([6, 9]) { await $0.event(#"["channel:removed",{"channelIds":["\#(ops)"]}]"#) }
+    }
+
+    @Test func aChannelRemovedOnScreenIsBackWithTheLists() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.directory.forget(channels: [api.uppercased()])
+        #expect(world.hidden == [2, 9])
+        // The answer names it, and the chats do not know it yet.
+        #expect(await until { world.hidden == [2] && world.isStill })
+        await world.directory.load(workspace: "team")
+        #expect(await until { world.hidden.isEmpty && world.isStill })
+    }
+
+    @Test func aRefusedProjectTakesItsChannelsTasksAndReminders() async {
+        await takes([0, 1, 3, 4, 9]) { world in
+            let ticket = world.directory.requestTicket()!
+            world.directory.projectLost("WEB", ticket)
+        }
+        // Nobody knows the project of the channel of a workspace that is not on screen.
+        await takes([6, 7, 9]) { await $0.event(#"["project:removed",{"workspaceSlug":"side","projectKey":"OPS"}]"#) }
+    }
+
+    @Test func aRefusedWorkspaceTakesAllOfIt() async {
+        await takes([6, 7, 8, 9]) { world in
+            world.directory.workspaceRefused(to: world.directory.ticket(for: "side")!, askedAt: 0)
+        }
+    }
+
+    @Test func aTaskRefusedToTheTaskScreenTakesItsRow() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead["/tasks/WEB-1"] = refusal(403, "task.read_forbidden")
+        world.server.instead["/projects/WEB/tasks"] = refusal(403, "task.read_forbidden")
+        holdList(world)
+        world.directory.tasks?.show(TaskRoute(projectKey: "WEB", taskKey: "WEB-1"), in: UUID(), window: world.window)
+        await world.directory.tasks?.readCard(TaskRoute(projectKey: "WEB", taskKey: "WEB-1")).value
+        #expect(await until { world.hidden == [0, 1, 3, 4, 9] })
+    }
+
+    @Test func aRefusalOfAnEarlierVisitCounts() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.holds = { $0.contains("/tasks/WEB-1") }
+        let read = world.directory.tasks!.readCard(TaskRoute(projectKey: "WEB", taskKey: "WEB-1"))
+        #expect(await until { world.server.isHeld("/tasks/WEB-1") })
+        world.workspaces.enter("side")
+        world.directory.enter(workspace: "side")
+        holdList(world)
+        world.server.release("/tasks/WEB-1", as: refusal(403, "task.read_forbidden"))
+        await read.value
+        #expect(await until { world.hidden.contains(3) })
+    }
+
+    @Test func listsThatLackAPlaceTakeItsRows() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.server.lost["a"] = [api]
+        await world.directory.load(workspace: "team")
+        #expect(world.hidden == [2, 9])
+        #expect(await until { world.server.isHeld(list) })
+        world.server.holds = { _ in false }
+        world.server.release()
+        // The server says the same, and the channel itself too. Back in the lists, the row is read again.
+        #expect(await until { world.hidden == [2] && world.isStill })
+        world.server.lost["a"] = []
+        await world.directory.load(workspace: "team")
+        #expect(await until { world.hidden.isEmpty })
+    }
+
+    @Test func aLossOfALaterListCountsForAPageOnItsWay() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        world.server.lost["a"] = [api]
+        await world.directory.load(workspace: "team")
+        world.server.lost["a"] = []
+        await world.directory.load(workspace: "team")
+        world.server.release()
+        #expect(await until { world.server.held.count == 1 && world.server.count(list) >= 3 })
+        #expect(world.hidden == [2, 9])
+        world.server.release()
+        #expect(await until { world.hidden.isEmpty })
+    }
+
+    @Test func anAnswerAskedBeforeALossNamesNothing() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        let before = world.server.count(list)
+        world.directory.noteRefused(ops, askedAt: 0)
+        world.server.release()
+        #expect(await until { world.server.count(list) == before + 1 && world.server.isHeld(list) })
+        #expect(world.hidden == [6, 9])
+        world.server.release()
+        #expect(await until { world.hidden.isEmpty })
+        #expect(await world.settle())
+        // One read for the loss, not one for each time it was looked at.
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    @Test func anEventIsNoRead() async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = ["side/OPS"]
+        await world.open()
+        #expect(world.hidden == [6, 7])
+        world.server.lost["a"] = []
+        holdList(world)
+        let before = world.server.count(list)
+        for name in ["project:added", "project:changed"] {
+            await world.event(#"["\#(name)",{"workspaceSlug":"side","projectKey":"OPS"}]"#)
+        }
+        #expect(await until { world.server.isHeld(list) })
+        #expect(world.hidden == [6, 7])
+        world.server.release()
+        #expect(await until { world.hidden.isEmpty })
+        // With nothing hidden nothing is asked.
+        await world.event(#"["project:added",{"workspaceSlug":"side","projectKey":"OPS"}]"#)
+        await world.event(#"["channel:changed",{"workspaceSlug":"side","channelId":"\#(ops)"}]"#)
+        #expect(await world.settle())
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    @Test func aRepositoryThatOthersSeeNowTakesTheReviews() async {
+        await takes([9]) {
+            await $0.event(#"["task:pull-requests:changed",{"workspaceSlug":"side","projectKey":"OPS","taskKeys":null}]"#)
+        }
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        await world.event(#"["task:pull-requests:changed",{"workspaceSlug":"side","projectKey":"OPS","taskKeys":["OPS-1"]}]"#)
+        #expect(world.hidden.isEmpty && !world.center.isReading)
+    }
+
+    /// The channel's own screen is closed until its next read, and so is the row.
+    @Test func whatIsClosedOnScreenStaysHidden() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead["/api/channels/\(web)"] = refusal(404, "channel.not_found")
+        let feed = world.directory.feed(for: web, authorID: NotificationPlaces.me)!
+        feed.noteRefused()
+        #expect(await until { world.hidden == [0, 1] && world.isStill })
+        #expect(world.directory.isClosed(web))
+        world.server.instead = [:]
+        await world.directory.retryClosed(feed)
+        #expect(await until { world.hidden.isEmpty })
+    }
+
+    // MARK: the connection
+
+    @Test func afterAConnectOldRowsStayTwoSeconds() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.directory.noteDisconnected()
+        world.directory.noteReconnected()
+        #expect(await until { world.server.isHeld(list) })
+        #expect(world.rows.count == 10)
+        #expect(await until { world.clock.waiting >= 1 })
+        world.clock.advance(by: .milliseconds(1_999))
+        await quiet(rounds: 4)
+        #expect(world.rows.count == 10)
+        world.clock.advance(by: .milliseconds(1))
+        #expect(await until { world.center.rows == nil })
+        #expect(world.center.isReading && !world.center.couldNotLoad)
+        // The late answer is a good one.
+        world.server.release()
+        #expect(await until { world.rows.count == 10 })
+    }
+
+    @Test func aGoodAnswerInTimeKeepsTheRows() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.directory.noteReconnected()
+        #expect(await world.settle())
+        world.clock.advance(by: .seconds(5))
+        await quiet(rounds: 4)
+        #expect(world.rows.count == 10)
+    }
+
+    @Test(arguments: [503, 429, 403, NotificationServer.offline]) func aFailedReadAfterAConnectTakesTheRowsAtOnce(status: Int) async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead[list] = status == 403 ? refusal(403, "auth.email_unverified") : (status, "{}")
+        world.directory.noteReconnected()
+        #expect(await until { world.center.rows == nil && world.center.couldNotLoad })
+        world.server.instead = [:]
+        // An event brings nothing back.
+        await world.event(#"["project:added",{"workspaceSlug":"side","projectKey":"OPS"}]"#)
+        #expect(world.center.rows == nil && world.center.couldNotLoad)
+        world.center.refresh()
+        #expect(await until { world.rows.count == 10 && !world.center.failed })
+    }
+
+    @Test func withoutAConnectionTheRowsStayUntilAReadFails() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.directory.noteDisconnected()
+        world.clock.advance(by: .seconds(600))
+        await quiet(rounds: 4)
+        #expect(world.rows.count == 10)
+        world.server.instead[list] = (NotificationServer.offline, "")
+        world.center.refresh()
+        #expect(await until { world.center.rows == nil && world.center.couldNotLoad })
+    }
+
+    @Test func connectedAFailedRefreshKeepsTheRowsAndSaysSo() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead[list] = (503, "{}")
+        await world.center.refreshed()
+        #expect(world.center.failed && world.rows.count == 10 && !world.center.couldNotLoad)
+        // Found to answer again, the server is asked once more.
+        world.server.instead = [:]
+        world.directory.catchUpCompleted()
+        #expect(await until { !world.center.failed && world.isStill })
+    }
+
+    @Test func anAnswerAskedBeforeAConnectIsNotUsed() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        world.directory.noteReconnected()
+        #expect(await until { world.server.held.count == 2 })
+        world.server.release(as: (503, "{}"))
+        await quiet(rounds: 4)
+        #expect(world.rows.count == 10 && !world.center.failed)
+        world.server.release()
+        #expect(await world.settle())
+        #expect(world.rows.count == 10)
+    }
+
+    @Test func offScreenNothingIsAskedAndAConnectDropsTheRows() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.directory.windowClosed(world.window)
+        let before = world.server.count(list)
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(world.hidden == [6, 9])
+        world.directory.noteReconnected()
+        #expect(world.center.rows == nil && !world.center.isReading)
+        await quiet(rounds: 4)
+        #expect(world.server.count(list) == before)
+        world.center.appear(in: world.window)
+        #expect(await until { world.rows.count == 10 && world.hidden.isEmpty })
+    }
+
+    // MARK: accounts
+
+    @Test func anAnswerToAnEarlierSignInShowsNothing() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.store([.review], for: "b")
+        holdList(world)
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        let old = world.center!
+        world.signIn("b")
+        #expect(old.rows == nil && !old.isLive)
+        world.show()
+        #expect(world.center !== old && world.center.rows == nil)
+        #expect(await until { world.server.held.count == 2 })
+        world.server.release()
+        await quiet(rounds: 4)
+        #expect(old.rows == nil && world.center.rows == nil)
+        world.server.release()
+        #expect(await until { world.rows.count == 1 })
+        // The one that is left says nothing to the new one.
+        old.appear(in: world.window)
+        old.refresh()
+        #expect(!old.isReading && old.rows == nil)
+    }
+
+    // MARK: pages
+
+    private func many(_ count: Int) -> [StoredNotification.About] { Array(repeating: .mention(channel: ops), count: count) }
+
+    @Test func olderPagesHaveNoDoublesAndNoGaps() async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        let ids = world.server.items["a"]!.reversed().map(\.id)
+        #expect(world.rows.map(\.id) == Array(ids.prefix(3)) && world.center.hasOlder)
+        // Two that are newer, of one moment, come before the next page.
+        world.store(many(2))
+        world.center.showOlder()
+        #expect(await until { world.rows.map(\.id) == Array(ids.prefix(6)) })
+        // All pages that are here are read again, and the next one goes on from there.
+        world.center.refresh()
+        let now = world.server.items["a"]!.reversed().map(\.id)
+        #expect(await until { world.rows.map(\.id) == Array(now.prefix(6)) })
+        world.center.showOlder()
+        #expect(await world.settle())
+        world.center.showOlder()
+        #expect(await until { world.rows.map(\.id) == now && !world.center.hasOlder })
+        // There is nothing to ask for.
+        let before = world.server.asked.count
+        world.center.showOlder()
+        #expect(!world.center.isReadingOlder && world.server.asked.count == before)
+    }
+
+    @Test func aFailedOlderPageKeepsWhatIsHere() async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        world.server.instead["cursor="] = (503, "{}")
+        world.center.showOlder()
+        #expect(await until { world.center.olderFailed && world.isStill })
+        #expect(world.rows.count == 3 && !world.center.failed && world.center.hasOlder)
+        world.server.instead = [:]
+        world.center.showOlder()
+        #expect(await until { world.rows.count == 6 && !world.center.olderFailed })
+    }
+
+    @Test func anOlderPageGoesWithTheRowsItFollows() async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        world.directory.noteReconnected()
+        #expect(await world.settle())
+        holdList(world)
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        world.center.showOlder()
+        world.directory.noteReconnected()
+        #expect(await until { world.server.held.count == 2 && world.clock.waiting >= 1 })
+        world.clock.advance(by: .seconds(2))
+        #expect(await until { world.center.rows == nil && !world.center.isReadingOlder })
+        world.server.release()
+        world.server.release()
+        #expect(await until { world.rows.count == 3 && world.isStill })
+    }
+
+    /// After a 429 no read goes out at the connect, so the reader's two presses meet the two seconds.
+    @Test func aPressThatWaitedForADroppedOlderPageGoesOut() async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        world.server.instead[list] = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":60000}"#)
+        await world.center.refreshed()
+        world.server.instead = [:]
+        holdList(world)
+        world.directory.noteReconnected()
+        world.center.showOlder()
+        #expect(await until { world.server.isHeld("cursor=") && world.clock.waiting >= 3 })
+        world.center.refresh()
+        #expect(world.server.held.count == 1 && world.rows.count == 3)
+        world.clock.advance(by: .seconds(2))
+        #expect(await until { world.server.held.count == 2 })
+        #expect(world.center.rows == nil && !world.center.isReadingOlder)
+        // The dropped page says nothing.
+        world.server.release("cursor=")
+        await quiet(rounds: 3)
+        #expect(world.center.rows == nil)
+        world.server.release()
+        #expect(await until { world.rows.count == 3 && world.isStill })
+    }
+
+    // MARK: limits
+
+    @Test func afterA429NothingIsAskedByItself() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead[list] = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":60000}"#)
+        world.center.refresh()
+        #expect(await until { world.center.failed && world.isStill })
+        world.server.instead = [:]
+        let before = world.server.count(list)
+        world.directory.noteRefused(ops, askedAt: 0)
+        await quiet(rounds: 4)
+        #expect(world.server.count(list) == before && world.hidden == [6, 9])
+        #expect(await until { world.clock.waiting >= 1 })
+        world.clock.advance(by: .seconds(60))
+        #expect(await until { world.hidden.isEmpty && !world.center.failed })
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    @Test func thePersonsPressGoesOutAfterA429() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead[list] = (429, "{}")
+        world.center.refresh()
+        #expect(await until { world.center.failed && world.isStill })
+        world.server.instead = [:]
+        world.center.refresh()
+        #expect(await until { !world.center.failed && world.isStill })
+    }
+
+    @Test func aReadWithoutAnAnswerEnds() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) && world.clock.waiting >= 1 })
+        world.clock.advance(by: NotificationCenterStore.pageLimit)
+        #expect(await until { world.center.failed && world.isStill })
+        world.server.release()
+        await quiet(rounds: 4)
+        #expect(world.center.failed)
+    }
+
+    /// Only reads go out: a row is unread as the server says, until UL-1004.
+    @Test func lookingMarksNothing() async {
+        let world = NotificationWorld()
+        await world.open()
+        await world.tap(0)
+        #expect(world.opening.opened == 1 && world.server.asked.allSatisfy { $0.hasPrefix("GET ") })
+    }
+}

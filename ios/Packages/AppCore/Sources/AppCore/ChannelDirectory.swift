@@ -130,6 +130,9 @@ public final class ChannelDirectory {
     /// workspace's store, for the sign-in only.
     private var unsavedTasks: [String: UnsavedTasks] = [:]
 
+    /// The notification centre (UL-670) is of the sign-in, not of a workspace.
+    @ObservationIgnored private var keptNotifications: NotificationCenterStore?
+
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
 
@@ -152,6 +155,8 @@ public final class ChannelDirectory {
     /// The other person of each direct message, by channel id, while active in the workspace.
     private var directPeers: [String: String] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
+    /// The direct messages and groups that something else than a list has told of: see `expect`.
+    @ObservationIgnored private var expected: [String: SavedMessage.ChannelKind] = [:]
     /// The thread open in each window (UL-599). An entry goes with its channel.
     private var shownThreads: [UUID: ThreadTarget] = [:]
     /// The socket is down: also for a feed made meanwhile.
@@ -325,6 +330,46 @@ public final class ChannelDirectory {
         return conversations.first { $0.id.lowercased() == id }?.title
     }
 
+    /// Goes to the workspace at once, for whoever opens something in it with nothing awaited in between. The shell loads the
+    /// lists once it has followed.
+    func enter(workspace slug: String) {
+        guard workspaceSlug != slug else { return }
+        // A load of the workspace that is left changes nothing any more.
+        generation += 1
+        begin(slug)
+    }
+
+    private func begin(_ slug: String) {
+        guard workspaceSlug != slug else { return }
+        // Never show one workspace's channels under another's name.
+        scope += 1
+        listedProjects = []
+        listedConversations = []
+        retireSavedState()
+        retireFeeds()
+        conversationNames = [:]
+        conversationMembers = [:]
+        directPeers = [:]
+        listSources = [:]
+        ledgers = [:]
+        dropWantedReload()
+        archivedChannels = []
+        listedChannels = [:]
+        search?.retire()
+        search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
+        workspaceSlug = slug
+        tasks?.retire()
+        tasks = requestTicket().flatMap { ticket in
+            unsavedTasks(for: slug).map { TaskStore(directory: self, ticket: ticket, unsaved: $0) }
+        }
+        presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
+        search?.onRefused = workspaceRefused()
+        search?.watch = refusalWatch
+        if followsPresence { presence?.load() }
+        loadedSlug = nil
+        loadFailure = nil
+    }
+
     /// True when the lists are at least as new as this request. A load that a newer one replaced
     /// says false while that one is still under way, and for good once its workspace or session has
     /// ended: what another one's lists answered is not its success.
@@ -341,35 +386,7 @@ public final class ChannelDirectory {
         defer { if started == generation { lostChannels.ask() } }
         let askedAt = SavedOrder.next()
         let requestedAt = eventClock
-        if workspaceSlug != slug {
-            // Never show one workspace's channels under another's name.
-            scope += 1
-            listedProjects = []
-            listedConversations = []
-            retireSavedState()
-            retireFeeds()
-            conversationNames = [:]
-            conversationMembers = [:]
-            directPeers = [:]
-            listSources = [:]
-            ledgers = [:]
-            dropWantedReload()
-            archivedChannels = []
-            listedChannels = [:]
-            search?.retire()
-            search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
-            workspaceSlug = slug
-            tasks?.retire()
-            tasks = requestTicket().flatMap { ticket in
-                unsavedTasks(for: slug).map { TaskStore(directory: self, ticket: ticket, unsaved: $0) }
-            }
-            presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
-            search?.onRefused = workspaceRefused()
-            search?.watch = refusalWatch
-            if followsPresence { presence?.load() }
-            loadedSlug = nil
-            loadFailure = nil
-        }
+        begin(slug)
         let startedScope = scope
         do {
             let client = self.client
@@ -558,11 +575,15 @@ public final class ChannelDirectory {
             // this list `canCreateChannel` says just that, a row in `project_members`; the web reads it so. Channels
             // that are not read were refused with a 404: after any other failure, or late, no lists come at all.
             let joined = loadedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
+            let answeredAt = channels.values.map(\.answeredAt).reduce(
+                max(projectsAnsweredAt, directAnsweredAt, groupsAnsweredAt), max)
             tasks?.listed(
                 projects: Set(listed.map(\.key)), joined: Set(joined), channels: listedIDs, lost: Set(lost.map { $0.lowercased() }),
-                askedAt: askedAt,
-                answeredAt: channels.values.map(\.answeredAt).reduce(
-                    max(projectsAnsweredAt, directAnsweredAt, groupsAnsweredAt), max))
+                askedAt: askedAt, answeredAt: answeredAt)
+            if isLetIn {
+                notifications?.listed(
+                    slug, projects: Set(listed.map(\.key)), joined: Set(joined), channels: listedIDs, answeredAt: answeredAt)
+            }
             savedMessagesList?.forget(
                 channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
                     switch source {
@@ -674,6 +695,7 @@ public final class ChannelDirectory {
     /// The channels of the project were not found, to whichever load. Lists that are used say the rest.
     private func projectNotFound(_ projectKey: String, _ ticket: RequestTicket?) {
         guard let ticket, isSameSignIn(ticket) else { return }
+        notifications?.projectLost(projectKey, in: ticket.slug)
         unsavedTasks[ticket.slug]?.store?.doubt(projectKey)
     }
 
@@ -692,8 +714,8 @@ public final class ChannelDirectory {
         if outbox != nil, unsent == nil { return nil }
         let feed = MessageFeed(
             client: client, workspaceSlug: workspaceSlug, channelID: id, authorID: authorID,
-            conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
-            conversationIsGroup: listedConversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
+            conversationNames: conversationNames[id] ?? (expected[id] == nil ? nil : [:]), conversationMembers: conversationMembers[id],
+            conversationIsGroup: listedConversations.first { $0.id.lowercased() == id }?.isGroup ?? (expected[id] == .group),
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
             saved: savedStore(for: id), outbox: unsent, uploads: uploads,
             tasks: tasks?.unsaved.ledger, clock: clock,
@@ -710,6 +732,7 @@ public final class ChannelDirectory {
             guard let self else { return }
             refused[id] = refusal.map { Refusal(heard: $0.heard) }
             guard let refusal else { return }
+            notifications?.channelsLost([id])
             // A list that was asked for later has named the channel: one more tells what holds now.
             if namedAt[id] ?? 0 > refusal.asked, !isClosingAll { settleCounts() }
         }
@@ -767,6 +790,7 @@ public final class ChannelDirectory {
         shownThreads[window] = nil
         for feed in feeds.values { feed.windowClosed(window) }
         tasks?.windowClosed(window)
+        notifications?.disappear(in: window)
     }
 
     /// The socket went down. Every feed learns it, also one whose channel is not listed now: it may be
@@ -774,6 +798,7 @@ public final class ChannelDirectory {
     func noteDisconnected() {
         disconnected = true
         eventsStopped()
+        notifications?.disconnected()
         lostChannels.noteDisconnected()
         for feed in feeds.values { feed.noteDisconnected() }
     }
@@ -784,6 +809,7 @@ public final class ChannelDirectory {
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
         tasks?.refresh()
+        notifications?.connected()
     }
 
     /// Connected, and `presence:changed` is handled from here on.
@@ -796,6 +822,7 @@ public final class ChannelDirectory {
     /// `followPresence`; after that one, this is a retry that is through.
     func catchUpCompleted() {
         if followsPresence { presence?.retry() }
+        notifications?.recovered()
     }
 
     /// The events stopped: nobody is known to be online, or to type.
@@ -906,6 +933,7 @@ public final class ChannelDirectory {
     /// first: once it has succeeded the channel goes as one that was left.
     public func noteRefused(_ channelID: String, askedAt moment: Int) {
         let id = channelID.lowercased()
+        notifications?.channelsLost([id])
         guard leavesOut[id] == nil else {
             return heldRefusals[id] = (max(heldRefusals[id]?.asked ?? 0, moment), SavedOrder.next())
         }
@@ -1007,7 +1035,9 @@ public final class ChannelDirectory {
     /// Whichever visit asked: the moments tell what came later. Of a workspace that is not on screen only that is kept, for
     /// what waits to be sent there, through any number of switches.
     private func workspaceRefused(_ slug: String, askedAt: Int, by source: RefusalSource = .other) {
-        guard let word = unsavedTasks(for: slug)?.workspace.refuse(askedAt: askedAt), slug == workspaceSlug else { return }
+        guard let word = unsavedTasks(for: slug)?.workspace.refuse(askedAt: askedAt) else { return }
+        notifications?.workspaceLost(slug)
+        guard slug == workspaceSlug else { return }
         search?.workspaceWasRefused()
         savedMessagesList?.workspaceWasRefused()
         isClosingAll = true
@@ -1304,6 +1334,7 @@ public final class ChannelDirectory {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
         tasks?.channelsLost(lost)
+        notifications?.channelsLost(lost)
         // Before the profile nobody has what is unsent: `askAboutLostChannels` does it then.
         if let outbox = outbox?() { outbox.forget(channels: lost, leftAt: leftAt) } else { lostBeforeProfile.formUnion(lost) }
         listedChannels = listedChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
@@ -1516,6 +1547,74 @@ public final class ChannelDirectory {
     /// `project:removed` of a workspace that is not on screen: something may wait to be sent there.
     func projectRemoved(_ projectKey: String, elsewhere slug: String) {
         unsavedTasks[slug]?.shut(projectKey, reason: .projectGone)
+        notifications?.projectLost(projectKey, in: slug)
+    }
+
+    // MARK: the notification centre (UL-670)
+
+    /// It, if this sign-in has opened it.
+    private var notifications: NotificationCenterStore? {
+        keptNotifications.flatMap { $0.signIn == sessionClient.signIn ? $0 : nil }
+    }
+
+    /// Made once for the sign-in; nil when nobody is signed in.
+    public func notificationCenter() -> NotificationCenterStore? {
+        if let notifications { return notifications }
+        keptNotifications?.retire()
+        keptNotifications = sessionClient.signIn.map { signIn in
+            NotificationCenterStore(
+                signIn: signIn, client: client, clock: clock, projectOf: { [weak self] in self?.projectKey(of: $0) },
+                isShut: { [weak self] in self?.isShut($0) == true })
+        }
+        if disconnected { notifications?.disconnected() }
+        if let workspaceSlug, loadedSlug == workspaceSlug, !isRefused {
+            notifications?.listed(
+                workspaceSlug, projects: Set(listedProjects.map(\.key)),
+                joined: Set(listedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)),
+                channels: listedIDs, answeredAt: SavedOrder.next())
+        }
+        return notifications
+    }
+
+    /// Closed on screen. Of another workspace only the moments count: nothing would open it here before a visit.
+    private func isShut(_ place: NotificationPlace) -> Bool {
+        guard let slug = place.slug, slug == workspaceSlug else { return false }
+        if isRefused { return true }
+        if case .channel(let id, _, _) = place { return isClosed(id) }
+        return false
+    }
+
+    func projectLost(_ projectKey: String, _ ticket: RequestTicket) {
+        if isSameSignIn(ticket) { notifications?.projectLost(projectKey, in: ticket.slug) }
+    }
+
+    func noteMayBeBack() { notifications?.mayBeBack() }
+    func noteRepositoriesChanged() { notifications?.repositoriesChanged() }
+
+    /// For a request about another workspace than the one on screen.
+    func ticket(for slug: String) -> RequestTicket? {
+        sessionClient.signIn.map { RequestTicket(signIn: $0, scope: scope, slug: slug, client: client) }
+    }
+
+    /// The server refused a task or its project to a request of [ticket], in whichever workspace.
+    func taskRefused(_ route: TaskRoute, _ failure: TaskFailure, askedAt: Int, _ ticket: RequestTicket) {
+        guard isSameSignIn(ticket), failure.isLoss else { return }
+        let store = ticket.slug == workspaceSlug ? tasks : nil
+        guard failure != .taskGone else { return store?.takeAway(route, .taskGone, askedAt: askedAt) ?? () }
+        projectLost(route.projectKey, ticket)
+        if let store {
+            store.projectRefused(route.projectKey, failure, askedAt: askedAt)
+        } else {
+            unsavedTasks[ticket.slug]?.shut(route.projectKey, reason: failure, askedAt: askedAt)
+        }
+    }
+
+    /// A channel is about to open that no list may have named yet. Without its people the feed of a conversation would be
+    /// taken for one of a project channel; the lists bring them.
+    func expect(_ channelID: String, _ kind: SavedMessage.ChannelKind) {
+        let id = channelID.lowercased()
+        if kind.isConversation { expected[id] = kind }
+        if loadedSlug == workspaceSlug, !listedIDs.contains(id) || unavailable.contains(id) { requestReload() }
     }
 
     /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
@@ -1769,6 +1868,8 @@ public final class ChannelDirectory {
         groupAttempts = [:]
         channelCreations.clear()
         (homes, apart) = ([:], [:])
+        keptNotifications?.retire()
+        keptNotifications = nil
     }
 
     /// No workspace: nothing to list. The sign-in goes on, and with it what is not saved of the tasks: the
@@ -1802,7 +1903,7 @@ public final class ChannelDirectory {
     /// A view can still hold a dropped feed, and its marks can be under way.
     private func retireFeeds() {
         for feed in feeds.values { feed.retire() }
-        feeds = [:]
+        (feeds, expected) = ([:], [:])
         shownThreads = [:]
         unavailable = []
         removed = []

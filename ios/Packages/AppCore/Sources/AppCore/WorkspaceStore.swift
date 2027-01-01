@@ -163,6 +163,8 @@ public final class WorkspaceStore {
     private var generation = 0
     /// `generation` before the newest search that changed the list: a load from then or earlier knows less.
     private var outdated = 0
+    /// Counts what the user chose.
+    private var choices = 0
     /// Bumped by reset only: a workspace created or joined before a sign-out is not the next user's.
     private var scope = 0
 
@@ -269,9 +271,21 @@ public final class WorkspaceStore {
 
     /// Opens [slug] if it is one of the user's; otherwise reloads the list once (just joined).
     public func select(_ slug: String) async {
+        choices += 1
+        let mine = choices
         if !workspaces.contains(where: { $0.slug == slug }) { await load() }
-        guard workspaces.contains(where: { $0.slug == slug }) else { return }
+        // Another one was chosen during the load.
+        if mine == choices { enter(slug) }
+    }
+
+    /// The same at once; false when [slug] is not in the list. Also of the one that is open: an older wish that still waits
+    /// does not take it back.
+    @discardableResult
+    func enter(_ slug: String) -> Bool {
+        guard workspaces.contains(where: { $0.slug == slug }) else { return false }
+        choices += 1
         setCurrent(slug)
+        return true
     }
 
     public func create(name: String, slug: String) async -> WorkspaceFailure? {

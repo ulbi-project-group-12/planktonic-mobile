@@ -469,6 +469,7 @@ public final class TaskStore {
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
         guard failure.isLoss, failure != .taskGone else { return }
         guard isLive else {
+            directory?.projectLost(projectKey, ticket)
             unsaved.store?.readDoubted(projectKey)
             return
         }
