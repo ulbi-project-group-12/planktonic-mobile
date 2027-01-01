@@ -298,8 +298,9 @@ public final class LostTexts {
     }
 
     /// A request with it goes out. While the texts cannot be read, one of them may still wait in its record, and be sent again.
+    /// What was refused in that time is forgotten also later: the next sign-in would believe it.
     func noteAsked(_ key: String) {
-        guard stored == nil, !retired else { return }
+        guard stored == nil || refused.contains(key), !retired else { return }
         refused.remove(key)
         asked.insert(key)
         onAsked(key, false)

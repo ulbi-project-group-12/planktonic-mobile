@@ -1081,6 +1081,27 @@ struct LostTextsTests {
         #expect(files.load().map(\.isUnsent) == [true])
     }
 
+    /// What was refused while the lost texts could not be read is forgotten once it is sent again, also after they can be.
+    @Test func aRefusalIsNotKeptOverANewerTry() async throws {
+        let device = await started()
+        device.startFaults.hideLost = true
+        await device.restart()
+        device.startFaults = .init()
+        await device.app.directory.load(workspace: "team")
+        let id = try await write("text", on: device)
+        device.app.storage.faults.withLock { $0.hideLost = false }
+        device.app.session.outbox?.saveDrafts()
+        await device.server.fail([.answerLost], in: general)
+        #expect(device.app.session.outbox?.prepareRetry(id, in: general) == true)
+        device.app.session.outbox?.startSending(in: general)
+        #expect(await until { await device.server.posts.count == 2 && device.app.unsent().map(\.delivery) == [.failed] })
+        await remove(on: device)
+        #expect(try lost(device).shown.map(\.mayBeSent) == [true])
+        await device.app.forceOut()
+        await device.app.signIn("ada")
+        #expect(try lost(device).shown.map(\.mayBeSent) == [true])
+    }
+
     /// Refused in an earlier run: still sure, as the device has the proof. Also over a session that the server ended.
     @Test(arguments: [false, true], [false, true]) func aRefusalOfAnEarlierRunIsSure(reply: Bool, ended: Bool) async throws {
         let device = await started()
