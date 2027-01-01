@@ -40,7 +40,6 @@ final class NotificationCount {
 
     /// Something may have changed it.
     func want(isAsked: Bool = false) {
-        guard isLive else { return }
         isWanted = true
         if isAsked {
             self.isAsked = true
@@ -52,11 +51,9 @@ final class NotificationCount {
 
     /// At once. A request of before the connect may hang on the connection that is gone, and its answer says nothing.
     func connected() {
-        guard isLive else { return }
         isConnected = true
         request?.cancel()
         request = nil
-        endWait()
         (isWanted, nextPause) = (true, Self.firstPause)
         ask()
     }

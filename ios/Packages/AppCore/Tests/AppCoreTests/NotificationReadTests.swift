@@ -157,6 +157,80 @@ struct NotificationReadTests {
         #expect(await until { world.directory.unreadNotifications == 9 })
     }
 
+    /// A good answer makes the pause short again.
+    @Test func theRepeatsBeginAnewAfterAnAnswer() async {
+        let world = await world()
+        for _ in 0..<2 {
+            world.server.instead[number] = (503, "{}")
+            world.store([.review])
+            world.deliver()
+            await world.pass()
+            await world.pass(.seconds(10))
+            let before = asks(world)
+            world.server.instead = [:]
+            await world.pass(.seconds(19))
+            #expect(asks(world) == before)
+            await world.pass(.seconds(1))
+            #expect(asks(world) == before + 1)
+        }
+        #expect(world.directory.unreadNotifications == 12)
+    }
+
+    /// An event during a request that fails does not make its repeat come sooner.
+    @Test func anEventDuringARequestThatFailsWaitsForTheRepeat() async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) })
+        world.store([.review])
+        world.deliver()
+        world.server.holds = { _ in false }
+        world.server.release(number, as: (503, "{}"))
+        let before = asks(world)
+        await world.pass(.seconds(9))
+        #expect(asks(world) == before)
+        await world.pass(.seconds(1))
+        #expect(asks(world) == before + 1 && world.directory.unreadNotifications == 11)
+    }
+
+    /// Each press would put it off.
+    @Test func morePressesDoNotDelayTheRequest() async {
+        let world = await world()
+        let before = asks(world)
+        world.center.refresh()
+        await world.pass(.milliseconds(200))
+        world.center.refresh()
+        await world.pass(.milliseconds(100))
+        #expect(asks(world) == before + 1)
+    }
+
+    /// The pause of another request ends while one for the number is still out, and an event came meanwhile.
+    @Test func theEndOfAPauseStartsNoSecondRequest() async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) })
+        world.server.instead[NotificationServer.read] = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":5000}"#)
+        world.center.markRead(world.rows[0].id)
+        await quiet(rounds: 12)
+        let before = asks(world)
+        await world.pass(.seconds(6))
+        #expect(asks(world) == before && world.server.held.count { $0.path == number } == 1)
+    }
+
+    /// Only the list was told to wait, and nothing has changed the number.
+    @Test func theEndOfAPauseAsksNothingThatNobodyWants() async {
+        let world = await world()
+        world.server.instead[list] = slow
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(await until { world.center.failed })
+        world.server.instead = [:]
+        let before = (asks(world), world.server.count(list))
+        world.directory.noteMayBeBack()
+        await world.pass(.seconds(60))
+        #expect(asks(world) == before.0 && world.server.count(list) == before.1 + 1)
+    }
+
     @Test func withoutAnAnswerTheRequestEnds() async {
         let world = await world()
         world.server.holds = { $0 == number }

@@ -153,7 +153,7 @@ public final class NotificationCenterStore {
     /// Here or further down.
     public var hasUnread: Bool { (count.value ?? 0) > 0 || loaded?.contains(where: isUnread) == true }
     /// Something that the reader wanted to mark as read is still unread.
-    public var readFailed: Bool { readAllFailed || loaded?.contains { isUnread($0) && failedMarks.contains($0.shown.id) } == true }
+    public var readFailed: Bool { readAllFailed || loaded?.contains { failedMarks.contains($0.shown.id) } == true }
 
     private func isUnread(_ row: Row) -> Bool { row.shown.isUnread && !marking.contains(row.shown.id) }
 
