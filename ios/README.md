@@ -286,8 +286,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
 - **A late refusal of a project** (UL-1111): one that was asked for before an answer that let the reader in. In "Projects"
   it closes nothing and what is open is read again (below). In "My work" the tasks of the project, and the mentions that
   may be of it, go as soon as any refusal of it is heard, however old, and whether or not something of it is open
-  (`TaskStore.doubt`): of two answers nobody knows which one the server gave last. One read of each half follows, after the
-  project's own reads, and only an answer asked after the refusal brings the rows back. If that read fails the half says
+  (`TaskStore.doubt`): of two answers nobody knows which one the server gave last. So does a refusal to a request of an earlier
+  visit to the workspace, and a channel list that is not found in a load of the lists that is not used; not one to another
+  sign-in. One read of each half follows, after the project's own reads (`MyWorkStore.holdCut`), and only an answer asked after the refusal brings the rows back. If that read fails the half says
   so, the rows stay away, and the next one is that of a reconnect, an event or the reader.
 - **One way to a task:** `AppNavigation.open(task:)`. Plaques, mentions and links are to call it. A link from
   outside the app does not open a task yet (UL-992).
@@ -303,7 +304,9 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   section says "Workspace not found". One project: lists that lack it, that show a workspace admin outside it
   (`canCreateChannel`) or whose channel list is a 404, and a refusal of its pickers, a save, a new task or a new channel,
   since who may read tasks may do all of these. `workspace.not_found` to any of these is of the whole workspace and closes it
-  at once (`TaskStore.isOfWorkspace`); a read that hears it of a workspace already refused is not asked again by itself. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
+  at once (`TaskStore.isOfWorkspace`); a read that hears it of a workspace already refused is not asked again by itself. One that hears it twice while the other
+  reads let the reader in is not started by itself either, until lists, a reconnect, an event or the reader ask
+  (`refusedReads`): what it would bring says "try again" meanwhile. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
   `impersonation.`; for the whole workspace too, `ChannelDirectory.isRefusal`), being offline, a timeout or a 5xx.
   Everything has the moment its question was **asked**: after a refusal only an answer to a later question shows
   anything, and a refusal older than what is on screen only has it read again. An event is no answer: the task it brings

@@ -685,9 +685,10 @@ public final class SavedMessagesList {
     /// After a 403 or 404 of the workspace nothing shows that was not read later.
     @discardableResult
     private func refuse(_ error: any Error, readAt: Int) -> Bool {
-        guard !retired, MessageFeed.closesChannel(error) else { return false }
+        guard MessageFeed.closesChannel(error) else { return false }
+        // Also of an earlier visit.
         onRefused(readAt)
-        guard landedAt < readAt else { return false }
+        guard !retired, landedAt < readAt else { return false }
         (rows, nextCursor, loadedPages) = (nil, nil, 0)
         return true
     }

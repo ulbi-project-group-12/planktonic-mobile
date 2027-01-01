@@ -216,6 +216,13 @@ public final class TaskStore {
         case card(TaskRoute)
         case columns(String)
         case people(String)
+
+        var project: String {
+            switch self {
+            case .list(let project), .columns(let project), .people(let project): project
+            case .card(let route): route.projectKey
+            }
+        }
     }
 
     public let workspaceSlug: String
@@ -252,6 +259,9 @@ public final class TaskStore {
     @ObservationIgnored private var rechecked: Set<String> = []
     /// Found gone, and the lists were asked for it: not once more, until `begin`.
     @ObservationIgnored private var askedLists: Set<String> = []
+    /// How often each read was refused the workspace while the reader was in it for all others, since `begin`. Twice, and it
+    /// is not started by itself: the others would let the reader in and have it asked for again without end.
+    @ObservationIgnored private var refusedReads: [Read: Int] = [:]
     /// The lists that `askLists` waits for.
     @ObservationIgnored private var ownLists = 0
     @ObservationIgnored private var returns: [String: Int] = [:]
@@ -273,8 +283,9 @@ public final class TaskStore {
         workspaceSlug = ticket.slug
         myWork = MyWorkStore(directory: directory, ticket: ticket)
         unsaved.store = self
-        myWork.onRefused = { [weak directory] askedAt in
-            directory?.workspaceRefused(to: ticket, askedAt: askedAt, by: .myWork)
+        myWork.onRefused = { [weak directory, weak self] askedAt in
+            // Of an earlier visit: the one on screen has yet to hear it.
+            directory?.workspaceRefused(to: ticket, askedAt: askedAt, by: self?.isLive == true ? .myWork : .other)
         }
         myWork.onLetIn = { [weak self] askedAt in self?.letIn(askedAt: askedAt) }
     }
@@ -425,6 +436,7 @@ public final class TaskStore {
     public func reopen(_ projectKey: String?) {
         guard isLive, isRefused, reading.isEmpty else { return }
         if let projectKey, lists[projectKey] == nil { lists[projectKey] = ProjectList() }
+        begin()
         readOpen()
     }
 
@@ -432,10 +444,7 @@ public final class TaskStore {
     /// read tasks may also do all the rest there, so it is of the project. [listsFollow]: the caller reads the lists.
     func projectRefused(_ projectKey: String, _ failure: TaskFailure, askedAt: Int, listsFollow: Bool = false) {
         guard isLive else { return }
-        if isOutdated(projectKey, askedAt: askedAt) {
-            if unsaved.closed[projectKey] == nil { read(projectKey) }
-            return doubt(projectKey)
-        }
+        if isOutdated(projectKey, askedAt: askedAt) { return readDoubted(projectKey) }
         askAnew(projectKey, reason: failure, askedAt: askedAt)
         rechecked.insert(projectKey)
         // Nothing is open of it: a read has to tell all the same.
@@ -448,9 +457,14 @@ public final class TaskStore {
 
     /// The refusal of a read or a save whose answer is not used, as the workspace was refused, or the project lost, after it was
     /// asked for. It still says that the reader is out of the project, unless something asked later let them in. The
-    /// project can be open all the same, when only the task was lost.
+    /// project can be open all the same, when only the task was lost. Of a read of an earlier visit the store on screen
+    /// hears it: it has asked for everything later, so nothing closes.
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
-        guard isLive, failure.isLoss, failure != .taskGone else { return }
+        guard failure.isLoss, failure != .taskGone else { return }
+        guard isLive else {
+            unsaved.store?.readDoubted(projectKey)
+            return
+        }
         guard isOutdated(projectKey, askedAt: askedAt) || block(of: projectKey) != nil else {
             return projectRefused(projectKey, failure, askedAt: askedAt)
         }
@@ -466,9 +480,17 @@ public final class TaskStore {
     /// A refusal of the project was heard that does not close it here, as something asked later let the reader in, or is
     /// closed already. Of two answers nobody knows which one the server gave last: "My work", which may be all there is of
     /// the project, shows its rows again from a later answer only (UL-1111). The caller has started the project's reads.
-    private func doubt(_ projectKey: String) {
+    func doubt(_ projectKey: String) {
+        guard isLive else { return }
         myWork.projectLost(projectKey, rereads: false)
         readMyWork(after: projectKey)
+    }
+
+    /// The same, and what is open of the project is read again, unless it is closed already.
+    private func readDoubted(_ projectKey: String) {
+        guard isLive else { return }
+        if unsaved.closed[projectKey] == nil { read(projectKey) }
+        doubt(projectKey)
     }
 
     /// True when the server refused the whole workspace to a request about a part of it: that closes all of it, also if
@@ -482,8 +504,11 @@ public final class TaskStore {
     /// The same of a read of this store. Of a workspace that is known to be refused it has told what it can, and ends: each
     /// such word has the other reads asked again, and they would go round.
     private func isOfWorkspace(_ error: any Error, askedAt: Int, by read: Read) -> Bool {
+        guard ChannelDirectory.namesWorkspace(error) else { return false }
         let wasRefused = isRefused
-        guard isOfWorkspace(error, askedAt: askedAt) else { return false }
+        // Before it is told: that starts the reads.
+        if !wasRefused { refusedReads[read, default: 0] += 1 }
+        _ = isOfWorkspace(error, askedAt: askedAt)
         if wasRefused { wanted.remove(read) }
         return true
     }
@@ -530,13 +555,7 @@ public final class TaskStore {
         for key in edits.keys { held.insert(String(key.prefix { $0 != "-" })) }
         held.formUnion(unsaved.createsIn)
         held.formUnion(unsaved.ledger.shownProjects)
-        for read in reading.keys {
-            switch read {
-            case .list(let project): held.insert(project)
-            case .card(let route): held.insert(route.projectKey)
-            case .columns(let project), .people(let project): held.insert(project)
-            }
-        }
+        for read in reading.keys { held.insert(read.project) }
         return held
     }
 
@@ -545,7 +564,8 @@ public final class TaskStore {
     /// The reader, an event or lists from elsewhere ask of the project, or of all of them: what is refused from now on
     /// has one more round of reads that start by themselves.
     private func begin(_ projectKey: String? = nil) {
-        guard let projectKey else { return (rechecked, askedLists) = ([], []) }
+        guard let projectKey else { return (rechecked, askedLists, refusedReads) = ([], [], [:]) }
+        refusedReads = refusedReads.filter { $0.key.project != projectKey }
         rechecked.remove(projectKey)
         askedLists.remove(projectKey)
     }
@@ -715,9 +735,10 @@ public final class TaskStore {
     private func readMyWork(after projectKey: String) {
         let reads = reads(of: projectKey)
         guard !reads.isEmpty else { return myWork.readCut() }
+        myWork.holdCut()
         Task { [weak self] in
             for read in reads { await read.value }
-            self?.myWork.readCut()
+            self?.myWork.endHold()
         }
     }
 
@@ -744,6 +765,10 @@ public final class TaskStore {
     }
 
     private func start(_ read: Read) -> Task<Void, Never> {
+        guard refusedReads[read, default: 0] < 2 else {
+            giveUp(read)
+            return Task {}
+        }
         if let task = reading[read] {
             wanted.insert(read)
             return task
@@ -758,6 +783,18 @@ public final class TaskStore {
         }
         reading[read] = task
         return task
+    }
+
+    /// What it would bring is not loading any more: the screen offers to try again.
+    private func giveUp(_ read: Read) {
+        switch read {
+        case .list(let project):
+            if lists[project]?.failure == nil { lists[project]?.failure = .unavailable }
+        case .card(let route):
+            if cards[route.taskKey]?.failure == nil { cards[route.taskKey]?.failure = .unavailable }
+        case .columns(let project): columns[project, default: TaskChoices()].failure = .unavailable
+        case .people(let project): people[project, default: TaskChoices()].failure = .unavailable
+        }
     }
 
     private func perform(_ read: Read) async {

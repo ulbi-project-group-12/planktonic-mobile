@@ -222,18 +222,29 @@ struct MyWorkView: View {
         Text(title).font(.headline).textCase(nil).accessibilityAddTraits(.isHeader)
     }
 
-    /// A refresh that failed is said in the place of the title. Both are always laid out, so nothing below moves under a
-    /// finger when one takes the place of the other.
+    /// A refresh that failed is said in the place of the title. Both are always laid out and neither wraps, so nothing below
+    /// moves under a finger when one takes the place of the other, and the title stands over no gap. Where the text has no
+    /// room for one line its sign stands for it, and VoiceOver reads the text.
     private func header(
         _ title: LocalizedStringKey, failure: LocalizedStringKey, isFailed: Bool, retry: @escaping () -> Void
     ) -> some View {
         ZStack(alignment: .leading) {
-            header(title).opacity(isFailed ? 0 : 1).accessibilityHidden(isFailed)
+            header(title).lineLimit(1).opacity(isFailed ? 0 : 1).accessibilityHidden(isFailed)
             HStack(spacing: 12) {
-                Text(failure).font(.callout).textCase(nil).accessibilityAddTraits(.isHeader)
+                ViewThatFits(in: .horizontal) {
+                    Text(failure).lineLimit(1)
+                    Image(systemName: "exclamationmark.triangle").accessibilityLabel(Text(failure))
+                }
+                .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button("Try again", action: retry).font(.callout).textCase(nil).buttonStyle(.borderless)
+                Button(action: retry) {
+                    Text("Try again").lineLimit(1).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
             }
+            .font(.callout)
+            .textCase(nil)
             .opacity(isFailed ? 1 : 0)
             .disabled(!isFailed)
             .accessibilityHidden(!isFailed)

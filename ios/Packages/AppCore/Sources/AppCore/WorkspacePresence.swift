@@ -86,7 +86,11 @@ final class WorkspacePresence {
                 let body = try await ticket.client.workspaceGetPresence(path: .init(slug: ticket.slug)).ok.body.json
                 answer = Set(body.onlineUserIds.map { $0.lowercased() })
             } catch {
-                guard isWaited(number) else { return }
+                guard isWaited(number) else {
+                    // Nobody waits for the people now, but a refusal is of the whole workspace.
+                    if ChannelDirectory.isRefusal(error) { directory?.workspaceRefused(to: ticket, askedAt: askedAt) }
+                    return
+                }
                 let isServerBack = reading?.isServerBack == true
                 forget()
                 if ChannelDirectory.isRefusal(error) {

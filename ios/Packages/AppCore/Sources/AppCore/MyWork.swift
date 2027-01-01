@@ -133,6 +133,8 @@ public final class MyWorkStore {
     @ObservationIgnored private var mentionsCutAt = 0
     @ObservationIgnored private var tasksOwed = false
     @ObservationIgnored private var mentionsOwed = false
+    /// The losses whose projects are being read: what they have cut is asked for after that (`holdCut`).
+    @ObservationIgnored private var cutHolds = 0
     @ObservationIgnored private var mentionsRun: Task<Void, Never>?
     @ObservationIgnored private var mentionsWanted = false
     @ObservationIgnored private var moreWanted = false
@@ -360,12 +362,22 @@ public final class MyWorkStore {
     /// Asks again what the loss of a project has cut. A read that is out does it: if it was asked before the loss it asks
     /// once more by itself, also when it fails. Not so an older page.
     func readCut() {
+        guard cutHolds == 0 else { return }
         if tasksAreCut {
             if tasksRun == nil { readTasks() } else { tasksOwed = tasksOut < tasksCutAt }
         }
         if mentionsAreCut {
             if mentionsRun == nil || loadingMore { readMentions() } else { mentionsOwed = mentionsOut < mentionsCutAt }
         }
+    }
+
+    /// A project is lost, and its own reads are out: they may refuse it once more. Until `endHold` an answer here that lacks
+    /// something for a loss asks for no other one.
+    func holdCut() { cutHolds += 1 }
+
+    func endHold() {
+        cutHolds -= 1
+        readCut()
     }
 
     func taskLost(_ taskKey: String) {
@@ -452,9 +464,10 @@ public final class MyWorkStore {
         } catch {
             // Only our limit throws a bare `URLError`; the client wraps its own.
             if error is URLError {
-                Task { [weak self] in
+                // The store may be gone by then, with its visit.
+                Task { [weak self, onRefused] in
                     if case .failure(let late) = await request.result, Self.isRefusal(late) {
-                        self?.onRefused?(askedAt)
+                        onRefused?(askedAt)
                         self?.refuse(askedAt: askedAt, isOfOwnRead: false)
                     }
                 }
@@ -479,6 +492,13 @@ public final class MyWorkStore {
         readMentions()
     }
 
+    /// False: the answer is of an earlier visit, and is not used. If it refuses the workspace, the visit on screen hears that.
+    private func isHeard<Value>(_ answer: Result<Value, any Error>, askedAt: Int) -> Bool {
+        if isLive { return true }
+        if case .failure(let error) = answer, Self.isRefusal(error) { onRefused?(askedAt) }
+        return false
+    }
+
     /// The reader was let in by an answer to a question asked at [askedAt], but a refusal was heard before it came. If
     /// that was of an older question the access may be back: a later read tells.
     private func isDoubtful(_ askedAt: Int) -> Bool { askedAt > refusalAskedAt && askedAt < refusedAt }
@@ -498,7 +518,7 @@ public final class MyWorkStore {
         let result = await ask(askedAt: askedAt, by: clock.now + Self.limit) {
             try await client.taskListMine(path: .init(slug: slug)).ok.body.json.map { MyTask($0) }
         }
-        guard isLive else { return }
+        guard isHeard(result, askedAt: askedAt) else { return }
         switch result {
         case .success(let answer):
             guard askedAt > refusedAt else {
@@ -508,7 +528,7 @@ public final class MyWorkStore {
             let kept = answer.filter { !isLost($0, since: askedAt) }
             // Something was lost after the question: whether it is back is for a later answer to say.
             tasksAreCut = kept.count < answer.count
-            if tasksAreCut { tasksWanted = true }
+            if tasksAreCut, cutHolds == 0 { tasksWanted = true }
             tasksAskedAt = askedAt
             var seen: Set<String> = []
             tasks = kept.filter { seen.insert($0.id).inserted }
@@ -546,7 +566,8 @@ public final class MyWorkStore {
         var kept: [MyMention] = []
         for item in items {
             if isLost(item, since: askedAt) {
-                (mentionsAreCut, mentionsWanted) = (true, true)
+                mentionsAreCut = true
+                if cutHolds == 0 { mentionsWanted = true }
                 continue
             }
             if let change = changedMessages[item.messageID.lowercased()], change.at > askedAt {
@@ -570,7 +591,7 @@ public final class MyWorkStore {
         let end = clock.now + Self.limit
         repeat {
             let result = await page(after: cursor, askedAt: askedAt, by: end)
-            guard isLive else { return }
+            guard isHeard(result, askedAt: askedAt) else { return }
             switch result {
             case .success(let page):
                 guard isCurrentQuestion(askedAt) else {
@@ -605,7 +626,7 @@ public final class MyWorkStore {
         let askedAt = SavedOrder.next()
         mentionsOut = askedAt
         let result = await page(after: cursor, askedAt: askedAt, by: clock.now + Self.limit)
-        guard isLive else { return }
+        guard isHeard(result, askedAt: askedAt) else { return }
         switch result {
         case .success(let page):
             // A loss since took the list this page would go after.

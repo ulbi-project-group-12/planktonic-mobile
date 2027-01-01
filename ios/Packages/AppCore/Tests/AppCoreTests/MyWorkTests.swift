@@ -1399,6 +1399,7 @@ private actor ChaosServer {
     struct Held {
         let path: String
         let visit: Int
+        let person: Int
         let isEarly: Bool
         let early: (Int, String)
         let number: Int
@@ -1417,6 +1418,8 @@ private actor ChaosServer {
     var failing = 0
     var failsLists = false
     var visit = 0
+    /// Whose sign-in it is.
+    var person = 0
     /// Grows with each thing the test does. Requests of one round come in any order, whichever was asked first.
     var round = 0
     var isFree = false
@@ -1475,7 +1478,7 @@ private actor ChaosServer {
         let early = says(path, number)
         if isFree { return early }
         return await withCheckedContinuation {
-            held.append(Held(path: path, visit: visit, isEarly: number % 3 != 0, early: early, number: number, round: round, end: $0))
+            held.append(Held(path: path, visit: visit, person: person, isEarly: number % 3 != 0, early: early, number: number, round: round, end: $0))
         }
     }
 
@@ -1483,6 +1486,7 @@ private actor ChaosServer {
         let path: String
         let answer: (Int, String)
         let visit: Int
+        let person: Int
         let number: Int
         let round: Int
 
@@ -1490,8 +1494,7 @@ private actor ChaosServer {
         var isOfWorkspace: Bool { answer.1.contains("workspace.not_found") }
         /// The project that was refused, by a request of its own.
         var refusedProject: String? {
-            guard answer.1.contains("project.not_found") || answer.1.contains("task.read_forbidden"), !path.hasSuffix("/channels")
-            else { return nil }
+            guard answer.1.contains("project.not_found") || answer.1.contains("task.read_forbidden") else { return nil }
             return path.contains("/projects/WEB/") ? "WEB" : "API"
         }
     }
@@ -1503,7 +1506,7 @@ private actor ChaosServer {
         let answer = one.isEarly || one.early.0 == 503 ? one.early : says(one.path, one.number)
         one.end.resume(returning: answer)
         round += 1
-        return Gone(path: one.path, answer: answer, visit: one.visit, number: one.number, round: one.round)
+        return Gone(path: one.path, answer: answer, visit: one.visit, person: one.person, number: one.number, round: one.round)
     }
 }
 
@@ -1522,6 +1525,7 @@ private final class WorkChaos {
     private var store: MyWorkStore?
     private var retired: [MyWorkStore] = []
     private var visit = 0
+    private var person = 0
     private var log: [String] = []
     /// The number of the last request that went out before the loss was heard: of a project, a channel, a message, or
     /// of all ("").
@@ -1609,14 +1613,14 @@ private final class WorkChaos {
         guard let gone = await server.release(pick(1000), path) else { return }
         log.append("\(gone.path.replacingOccurrences(of: base, with: "")) \(gone.status)")
         await quiet()
-        guard gone.visit == visit, let store else { return }
+        // However old its question is, and whichever visit it is of (UL-1111). Only another person's says nothing.
+        guard gone.person == person, let store else { return }
         if gone.isOfWorkspace {
-            // Of a channel list it is heard once the other ones of its load have ended.
-            if !gone.path.hasSuffix("/channels") { note([""], before) }
+            note([""], before)
             (refusedNumber, refusedRound) = (max(refusedNumber, gone.number), max(refusedRound, gone.round))
         }
-        // However old its question is (UL-1111).
         if let project = gone.refusedProject { note([project], before) }
+        guard gone.visit == visit else { return }
         // A read of "My work" was let in, and all refusals are of older questions: nobody is left with "not found".
         if gone.status == 200, gone.number > givenUpNumber, gone.round > refusedRound,
             [tasksPath, mentionsPath].contains(gone.path) || gone.path == olderPath && isOlderPage
@@ -1720,8 +1724,8 @@ private final class WorkChaos {
             load()
         case 20 where pick(3) == 0:
             log.append("another account")
-            visit += 1
-            await server.update { $0.visit += 1 }
+            (visit, person) = (visit + 1, person + 1)
+            await server.update { ($0.visit, $0.person) = ($0.visit + 1, $0.person + 1) }
             tokens.save(SessionTokens(accessToken: "b\(visit)", refreshToken: "s\(visit)"))
             directory.reset()
             load()

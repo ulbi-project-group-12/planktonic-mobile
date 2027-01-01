@@ -403,7 +403,7 @@ public final class ChannelDirectory {
             }
 
             let projectsOutcome = await projectList
-            let channelsOutcome = await outcome(of: started, askedAt, rest, ticket) { try await withThrowingTaskGroup(
+            let channelsOutcome = await outcome(of: started, askedAt, rest, ticket, tellsItself: true) { try await withThrowingTaskGroup(
                 of: ProjectList.self
             ) { group in
                 for (index, project) in try projectsOutcome.get().0.enumerated() {
@@ -422,9 +422,15 @@ public final class ChannelDirectory {
                                 filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState),
                                 askedAt: askedAt, answeredAt: answeredAt, isRead: true)
                         } catch let error where error.apiError?.status == 404 && !Self.namesWorkspace(error) {
-                            // Deleted, or the membership ended, since the project list: skip it.
+                            // Deleted, or the membership ended, since the project list: skip it. Told at once, as these
+                            // lists may not be used: newer ones have come, or another one has failed.
+                            await self.projectNotFound(project.key, ticket)
                             return Self.skipped(index, askedAt, rest.isGivenUp ? askedAt : await self.noteAnswer())
-                        } catch let error where rest.isGivenUp && !Self.isRefusal(error) {
+                        } catch let error where Self.isRefusal(error) {
+                            // Here, as only the first failure of several lists leaves the group.
+                            await self.listRefused(of: rest.isGivenUp ? nil : started, askedAt, ticket)
+                            throw error
+                        } catch where rest.isGivenUp {
                             // Thrown, it would cancel the other projects' lists, and a refusal among them is all that
                             // is still waited for. A refusal itself may: one is enough.
                             return Self.skipped(index, askedAt, askedAt)
@@ -641,17 +647,17 @@ public final class ChannelDirectory {
         (index, [], [], [], [], askedAt, answeredAt, false)
     }
 
-    /// What became of a request of the list load number [load]. A refusal is told at once.
+    /// What became of a request of the list load number [load]. A refusal is told at once, unless the request [tellsItself].
     private func outcome<Answer: Sendable>(
-        of load: Int, _ askedAt: Int, _ rest: RestOfLists, _ ticket: RequestTicket?,
+        of load: Int, _ askedAt: Int, _ rest: RestOfLists, _ ticket: RequestTicket?, tellsItself: Bool = false,
         _ request: @escaping @Sendable () async throws -> Answer
     ) async -> Result<Answer, any Error> {
         let result = await rest.result(of: request) { [weak self] error in
-            await self?.failedLate(error, askedAt: askedAt, ticket)
+            if !tellsItself, Self.isRefusal(error) { await self?.listRefused(of: nil, askedAt, ticket) }
         }
         if let error = result.failure {
             if Self.isRefusal(error) {
-                if let ticket { workspaceRefused(to: ticket, askedAt: askedAt, by: load == generation ? .lists : .other) }
+                if !tellsItself { listRefused(of: load, askedAt, ticket) }
             } else if !Self.isCancellation(error) {
                 rest.oneFailed()
             }
@@ -659,10 +665,16 @@ public final class ChannelDirectory {
         return result
     }
 
-    /// A list that its load no longer waited for has failed. A refusal still counts, also when newer
-    /// loads have begun or come.
-    private func failedLate(_ error: any Error, askedAt: Int, _ ticket: RequestTicket?) {
-        if Self.isRefusal(error), let ticket { workspaceRefused(to: ticket, askedAt: askedAt) }
+    /// The workspace was refused to a list of the load number [load]; nil: that load no longer waited for it. It counts
+    /// also when newer loads have begun or come.
+    private func listRefused(of load: Int?, _ askedAt: Int, _ ticket: RequestTicket?) {
+        if let ticket { workspaceRefused(to: ticket, askedAt: askedAt, by: load == generation ? .lists : .other) }
+    }
+
+    /// The channels of the project were not found, to whichever load. Lists that are used say the rest.
+    private func projectNotFound(_ projectKey: String, _ ticket: RequestTicket?) {
+        guard let ticket, isSameSignIn(ticket) else { return }
+        unsavedTasks[ticket.slug]?.store?.doubt(projectKey)
     }
 
     private func noteAnswer() -> Int {
