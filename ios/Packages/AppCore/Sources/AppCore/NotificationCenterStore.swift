@@ -54,6 +54,12 @@ public final class NotificationCenterStore {
             case .repository: true
             }
         }
+        /// What both name.
+        func meet(_ other: Listing) -> Listing {
+            Listing(
+                projects: projects.intersection(other.projects), joined: joined.intersection(other.joined),
+                channels: channels.intersection(other.channels), answeredAt: max(answeredAt, other.answeredAt))
+        }
         func lacks(of earlier: Listing) -> Bool {
             !earlier.projects.isSubset(of: projects) || !earlier.joined.isSubset(of: joined)
                 || !earlier.channels.isSubset(of: channels)
@@ -96,6 +102,8 @@ public final class NotificationCenterStore {
     /// When the newest page that is here was asked for. What an event brings is shown no more than that page may be: it can have
     /// been written before a loss.
     @ObservationIgnored private var listedAt = 0
+    /// What all lists of a workspace have named since `listedAt`: a place can be gone and back before an older event tells of it.
+    @ObservationIgnored private var alwaysListed: [String: Listing] = [:]
     /// What events brought since the read that is out began: its answer may lack it.
     @ObservationIgnored private var heard: [NotificationRow] = []
     /// The places that rows were lost with.
@@ -255,6 +263,7 @@ public final class NotificationCenterStore {
         let before = listings[slug]?.last
         // A page on its way is compared with every one that came meanwhile, and so is the lookup of a tap.
         listings[slug] = (reading == nil && lookups.isEmpty ? [] : listings[slug] ?? []) + [listing]
+        alwaysListed[slug] = alwaysListed[slug]?.meet(listing) ?? listing
         if let before, listing.lacks(of: before) { repositoryLoss = answeredAt }
         let isBack = cut.contains { $0.slug == slug && listing.names($0) }
         cut.removeAll { $0.slug == slug && listing.names($0) }
@@ -285,6 +294,8 @@ public final class NotificationCenterStore {
         guard let slug = place.slug else { return at <= repositoryLoss }
         if at <= workspaceLosses[slug] ?? 0 { return true }
         if listings[slug]?.contains(where: { at <= $0.answeredAt && !$0.names(place) }) == true { return true }
+        // Only a row that an event brought is as old as the list.
+        if at == listedAt, alwaysListed[slug]?.names(place) == false { return true }
         let losses = projectLosses[slug] ?? [:]
         switch place {
         case .channel(let id, _, let isOfProject):
@@ -552,6 +563,9 @@ public final class NotificationCenterStore {
         olderFailed = false
         if !older {
             (failed, listedAt) = (false, askedAt)
+            alwaysListed = listings.compactMapValues { all in
+                all.filter { $0.answeredAt > askedAt }.reduce(nil) { $0?.meet($1) ?? $1 }
+            }
             doubt?.cancel()
             doubt = nil
         }

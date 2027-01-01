@@ -376,6 +376,34 @@ struct NotificationReadTests {
         #expect(await until { world.isStill && world.hidden.isEmpty })
     }
 
+    /// The lists lacked the channel once and have it again, and nothing here was of it: the event is from before that.
+    @Test(arguments: [true, false]) func aLateEventNamesNoPlaceThatWasGoneMeanwhile(duringRead: Bool) async {
+        let world = await world([.review])
+        world.store([.mention(channel: ops)])
+        world.server.holds = { $0.hasPrefix(list) }
+        if duringRead {
+            // Its answer lacks the row.
+            world.server.items["a"]!.removeLast()
+            world.center.refresh()
+            #expect(await until { world.server.isHeld(list) })
+            world.store([.mention(channel: ops)])
+            world.server.events["a"]!.removeLast()
+        }
+        for channels: Set<String> in [[ops], [], [ops]] {
+            world.center.listed("side", projects: ["OPS"], joined: ["OPS"], channels: channels, answeredAt: SavedOrder.next())
+        }
+        if duringRead {
+            world.server.release()
+            #expect(await until { world.isStill || world.server.isHeld(list) })
+        }
+        world.deliver()
+        #expect(world.rows.count == 2 && world.hidden.contains(0))
+        #expect(await until { world.server.isHeld(list) })
+        world.server.holds = { _ in false }
+        world.server.release()
+        #expect(await until { world.isStill && world.hidden.isEmpty })
+    }
+
     /// Only a read says whether the old rows still hold.
     @Test func anEventEndsNoDoubt() async {
         let world = await world()
