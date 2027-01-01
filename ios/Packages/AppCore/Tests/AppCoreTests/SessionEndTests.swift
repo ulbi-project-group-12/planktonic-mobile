@@ -130,7 +130,7 @@ struct SessionEndTests {
         await device.app.forceOut()
         await signIn("ada", on: device)
         await device.app.signOut()
-        #expect(!FileManager.default.fileExists(atPath: device.directory.path()))
+        #expect(!FileManager.default.fileExists(atPath: device.directory.path(percentEncoded: false)))
         await signIn("ada", on: device)
         #expect(shown(on: device).isEmpty)
     }
@@ -786,17 +786,17 @@ struct SessionEndTests {
         if let createdAt { fields["createdAt"] = createdAt }
         let file = device.directory.appending(path: "\(name).json")
         try JSONSerialization.data(withJSONObject: fields).write(to: file)
-        if locked { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path()) }
+        if locked { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path(percentEncoded: false)) }
         return name
     }
 
     private func unlock(_ id: String, on device: Device) throws {
         try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: "\(id).json").path())
+            [.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: "\(id).json").path(percentEncoded: false))
     }
 
     private func names(on device: Device) -> [String] {
-        (try? FileManager.default.contentsOfDirectory(atPath: device.directory.path())) ?? []
+        (try? FileManager.default.contentsOfDirectory(atPath: device.directory.path(percentEncoded: false))) ?? []
     }
 
     // MARK: what cannot be read is no evidence
@@ -807,7 +807,7 @@ struct SessionEndTests {
         let id = try #require(device.app.feed().enqueue("hers"))
         await device.app.forceOut()
         try FileManager.default.setAttributes(
-            [.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: "\(id).json").path())
+            [.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: "\(id).json").path(percentEncoded: false))
         await signIn("grace", on: device)
         _ = device.app.feed().enqueue("of Grace")
         await device.app.signOut()
@@ -968,7 +968,7 @@ struct SessionEndTests {
         }
         func lock(_ id: String) throws {
             try FileManager.default.setAttributes(
-                [.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: "\(id).json").path())
+                [.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: "\(id).json").path(percentEncoded: false))
         }
         // Whose an earlier sign-in was comes from its record, while that can be read.
         let earlier = try record("earlier")

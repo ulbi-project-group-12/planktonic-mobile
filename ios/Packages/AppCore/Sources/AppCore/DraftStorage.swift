@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Where a draft is written: the composer of a channel, or the reply field of one of its threads.
@@ -147,9 +146,7 @@ public struct DraftFiles: DraftStorage {
         folder = PrivateFolder(directory: directory)
     }
 
-    private static func hash(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
-    }
+    private static func hash(_ text: String) -> String { PrivateFolder.hash(text) }
 
     /// What the names of the person's files begin with, or of those in [channelID].
     private static func prefix(_ accountID: String, _ channelID: String?) -> String {

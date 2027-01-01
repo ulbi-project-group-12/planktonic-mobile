@@ -64,6 +64,11 @@ final class DeviceStorage: OutboxStorage {
         var notes = false
         /// No record can be read for now.
         var hide = false
+        /// The lost texts (UL-1105).
+        var lost = false
+        var hideLost = false
+        /// The next readings that fail, if not all do.
+        var hiddenLostReads = 0
     }
 
     let files: OutboxFiles
@@ -94,7 +99,12 @@ final class DeviceStorage: OutboxStorage {
     }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
-        guard life.step(), !faults.save, !fails() else { throw Broken() }
+        guard life.step() else { throw Broken() }
+        guard !faults.save, !fails() else {
+            // As `OutboxFiles.save` on a full disk: a file can still go.
+            if message.isUnsent != true, !faults.delete { files.dropProof(message.clientMsgId) }
+            throw Broken()
+        }
         try files.save(message)
         if faults.saveLate { throw Broken() }
     }
@@ -122,6 +132,23 @@ final class DeviceStorage: OutboxStorage {
     func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
         guard life.step(), !faults.withLock({ $0.notes }), !fails() else { throw Broken() }
         try files.saveLeaveNotes(notes)
+    }
+    func loadLost(of accountID: String) throws -> StoredLostTexts? {
+        let fails = faults.withLock { faults in
+            if faults.hideLost { return true }
+            guard faults.hiddenLostReads > 0 else { return false }
+            faults.hiddenLostReads -= 1
+            return true
+        }
+        guard !fails else { throw Broken() }
+        return try files.loadLost(of: accountID)
+    }
+    func saveLost(_ lost: StoredLostTexts) throws {
+        guard life.step(), !faults.withLock({ $0.lost }), !fails() else { throw Broken() }
+        try files.saveLost(lost)
+    }
+    func scanLost() -> (lost: [StoredLostTexts], complete: Bool) {
+        faults.withLock { $0.hideLost } ? ([], false) : files.scanLost()
     }
     func saveRevoked(_ revoked: RevokedMessages) throws {
         guard life.step(), !faults.withLock({ $0.revoke }), !fails(marks: true) else { throw Broken() }
@@ -833,9 +860,10 @@ final class Device {
     let server = OutboxServer()
     let clock = ManualClock()
     let keychain = DeviceTokens.Keychain()
-    nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
-    nonisolated let draftsDirectory = FileManager.default.temporaryDirectory.appending(path: "drafts-\(UUID().uuidString)")
-    nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
+    /// With a space, as "Application Support" on a device.
+    nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox \(UUID().uuidString)")
+    nonisolated let draftsDirectory = FileManager.default.temporaryDirectory.appending(path: "drafts \(UUID().uuidString)")
+    nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads \(UUID().uuidString)")
     let uploadNetwork = FakeUploadNetwork()
     /// Of the storage of the next runs, from its first access.
     var chaos: DeviceStorage.Chaos?
@@ -899,6 +927,11 @@ final class Device {
     var files: [StoredMessage] {
         OutboxFiles(directory: directory).load().sorted { $0.createdAt < $1.createdAt }
     }
+
+    /// What is told of lost channels (UL-1105).
+    var told: [String] { app.session.outbox?.lost.shown.map(\.text) ?? [] }
+    /// As if the device had lost a channel before UL-1105.
+    func forgetTold() { try? app.storage.files.saveLost(StoredLostTexts(accountId: World.ada, texts: [])) }
 
     /// The texts on the device, whoever wrote them.
     var drafts: [String] { DraftFiles(directory: draftsDirectory).scan().records.map(\.text).filter { !$0.isEmpty }.sorted() }

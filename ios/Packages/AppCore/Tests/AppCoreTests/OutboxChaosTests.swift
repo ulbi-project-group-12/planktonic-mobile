@@ -30,10 +30,10 @@ struct OutboxChaosTests {
             let chaos = chaos()
             device.app.storage.chaos.withLock { $0 = chaos }
         }
-        func names() -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: device.directory.path())) ?? []) }
+        func names() -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: device.directory.path(percentEncoded: false))) ?? []) }
         func me() -> String? { device.app.session.user?.id }
         func set(_ mode: Int, _ file: String) {
-            try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: device.directory.appending(path: file).path())
+            try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: device.directory.appending(path: file).path(percentEncoded: false))
         }
         /// What the device's note of a leave names, also while the app could not read it.
         func noted(_ channel: String) -> Set<String> {
@@ -147,7 +147,7 @@ struct OutboxChaosTests {
             case 18, 19: level = [0, 10, 40, 100].randomElement(using: &rng)!; log.append("chaos\(level)"); apply()
             case 20, 21:
                 if let f = names().filter({ $0.hasSuffix(".json") }).sorted().randomElement(using: &rng) {
-                    log.append("lock"); try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: f).path())
+                    log.append("lock"); try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: f).path(percentEncoded: false))
                 }
             case 24: // The clock is set back or ahead: what is there was written at another time.
                 log.append("clock")
@@ -164,7 +164,7 @@ struct OutboxChaosTests {
                     try? device.app.storage.files.save(moved)
                 }
             case 22:
-                for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
+                for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path(percentEncoded: false)) }
             case 25, 26: // The channel is taken away, and is back at once (UL-945).
                 guard let who = me(), !device.app.life.over else { break }
                 await device.settle()
@@ -240,7 +240,7 @@ struct OutboxChaosTests {
         }
         level = 0; apply()
         device.startFaults = .init()
-        for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
+        for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path(percentEncoded: false)) }
         await device.server.heal()
         device.keychain.locked.withLock { $0 = false }
         await device.restart(); await device.settle(); await check()

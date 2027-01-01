@@ -1297,12 +1297,15 @@ public final class ChannelDirectory {
     /// the unsent messages, and a feed made later sends nothing until a list names the channel. The saved-mark
     /// stores stay with the directory: writes the user already chose keep their order across a
     /// recreated feed, and the workspace's retirement still stops them on sign-out.
-    public func forget(channels: [String]) {
+    public func forget(channels: [String]) { forget(channels: channels, leftAt: nil) }
+
+    /// [leftAt]: as in `LostTexts.add`.
+    private func forget(channels: [String], leftAt: Int?) {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
         tasks?.channelsLost(lost)
         // Before the profile nobody has what is unsent: `askAboutLostChannels` does it then.
-        if let outbox = outbox?() { outbox.forget(channels: lost) } else { lostBeforeProfile.formUnion(lost) }
+        if let outbox = outbox?() { outbox.forget(channels: lost, leftAt: leftAt) } else { lostBeforeProfile.formUnion(lost) }
         listedChannels = listedChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
         search?.keepFilters(within: listedChannels)
@@ -1330,6 +1333,22 @@ public final class ChannelDirectory {
     func hasOnlyNewer(_ channelID: String) -> Bool {
         guard let removal = removedAt[channelID.lowercased()], removal.signIn == sessionClient.signIn else { return false }
         return removal.moment > sightings.lastRead(of: channelID)
+    }
+
+    /// What went with lost channels and is still to be told (UL-1105), of every workspace of the sign-in. Nil when nobody is
+    /// signed in.
+    public var lostTexts: LostTexts? { outbox?()?.lost }
+
+    /// The screen of a closed channel tells its own.
+    public func lostTexts(in channelID: String) -> [LostText] {
+        let id = channelID.lowercased()
+        return lostTexts?.shown.filter { $0.channelId == id } ?? []
+    }
+
+    /// The list tells the rest: all but those of [channelID], the one on screen beside it, if that screen tells them.
+    public func lostTexts(beside channelID: String?) -> [LostText] {
+        let id = channelID.flatMap { isClosed($0) && !isRefused ? $0.lowercased() : nil }
+        return lostTexts?.shown.filter { $0.channelId != id } ?? []
     }
 
     /// The channels to ask the server about, see `LostChannels`. A channel being left has its own question.
@@ -1460,9 +1479,9 @@ public final class ChannelDirectory {
 
     /// A leave of the group is about to be asked for: noted on the device first. Nil when the sign-in of
     /// [ticket] is over, whose leave goes nowhere.
-    func leaveBegan(_ channelID: String, _ ticket: RequestTicket) -> Outbox? {
+    func leaveBegan(_ channelID: String, _ ticket: RequestTicket, at moment: Int) -> Outbox? {
         guard isSameSignIn(ticket), let queue = outbox?() else { return nil }
-        queue.leaveBegan(channelID)
+        queue.leaveBegan(channelID, at: moment)
         return queue
     }
 
@@ -1708,10 +1727,11 @@ public final class ChannelDirectory {
     }
 
     /// The reader left the channel (UL-624, UL-620): what `channel:removed` removes, and the row at once.
-    /// The caller has just compared the `Membership`, with nothing awaited since, and reloads the lists.
-    func leftChannel(_ channelID: String) {
+    /// The caller has just compared the `Membership`, with nothing awaited since, and reloads the lists. [pressedAt]: when a
+    /// leave that a 204 confirmed was asked for.
+    func leftChannel(_ channelID: String, pressedAt: Int? = nil) {
         savedMessagesList?.forget(channels: [channelID])
-        forget(channels: [channelID])
+        forget(channels: [channelID], leftAt: pressedAt)
         let id = channelID.lowercased()
         listedConversations.removeAll { $0.id.lowercased() == id }
         listedProjects = listedProjects.map { project in

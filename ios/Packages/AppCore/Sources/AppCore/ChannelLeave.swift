@@ -98,7 +98,8 @@ public final class ChannelLeave {
         defer { leaving = false }
         leaveFailed = false
         unsentSince = nil
-        let queue = directory.leaveBegan(channelID, ticket)
+        let began = SavedOrder.next()
+        let queue = directory.leaveBegan(channelID, ticket, at: began)
         let hold = directory.holdRefusals(of: channelID, ticket)
         var asked = directory.membership(of: channelID)
         let post = await isInGroupAfterLeave()
@@ -117,7 +118,8 @@ public final class ChannelLeave {
             if inGroup == true { break }
             isPlainLeave = isPlainLeave && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         }
-        queue?.leaveEnded(channelID, readableAt: inGroup == true ? readAt : nil)
+        queue?.leaveEnded(
+            channelID, at: began, isLeft: post.accepted && inGroup != true, readableAt: inGroup == true ? readAt : nil)
         let refusedAt = directory.endHold(hold, of: channelID)
         guard directory.isSameSignIn(ticket) else { return }
         // From the last answer to the deletion nothing is awaited.
@@ -138,7 +140,8 @@ public final class ChannelLeave {
             if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             return await directory.reload()
         }
-        directory.leftChannel(channelID)
+        // The question named what was there at the press. Without a 204 the channel was lost, whoever did it.
+        directory.leftChannel(channelID, pressedAt: post.accepted ? began : nil)
         if navigation.channelID?.caseInsensitiveCompare(channelID) == .orderedSame {
             navigation.channelID = nil
         }

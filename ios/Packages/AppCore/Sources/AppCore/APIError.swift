@@ -131,6 +131,12 @@ extension Error {
     /// Whether the request was held back because it may not leave any more (`Departure`).
     var isHeldBack: Bool { ((self as? ClientError)?.underlyingError ?? self) is NotSentError }
 
+    /// Whether the server may have done what the request asked for: there was no clear answer.
+    var mayHaveWorked: Bool {
+        if neverLeft { return false }
+        return apiError.map { !(400..<500).contains($0.status) || $0.status == 408 } ?? true
+    }
+
     /// Whether the request cannot have reached the server: it was held back, or there was no connection to
     /// send it on.
     var neverLeft: Bool {

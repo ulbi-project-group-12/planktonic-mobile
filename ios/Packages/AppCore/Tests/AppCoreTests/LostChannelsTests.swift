@@ -150,7 +150,7 @@ struct LostChannelsTests {
             #expect(feed.uploads.items.count == (out ? 0 : 1))
         }
         if out {
-            let copies = try? FileManager.default.contentsOfDirectory(atPath: device.uploadsRoot.path())
+            let copies = try? FileManager.default.contentsOfDirectory(atPath: device.uploadsRoot.path(percentEncoded: false))
             #expect(copies?.isEmpty ?? true)
         }
         #expect(await device.server.leaves == 1)
@@ -709,7 +709,7 @@ struct LostChannelsTests {
     // MARK: what survives a restart (review of #93)
 
     private func lock(_ name: String, _ locked: Bool = true, on device: Device) throws {
-        let path = device.directory.appending(path: name).path()
+        let path = device.directory.appending(path: name).path(percentEncoded: false)
         try FileManager.default.setAttributes([.posixPermissions: locked ? 0 : 0o600], ofItemAtPath: path)
     }
 
@@ -726,8 +726,9 @@ struct LostChannelsTests {
         let device = try await world()
         _ = try #require(device.app.feed(group).enqueue("waiting"))
         switch stop {
-        case .afterTheNote: device.app.life.end(after: 1)
-        case .afterTheMark: device.app.life.end(after: 2)
+        // What is told of it comes first (UL-1105).
+        case .afterTheNote: device.app.life.end(after: 2)
+        case .afterTheMark: device.app.life.end(after: 3)
         case .diskRefuses: device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
         }
         await remove(group, on: device)
@@ -773,7 +774,7 @@ struct LostChannelsTests {
         await idle(device)
         #expect(await until { self.notes(device) == (out ? [] : [self.group]) })
         if out {
-            #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: waiting + ".json").path()))
+            #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: waiting + ".json").path(percentEncoded: false)))
         } else {
             #expect(try device.app.storage.files.loadLeaveNotes()?.channels[group] == [waiting])
             try lock(waiting + ".json", false, on: device)
@@ -818,7 +819,7 @@ struct LostChannelsTests {
         #expect(await until { await device.server.rows.map(\.key) == [elsewhere] })
         #expect(await device.server.posts.count == posts + 1)
         await load(device)
-        #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: "leaves.notes").path()))
+        #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: "leaves.notes").path(percentEncoded: false)))
         // From here on a message goes out after a restart as ever.
         let new = try #require(device.app.feed(general).enqueue("new"))
         await device.restart()
@@ -874,6 +875,8 @@ struct LostChannelsTests {
         #expect(!device.files.contains { $0.clientMsgId == waiting })
         #expect(device.files.contains { $0.clientMsgId == other })
         #expect(notes(device) == [general])
+        // Told without their texts (UL-1105).
+        #expect(device.app.session.outbox?.lost.shown.map(\.isUnread) == [true, true])
     }
 
     /// Readable again in the same run: their channel is asked about, what they owe goes, and what the author
@@ -886,6 +889,7 @@ struct LostChannelsTests {
         await remove(general, on: device)
         try await loseLeave(on: device)
         #expect(owed(device).count == 2)
+        device.forgetTold()
         try lock("leaves.notes", on: device)
         await device.restart(online: false)
         await device.app.session.refreshProfile()
@@ -935,9 +939,10 @@ struct LostChannelsTests {
         let device = try await world()
         let waiting = try #require(device.app.feed(group).enqueue("waiting"))
         let key = try #require(device.app.tokens.session?.key)
-        device.app.life.end(after: 1)
+        device.app.life.end(after: 2)
         await remove(group, on: device)
         #expect(owed(device).contains(waiting))
+        device.forgetTold()
         let posts = await device.server.posts.count
         let files = OutboxFiles(directory: device.directory)
         let flaky = FlakyNotes(files, failing: 2...4, deletes: false, marks: marks)

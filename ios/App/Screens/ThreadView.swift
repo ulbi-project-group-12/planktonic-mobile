@@ -202,7 +202,14 @@ private struct ThreadContent: View {
                 noteShown()
             }
             .scrollDismissesKeyboard(.interactively)
-            .overlay { if thread.root == nil { placeholder } }
+            .overlay {
+                // On iPad the closed channel beside it tells what was lost there.
+                if thread.root == nil, covers, feed.isClosed, !directory.isRefused {
+                    ClosedPlace(directory: directory, channelID: feed.channelID) { placeholder }
+                } else if thread.root == nil {
+                    placeholder
+                }
+            }
             .overlay(alignment: .bottom) {
                 if newCount > 0 {
                     pill(using: proxy)

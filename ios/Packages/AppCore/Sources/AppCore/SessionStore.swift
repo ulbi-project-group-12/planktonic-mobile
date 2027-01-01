@@ -185,6 +185,15 @@ public final class SessionStore {
     private var signInUser: String?
     /// "Sign out" was pressed: however the sign-in ends now, the person ended it (UL-875).
     private var signingOut = false
+    /// Lost texts of ended sign-ins that the device could not store (UL-1105), by person: given back to them, never shown to
+    /// another.
+    private var lostTexts: [String: [LostText]] = [:]
+    /// Of them and of those on the device, what the server turned out to have after the end of its sign-in, by person.
+    private(set) var heardLost: [String: Set<String>] = [:]
+    /// The same of what it turned out not to have.
+    private var refusedLost: [String: Set<String>] = [:]
+    /// What was sent while the lost texts could not be read, and by which sign-in last.
+    private var askedLost: [String: [String: String]] = [:]
     /// Where attachment downloads go; wiped with every sign-in and sign-out.
     private let attachmentsRoot: URL
     /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
@@ -607,7 +616,28 @@ public final class SessionStore {
             outbox?.retire()
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
-                draftStorage: draftStorage, clock: clock)
+                draftStorage: draftStorage, lost: lostTexts.removeValue(forKey: user.id.lowercased()) ?? [],
+                heardLost: heardLost[user.id.lowercased()] ?? [], refusedLost: refusedLost[user.id.lowercased()] ?? [],
+                askedLost: Set((askedLost[user.id.lowercased()] ?? [:]).keys), clock: clock)
+            outbox?.lost.onHeardLate = { [weak self, id = user.id.lowercased()] keys in
+                self?.heardLost[id, default: []].formUnion(keys)
+                self?.currentLost(of: id)?.hear(keys)
+            }
+            outbox?.lost.onRefusedLate = { [weak self, id = user.id.lowercased(), signIn = outbox?.signIn] key in
+                // A later sign-in sent it again: this answer is not about that.
+                guard let self, askedLost[id]?[key].map({ $0 == signIn }) ?? true else { return false }
+                refusedLost[id, default: []].insert(key)
+                currentLost(of: id)?.refuse(key)
+                return true
+            }
+            outbox?.lost.onAsked = { [weak self, id = user.id.lowercased(), signIn = outbox?.signIn] key, isRefused in
+                guard !isRefused else {
+                    self?.refusedLost[id, default: []].insert(key)
+                    return
+                }
+                self?.refusedLost[id]?.remove(key)
+                self?.askedLost[id, default: [:]][key] = signIn
+            }
             outbox?.onStoredLate = { [weak self] in self?.outbox?.confirmLate($0, in: $1) }
             // "Sign out" was pressed before the profile came: nothing is sent or shown any more.
             if signingOut { forgetUnsent() } else { outbox?.resume() }
@@ -623,13 +653,19 @@ public final class SessionStore {
         state = .signedIn(user)
     }
 
+    /// Nil for another person. During a sign-out the ended outbox is still the current one: it would only say the same again.
+    private func currentLost(of accountID: String) -> LostTexts? {
+        outbox.flatMap { $0.accountID.lowercased() == accountID && !$0.lost.retired ? $0.lost : nil }
+    }
+
     /// Nothing unsent is shown or sent after its sign-in. A sign-out by the person deletes their messages,
     /// even if no profile was ever loaded. If the server ended the session, they wait for the same person
     /// (UL-875). Another person's stay either way. The drafts do the same: the last words are written first, as of
     /// the sign-in that ends here.
     private func endOutbox() {
         if signingOut { forgetUnsent() } else { outbox?.saveDrafts() }
-        outbox?.retire(awaitingAnswers: !signingOut)
+        let (accountID, notStored) = (outbox?.accountID, outbox?.retire(awaitingAnswers: !signingOut) ?? [])
+        if let accountID, !notStored.isEmpty { lostTexts[accountID.lowercased(), default: []] += notStored }
         outbox = nil
         signingOut = false
         outboxStorage?.settle(signIn: nil)
@@ -642,6 +678,7 @@ public final class SessionStore {
         let accountID = outbox?.accountID ?? signInUser
         let (known, drafts) = (outbox?.clientMsgIds ?? [], outbox?.drafts.ids ?? [])
         outbox?.retire()
+        if let accountID { lostTexts[accountID.lowercased()] = nil }
         outboxStorage?.forget(signIn: signInKey, accountID: accountID, known: known, isOver: tokens.isOver)
         draftStorage?.forget(signIn: signInKey, accountID: accountID, known: drafts, isOver: tokens.isOver)
     }

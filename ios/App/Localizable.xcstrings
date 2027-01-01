@@ -8062,6 +8062,220 @@
           }
         }
       }
+    },
+    "You have lost access to a channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Один из каналов вам больше недоступен."
+          }
+        }
+      }
+    },
+    "What you wrote there is in the list of channels.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "То, что вы там написали, — в списке каналов."
+          }
+        }
+      }
+    },
+    "%lld messages of yours were not sent.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld message of yours was not sent."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld messages of yours were not sent."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не отправлено %lld ваше сообщение."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не отправлены %lld ваших сообщения."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не отправлено %lld ваших сообщений."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Не отправлено %lld ваших сообщения."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld messages of yours may not have been sent.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld message of yours may not have been sent."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld messages of yours may not have been sent."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ваше сообщение, возможно, не отправлено."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ваших сообщения, возможно, не отправлены."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ваших сообщений, возможно, не отправлено."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld ваших сообщения, возможно, не отправлено."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "The attached files were not sent.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикреплённые файлы не отправлены."
+          }
+        }
+      }
+    },
+    "The attached files may not have been sent.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикреплённые файлы, возможно, не отправлены."
+          }
+        }
+      }
+    },
+    "Your edit was not saved.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваша правка не сохранена."
+          }
+        }
+      }
+    },
+    "Your edit may not have been saved.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваша правка, возможно, не сохранена."
+          }
+        }
+      }
+    },
+    "Something you wrote there could not be read and was deleted.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Часть написанного там не удалось прочитать, она удалена."
+          }
+        }
+      }
+    },
+    "Show my text": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать мой текст"
+          }
+        }
+      }
+    },
+    "Copy my text": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать мой текст"
+          }
+        }
+      }
+    },
+    "Text copied.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст скопирован."
+          }
+        }
+      }
+    },
+    "Could not copy the text.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось скопировать текст."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

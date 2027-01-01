@@ -39,6 +39,23 @@ public struct MessageEdit: Equatable, Sendable {
     public internal(set) var readingLatest = false
     /// The newer copy could not be read: it can be asked for again.
     public internal(set) var latestFailed = false
+    /// What Save was last pressed on. Nil once the server has it.
+    var pressed: Press?
+
+    struct Press: Equatable, Sendable {
+        var key = UUID().uuidString
+        /// As it was typed: the field may have more since.
+        let text: String
+        let body: String
+        let version: Int
+        let at = SavedOrder.next()
+        /// It is out, or had no clear answer: the server may have it.
+        var mayBeSaved = true
+
+        func saved(_ messageID: String) -> LostText.Edit {
+            LostText.Edit(messageId: messageID, body: body, version: version)
+        }
+    }
 
     /// The body the server would get.
     public var body: String {
@@ -124,6 +141,10 @@ public final class MessageChanges {
     @ObservationIgnored private(set) var heard: [String: FeedMessage] = [:]
 
     @ObservationIgnored weak var target: (any ChangeTarget)?
+    /// Hears what became of a save whose channel was lost meanwhile.
+    @ObservationIgnored var lost: LostTexts?
+    /// The texts of each message that the server may have from a save without a clear answer, until one has succeeded.
+    @ObservationIgnored private var unclear: [String: Set<String>] = [:]
     /// The server refused the workspace to a read asked for at this moment.
     @ObservationIgnored var onWorkspaceRefused: @MainActor (Int) -> Void = { _ in }
     private let client: Client
@@ -272,19 +293,30 @@ public final class MessageChanges {
         current.latest = nil
         current.latestFailed = false
         current.saving = true
-        edit = current
         let id = current.messageID
         let base = current.baseVersion
+        let wasUnclear = unclear[id]?.contains(body) == true
+        let press = MessageEdit.Press(text: current.text, body: body, version: base)
+        current.pressed = press
+        edit = current
         pending[id] = .edit(body: body, markdown: MessageMarkdown(body), baseVersion: base)
         // Not that of a deletion begun since the edit was given up.
         defer { if pending[id] == nil { heard[id] = nil } }
         do {
             let answer = try await target.update(id, body: body, version: base)
+            lost?.hear([press.key])
+            unclear[id] = nil
             guard !retired else { return .superseded }
             pending[id] = nil
             if let message = answer.copy { target.take(message) }
             return finishSave(current.token, body: body, version: answer.version)
         } catch {
+            if error.mayHaveWorked {
+                unclear[id, default: []].insert(body)
+            } else if !wasUnclear {
+                lost?.refuse(press.key)
+                if edit?.pressed?.key == press.key { edit?.pressed?.mayBeSaved = false }
+            }
             guard !retired else { return .superseded }
             return await saveRefused(error, current, body: body)
         }
@@ -333,6 +365,7 @@ public final class MessageChanges {
             edit?.latestFailed = false
             edit?.original = body
             edit?.baseVersion = version
+            edit?.pressed = nil
         }
         return .saved
     }
@@ -370,6 +403,8 @@ public final class MessageChanges {
     func noteConfirmed(_ copy: FeedMessage) {
         if pending[copy.id] != nil { heard[copy.id] = copy.replacing(heard[copy.id]) }
         guard let current = edit, current.messageID == copy.id else { return }
+        // The server has what Save was pressed on: it is not lost with the channel.
+        if let press = current.pressed, !current.saving, press.saved(copy.id).isIn(copy) { edit?.pressed = nil }
         if copy.deletedAt != nil {
             edit = nil
             notice = .deletedWhileEditing
@@ -379,6 +414,19 @@ public final class MessageChanges {
             edit?.latest = copy
             edit?.latestFailed = false
         }
+    }
+
+    /// The open edit, if Save was pressed on it and the server is not known to have that text. What was typed since, or without
+    /// a press, is not told, as on Android.
+    func unsaved(in channelID: String, rootID: String? = nil, signIn: String) -> LostWork? {
+        guard let edit, let press = edit.pressed else { return nil }
+        let saved = press.saved(edit.messageID)
+        if let copy = confirmed(edit.messageID), saved.isIn(copy) { return nil }
+        return LostWork(
+            text: LostText(
+                key: press.key, channelId: channelID, rootId: rootID, signIn: signIn, text: press.text, edit: saved,
+                mayBeSent: press.mayBeSaved),
+            writtenAt: press.at)
     }
 
     private func confirmed(_ messageID: String) -> FeedMessage? {

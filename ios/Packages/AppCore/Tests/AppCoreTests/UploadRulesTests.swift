@@ -160,7 +160,7 @@ struct UploadRulesTests {
             #expect(kept != nil)
             #expect(storedFiles(root).count == 1)
             kept = nil
-            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path()).isEmpty)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false)).isEmpty)
         }
     }
 

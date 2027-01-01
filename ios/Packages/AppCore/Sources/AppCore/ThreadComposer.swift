@@ -70,6 +70,7 @@ public final class ThreadComposer: ComposerDraft {
         place = DraftPlace(channelID: channelID, rootID: rootID)
         changes = MessageChanges(client: client, inThreadOf: channelID, authorID: authorID)
         changes.target = self
+        changes.lost = outbox.lost
     }
 
     public var mentionCandidates: [MentionCandidate] { feed?.mentionCandidates(keeping: composerPicks) ?? [] }
@@ -85,7 +86,7 @@ public final class ThreadComposer: ComposerDraft {
         let body = prepareDraftForSend().trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, changes.edit == nil, MessageFeed.fits(body), let outbox else { return .refused }
         let added = outbox.addReply(
-            body, drafts: drafts.ids(at: place), to: rootID, in: channelID, evenIfNotStored: evenIfNotStored)
+            body, picks: mentionPicks, drafts: drafts.ids(at: place), to: rootID, in: channelID, evenIfNotStored: evenIfNotStored)
         guard let record = added else {
             drafts.renew(place)
             return .notStored
@@ -153,6 +154,7 @@ public final class ThreadComposer: ComposerDraft {
         guard canSend, canRetry(id), unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return }
         records[id]?.refused = nil
         outbox?.noteWriting(in: channelID)
+        outbox?.notePress(id)
         rearm()
         startSending()
     }
@@ -268,6 +270,7 @@ public final class ThreadComposer: ComposerDraft {
                 continue
             }
             let askedAt = SavedOrder.next()
+            outbox?.noteAsked(reply.id)
             do {
                 let request = { @Sendable [client, channelID, rootID] in
                     try await client.threadsCreate(
@@ -280,8 +283,10 @@ public final class ThreadComposer: ComposerDraft {
                 // In the feed of now, which may not be the one it was sent from.
                 if !retired { feed?.showOwn(ThreadReply(answer), rootID: rootID) }
             } catch where error.isHeldBack {
+                outbox?.noteFailed(reply.id, error)
                 continue
             } catch {
+                outbox?.noteFailed(reply.id, error)
                 if outbox?.noteReplyFailure(error, in: channelID) == true, limited != reply.id {
                     limited = reply.id
                 } else {
@@ -332,10 +337,17 @@ public final class ThreadComposer: ComposerDraft {
     @discardableResult
     func noteStored(_ message: FeedMessage) -> Bool {
         changes.noteConfirmed(message)
+        if changes.isOwn(message) {
+            outbox?.lost.hear([message])
+            outbox?.lost.hear([message.clientMsgId])
+        }
         guard changes.isOwn(message), unsent.contains(where: { $0.id == message.clientMsgId }) else { return false }
         settle(message.clientMsgId, in: outbox)
         return true
     }
+
+    /// As `MessageChanges.unsaved`.
+    func unsavedEdit(signIn: String) -> LostWork? { changes.unsaved(in: channelID, rootID: rootID, signIn: signIn) }
 
     /// The channel is open, for the first time or again after another workspace.
     func attach(to feed: MessageFeed) {
