@@ -1,5 +1,8 @@
 package app.mobile
 
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import android.app.Application
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.CompositionLocalProvider
@@ -203,7 +206,7 @@ class TasksWidthTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Couldn’t load the projects").assertExists()
+        compose.onNodeWithText("Couldn’t load the projects").assertExists().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
         compose.onNodeWithText("Try again").performClick()
         assertEquals(1, retries)
     }

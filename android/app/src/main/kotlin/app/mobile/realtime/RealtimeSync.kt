@@ -429,6 +429,11 @@ class RealtimeSync @Inject constructor(
         if (state == ConnectionState.CONNECTED) saved?.connected() else saved?.disconnected()
         if (state == ConnectionState.CONNECTED) mentions?.connected() else mentions?.disconnected()
         if (state == ConnectionState.CONNECTED) notifications?.connected() else notifications?.disconnected()
+        // For them the connect is [onConnected], which reads them.
+        if (state != ConnectionState.CONNECTED && state != ConnectionState.SYNCING) {
+            conversations.disconnected()
+            tasks?.disconnected()
+        }
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
@@ -451,7 +456,8 @@ class RealtimeSync @Inject constructor(
         var slug: String? = null
         step { slug = readListOfConnect() }
         val missesList = (answeredReads.value[slug] ?: 0) <= before
-        step { currentSlug()?.let { tasks?.refresh(it) } }
+        // Another workspace may have been opened meanwhile.
+        step { currentSlug()?.takeIf { it != slug }?.let { tasks?.refresh(it) } }
         listsServed.value = true
         // Also when that list could not be read.
         lostChannels.noteConnected()
@@ -466,13 +472,23 @@ class RealtimeSync @Inject constructor(
         val slug = try {
             currentSlug()
         } catch (error: Exception) {
+            if (error !is CancellationException) beginConnect(null)
             // Room could not say which list it is: the reload asks again, with a pause.
             askForList()
             throw error
-        } ?: return null
+        }
+        beginConnect(slug)
+        if (slug == null) return null
         coverRequests(listRequests.value)
         readList(slug)
         return slug
+    }
+
+    /** What the lists of the workspace [shown] and of the others have is from before this connect (UL-1122). The tasks are read beside the chats, which may take longer than the rows may wait. */
+    private fun beginConnect(shown: String?) {
+        conversations.connected(scope, shown)
+        tasks?.connected()
+        if (shown != null) tasks?.refresh(shown)
     }
 
     /** An event belongs to the account of its connection, and may still be in hand when that changes. */

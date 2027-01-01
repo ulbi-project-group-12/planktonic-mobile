@@ -118,6 +118,8 @@ data class ChatsUi(
     val closed: Set<String> = emptySet(),
     /** The server refuses the workspace (UL-1100): there are no [sections] then. */
     val isRefused: Boolean = false,
+    /** The list waits for a good read since a connect (UL-1122): that there are no [sections] says nothing. */
+    val isHidden: Boolean = false,
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
 
@@ -287,15 +289,20 @@ fun ChannelListPane(
                 }
                 if (chats.syncFailed) {
                     item(key = "sync-failed") {
-                        Text(
-                            stringResource(R.string.chats_sync_failed),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text(
+                                stringResource(R.string.chats_sync_failed),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                // The rows may have gone with it (UL-1122).
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                            if (chats.isHidden) TextButton(onClick = chats.onRefresh, enabled = !chats.refreshing) { Text(stringResource(R.string.action_retry)) }
+                        }
                     }
                 }
-                if (chats.sections.isEmpty()) {
+                // Nothing is known of a hidden list, and below such an item its failure would come above the screen.
+                if (chats.sections.isEmpty() && !chats.isHidden) {
                     item(key = "empty") {
                         Box(Modifier.fillParentMaxSize()) {
                             if (!chats.refreshing) Message(stringResource(R.string.chats_empty))

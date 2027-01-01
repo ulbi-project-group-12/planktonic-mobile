@@ -351,7 +351,8 @@ private fun ProjectListFailure(onRetry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(stringResource(R.string.task_projects_load_failed), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+        // The projects may have gone with it (UL-1122).
+        Text(stringResource(R.string.task_projects_load_failed), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
     }
 }

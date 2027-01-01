@@ -12,6 +12,7 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.MessageEntity
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.realtime.UnconfirmedRows
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
 import app.mobile.tasks.isRefusal
@@ -92,7 +93,7 @@ data class SavedNotice(val channelId: String, val kind: Kind, val fromList: Bool
  * that is "not known". Nothing from before a removal from the channel or its refusal counts ([bar]).
  *
  * A message has one request out at a time. The last wish of the reader shows at once in the feed and goes out after it.
- * The list keeps a row until the server has removed it.
+ * The list keeps a row until the server has removed it. After a connect its rows go by [UnconfirmedRows].
  */
 @Singleton
 class SavedRepository @Inject constructor(
@@ -200,6 +201,14 @@ class SavedRepository @Inject constructor(
     private val channels = mutableMapOf<String, Channel>()
     private var listing: Listing? = null
     private var isListShown = false
+    private val unconfirmed = UnconfirmedRows { isDue ->
+        change {
+            if (!isDue()) return@change
+            listing?.drop()
+            // What waited for an older page that went with them.
+            listing?.let(::readOn)
+        }
+    }
 
     /** The sign-in that all this is of. */
     private var owner = signIns.current
@@ -290,6 +299,7 @@ class SavedRepository @Inject constructor(
             list.bar = refusedAt
             if (list.reading?.let { it.at < refusedAt } == true) list.reading = null
             list.drop()
+            list.copies.clear()
             list.failed = false
             list.isOutdated = true
         }
@@ -298,11 +308,14 @@ class SavedRepository @Inject constructor(
         if (list.reading == null) wantList()
     }
 
+    /** A whole read that is out goes on, and its answer may be older than [Listing.copies]. */
     private fun Listing.drop() {
+        unconfirmed.settle()
+        // It goes on from rows that are not here any more, and would stand alone.
+        if (reading?.isOlder == true) reading = null
         rows = null
         cursor = null
         pages = 0
-        copies.clear()
         olderFailed = false
         isOlderWanted = false
     }
@@ -396,6 +409,7 @@ class SavedRepository @Inject constructor(
     private fun enter(slug: String?) {
         if (slug == listing?.slug) return
         listing?.reading = null
+        unconfirmed.settle()
         listing = slug?.let(::Listing)
     }
 
@@ -407,10 +421,11 @@ class SavedRepository @Inject constructor(
             channel.reading = null
             want(channel)
         }
-        if (isListShown) {
-            listing?.reading = null
-            wantList()
+        listing?.let { list ->
+            list.reading = null
+            if (unconfirmed.connected(scope, hasRows = list.rows != null, isListShown)) list.drop()
         }
+        if (isListShown) wantList()
     }
 
     fun disconnected(): Unit = change {
@@ -694,7 +709,10 @@ class SavedRepository @Inject constructor(
         list.pages = if (reading.isOlder) list.pages + 1 else pages
         list.olderFailed = false
         list.isOutdated = false
-        if (!reading.isOlder) list.failed = false
+        if (!reading.isOlder) {
+            list.failed = false
+            unconfirmed.settle()
+        }
         readOn(list)
     }
 
@@ -704,9 +722,11 @@ class SavedRepository @Inject constructor(
         if (reading.isOlder) list.olderFailed = true else list.failed = true
         if (isRefusal(answer?.status, answer?.code)) {
             list.drop()
+            list.copies.clear()
             list.failed = true
-        } else if (recoveredAt > reading.at) {
-            list.isWanted = true
+        } else {
+            if (!reading.isOlder && unconfirmed.failed(isLive)) list.drop()
+            if (recoveredAt > reading.at) list.isWanted = true
         }
         readOn(list)
     }
@@ -780,8 +800,9 @@ class SavedRepository @Inject constructor(
                     row.at > bar(channel) && !ledger.isRefused(channel.id) && evidence(channel, row.entry.messageId, row)?.saved != false
                 }?.map { row -> row.entry.copy(isRemoving = writes[row.entry.messageId]?.wish == false) }
                     ?.sortedWith(compareByDescending<SavedEntry> { it.savedAt }.thenByDescending { it.messageId }),
-                loading = reading?.isOlder == false || isWanted || isAsked,
-                failed = failed || closed.isRefusedWorkspace(slug),
+                // During a pause nothing is on its way: without rows the reader can ask themselves.
+                loading = reading?.isOlder == false || ((isWanted || isAsked) && (pauses.isEmpty() || this.rows != null)),
+                failed = failed || closed.isRefusedWorkspace(slug) || (this.rows == null && reading == null && isWanted && pauses.isNotEmpty()),
                 hasOlder = cursor != null,
                 loadingOlder = reading?.isOlder == true || isOlderWanted,
                 olderFailed = olderFailed,
@@ -798,6 +819,7 @@ class SavedRepository @Inject constructor(
         channels.clear()
         writes.clear()
         listing?.reading = null
+        unconfirmed.settle()
         listing = null
         isListShown = false
         pauses.forEach(Job::cancel)

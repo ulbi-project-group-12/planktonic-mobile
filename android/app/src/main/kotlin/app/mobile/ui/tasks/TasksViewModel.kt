@@ -513,6 +513,8 @@ class TasksViewModel @Inject constructor(
             // The workspace's tasks are forgotten when it is left, and with the sign-in.
             tasks.state(stay.signIn, stay.slug).map { it.cards[route.taskKey]?.item != null }.takeWhile { it }.collect { madeTaskState.value = route }
             madeTaskState.value = null
+            // It went before anybody saw it, or after.
+            madeTaskOnScreen = null
         }
     }
 

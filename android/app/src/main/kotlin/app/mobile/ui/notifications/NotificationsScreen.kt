@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -237,9 +239,13 @@ private fun Modifier.atMostHalfHigh(): Modifier = layout { measurable, constrain
     layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
 }
 
+/** The newest one comes into view, where the room for them is too short for all: one that is scrolled out is not told to TalkBack. */
 @Composable
-private fun FloatingProblem(content: @Composable () -> Unit) =
-    Surface(Modifier.fillMaxWidth().padding(8.dp), shape = MaterialTheme.shapes.medium, tonalElevation = 3.dp, shadowElevation = 3.dp, content = content)
+private fun FloatingProblem(content: @Composable () -> Unit) {
+    val place = remember { BringIntoViewRequester() }
+    LaunchedEffect(place) { place.bringIntoView() }
+    Surface(Modifier.bringIntoViewRequester(place).fillMaxWidth().padding(8.dp), shape = MaterialTheme.shapes.medium, tonalElevation = 3.dp, shadowElevation = 3.dp, content = content)
+}
 
 /**
  * One node for TalkBack. A tap opens what the row is about, which also marks it as read; one that leads nowhere is only marked. The button marks it without

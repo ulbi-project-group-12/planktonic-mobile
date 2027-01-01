@@ -11,6 +11,7 @@ import app.mobile.chats.MemberChange
 import app.mobile.chats.MembersRead
 import app.mobile.chats.PendingInvitation
 import app.mobile.chats.Roster
+import app.mobile.realtime.UnconfirmedRows
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
@@ -74,7 +76,7 @@ data class ChannelMembersState(
 /**
  * The people of a project channel in "About channel" (UL-621). They are read when the screen comes to the front, after
  * every change and, while it is shown, after a stored list that has the channel: the server says there that a role
- * changed, and a connect reads one. A change stops a read that is out, so no answer from before it is shown after it.
+ * changed. A connect reads them too, and who is in them goes by [UnconfirmedRows]. A change stops a read that is out, so no answer from before it is shown after it.
  */
 @HiltViewModel
 class ChannelMembersViewModel @Inject constructor(
@@ -107,6 +109,21 @@ class ChannelMembersViewModel @Inject constructor(
 
     /** Their revocation found them gone or got no answer: the first read that works says once who of them is in. */
     private var unsettled = emptyList<PendingInvitation>()
+    private val unconfirmed = UnconfirmedRows { isDue -> if (isDue()) dropPeople(isFailed = readJob?.isActive != true && changeJob?.isActive != true) }
+
+    init {
+        viewModelScope.launch {
+            conversations.connects.distinctUntilChangedBy { it.count }.drop(1).collect {
+                // What a change reads at its end is asked again in [ask].
+                readJob?.cancel()
+                if (unconfirmed.connected(viewModelScope, hasRows = mutableState.value.let { it.roster != null || it.invitations != null }, isShown = watchJob != null)) dropPeople()
+                if (watchJob != null && rest?.isActive != true) read(isAsked = false)
+            }
+        }
+    }
+
+    /** Nobody is named any more. What is typed or under way stays. */
+    private fun dropPeople(isFailed: Boolean = false) = mutableState.update { it.copy(roster = null, invitations = null, failed = it.failed || isFailed) }
 
     init {
         // The activity keeps this model across accounts.
@@ -315,17 +332,27 @@ class ChannelMembersViewModel @Inject constructor(
 
     private suspend fun ask(isAsked: Boolean): MembersRead {
         val refusal = closedChannels.lastRefusal(channelId)
+        val connect = conversations.connects.value.count
         val read = members.read(slug, channelId)
         if (channelId in closedChannels) return read
         // Refused and open again meanwhile: the answer is of before, and nothing else reads while a change is out.
         if (closedChannels.lastRefusal(channelId) != refusal) return ask(isAsked)
+        // The same after a connect.
+        if (conversations.connects.value.count != connect) return ask(isAsked)
         rest?.cancel()
         val waitMs = (read as? MembersRead.Failed)?.waitMs ?: (read as? MembersRead.Loaded)?.waitMs
         rest = waitMs?.let { viewModelScope.launch { delay(it) } }
         when (read) {
-            is MembersRead.Loaded -> show(read)
+            is MembersRead.Loaded -> {
+                if (read.invitations == null && unconfirmed.failed(conversations.connects.value.isLive)) mutableState.update { it.copy(invitations = null) }
+                unconfirmed.settle()
+                show(read)
+            }
             is MembersRead.Refused -> refuse(isLost = read.lost && isAsked)
-            is MembersRead.Failed -> mutableState.update { it.copy(failed = true) }
+            is MembersRead.Failed -> {
+                if (unconfirmed.failed(conversations.connects.value.isLive)) dropPeople()
+                mutableState.update { it.copy(failed = true) }
+            }
             MembersRead.SignInEnded -> Unit
         }
         return read

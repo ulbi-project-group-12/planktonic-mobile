@@ -845,6 +845,30 @@ class ForwardTest {
         assertEquals(false to true, sheet!!.listsFailed to ("$DESIGN" in offered()))
     }
 
+    /** The places go and come, the note and the choice stay (UL-1122). */
+    @Test
+    fun aConnectThatCannotReadTheListsHidesThePlacesAndKeepsWhatWasTyped() = forwardTest {
+        for (part in listOf("chats", "projects")) {
+            start()
+            model.pick("$DESIGN")
+            model.updateNote("look at this")
+            runNow()
+            assertTrue(sheet!!.canSubmit)
+            process.conversations.connected(test.backgroundScope, "team")
+            if (part == "chats") process.channelsApi.directMessages = { throw IOException() } else process.workspaceApi.projects = { throw IOException() }
+            runCatching { process.conversations.refresh("team") }
+            runNow()
+            assertEquals(part, listOf(null, null, true, "look at this", false), sheet!!.run { listOf(targets, picked, listsFailed, note, canSubmit) })
+            process.channelsApi.directMessages = { process.people }
+            process.workspaceApi.projects = { process.projectRows }
+            model.refreshLists()
+            runNow()
+            assertEquals(part, listOf("$DESIGN", false, "look at this", true), sheet!!.run { listOf(picked?.id, listsFailed, note, canSubmit) })
+            model.dismiss()
+            runNow()
+        }
+    }
+
     @Test
     fun noSheetOpensForAnotherAccount() = forwardTest(isListed = false) {
         process.workspaces.refresh()

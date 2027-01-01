@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.chats.ChannelOpening
+import app.mobile.realtime.ListTrust
 
 /**
  * The chats tab wired to [ChatsViewModel]: the shell gets the list and the "New message" action,
@@ -33,8 +34,9 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
         chats = ChatsUi(
             sections = list?.sections.orEmpty(),
             archived = list?.archived.orEmpty(),
-            refreshing = refreshing || list == null,
-            syncFailed = syncFailed,
+            refreshing = refreshing || list == null || list?.trust == ListTrust.AWAITED,
+            syncFailed = syncFailed || list?.trust == ListTrust.FAILED,
+            isHidden = list?.trust?.let { it != ListTrust.SHOWN } == true,
             isRefused = list?.isRefused == true,
             onRefresh = viewModel::refresh,
             connection = connection,

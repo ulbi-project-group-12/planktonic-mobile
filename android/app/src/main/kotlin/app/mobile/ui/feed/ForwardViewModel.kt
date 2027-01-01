@@ -25,6 +25,7 @@ import app.mobile.data.local.ForwardedOriginal
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.forwarded
 import app.mobile.push.PendingPushOpen
+import app.mobile.realtime.ListTrust
 import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectRepository
 import app.mobile.workspace.WorkspaceRepository
@@ -573,12 +574,12 @@ class ForwardViewModel @Inject constructor(
     private fun follow(followed: Sheet) {
         val place = followed.place
         val lists = combine(
-            conversations.observe(place.slug),
+            conversations.observeList(place.slug),
             projects.observe(place.signIn, place.slug),
             conversations.listAnswers.map { it[place.slug] }.distinctUntilChanged(),
             projects.observeFailure(place.signIn, place.slug),
             combine(messages.closedChannels.ids, messages.closedChannels.asking, ::Pair),
-        ) { rows, list, answer, failed, _ -> Around(rows, list, answer, failed) }
+        ) { (rows, trust), list, answer, failed, _ -> Around(rows, list.takeIf { trust == ListTrust.SHOWN }, answer, failed || trust == ListTrust.FAILED) }
         fun isOfThis(row: MessageEntity) = row.id.equals(followed.messageId, ignoreCase = true)
         val copies = merge(
             messages.observeMessage(followed.messageId).again(),

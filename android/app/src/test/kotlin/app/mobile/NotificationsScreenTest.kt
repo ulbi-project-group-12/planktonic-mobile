@@ -564,6 +564,19 @@ class NotificationsScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun `a failure that joins two others comes into view`() {
+        state = state.copy(hasUnread = true, readFailed = true)
+        opening = NotificationOpening("1", hasFailed = true)
+        screen()
+        state = state.copy(failed = true)
+        image("narrow-200")
+        val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val bounds = compose.onNodeWithText("Couldn’t load notifications.").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().boundsInRoot
+        assertTrue("$bounds", bounds.height > 0 && bounds.bottom <= window.bottom)
+    }
+
+    @Test
     fun `a reading that failed is told and can be repeated`() {
         state = state.copy(hasUnread = true, readFailed = true)
         screen()

@@ -176,7 +176,8 @@ private fun LoadFailed(isLoading: Boolean, onReload: () -> Unit) {
             stringResource(R.string.pins_load_failed),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f),
+            // The pins may have gone with it (UL-1122).
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
         TextButton(onClick = onReload, enabled = !isLoading) { Text(stringResource(R.string.action_retry)) }
     }

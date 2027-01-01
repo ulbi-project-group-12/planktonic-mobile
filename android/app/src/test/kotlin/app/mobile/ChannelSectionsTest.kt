@@ -1,5 +1,8 @@
 package app.mobile
 
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -128,6 +131,26 @@ class ChannelSectionsTest {
 
         chats = chats.copy(refreshing = false, syncFailed = true)
         compose.onNodeWithText("No channels yet.").assertDoesNotExist()
+    }
+
+    /** UL-1122: what a connect could not confirm does not show, which is not "no chats". */
+    @Test
+    fun aListThatIsHiddenSaysSoOnceAndCanBeAskedForAgain() {
+        var asked = 0
+        var chats by mutableStateOf(ChatsUi(emptyList(), refreshing = true, isHidden = true, onRefresh = { asked++ }))
+        compose.setContent { ChannelListPane(chats, null, {}) }
+        val empty = RuntimeEnvironment.getApplication().getString(app.mobile.R.string.chats_empty)
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText(empty).assertDoesNotExist()
+
+        chats = chats.copy(refreshing = false, syncFailed = true)
+        compose.onNodeWithText("Could not update the list. Pull down to try again.").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        compose.onNodeWithText(empty).assertDoesNotExist()
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(1, asked)
+
+        chats = chats.copy(syncFailed = false, isHidden = false)
+        compose.onNodeWithText(empty).assertIsDisplayed()
     }
 
     @Test

@@ -12,6 +12,7 @@ import app.mobile.auth.SignedIn
 import app.mobile.data.local.ConversationKind
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.realtime.UnconfirmedRows
 import app.mobile.tasks.TaskPlaques
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
@@ -79,7 +80,7 @@ data class MentionListState(
  * A row shows only while the page that brought it was asked for after the last loss of its channel, of the channel's project and of the workspace was
  * heard: by the moments of [TaskRepository.asking] for the channel, which [TaskPlaques] keeps for every refusal, and the project, by those of
  * [ReactionLedger] for the workspace. A row that was lost is thrown away and comes back by a later read only. A page let in after that, while the channel itself is still
- * closed, is kept and does not show: the list is no read of the channel's messages, which alone opens it.
+ * closed, is kept and does not show: the list is no read of the channel's messages, which alone opens it. After a connect the rows go by [UnconfirmedRows].
  */
 @Singleton
 class MentionRepository @Inject constructor(
@@ -144,6 +145,14 @@ class MentionRepository @Inject constructor(
     // All below under [lock].
     private var listing: Listing? = null
     private var isShown = false
+    private val unconfirmed = UnconfirmedRows { isDue ->
+        change {
+            if (!isDue()) return@change
+            listing?.drop()
+            // What waited for an older page that went with them.
+            listing?.let(::readOn)
+        }
+    }
 
     /** The sign-in that all this is of. */
     private var owner = signIns.current
@@ -249,6 +258,7 @@ class MentionRepository @Inject constructor(
             list.bar = refusedAt
             if (list.reading?.let { it.at < refusedAt } == true) list.reading = null
             list.drop()
+            list.cut.clear()
             list.failed = false
             list.isOutdated = true
         }
@@ -258,12 +268,14 @@ class MentionRepository @Inject constructor(
     }
 
     private fun Listing.drop() {
+        unconfirmed.settle()
+        // It goes on from rows that are not here any more, and would stand alone.
+        if (reading?.isOlder == true) reading = null
         rows = null
         cursor = null
         pages = 0
         olderFailed = false
         isOlderWanted = false
-        cut.clear()
     }
 
     // The screen.
@@ -302,6 +314,7 @@ class MentionRepository @Inject constructor(
     private fun enter(slug: String?) {
         if (slug == listing?.slug) return
         listing?.reading = null
+        unconfirmed.settle()
         listing = slug?.let(::Listing)?.also { it.returns = tasks?.returnsOf(it.slug) ?: 0 }
         slugs.value = slug
     }
@@ -310,9 +323,11 @@ class MentionRepository @Inject constructor(
     fun connected(): Unit = change {
         isLive = true
         recoveredAt = 0
-        if (!isShown) return
-        listing?.reading = null
-        wantList()
+        listing?.let { list ->
+            list.reading = null
+            if (unconfirmed.connected(scope, hasRows = list.rows != null, isShown)) list.drop()
+        }
+        if (isShown) wantList()
     }
 
     fun disconnected(): Unit = change {
@@ -414,7 +429,10 @@ class MentionRepository @Inject constructor(
         list.cursor = cursor
         list.pages = if (reading.isOlder) list.pages + 1 else pages
         list.olderFailed = false
-        if (!reading.isOlder) list.failed = false
+        if (!reading.isOlder) {
+            list.failed = false
+            unconfirmed.settle()
+        }
         readOn(list)
     }
 
@@ -424,9 +442,11 @@ class MentionRepository @Inject constructor(
         if (reading.isOlder) list.olderFailed = true else list.failed = true
         if (isRefusal(answer?.status, answer?.code)) {
             list.drop()
+            list.cut.clear()
             list.failed = true
-        } else if (recoveredAt > reading.at) {
-            list.isWanted = true
+        } else {
+            if (!reading.isOlder && unconfirmed.failed(isLive)) list.drop()
+            if (recoveredAt > reading.at) list.isWanted = true
         }
         readOn(list)
     }
@@ -505,6 +525,7 @@ class MentionRepository @Inject constructor(
 
     private fun clear() {
         listing?.reading = null
+        unconfirmed.settle()
         listing = null
         slugs.value = null
         isShown = false

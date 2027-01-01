@@ -11,6 +11,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.realtime.UnconfirmedRows
 import app.mobile.tasks.TaskPlaques
 import app.mobile.tasks.TaskRepository
 import java.util.UUID
@@ -56,8 +57,7 @@ data class NotificationListState(
  * heard, as in "My work" (`MentionRepository`). One that was lost stays in its place and says that the reader can no longer see it; one read follows, and
  * only a later answer names it again. While the place is still closed here, a row that a later answer named does not show it either.
  *
- * What was missed without a connection is unknown: after a connect the rows wait [CONFIRM_MS] for a new answer, then they go, and at once when that read
- * fails or nobody looks.
+ * After a connect the rows go by [UnconfirmedRows].
  *
  * What is unread (UL-1005) is the server's to say, as on the web. The number is only ever its own number, asked for again after everything that may have
  * changed it, one request at a time: nothing is added or subtracted here, so the order of events and answers does not matter. A row that was read once stays
@@ -107,8 +107,14 @@ class NotificationCenter @Inject constructor(
     private var failed = false
     private var olderFailed = false
 
-    /** The rows are from before the last connect. */
-    private var doubt: Job? = null
+    private val unconfirmed = UnconfirmedRows { isDue ->
+        change {
+            if (!isDue()) return@change
+            drop()
+            // What waited for an older page that went with them.
+            readOn()
+        }
+    }
 
     /** What only an opened notification has heard: when, by the id of the row. Refusals come from the places that hear them all, see [isLost]. */
     private val losses = mutableMapOf<String, Long>()
@@ -226,8 +232,7 @@ class NotificationCenter @Inject constructor(
     fun lose(row: NotificationRow): Unit = change { losses[row.id] = plaques.asking() }
 
     private fun drop() {
-        doubt?.cancel()
-        doubt = null
+        unconfirmed.settle()
         // It goes on from rows that are not here any more, and would stand alone.
         if (reading?.isOlder == true) reading = null
         rows = null
@@ -490,20 +495,8 @@ class NotificationCenter @Inject constructor(
         countJob?.cancel()
         counting = null
         renewCount()
-        if (!isShown) return drop()
-        if (rows != null) {
-            doubt?.cancel()
-            doubt = scope.launch {
-                delay(CONFIRM_MS)
-                change {
-                    if (doubt !== coroutineContext.job) return@change
-                    drop()
-                    // What waited for an older page that went with them.
-                    readOn()
-                }
-            }
-        }
-        wantList()
+        if (unconfirmed.connected(scope, hasRows = rows != null, isShown)) drop()
+        if (isShown) wantList()
     }
 
     fun disconnected(): Unit = change {
@@ -597,8 +590,7 @@ class NotificationCenter @Inject constructor(
         olderFailed = false
         if (!mine.isOlder) {
             failed = false
-            doubt?.cancel()
-            doubt = null
+            unconfirmed.settle()
             listAt = mine.askedAt to mine.at
         }
         heard.forEach(::insert)
@@ -612,7 +604,7 @@ class NotificationCenter @Inject constructor(
         if (reading !== mine) return
         reading = null
         if (mine.isOlder) olderFailed = true else failed = true
-        if (!mine.isOlder && doubt != null) drop()
+        if (!mine.isOlder && unconfirmed.failed(isLive)) drop()
         if (recoveredAt > mine.at) isWanted = true
         readOn()
     }
@@ -694,8 +686,6 @@ class NotificationCenter @Inject constructor(
     }
 
     companion object {
-        /** `CONFIRM_LIMIT_MS` of the web (UL-1113). */
-        const val CONFIRM_MS = 2_000L
         private const val FIRST_PAUSE_MS = 10_000L
         private const val LONGEST_PAUSE_MS = 300_000L
         private const val PAUSE_DOUBLINGS = 5

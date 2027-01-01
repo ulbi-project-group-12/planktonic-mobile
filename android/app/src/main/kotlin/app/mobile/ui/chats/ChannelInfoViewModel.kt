@@ -12,6 +12,7 @@ import app.mobile.chats.LeaveResult
 import app.mobile.chats.Participant
 import app.mobile.chats.Unsent
 import app.mobile.data.local.ConversationKind
+import app.mobile.realtime.UnconfirmedRows
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -36,7 +38,7 @@ import kotlinx.coroutines.launch
 
 /**
  * "About channel" of a group conversation (UL-625) or a project channel (UL-621); [participants] is null until they are
- * read. The people of a project channel are [ChannelMembersViewModel]'s.
+ * read, and again when they go by [UnconfirmedRows]. The people of a project channel are [ChannelMembersViewModel]'s.
  */
 data class ChannelInfoState(
     val channelId: String = "",
@@ -88,7 +90,22 @@ class ChannelInfoViewModel @Inject constructor(
     /** [GroupMembership.removals] before the last leave: one that came since may have done its work. */
     private var removalsBeforeLeave = 0
 
+    /** A connect came while nobody looked: the screen reads on its return. */
+    private var isOutdated = false
+    private val unconfirmed = UnconfirmedRows { isDue -> if (isDue()) mutableState.update { it.copy(participants = null, loadFailed = it.loadFailed || loadJob?.isActive != true) } }
+
     init {
+        viewModelScope.launch {
+            conversations.connects.distinctUntilChangedBy { it.count }.drop(1).collect {
+                val state = mutableState.value
+                if (state.channelId.isEmpty() || state.left) return@collect
+                val isShown = unsentJob?.isActive == true
+                loadJob?.cancel()
+                if (unconfirmed.connected(viewModelScope, hasRows = state.participants != null, isShown)) mutableState.update { it.copy(participants = null) }
+                isOutdated = true
+                if (isShown) read(state.channelId)
+            }
+        }
         // The activity keeps this model across accounts.
         viewModelScope.launch {
             signIns.changes.drop(1).collect {
@@ -139,6 +156,7 @@ class ChannelInfoViewModel @Inject constructor(
      */
     fun watchUnsent(channelId: String) {
         visit(channelId)
+        if (isOutdated) read(channelId)
         unsentJob?.cancel()
         unsentJob = viewModelScope.launch {
             membership.observeUnsent(channelId)
@@ -177,8 +195,10 @@ class ChannelInfoViewModel @Inject constructor(
     private fun read(channelId: String) {
         loadJob?.cancel()
         show(channelId)
+        isOutdated = false
         mutableState.update { it.copy(loadFailed = false, closed = false) }
         loadJob = viewModelScope.launch {
+            val connect = conversations.connects.value.count
             try {
                 val shown = workspaces.current.filterNotNull().first().slug
                 val slug = mutableState.value.slug ?: shown
@@ -199,11 +219,16 @@ class ChannelInfoViewModel @Inject constructor(
                     return@launch
                 }
                 val participants = membership.participants(slug, channelId)
+                // From before a connect, which reads them again.
+                if (conversations.connects.value.count != connect) return@launch
+                unconfirmed.settle()
                 mutableState.update { it.copy(participants = participants.takeUnless { _ -> channelId in closedChannels }) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                mutableState.update { it.copy(loadFailed = true) }
+                if (conversations.connects.value.count != connect) return@launch
+                val isUnconfirmed = unconfirmed.failed(conversations.connects.value.isLive)
+                mutableState.update { it.copy(participants = it.participants.takeUnless { isUnconfirmed }, loadFailed = true) }
             }
         }
     }

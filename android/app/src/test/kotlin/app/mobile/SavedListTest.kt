@@ -307,6 +307,9 @@ class SavedListTest {
         disconnect()
         saved.closeList()
         connect()
+        // Nobody looks at the rows, and nothing confirms them (UL-1122).
+        assertNull(rows())
+        openList()
         assertEquals(emptyList<Long>(), rows())
     }
 

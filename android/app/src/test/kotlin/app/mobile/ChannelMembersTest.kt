@@ -117,6 +117,72 @@ class ChannelMembersTest {
 
     // Reading.
 
+    /** What was missed is unknown: the people go with a read that fails, and what is under way stays (UL-1122). */
+    @Test
+    fun aConnectThatCannotReadThePeopleTakesThemAndNotWhatIsUnderWay() = runTest {
+        start()
+        viewModel.invite(user("Linus").toString(), "Linus")
+        runCurrent()
+        val made = state.created
+        assertNotNull(made)
+        conversations.disconnected()
+        // The invitations alone fail: the people are known, and those of before the connect are not told.
+        api.invites = { throw IOException() }
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        assertEquals(listOf("Ada", "Alan"), names)
+        assertNull(invited)
+        assertTrue(state.invitationsFailed)
+        api.roster = { throw IOException() }
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        assertEquals(listOf(null, null, true, made), listOf(names, invited, state.failed, state.created))
+        // A change that is out when the connection comes back: no read is beside it, and the time of the rows runs.
+        api.roster = { answer() }
+        api.invites = { pending.map { invitation(it) } }
+        viewModel.load()
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        api.remove = { gate.await() }
+        viewModel.remove(user("Alan").toString())
+        runCurrent()
+        val busy = state.busy
+        conversations.connected(backgroundScope, "team")
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(listOf("Ada", "Alan"), names)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(null, false, busy), listOf(names, state.failed, state.busy))
+        people -= "Alan"
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(listOf("Ada"), null), listOf(names, state.busy))
+        viewModel.stop()
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        assertNull("nobody looks", names)
+    }
+
+    /** The read that a change ends with is no answer either when a connect came since it was asked for. */
+    @Test
+    fun anAnswerAboutAChangeFromBeforeAConnectIsAskedForAgain() = runTest {
+        start()
+        val gate = CompletableDeferred<Unit>()
+        val old = answer()
+        api.revoke = { throw IOException() }
+        api.roster = { gate.await(); old }
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        conversations.connected(backgroundScope, "team")
+        people -= "Alan"
+        api.roster = { answer() }
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Ada"), names)
+        viewModel.stop()
+    }
+
     /** The people go at once, no read of theirs brings them back, and they are read again when the channel opens (UL-1055). */
     @Test
     fun aClosedChannelNamesNobody() = runTest {

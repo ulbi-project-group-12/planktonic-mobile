@@ -13,6 +13,7 @@ import app.mobile.chats.peekCode
 import app.mobile.data.CreateAttempt
 import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
+import app.mobile.realtime.UnconfirmedRows
 import app.mobile.json.Nullable
 import java.io.IOException
 import java.time.OffsetDateTime
@@ -367,6 +368,19 @@ class TaskRepository @Inject constructor(
      */
     fun lostAt(slug: String, projectKey: String?): Long = access(slug)?.let { kept -> synchronized(kept.lock) { kept.lostAtLocked(projectKey?.uppercase()) } } ?: 0
 
+    private var isConnected = true
+
+    /** A connect, before its reads: the rows of the lists go by [UnconfirmedRows]. */
+    fun connected(): Unit = synchronized(placesLock) {
+        isConnected = true
+        places.values.forEach { it.connected() }
+    }
+
+    fun disconnected(): Unit = synchronized(placesLock) {
+        isConnected = false
+        places.values.forEach { it.disconnected() }
+    }
+
     /** After a reconnect: what was missed is unknown. */
     fun refresh(slug: String) {
         val signIn = signIns.current ?: return
@@ -526,6 +540,7 @@ class TaskRepository @Inject constructor(
     }
 
     private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope, unsavedLocked(place), plaques, { askedAt, by -> closeWorkspace(place.slug, askedAt, by) }) { reloads.trySend(Unit) }
+        .also { if (!isConnected) it.disconnected() }
 
     /** Its requests are never repeated by the network stack: "never left" has to mean it. */
     private fun unsavedLocked(place: Place) = unsaved.getOrPut(place) {
@@ -598,6 +613,13 @@ class WorkspaceTaskStore internal constructor(
     /** How often the reader was let into each project. */
     private val returns = mutableMapOf<String, Int>()
     private var retired = false
+    private var isConnected = true
+
+    /** When the last connect was: a list asked for before it says nothing, and the read that follows does. */
+    private var connectedAt = 0L
+
+    /** Of "My work" and of each project's list. An open card has no part in it. */
+    private val unconfirmed = mutableMapOf<TaskRead, UnconfirmedRows>()
 
     init {
         synchronized(lock) {
@@ -614,6 +636,7 @@ class WorkspaceTaskStore internal constructor(
 
     fun retire() = synchronized(lock) {
         retired = true
+        unconfirmed.values.forEach { it.settle() }
         unsaved.leaveLocked(this)
         mutableState.value = WorkspaceTasks()
         shown.clear()
@@ -760,9 +783,10 @@ class WorkspaceTaskStore internal constructor(
                 write {
                     synchronized(lock) {
                         // Lost since: the read that follows the workspace's return tells.
-                        if (!isSameLocked(WORKSPACE, epoch)) return@synchronized
+                        if (!isSameLocked(WORKSPACE, epoch) || askedAt < connectedAt) return@synchronized
                         // The same for one project or task: only a read asked for later can have it.
                         val items = answer.filter { askedAt > unsaved.lostAtLocked(it.projectKey) && (taskLosses[it.key] ?: 0) <= losses }
+                        unconfirmedOf(TaskRead.MineRead).settle()
                         mineLocked { it.copy(items = items.takeUnless { items.isEmpty() && answer.isNotEmpty() }, failure = null) }
                         askedIn[TaskRead.MineRead] = ANSWERED
                         unsaved.admitMineLocked(items.mapTo(mutableSetOf()) { it.projectKey }, askedAt)
@@ -780,7 +804,10 @@ class WorkspaceTaskStore internal constructor(
                         val isRefusal = error is HttpException && error.refusesWorkspace()
                         synchronized(lock) {
                             askedIn[TaskRead.MineRead] = ANSWERED
-                            if (!isRefusal && isSameLocked(WORKSPACE, epoch)) mineLocked { it.copy(failure = TaskFailure.of(error)) }
+                            if (!isRefusal && isSameLocked(WORKSPACE, epoch)) {
+                                failedLocked(TaskRead.MineRead, askedAt)
+                                mineLocked { it.copy(failure = TaskFailure.of(error)) }
+                            }
                         }
                         if (isRefusal) closeWorkspace(askedAt, TaskRead.MineRead)
                     }
@@ -970,6 +997,38 @@ class WorkspaceTaskStore internal constructor(
 
     private fun shownRoutes(): Set<TaskRoute> = synchronized(lock) { shown.toSet() }
 
+    private fun unconfirmedOf(read: TaskRead) = unconfirmed.getOrPut(read) { UnconfirmedRows { isDue -> synchronized(lock) { if (isDue()) dropRowsLocked(read) } } }
+
+    fun connected(): Unit = synchronized(lock) {
+        if (retired) return
+        isConnected = true
+        connectedAt = plaques.asking()
+        // Their answers are from before it.
+        wanted += reading.keys.filter { it is TaskRead.ListRead || it == TaskRead.MineRead }
+        val value = mutableState.value
+        value.lists.forEach { (key, list) ->
+            val read = TaskRead.ListRead(key)
+            if (unconfirmedOf(read).connected(scope, hasRows = list.items != null, isShown = true)) dropRowsLocked(read)
+        }
+        if (unconfirmedOf(TaskRead.MineRead).connected(scope, hasRows = value.mine?.items != null, isMineShown)) dropRowsLocked(TaskRead.MineRead)
+    }
+
+    fun disconnected(): Unit = synchronized(lock) { isConnected = false }
+
+    /** The rows of one list go. A card that is open and was known by its row only keeps what it shows. */
+    private fun dropRowsLocked(read: TaskRead) {
+        if (read == TaskRead.MineRead) return mineLocked { it.copy(items = null) }
+        val value = mutableState.value
+        val list = value.lists[read.projectKey] ?: return
+        val open = shown.filter { it.projectKey == read.projectKey }.mapNotNull { route -> value.server(route)?.let { route.taskKey to (value.cards[route.taskKey] ?: TaskCardState()).copy(item = it) } }
+        mutableState.value = value.copy(lists = value.lists + (read.projectKey to list.copy(items = null)), cards = value.cards + open)
+    }
+
+    /** The read of a list that went out at [askedAt] failed, which was no refusal. */
+    private fun failedLocked(read: TaskRead, askedAt: Long) {
+        if (askedAt > connectedAt && unconfirmedOf(read).failed(isConnected)) dropRowsLocked(read)
+    }
+
     fun refresh() {
         begin()
         val keys = synchronized(lock) { mutableState.value.lists.keys.toSet() }
@@ -1135,7 +1194,8 @@ class WorkspaceTaskStore internal constructor(
             signIns.bound(place.signIn) {
                 write {
                     synchronized(lock) {
-                        if (isSameLocked(projectKey, epoch)) {
+                        if (isSameLocked(projectKey, epoch) && askedAt > connectedAt) {
+                            unconfirmedOf(read).settle()
                             plaques.learn(place.slug, answer.map(::TaskItem), askedAt)
                             val (gone, there) = answer.map(::TaskItem).partition { (taskLosses[it.key] ?: 0) > losses }
                             // The answer says which tasks there are; what is known newer than it stays as it is.
@@ -1168,6 +1228,7 @@ class WorkspaceTaskStore internal constructor(
                                 // Also when the answer is not used any more: the reader is out all the same.
                                 unsaved.projectRefusedLocked(projectKey, loss, askedAt, by = read)
                             } else if (isSameLocked(projectKey, epoch) && mutableState.value.lists[projectKey]?.failure?.isLoss != true) {
+                                failedLocked(read, askedAt)
                                 val list = mutableState.value.lists[projectKey] ?: ProjectTasks()
                                 // Nothing said yet why the project is closed, and this read does not let the reader in.
                                 val failure = access.block(projectKey) ?: TaskFailure.of(error)

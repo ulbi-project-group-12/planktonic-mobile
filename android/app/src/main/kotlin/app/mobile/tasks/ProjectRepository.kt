@@ -2,8 +2,12 @@ package app.mobile.tasks
 
 import app.mobile.api.models.ProjectList200ResponseInner
 import app.mobile.auth.SignOutHook
+import app.mobile.realtime.ListTrust
+import app.mobile.realtime.UnconfirmedLists
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -38,12 +42,22 @@ class ProjectRepository @Inject constructor() : SignOutHook {
     private val answered = mutableMapOf<Place, Long>()
     private val settled = mutableMapOf<Place, Long>()
 
-    /** Null until a list of this sign-in and workspace was read. */
-    fun observe(signIn: Int, slug: String): Flow<List<Project>?> = state(signIn, slug).map { it.rows }.distinctUntilChanged()
+    private val unconfirmed = UnconfirmedLists()
+
+    /** See [UnconfirmedLists.connected]. */
+    fun connected(scope: CoroutineScope, shown: String?, asked: Long) = unconfirmed.connected(scope, shown, asked)
+
+    /** Null until a list of this sign-in and workspace was read, and again while that one is hidden since a connect. */
+    fun observe(signIn: Int, slug: String): Flow<List<Project>?> {
+        val state = state(signIn, slug)
+        // As they are now: the rows are there before they are shown again.
+        return combine(state, unconfirmed.of(slug)) { _, _ -> state.value.rows?.takeIf { unconfirmed.now(slug) == ListTrust.SHOWN } }.distinctUntilChanged()
+    }
 
     /**
      * The same for the chats: without the project, or the right to create a channel, that a creation was refused for
-     * (UL-619). The picker of the tasks goes on naming it: what shows there is for [TaskAccess].
+     * (UL-619). The picker of the tasks goes on naming it: what shows there is for [TaskAccess]. Whether the chats show at all after a connect is for
+     * their own list; a "New channel" that is open keeps its project.
      */
     fun observeForChannels(signIn: Int, slug: String): Flow<List<Project>?> = state(signIn, slug).map { it.forChannels }.distinctUntilChanged()
 
@@ -68,6 +82,7 @@ class ProjectRepository @Inject constructor() : SignOutHook {
             Listing(projects.map { Project(it.key, it.name, it.canCreateChannel) }, former.refused.filterValues { it.request > request })
         }
         settle(place, request, failed = false)
+        unconfirmed.answered(slug, request)
         true
     }
 
@@ -82,7 +97,10 @@ class ProjectRepository @Inject constructor() : SignOutHook {
     }
 
     /** The project list of [request] could not be read. */
-    fun noteFailure(signIn: Int, slug: String, request: Long) = synchronized(lock) { settle(Place(signIn, slug), request, failed = true) }
+    fun noteFailure(signIn: Int, slug: String, request: Long) = synchronized(lock) {
+        settle(Place(signIn, slug), request, failed = true)
+        unconfirmed.failed(slug, request)
+    }
 
     /** Only the newest request says whether the list could be read. */
     private fun settle(place: Place, request: Long, failed: Boolean) {
@@ -97,6 +115,7 @@ class ProjectRepository @Inject constructor() : SignOutHook {
             failures.clear()
             answered.clear()
             settled.clear()
+            unconfirmed.clear()
         }
     }
 

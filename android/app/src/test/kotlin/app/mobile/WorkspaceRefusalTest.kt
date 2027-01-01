@@ -13,6 +13,7 @@ import app.mobile.data.CreateFailure
 import app.mobile.data.local.MessageEntity
 import app.mobile.push.ClosedChannelNotifications
 import app.mobile.push.MessageNotifications
+import app.mobile.realtime.ListTrust
 import app.mobile.tasks.isRefusal
 import app.mobile.ui.chats.NewMessageState
 import app.mobile.ui.chats.SheetPeople
@@ -104,11 +105,20 @@ class WorkspaceRefusalTest {
             trouble = each
             list("team")
             people("team")
+            later(1)
+            isClosed()
+            assertEquals(teamNames, process.names())
             connect()
             later(5_000)
             isClosed()
-            assertEquals(teamNames, process.names())
+            // After a connect that could not read them they only do not show (UL-1122).
+            assertEquals(ListTrust.FAILED, process.chats.list.value!!.trust)
+            assertEquals(teamNames - "Team", process.names())
             assertEquals(3, process.feed.items.value?.size)
+            trouble = null
+            list("team")
+            later(1)
+            assertEquals(teamNames, process.names())
         }
     }
 
@@ -1937,6 +1947,7 @@ class WorkspaceRefusalTest {
     fun savedMessagesGoWithTheWorkspaceButNotWithTheAccount() = world {
         val api = FakeSavedApi(fake.server).apply { readable += all }
         val saved = SavedRepository(process.messages, process.conversations, SessionApi(api), tokens.signIns, process.scope, process.tasks)
+        saved.connected()
         val id = fake.server.first { it.channelId == team[0] }
         api.savedMessageSave(team[0], id.id)
         suspend fun read() {

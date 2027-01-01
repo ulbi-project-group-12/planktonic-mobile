@@ -329,7 +329,9 @@ class PinRepositoryTest {
         pins.reload(channel)
         connect()
         assertEquals(2, server.lists())
-        assertTrue(state!!.loading)
+        // Nothing is on its way: the reader sees that, and not a wait.
+        assertTrue(state!!.failed)
+        assertFalse(state!!.loading)
         later(19_000)
         assertEquals(2, server.lists())
         later(2_000)
@@ -686,7 +688,8 @@ class PinRepositoryTest {
         disconnect()
         connect()
         assertEquals(2, server.lists())
-        assertEquals(listOf(2L, 1L), shown())
+        // Nobody looks, and nothing confirms them (UL-1122).
+        assertNull(shown())
         assertFalse(state!!.loading)
         somebodyPins(3, heard = false)
         open()
