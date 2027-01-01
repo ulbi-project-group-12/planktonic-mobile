@@ -3,6 +3,7 @@ src/main/kotlin/app/mobile/api/apis/AdminModeApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminOverviewApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminSettingsApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminUserActionsApi.kt
+src/main/kotlin/app/mobile/api/apis/AdminWorkspaceOwnershipApi.kt
 src/main/kotlin/app/mobile/api/apis/AdminWorkspacesApi.kt
 src/main/kotlin/app/mobile/api/apis/AiRequestsApi.kt
 src/main/kotlin/app/mobile/api/apis/AppleApi.kt
@@ -101,6 +102,8 @@ src/main/kotlin/app/mobile/api/models/AdminStats200ResponseUsers.kt
 src/main/kotlin/app/mobile/api/models/AdminStats200ResponseWorkspaces.kt
 src/main/kotlin/app/mobile/api/models/AdminStats401Response.kt
 src/main/kotlin/app/mobile/api/models/AdminStopImpersonation200Response.kt
+src/main/kotlin/app/mobile/api/models/AdminTransferWorkspace200Response.kt
+src/main/kotlin/app/mobile/api/models/AdminTransferWorkspaceRequest.kt
 src/main/kotlin/app/mobile/api/models/AdminUpdateSettingRequest.kt
 src/main/kotlin/app/mobile/api/models/AdminUser200Response.kt
 src/main/kotlin/app/mobile/api/models/AdminUser200ResponseSessionsInner.kt
@@ -242,7 +245,9 @@ src/main/kotlin/app/mobile/api/models/ChannelUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/DecisionCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInnerSourceMessage.kt
+src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInnerSourceThread.kt
 src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInnerSupersededBy.kt
+src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInnerTasksInner.kt
 src/main/kotlin/app/mobile/api/models/DecisionSupersedeRequest.kt
 src/main/kotlin/app/mobile/api/models/DndGet200Response.kt
 src/main/kotlin/app/mobile/api/models/DndSetRequest.kt
@@ -310,6 +315,7 @@ src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerActor.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerMessage.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerMessageChannel.kt
+src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerPullRequest.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerTask.kt
 src/main/kotlin/app/mobile/api/models/NotificationMarkAllRead200Response.kt
 src/main/kotlin/app/mobile/api/models/NotificationMarkRead200Response.kt
@@ -325,6 +331,7 @@ src/main/kotlin/app/mobile/api/models/PasswordResetConfirmResponse.kt
 src/main/kotlin/app/mobile/api/models/PasswordResetConfirmResponseRemaining.kt
 src/main/kotlin/app/mobile/api/models/PinsList200Response.kt
 src/main/kotlin/app/mobile/api/models/PinsList200ResponsePinsInner.kt
+src/main/kotlin/app/mobile/api/models/ProjectAddMember201Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectAddMemberRequest.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/ProjectGetByKey200Response.kt
@@ -368,6 +375,10 @@ src/main/kotlin/app/mobile/api/models/StandupRunDetail.kt
 src/main/kotlin/app/mobile/api/models/StandupSubmitAnswerRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupSubmitAnswerRequestAnswersInner.kt
 src/main/kotlin/app/mobile/api/models/StandupSubmitAnswerRequestBase.kt
+src/main/kotlin/app/mobile/api/models/StandupSummary.kt
+src/main/kotlin/app/mobile/api/models/StandupSummaryCoverage.kt
+src/main/kotlin/app/mobile/api/models/StandupSummaryItem.kt
+src/main/kotlin/app/mobile/api/models/StandupSummarySections.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskChecklistAddRequest.kt
@@ -383,13 +394,13 @@ src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerSourceMessage.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThread.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThreadOneOf.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThreadOneOf1.kt
+src/main/kotlin/app/mobile/api/models/TaskListDecisions200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInnerPullRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInnerColumn.kt
 src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInnerProject.kt
-src/main/kotlin/app/mobile/api/models/TaskMentions200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskMove200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskMoveRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskPullRequestsLinkRequest.kt

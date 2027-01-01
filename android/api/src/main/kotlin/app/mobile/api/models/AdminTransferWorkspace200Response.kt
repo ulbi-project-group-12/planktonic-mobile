@@ -29,22 +29,22 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param key
- * @param status
- * @param title
+ * @param name
+ * @param role
+ * @param userId
  */
 @Serializable
 
-data class TaskMentions200ResponseInner (
+data class AdminTransferWorkspace200Response (
 
-    @SerialName(value = "key")
-    val key: kotlin.String,
+    @SerialName(value = "name")
+    val name: kotlin.String,
 
-    @SerialName(value = "status")
-    val status: kotlin.String,
+    @SerialName(value = "role")
+    val role: kotlin.String,
 
-    @SerialName(value = "title")
-    val title: kotlin.String
+    @Contextual @SerialName(value = "userId")
+    val userId: java.util.UUID
 
 ) {
 

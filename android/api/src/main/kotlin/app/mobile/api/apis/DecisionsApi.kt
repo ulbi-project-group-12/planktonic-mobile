@@ -13,17 +13,18 @@ import app.mobile.api.models.AdminStats401Response
 import app.mobile.api.models.DecisionCreateRequest
 import app.mobile.api.models.DecisionList200ResponseInner
 import app.mobile.api.models.DecisionSupersedeRequest
+import app.mobile.api.models.TaskListDecisions200ResponseInner
 
 interface DecisionsApi {
     /**
      * POST api/workspaces/{slug}/projects/{key}/decisions
-     * Save a message as a decision of the project
+     * Save a message or a thread as a decision of the project
      * 
      * Responses:
      *  - 201: Decision saved, or the one already stored for this clientRequestId
      *  - 400: Invalid decision fields, workspace slug or project key
      *  - 401: Authentication required
-     *  - 403: Saving decisions or this source message is forbidden
+     *  - 403: Saving decisions or this source is forbidden
      *  - 404: Project not found
      *  - 409: clientRequestId was already used to save a decision with other content
      *
@@ -53,6 +54,27 @@ interface DecisionsApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/decisions/{decisionId}")
     suspend fun decisionGetById(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("decisionId") decisionId: java.util.UUID): DecisionList200ResponseInner
+
+    /**
+     * PUT api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}
+     * Link a task of the project to a decision
+     * 
+     * Responses:
+     *  - 200: The decision with its tasks
+     *  - 400: Invalid workspace slug, project key, decision id or task key
+     *  - 401: Authentication required
+     *  - 403: Changing decisions or reading tasks is forbidden
+     *  - 404: Project, decision or task not found
+     *  - 409: The decision is linked to as many tasks as it can be
+     *
+     * @param slug 
+     * @param key 
+     * @param decisionId 
+     * @param taskKey 
+     * @return [DecisionList200ResponseInner]
+     */
+    @PUT("api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}")
+    suspend fun decisionLinkTask(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("decisionId") decisionId: java.util.UUID, @Path("taskKey") taskKey: kotlin.String): DecisionList200ResponseInner
 
     /**
      * GET api/workspaces/{slug}/projects/{key}/decisions
@@ -92,5 +114,44 @@ interface DecisionsApi {
      */
     @POST("api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede")
     suspend fun decisionSupersede(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("decisionId") decisionId: java.util.UUID, @Body decisionSupersedeRequest: DecisionSupersedeRequest): DecisionList200ResponseInner
+
+    /**
+     * DELETE api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}
+     * Unlink a task from a decision
+     * 
+     * Responses:
+     *  - 200: The decision with its tasks
+     *  - 400: Invalid workspace slug, project key, decision id or task key
+     *  - 401: Authentication required
+     *  - 403: Changing decisions or reading tasks is forbidden
+     *  - 404: Project, decision or task not found
+     *
+     * @param slug 
+     * @param key 
+     * @param decisionId 
+     * @param taskKey 
+     * @return [DecisionList200ResponseInner]
+     */
+    @DELETE("api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}")
+    suspend fun decisionUnlinkTask(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("decisionId") decisionId: java.util.UUID, @Path("taskKey") taskKey: kotlin.String): DecisionList200ResponseInner
+
+    /**
+     * GET api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/decisions
+     * List the decisions linked to a task
+     * 
+     * Responses:
+     *  - 200: Decisions, newest first
+     *  - 400: Invalid workspace slug, project key or task key
+     *  - 401: Authentication required
+     *  - 403: Reading tasks or decisions is forbidden
+     *  - 404: Project or task not found
+     *
+     * @param slug 
+     * @param key 
+     * @param taskKey 
+     * @return [kotlin.collections.List<TaskListDecisions200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/decisions")
+    suspend fun taskListDecisions(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("taskKey") taskKey: kotlin.String): kotlin.collections.List<TaskListDecisions200ResponseInner>
 
 }

@@ -376,6 +376,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "admin.workspace_not_found")
     ADMIN_PERIOD_WORKSPACE_NOT_FOUND("admin.workspace_not_found"),
 
+    @SerialName(value = "admin.workspace_owner_active")
+    ADMIN_PERIOD_WORKSPACE_OWNER_ACTIVE("admin.workspace_owner_active"),
+
     @SerialName(value = "settings.unknown_key")
     SETTINGS_PERIOD_UNKNOWN_KEY("settings.unknown_key"),
 
@@ -550,6 +553,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "decision.already_superseded")
     DECISION_PERIOD_ALREADY_SUPERSEDED("decision.already_superseded"),
 
+    @SerialName(value = "decision.too_many_tasks")
+    DECISION_PERIOD_TOO_MANY_TASKS("decision.too_many_tasks"),
+
     @SerialName(value = "decision.client_request_id_reused")
     DECISION_PERIOD_CLIENT_REQUEST_ID_REUSED("decision.client_request_id_reused"),
 
@@ -630,6 +636,12 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "standup.answer_too_long")
     STANDUP_PERIOD_ANSWER_TOO_LONG("standup.answer_too_long"),
+
+    @SerialName(value = "standup.summary_no_answers")
+    STANDUP_PERIOD_SUMMARY_NO_ANSWERS("standup.summary_no_answers"),
+
+    @SerialName(value = "standup.summary_unavailable")
+    STANDUP_PERIOD_SUMMARY_UNAVAILABLE("standup.summary_unavailable"),
 
     @SerialName(value = "channel.not_found")
     CHANNEL_PERIOD_NOT_FOUND("channel.not_found"),

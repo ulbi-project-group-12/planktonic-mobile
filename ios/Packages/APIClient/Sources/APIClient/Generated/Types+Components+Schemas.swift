@@ -1027,6 +1027,7 @@ extension Components {
             case admin_userNotFound = "admin.user_not_found"
             case admin_userProtected = "admin.user_protected"
             case admin_workspaceNotFound = "admin.workspace_not_found"
+            case admin_workspaceOwnerActive = "admin.workspace_owner_active"
             case settings_unknownKey = "settings.unknown_key"
             case settings_envOnly = "settings.env_only"
             case settings_lockedByEnv = "settings.locked_by_env"
@@ -1085,6 +1086,7 @@ extension Components {
             case decision_writeForbidden = "decision.write_forbidden"
             case decision_sourceMessageForbidden = "decision.source_message_forbidden"
             case decision_alreadySuperseded = "decision.already_superseded"
+            case decision_tooManyTasks = "decision.too_many_tasks"
             case decision_clientRequestIdReused = "decision.client_request_id_reused"
             case ticket_keyInvalid = "ticket.key_invalid"
             case github_manageForbidden = "github.manage_forbidden"
@@ -1112,6 +1114,8 @@ extension Components {
             case standup_answerUnavailable = "standup.answer_unavailable"
             case standup_answerChanged = "standup.answer_changed"
             case standup_answerTooLong = "standup.answer_too_long"
+            case standup_summaryNoAnswers = "standup.summary_no_answers"
+            case standup_summaryUnavailable = "standup.summary_unavailable"
             case channel_notFound = "channel.not_found"
             case channel_dmSelf = "channel.dm_self"
             case channel_nameTaken = "channel.name_taken"
@@ -2496,6 +2500,158 @@ extension Components {
                 case participation
                 case questions
                 case threadRootId
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupSummary`.
+        public struct StandupSummary: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/canGenerate`.
+            public var canGenerate: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/citations`.
+            public var citations: [Components.Schemas.AiCitation]
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/coverage`.
+            public struct CoveragePayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupSummary/coverage/answers`.
+                public var answers: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/StandupSummary/coverage/covered`.
+                public var covered: Swift.Int
+                /// Creates a new `CoveragePayload`.
+                ///
+                /// - Parameters:
+                ///   - answers:
+                ///   - covered:
+                public init(
+                    answers: Swift.Int,
+                    covered: Swift.Int
+                ) {
+                    self.answers = answers
+                    self.covered = covered
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case answers
+                    case covered
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/coverage`.
+            public var coverage: Components.Schemas.StandupSummary.CoveragePayload?
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/error`.
+            public var error: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/generatedAt`.
+            public var generatedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/sections`.
+            public struct SectionsPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupSummary/sections/value1`.
+                public var value1: Components.Schemas.StandupSummarySections
+                /// Creates a new `SectionsPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.StandupSummarySections) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/sections`.
+            public var sections: Components.Schemas.StandupSummary.SectionsPayload?
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/stale`.
+            public var stale: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/StandupSummary/status`.
+            public var status: Swift.String
+            /// Creates a new `StandupSummary`.
+            ///
+            /// - Parameters:
+            ///   - canGenerate:
+            ///   - citations:
+            ///   - coverage:
+            ///   - error:
+            ///   - generatedAt:
+            ///   - sections:
+            ///   - stale:
+            ///   - status:
+            public init(
+                canGenerate: Swift.Bool,
+                citations: [Components.Schemas.AiCitation],
+                coverage: Components.Schemas.StandupSummary.CoveragePayload? = nil,
+                error: Swift.String? = nil,
+                generatedAt: Foundation.Date? = nil,
+                sections: Components.Schemas.StandupSummary.SectionsPayload? = nil,
+                stale: Swift.Bool,
+                status: Swift.String
+            ) {
+                self.canGenerate = canGenerate
+                self.citations = citations
+                self.coverage = coverage
+                self.error = error
+                self.generatedAt = generatedAt
+                self.sections = sections
+                self.stale = stale
+                self.status = status
+            }
+            public enum CodingKeys: String, CodingKey {
+                case canGenerate
+                case citations
+                case coverage
+                case error
+                case generatedAt
+                case sections
+                case stale
+                case status
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupSummaryItem`.
+        public struct StandupSummaryItem: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupSummaryItem/sources`.
+            public var sources: [Swift.Int]
+            /// - Remark: Generated from `#/components/schemas/StandupSummaryItem/text`.
+            public var text: Swift.String
+            /// Creates a new `StandupSummaryItem`.
+            ///
+            /// - Parameters:
+            ///   - sources:
+            ///   - text:
+            public init(
+                sources: [Swift.Int],
+                text: Swift.String
+            ) {
+                self.sources = sources
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case sources
+                case text
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupSummarySections`.
+        public struct StandupSummarySections: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupSummarySections/blockers`.
+            public var blockers: [Components.Schemas.StandupSummaryItem]
+            /// - Remark: Generated from `#/components/schemas/StandupSummarySections/helpNeeded`.
+            public var helpNeeded: [Components.Schemas.StandupSummaryItem]
+            /// - Remark: Generated from `#/components/schemas/StandupSummarySections/progress`.
+            public var progress: [Components.Schemas.StandupSummaryItem]
+            /// Creates a new `StandupSummarySections`.
+            ///
+            /// - Parameters:
+            ///   - blockers:
+            ///   - helpNeeded:
+            ///   - progress:
+            public init(
+                blockers: [Components.Schemas.StandupSummaryItem],
+                helpNeeded: [Components.Schemas.StandupSummaryItem],
+                progress: [Components.Schemas.StandupSummaryItem]
+            ) {
+                self.blockers = blockers
+                self.helpNeeded = helpNeeded
+                self.progress = progress
+            }
+            public enum CodingKeys: String, CodingKey {
+                case blockers
+                case helpNeeded
+                case progress
             }
         }
         /// - Remark: Generated from `#/components/schemas/TelegramLinkStartResponse`.

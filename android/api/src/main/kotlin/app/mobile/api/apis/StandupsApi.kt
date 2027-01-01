@@ -10,14 +10,38 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminStats401Response
+import app.mobile.api.models.AiRequestCreate429Response
 import app.mobile.api.models.StandupAnswer
 import app.mobile.api.models.StandupGetSettings200Response
 import app.mobile.api.models.StandupListRuns200Response
 import app.mobile.api.models.StandupRunDetail
 import app.mobile.api.models.StandupSubmitAnswerRequest
+import app.mobile.api.models.StandupSummary
 import app.mobile.api.models.StandupUpdateSettingsRequest
 
 interface StandupsApi {
+    /**
+     * POST api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary
+     * Summarize a standup day with AI, or join the summary that is being made
+     * 
+     * Responses:
+     *  - 202: The summary as it is now, usually `PENDING`
+     *  - 400: Invalid workspace slug, project key or date
+     *  - 401: Authentication required
+     *  - 403: Only project members may ask for a summary
+     *  - 404: Project or standup day not found, or the caller cannot read the standup channel
+     *  - 409: The day has no answers (`standup.summary_no_answers`), or its channel is archived (`standup.summary_unavailable`)
+     *  - 429: One of the limits of `POST /ai/requests`, with the same codes
+     *  - 503: The platform admin has switched the assistant off (`ai.disabled`), or its queue is unavailable (`service.unavailable`)
+     *
+     * @param slug 
+     * @param key 
+     * @param localDate Local date of the standup day, &#x60;YYYY-MM-DD&#x60;.
+     * @return [StandupSummary]
+     */
+    @POST("api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary")
+    suspend fun standupGenerateSummary(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("localDate") localDate: kotlin.String): StandupSummary
+
     /**
      * GET api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}
      * Get one standup day of a project
@@ -52,6 +76,24 @@ interface StandupsApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/standup")
     suspend fun standupGetSettings(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): StandupGetSettings200Response
+
+    /**
+     * GET api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary
+     * Get the AI summary of a standup day
+     * 
+     * Responses:
+     *  - 200: The summary; `NONE` when there is none, and always for a caller who cannot read the standup channel
+     *  - 400: Invalid workspace slug, project key or date
+     *  - 401: Authentication required
+     *  - 404: Project or standup day not found
+     *
+     * @param slug 
+     * @param key 
+     * @param localDate Local date of the standup day, &#x60;YYYY-MM-DD&#x60;.
+     * @return [StandupSummary]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary")
+    suspend fun standupGetSummary(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("localDate") localDate: kotlin.String): StandupSummary
 
     /**
      * GET api/workspaces/{slug}/projects/{key}/standup/runs

@@ -25,6 +25,7 @@ package app.mobile.api.models
 
 import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import app.mobile.api.models.NotificationList200ResponseItemsInnerMessage
+import app.mobile.api.models.NotificationList200ResponseItemsInnerPullRequest
 import app.mobile.api.models.NotificationList200ResponseItemsInnerTask
 
 import kotlinx.serialization.Serializable
@@ -40,6 +41,7 @@ import kotlinx.serialization.Contextual
  * @param id
  * @param message
  * @param payload
+ * @param pullRequest
  * @param readAt
  * @param task
  * @param type
@@ -71,6 +73,9 @@ data class NotificationList200ResponseItemsInner (
 
     @Contextual @SerialName(value = "payload")
     val payload: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>,
+
+    @SerialName(value = "pullRequest")
+    val pullRequest: NotificationList200ResponseItemsInnerPullRequest?,
 
     @Contextual @SerialName(value = "readAt")
     val readAt: java.time.OffsetDateTime?,

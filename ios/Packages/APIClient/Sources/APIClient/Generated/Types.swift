@@ -105,6 +105,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/admin/workspaces/{workspaceId}`.
     /// - Remark: Generated from `#/paths//api/admin/workspaces/{workspaceId}/get(Admin_workspace)`.
     func adminWorkspace(_ input: Operations.AdminWorkspace.Input) async throws -> Operations.AdminWorkspace.Output
+    /// Hand a workspace of a blocked owner to a member (journaled)
+    ///
+    /// Only while the account of the present owner is blocked. The former owner becomes an admin of the workspace. Naming the present, active owner changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/admin/workspaces/{workspaceId}/ownership`.
+    /// - Remark: Generated from `#/paths//api/admin/workspaces/{workspaceId}/ownership/post(Admin_transferWorkspace)`.
+    func adminTransferWorkspace(_ input: Operations.AdminTransferWorkspace.Input) async throws -> Operations.AdminTransferWorkspace.Output
     /// Ask the AI assistant: queue a request over a scope the caller may read
     ///
     /// - Remark: HTTP `POST /api/ai/requests`.
@@ -734,6 +741,8 @@ public protocol APIProtocol: Sendable {
     func channelLeave(_ input: Operations.ChannelLeave.Input) async throws -> Operations.ChannelLeave.Output
     /// List members of a project channel
     ///
+    /// Members whose account is blocked are not listed. With `includeBlocked=true` a caller who may remove them gets them too, with `blocked: true`; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
+    ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/channels/{channelId}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/channels/{channelId}/members/get(Channel_listMembers)`.
     func channelListMembers(_ input: Operations.ChannelListMembers.Input) async throws -> Operations.ChannelListMembers.Output
@@ -785,6 +794,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/invites/post(Invite_create)`.
     func inviteCreate(_ input: Operations.InviteCreate.Input) async throws -> Operations.InviteCreate.Output
     /// List workspace members
+    ///
+    /// Members whose account is blocked are not listed. With `includeBlocked=true` a caller who may remove them gets them too, with `blocked: true`; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/get(Workspace_listMembers)`.
@@ -873,7 +884,7 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/get(Decision_list)`.
     func decisionList(_ input: Operations.DecisionList.Input) async throws -> Operations.DecisionList.Output
-    /// Save a message as a decision of the project
+    /// Save a message or a thread as a decision of the project
     ///
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/post(Decision_create)`.
@@ -888,6 +899,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/post(Decision_supersede)`.
     func decisionSupersede(_ input: Operations.DecisionSupersede.Input) async throws -> Operations.DecisionSupersede.Output
+    /// Link a task of the project to a decision
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}/put(Decision_linkTask)`.
+    func decisionLinkTask(_ input: Operations.DecisionLinkTask.Input) async throws -> Operations.DecisionLinkTask.Output
+    /// Unlink a task from a decision
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}/delete(Decision_unlinkTask)`.
+    func decisionUnlinkTask(_ input: Operations.DecisionUnlinkTask.Input) async throws -> Operations.DecisionUnlinkTask.Output
     /// Get the GitHub connection of a project
     ///
     /// `disconnected` also when the caller may not see the connected repository. Those who manage the connection always see it.
@@ -941,6 +962,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/member-candidates/get(Project_listMemberCandidates)`.
     func projectListMemberCandidates(_ input: Operations.ProjectListMemberCandidates.Input) async throws -> Operations.ProjectListMemberCandidates.Output
     /// List project members
+    ///
+    /// Members whose account is blocked are not listed. With `includeBlocked=true` a caller who may remove them gets them too, with `blocked: true`; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/get(Project_listMembers)`.
@@ -1002,6 +1025,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer/put(Standup_submitAnswer)`.
     func standupSubmitAnswer(_ input: Operations.StandupSubmitAnswer.Input) async throws -> Operations.StandupSubmitAnswer.Output
+    /// Get the AI summary of a standup day
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary/get(Standup_getSummary)`.
+    func standupGetSummary(_ input: Operations.StandupGetSummary.Input) async throws -> Operations.StandupGetSummary.Output
+    /// Summarize a standup day with AI, or join the summary that is being made
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary/post(Standup_generateSummary)`.
+    func standupGenerateSummary(_ input: Operations.StandupGenerateSummary.Input) async throws -> Operations.StandupGenerateSummary.Output
     /// List the tasks of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks`.
@@ -1042,6 +1075,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}/delete(TaskChecklist_delete)`.
     func taskChecklistDelete(_ input: Operations.TaskChecklistDelete.Input) async throws -> Operations.TaskChecklistDelete.Output
+    /// List the decisions linked to a task
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/decisions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/decisions/get(Task_listDecisions)`.
+    func taskListDecisions(_ input: Operations.TaskListDecisions.Input) async throws -> Operations.TaskListDecisions.Output
     /// List the change history of a task, newest first
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/events`.
@@ -1336,6 +1374,23 @@ extension APIProtocol {
         try await adminWorkspace(Operations.AdminWorkspace.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Hand a workspace of a blocked owner to a member (journaled)
+    ///
+    /// Only while the account of the present owner is blocked. The former owner becomes an admin of the workspace. Naming the present, active owner changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/admin/workspaces/{workspaceId}/ownership`.
+    /// - Remark: Generated from `#/paths//api/admin/workspaces/{workspaceId}/ownership/post(Admin_transferWorkspace)`.
+    public func adminTransferWorkspace(
+        path: Operations.AdminTransferWorkspace.Input.Path,
+        headers: Operations.AdminTransferWorkspace.Input.Headers = .init(),
+        body: Operations.AdminTransferWorkspace.Input.Body
+    ) async throws -> Operations.AdminTransferWorkspace.Output {
+        try await adminTransferWorkspace(Operations.AdminTransferWorkspace.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// Ask the AI assistant: queue a request over a scope the caller may read
@@ -2763,14 +2818,18 @@ extension APIProtocol {
     }
     /// List members of a project channel
     ///
+    /// Members whose account is blocked are not listed. With `includeBlocked=true` a caller who may remove them gets them too, with `blocked: true`; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
+    ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/channels/{channelId}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/channels/{channelId}/members/get(Channel_listMembers)`.
     public func channelListMembers(
         path: Operations.ChannelListMembers.Input.Path,
+        query: Operations.ChannelListMembers.Input.Query = .init(),
         headers: Operations.ChannelListMembers.Input.Headers = .init()
     ) async throws -> Operations.ChannelListMembers.Output {
         try await channelListMembers(Operations.ChannelListMembers.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -2903,14 +2962,18 @@ extension APIProtocol {
     }
     /// List workspace members
     ///
+    /// Members whose account is blocked are not listed. With `includeBlocked=true` a caller who may remove them gets them too, with `blocked: true`; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
+    ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/get(Workspace_listMembers)`.
     public func workspaceListMembers(
         path: Operations.WorkspaceListMembers.Input.Path,
+        query: Operations.WorkspaceListMembers.Input.Query = .init(),
         headers: Operations.WorkspaceListMembers.Input.Headers = .init()
     ) async throws -> Operations.WorkspaceListMembers.Output {
         try await workspaceListMembers(Operations.WorkspaceListMembers.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -3136,7 +3199,7 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Save a message as a decision of the project
+    /// Save a message or a thread as a decision of the project
     ///
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/post(Decision_create)`.
@@ -3177,6 +3240,32 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Link a task of the project to a decision
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}/put(Decision_linkTask)`.
+    public func decisionLinkTask(
+        path: Operations.DecisionLinkTask.Input.Path,
+        headers: Operations.DecisionLinkTask.Input.Headers = .init()
+    ) async throws -> Operations.DecisionLinkTask.Output {
+        try await decisionLinkTask(Operations.DecisionLinkTask.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Unlink a task from a decision
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/tasks/{taskKey}/delete(Decision_unlinkTask)`.
+    public func decisionUnlinkTask(
+        path: Operations.DecisionUnlinkTask.Input.Path,
+        headers: Operations.DecisionUnlinkTask.Input.Headers = .init()
+    ) async throws -> Operations.DecisionUnlinkTask.Output {
+        try await decisionUnlinkTask(Operations.DecisionUnlinkTask.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Get the GitHub connection of a project
@@ -3305,14 +3394,18 @@ extension APIProtocol {
     }
     /// List project members
     ///
+    /// Members whose account is blocked are not listed. With `includeBlocked=true` a caller who may remove them gets them too, with `blocked: true`; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
+    ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/get(Project_listMembers)`.
     public func projectListMembers(
         path: Operations.ProjectListMembers.Input.Path,
+        query: Operations.ProjectListMembers.Input.Query = .init(),
         headers: Operations.ProjectListMembers.Input.Headers = .init()
     ) async throws -> Operations.ProjectListMembers.Output {
         try await projectListMembers(Operations.ProjectListMembers.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -3473,6 +3566,32 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Get the AI summary of a standup day
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary/get(Standup_getSummary)`.
+    public func standupGetSummary(
+        path: Operations.StandupGetSummary.Input.Path,
+        headers: Operations.StandupGetSummary.Input.Headers = .init()
+    ) async throws -> Operations.StandupGetSummary.Output {
+        try await standupGetSummary(Operations.StandupGetSummary.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Summarize a standup day with AI, or join the summary that is being made
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/summary/post(Standup_generateSummary)`.
+    public func standupGenerateSummary(
+        path: Operations.StandupGenerateSummary.Input.Path,
+        headers: Operations.StandupGenerateSummary.Input.Headers = .init()
+    ) async throws -> Operations.StandupGenerateSummary.Output {
+        try await standupGenerateSummary(Operations.StandupGenerateSummary.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// List the tasks of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks`.
@@ -3583,6 +3702,19 @@ extension APIProtocol {
         headers: Operations.TaskChecklistDelete.Input.Headers = .init()
     ) async throws -> Operations.TaskChecklistDelete.Output {
         try await taskChecklistDelete(Operations.TaskChecklistDelete.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// List the decisions linked to a task
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/decisions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/decisions/get(Task_listDecisions)`.
+    public func taskListDecisions(
+        path: Operations.TaskListDecisions.Input.Path,
+        headers: Operations.TaskListDecisions.Input.Headers = .init()
+    ) async throws -> Operations.TaskListDecisions.Output {
+        try await taskListDecisions(Operations.TaskListDecisions.Input(
             path: path,
             headers: headers
         ))
