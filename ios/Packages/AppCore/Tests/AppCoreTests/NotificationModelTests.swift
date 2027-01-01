@@ -9,8 +9,9 @@ import Testing
 struct NotificationModelTests {
     /// More with `NOTIFICATION_SEEDS=5000 swift test --filter NotificationModel`.
     nonisolated static let seeds = ProcessInfo.processInfo.environment["NOTIFICATION_SEEDS"].flatMap(UInt64.init) ?? 80
+    nonisolated static let from = ProcessInfo.processInfo.environment["NOTIFICATION_FROM"].flatMap(UInt64.init) ?? 0
 
-    @Test(arguments: 0..<seeds) func whatIsShownAndOpenedIsTrue(seed: UInt64) async throws {
+    @Test(arguments: from..<from + seeds) func whatIsShownAndOpenedIsTrue(seed: UInt64) async throws {
         let model = NotificationModel(seed: seed)
         try await model.start()
         for _ in 0..<45 { try await model.step() }
@@ -154,7 +155,11 @@ private final class NotificationModel {
             (last, same) = (now, now == last && waits && looks && (loads == 0 || !server.held.isEmpty) ? same + 1 : 0)
             if same == 3 { return }
         }
-        try check(false, "does not come to rest")
+        let center = world.center!
+        try check(
+            false,
+            "does not come to rest: reading \(center.isReading) \(center.isReadingOlder), opening \(world.opening.openingID ?? "-"), "
+                + "loads \(loads), held \(world.server.held.map(\.path)), waiting \(world.clock.waiting)")
     }
 
     func load(_ slug: String) {

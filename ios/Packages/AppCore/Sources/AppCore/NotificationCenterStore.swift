@@ -252,6 +252,8 @@ public final class NotificationCenterStore {
     func connected() {
         guard isLive else { return }
         isConnected = true
+        // The press for it is kept.
+        if reading?.isOlder == true { isOlderWanted = true }
         reading = nil
         guard !screens.isEmpty else { return drop() }
         if loaded != nil {
@@ -265,7 +267,8 @@ public final class NotificationCenterStore {
                 readOn()
             }
         }
-        want()
+        isWanted = true
+        readOn()
     }
 
     func disconnected() { isConnected = false }

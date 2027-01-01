@@ -399,6 +399,29 @@ struct NotificationCenterTests {
         #expect(await until { world.rows.count == 3 && world.isStill })
     }
 
+    /// The connect drops the read of an older page, and its answer with it.
+    @Test(arguments: [true, false]) func aPressForOlderRowsOutlivesAConnect(isPaused: Bool) async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        if isPaused {
+            world.server.instead[list] = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":60000}"#)
+            await world.center.refreshed()
+            world.server.instead = [:]
+        }
+        holdList(world)
+        world.center.showOlder()
+        #expect(await until { world.server.isHeld("cursor=") })
+        world.directory.noteReconnected()
+        #expect(world.center.isReadingOlder)
+        #expect(await until { world.server.held.count == 2 })
+        world.server.release("cursor=")
+        await quiet(rounds: 3)
+        #expect(world.rows.count == 3 && world.center.isReadingOlder)
+        world.server.holds = { _ in false }
+        world.server.release()
+        #expect(await until { world.rows.count == 6 && world.isStill })
+    }
+
     // MARK: limits
 
     @Test func afterA429NothingIsAskedByItself() async {
