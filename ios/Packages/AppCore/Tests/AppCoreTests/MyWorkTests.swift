@@ -1697,6 +1697,10 @@ private final class WorkChaos {
         // The channels of a project can be not found after the project list has named it.
         let keys = directory.listedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
         let ids = directory.listedChannels.values.joined().map(\.id)
+        // They say that the reader is out: what was asked before they came lets nobody in again.
+        for project in ["API", "WEB"] where !keys.contains(project) && (refusedRows[project] ?? returned[project]) != nil {
+            (refusedRows[project], relisted[project], returned[project]) = (before, nil, nil)
+        }
         // For a mention its channel counts: the reader can be back in the project by the time its channels are read.
         note(["API", "WEB"].filter { !keys.contains($0) }.map { "tasks of \($0)" } + [channel, other, third].filter { !ids.contains($0) }, before)
     }

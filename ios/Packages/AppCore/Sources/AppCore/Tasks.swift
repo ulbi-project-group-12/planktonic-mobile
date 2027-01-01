@@ -262,7 +262,7 @@ public final class TaskStore {
     /// How often each read was refused the workspace while the reader was in it for all others, since `begin`. Twice, and it
     /// is not started by itself: the others would let the reader in and have it asked for again without end.
     @ObservationIgnored private var refusedReads: [Read: Int] = [:]
-    /// The projects in doubt (`doubt`), and since when. A later answer that lets the reader in ends it.
+    /// The projects that were refused, also by a late word (`doubt`), and when that was heard. A later answer that lets the reader in ends it.
     @ObservationIgnored private var doubted: [String: Int] = [:]
     /// The lists that `askLists` waits for.
     @ObservationIgnored private var ownLists = 0
@@ -740,7 +740,11 @@ public final class TaskStore {
     private func askAnew(
         _ projectKey: String, reason: TaskFailure = .projectGone, askedAt: Int = SavedOrder.next(), byLists: Bool = false
     ) {
-        if !byLists { myWork.projectLost(projectKey, rereads: false) }
+        if !byLists {
+            // Lists asked before this was heard may open the project again.
+            doubted[projectKey] = SavedOrder.next()
+            myWork.projectLost(projectKey, rereads: false)
+        }
         drop(projectKey, failure: nil, reason: reason, askedAt: askedAt)
         read(projectKey)
     }

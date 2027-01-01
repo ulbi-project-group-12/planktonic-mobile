@@ -971,6 +971,35 @@ struct MyWorkLateRefusalTests {
         #expect(await world.reads() == before.map { $0 + (fails ? 0 : 1) })
     }
 
+    /// The project is closed, and an older request of it is refused too. Lists asked between the two open it. What the
+    /// reader pulls then may still lack it: the rows are owed until a read asked after the last word has let them in.
+    @Test func listsFromBeforeTheLastRefusalDoNotSettleIt() async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        _ = try await world.press(.creation)
+        await world.server.update { server in
+            server.instead[columnsPath] = ofProject(403)
+            server.holds.insert(listPath)
+        }
+        await world.tasks.readColumns("WEB").value
+        #expect(await until { await world.server.isHeld(listPath) && world.showsNoWeb })
+        await world.server.update { $0.holds.insert(channelsPath) }
+        let lists = Task { await world.directory.load(workspace: "team") }
+        #expect(await until { await world.server.isHeld(channelsPath) })
+        await world.server.release("POST", as: ofProject(403))
+        try await Task.sleep(for: .milliseconds(20))
+        await world.server.release(channelsPath)
+        #expect(await lists.value)
+        #expect(world.tasks.block(of: "WEB") == nil)
+        await world.server.update { $0.isIn = false }
+        await world.mine.refresh().value
+        #expect(world.showsNoWeb)
+        await world.server.update { $0.isIn = true }
+        await world.server.release(listPath, as: (200, "[]"))
+        #expect(await until { world.showsAll })
+        #expect(await world.settled())
+    }
+
     /// The event alone is enough when the lists do not come and nothing of the project is open.
     @Test func theEventAsksMyWorkWithoutTheLists() async throws {
         let world = LateWorld()
