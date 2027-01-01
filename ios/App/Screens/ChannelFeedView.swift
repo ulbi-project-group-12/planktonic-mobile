@@ -203,10 +203,12 @@ private struct FeedContent: View {
             if feed.isClosed, directory.isRefused {
                 WorkspaceRefusedView { retryClosed() }
             } else if feed.isClosed {
-                ContentUnavailableView {
-                    Label("This channel is not available to you.", systemImage: "lock")
-                } actions: {
-                    Button("Try again") { retryClosed() }
+                ClosedPlace(directory: directory, channelID: feed.channelID) {
+                    ContentUnavailableView {
+                        Label("This channel is not available to you.", systemImage: "lock")
+                    } actions: {
+                        Button("Try again") { retryClosed() }
+                    }
                 }
             } else if !feed.loadedOnce {
                 if feed.loadFailure != nil {

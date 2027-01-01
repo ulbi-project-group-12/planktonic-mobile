@@ -946,6 +946,8 @@ struct StoredRepliesTests {
         let id = try await failed("removed", on: device)
         device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.notes) = (true, true, true) }
         await device.app.realtime.handle(removal(general))
+        // Told as lost it would not be in sight (UL-1105).
+        device.forgetTold()
         await device.restart()
         #expect(shown(device) == ["removed failed"])
         _ = device.app.reply("new")

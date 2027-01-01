@@ -455,6 +455,7 @@ public final class MessageFeed: ComposerDraft {
         self.saved.attach(to: self)
         unsent.attach(self)
         changes.target = self
+        changes.lost = unsent.lost
         reactions.feed = self
         self.tasks.feed = self
     }
@@ -2703,7 +2704,7 @@ public final class MessageFeed: ComposerDraft {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let files = uploads.ready, Self.fits(body, hasFiles: !files.isEmpty) else { return .refused }
         let outcome = unsent.add(
-            body, files: files, drafts: drafts, to: channelID, evenIfNotStored: evenIfNotStored)
+            body, files: files, picks: mentionPicks, drafts: drafts, to: channelID, evenIfNotStored: evenIfNotStored)
         if case .queued(let id) = outcome {
             uploads.clear()
             destination?.written.insert(id.lowercased())
@@ -3034,6 +3035,7 @@ public final class MessageFeed: ComposerDraft {
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
         let own = incoming.filter { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
         unsent.confirm(Set(own.map(\.clientMsgId)), in: channelID)
+        unsent.lost.hear(own)
         pins.learn(incoming)
         scheduleAttachmentSettling()
     }

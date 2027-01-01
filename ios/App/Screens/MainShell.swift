@@ -61,6 +61,7 @@ struct MainShell: View {
                 session?.quietTime?.windowClosed(id)
             }
         }
+        .modifier(LostTextsAnnouncement(directory: directory))
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
         .focusedSceneValue(\.appNavigation, navigation)
         .task {
@@ -387,6 +388,7 @@ private struct ChannelListColumn: View {
         // Selection drives the detail column on iPad. On iPhone the rows push onto the stack and a
         // selection binding would write the same state a second time.
         List(selection: showsWorkspaceSwitcher ? .constant(nil) : $navigation.channelID) {
+            lostTexts
             if workspaces.current == nil {
                 WorkspaceSummary(workspaces: workspaces, onCreate: onCreateWorkspace)
                     .listRowBackground(Color.clear)
@@ -463,6 +465,16 @@ private struct ChannelListColumn: View {
                     Label("New message", systemImage: "square.and.pencil")
                 }
                 .disabled(!navigation.canCompose)
+            }
+        }
+    }
+
+    /// Of any workspace, also when this one is gone. On iPad the closed channel beside the list tells its own.
+    @ViewBuilder private var lostTexts: some View {
+        if let lost = directory.lostTexts {
+            let texts = directory.lostTexts(beside: showsWorkspaceSwitcher ? nil : navigation.channelID)
+            if !texts.isEmpty || lost.copied(in: nil) != nil {
+                Section { LostTextsNotice(lost: lost, texts: texts) }
             }
         }
     }

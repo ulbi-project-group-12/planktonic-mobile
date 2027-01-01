@@ -132,6 +132,8 @@ public final class AttachmentUploads {
 
     /// In the order picked.
     public private(set) var items: [UploadItem] = []
+    /// When the last of them was picked, of `SavedOrder`.
+    @ObservationIgnored private(set) var attachedAt = 0
     /// Picked files that were left out, until the list is changed again.
     public private(set) var skipped: SkippedUploads?
 
@@ -198,6 +200,7 @@ public final class AttachmentUploads {
             items.append(UploadItem(id: entry.id))
             start(entry)
         }
+        attachedAt = SavedOrder.next()
         skipped = nil
         if added.count < sources.count { noteSkipped(sources.count - added.count) }
         return true

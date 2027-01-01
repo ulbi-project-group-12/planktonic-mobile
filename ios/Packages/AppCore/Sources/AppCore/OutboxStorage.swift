@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// An unsent message as the device keeps it (UL-809): what its request and its row need, no more.
@@ -69,6 +70,10 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// The slug of the channel's workspace (UL-1099): while that is refused, "not found" is no word about the channel.
     /// Nil when it was not known, and from before.
     var workspace: String? = nil
+    /// The mentions in [body] by what the person picked: a text that goes with its channel is told without ids (UL-1105).
+    var picks: [MentionPick]? = nil
+    /// The server cannot have it: each request with it was refused, or there was none. Nil: it may.
+    var isUnsent: Bool? = nil
 
     func asReply(to rootID: String) -> StoredMessage {
         var record = self
@@ -158,6 +163,12 @@ public protocol OutboxStorage: Sendable {
     func loadLeaveNotes() throws -> StoredLeaveNotes?
     /// Nil: none are left.
     func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws
+    /// What the person lost with a channel (UL-1105). Nil when there is nothing; throws when it is there and cannot be read.
+    func loadLost(of accountID: String) throws -> StoredLostTexts?
+    /// Replaces what the same person had; without texts it is deleted.
+    func saveLost(_ lost: StoredLostTexts) throws
+    /// Everybody's that can be read, and whether that is all.
+    func scanLost() -> (lost: [StoredLostTexts], complete: Bool)
     /// Nobody is signed in: removes what is no record (damaged and half-written files, the limit, the notes),
     /// and the marks once no record is left. A file that cannot be read stays.
     func tidy() throws
@@ -169,6 +180,9 @@ extension OutboxStorage {
     public func saveLimit(_ limit: SendLimit) throws {}
     public func loadLeaveNotes() throws -> StoredLeaveNotes? { nil }
     public func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {}
+    public func loadLost(of accountID: String) throws -> StoredLostTexts? { nil }
+    public func saveLost(_ lost: StoredLostTexts) throws {}
+    public func scanLost() -> (lost: [StoredLostTexts], complete: Bool) { ([], true) }
 }
 
 /// What the end of a session leaves (UL-875). A record names its author and its sign-in, so the end has
@@ -196,6 +210,7 @@ extension OutboxStorage {
             accountID?.caseInsensitiveCompare($0.authorId).isSame ?? (($0.signIn ?? "") == signIn)
         }
         let ids = known.union(own.map(\.clientMsgId))
+        defer { forgetLost(signIn: signIn, accountID: accountID, isOver: isOver) }
         guard !ids.isEmpty || !complete else { return }
         if let stored = try? marksToWriteOver() {
             let earlier = (stored.signIns ?? [:]).filter {
@@ -211,6 +226,46 @@ extension OutboxStorage {
             if marks != stored { try? saveRevoked(marks) }
         }
         for id in ids { try? delete(id) }
+    }
+
+    /// The lost texts of the person go too. If the device does not let them go, their sign-ins are marked as above.
+    private func forgetLost(signIn: String, accountID: String?, isOver: (String) -> Bool) {
+        let (all, complete) = scanLost()
+        var own = all.filter { lost in
+            accountID.map { lost.accountId == $0.lowercased() } ?? lost.texts.contains { $0.signIn == signIn }
+        }
+        // Also what cannot be read.
+        if !complete, own.isEmpty, let accountID { own = [StoredLostTexts(accountId: accountID.lowercased(), texts: [])] }
+        var left: Set<String> = []
+        for lost in own where (try? saveLost(StoredLostTexts(accountId: lost.accountId, texts: []))) == nil {
+            left.formUnion(lost.texts.map(\.signIn) + [signIn])
+        }
+        left = left.filter(isOver)
+        guard !left.isEmpty, var marks = try? marksToWriteOver(), !left.isSubset(of: marks.signedOut ?? []) else { return }
+        marks.signedOut = left.union(marks.signedOut ?? [])
+        try? saveRevoked(marks)
+    }
+
+    /// The server has the message after all, and its sign-in is over. Another one may have read the file: it hears the same.
+    func dropLost(_ key: String, of accountID: String) {
+        guard var lost = try? loadLost(of: accountID), lost.texts.contains(where: { $0.key == key }) else { return }
+        lost.texts.removeAll { $0.key == key }
+        try? saveLost(lost)
+    }
+
+    /// The lost texts by the rule above: gone after 30 days, or once their person has signed out. Returns the sign-ins of the rest.
+    private func settleLost(signIn: String?, signedOut: Set<String>, now: Date) -> (signIns: [String: String], complete: Bool) {
+        let (all, complete) = scanLost()
+        var signIns: [String: String] = [:]
+        for var lost in all {
+            let before = lost.texts
+            lost.texts.removeAll {
+                now.timeIntervalSince($0.lostAt) >= Outbox.keptFor || ($0.signIn != signIn && signedOut.contains($0.signIn))
+            }
+            let isStored = lost.texts == before || (try? saveLost(lost)) != nil
+            for text in isStored ? lost.texts : before { signIns[text.signIn] = lost.accountId }
+        }
+        return (signIns, complete)
     }
 
     /// None also when they are damaged for good. Throws when they cannot be read now.
@@ -291,11 +346,13 @@ extension OutboxStorage {
             }
             left.append(record)
         }
+        let lost = settleLost(signIn: signIn, signedOut: marks.signedOut ?? [], now: now)
+        authors.merge(lost.signIns) { known, _ in known }
         if stored != nil || !marksUnreadable {
             if let signIn { marks.signIn = signIn }
             var signIns = (marks.signIns ?? [:]).merging(authors) { known, _ in known }
             if let signIn, let accountID { signIns[signIn] = accountID }
-            if complete {
+            if complete, lost.complete {
                 // Of a sign-in without a record nothing more has to be known.
                 signIns = signIns.filter { $0.key == signIn || authors[$0.key] != nil }
                 marks.signedOut = marks.signedOut?.filter { authors[$0] != nil }
@@ -341,6 +398,11 @@ struct PrivateFolder: Sendable {
         values.isExcludedFromBackup = true
         try marked.setResourceValues(values)
         try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// For a file's name.
+    static func hash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Nil when there is no such file.
@@ -456,10 +518,45 @@ public struct OutboxFiles: OutboxStorage {
         try folder.write(JSONEncoder().encode(notes), to: notesFile)
     }
 
+    /// Not `.json` either. One for each person: a sign-out only has to delete it.
+    private static let lostExtension = "lost"
+    private func lostFile(_ accountID: String) -> URL {
+        folder.file("\(PrivateFolder.hash(accountID.lowercased())).\(Self.lostExtension)")
+    }
+
+    public func loadLost(of accountID: String) throws -> StoredLostTexts? {
+        try folder.stored(StoredLostTexts.self, in: lostFile(accountID))
+    }
+
+    public func saveLost(_ lost: StoredLostTexts) throws {
+        let file = lostFile(lost.accountId)
+        if lost.texts.isEmpty { try folder.remove(file) } else { try folder.write(JSONEncoder().encode(lost), to: file) }
+    }
+
+    public func scanLost() -> (lost: [StoredLostTexts], complete: Bool) {
+        guard let files = try? folder.files() else { return ([], false) }
+        var (all, complete) = ([StoredLostTexts](), true)
+        for file in files where file.pathExtension == Self.lostExtension {
+            do {
+                let lost: StoredLostTexts? = try folder.stored(StoredLostTexts.self, in: file)
+                if let lost { all.append(lost) }
+            } catch is DecodingError {
+                // Nobody can ever see it.
+                try? folder.remove(file)
+            } catch { complete = false }
+        }
+        return (all, complete)
+    }
+
     public func tidy() throws {
         var left = false
         var failure: (any Error)?
         for file in try folder.files() where file.lastPathComponent != revokedFile.lastPathComponent {
+            // They wait for their person, as the records do.
+            if file.pathExtension == Self.lostExtension {
+                left = true
+                continue
+            }
             guard case .damaged = Self.content(of: file) else {
                 left = true
                 continue

@@ -237,8 +237,8 @@ struct OutboxDeadlineTests {
     }
 
     /// `channel:removed` could neither note, mark nor delete the record: it is stored failed, so after a
-    /// restart it waits for the user instead of going out by itself.
-    @Test func aRemovedChannelsRecordThatStaysIsNotSentByItself() async throws {
+    /// restart it waits for the user instead of going out by itself. Told as lost (UL-1105), it does not wait.
+    @Test(arguments: [false, true]) func aRemovedChannelsRecordThatStaysIsNotSentByItself(told: Bool) async throws {
         let device = await Device.started()
         let id = try #require(device.app.feed().enqueue("gone"))
         device.app.storage.faults.withLock { $0.notes = true; $0.delete = true; $0.revoke = true }
@@ -246,12 +246,14 @@ struct OutboxDeadlineTests {
         await device.app.realtime.handle(
             SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
         #expect(device.files.map(\.failed) == [true])
+        if !told { device.forgetTold() }
         await device.server.open(World.general)
         await device.restart()
         #expect(await until { device.app.session.outbox?.busyChannels.isEmpty == true })
         #expect(await device.server.posts.isEmpty)
-        #expect(device.app.unsent().map(\.clientMsgId) == [id])
-        #expect(device.app.unsent().map(\.delivery) == [.failed])
+        #expect(device.told == (told ? ["gone"] : []))
+        #expect(device.app.unsent().map(\.clientMsgId) == (told ? [] : [id]))
+        #expect(device.app.unsent().allSatisfy { $0.delivery == .failed })
     }
 
     // MARK: the server's time of a channel (UL-824)
@@ -383,6 +385,7 @@ struct OutboxDeadlineTests {
         await device.app.realtime.handle(
             SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
         #expect(device.files.map(\.clientMsgId) == [old])
+        device.forgetTold()
         await device.server.open(World.general)
         await device.app.directory.load(workspace: "team")
         let new = try #require(device.app.feed().enqueue("new"))

@@ -34,6 +34,8 @@ public final class Outbox {
         var keptSince: Date? = nil
         /// As in `StoredMessage`.
         var drafts: Set<String>? = nil
+        /// As in `StoredMessage`.
+        var picks: [MentionPick]? = nil
         /// The ended sign-in that wrote it, while the marks that may name it cannot be read; nil: this one.
         var writtenIn: String? = nil
     }
@@ -64,6 +66,16 @@ public final class Outbox {
     @ObservationIgnored let notes: LeaveNotes
     /// What is typed and not sent, in every channel and thread of the sign-in (UL-611).
     let drafts: DraftStore
+    /// What went with a lost channel and is still to be told (UL-1105).
+    public let lost: LostTexts
+    /// When the person last sent or retried each message and reply of this run, by `SavedOrder`.
+    @ObservationIgnored private var pressedAt: [String: Int] = [:]
+    /// Messages and replies that the server may have: a try of theirs had no clear answer, or an earlier run may have made one.
+    @ObservationIgnored private var unclear: Set<String> = []
+    /// Those whose request is out.
+    @ObservationIgnored private var asked: Set<String> = []
+    /// Lost, but the device could not store what is told of them: their records stay until it can.
+    @ObservationIgnored private var untold: Set<String> = []
     /// Not to be sent, which the device could not store: held back at the start for a note, or not deleted.
     @ObservationIgnored private var unsaved: Set<String> = []
     /// The messages whose records were read at the start or written since; nil: there are no others.
@@ -136,7 +148,8 @@ public final class Outbox {
 
     public init(
         client: Client, accountID: String, signIn: String = "", storage: (any OutboxStorage)? = nil,
-        draftStorage: (any DraftStorage)? = nil, clock: any PauseClock = SystemPauseClock()
+        draftStorage: (any DraftStorage)? = nil, lost carried: [LostText] = [],
+        clock: any PauseClock = SystemPauseClock()
     ) {
         self.client = client
         self.accountID = accountID
@@ -147,10 +160,21 @@ public final class Outbox {
         if let storage { (records, complete, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         if !complete { seen = Set(records.map(\.clientMsgId)) }
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
-        let own = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
+        lost = LostTexts(storage: storage, signIn: signIn, accountID: accountID, carried: carried)
+        let all = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
+        // The app ended between the two steps of a loss: what is told waits no more.
+        let told = lost.keys
+        let gone = Set(all.map(\.clientMsgId)).intersection(told)
+        // Of an ended sign-in, whose device could not store it either: the records stay until it can.
+        let notStored = lost.notStored
+        untold = gone.intersection(notStored)
+        if gone != untold { notes.lose([], owing: gone.subtracting(untold)) }
+        let own = all.filter { !gone.contains($0.clientMsgId) }
         drafts = DraftStore(
-            storage: draftStorage, signIn: signIn, accountID: accountID, sent: Set(own.flatMap { $0.drafts ?? [] }),
-            clock: clock)
+            storage: draftStorage, signIn: signIn, accountID: accountID,
+            sent: Set(all.flatMap { $0.drafts ?? [] }).union(told.subtracting(notStored)),
+            sparing: notStored, clock: clock)
+        unclear = Set(own.filter { $0.isUnsent != true }.map(\.clientMsgId))
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -177,7 +201,7 @@ public final class Outbox {
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
                     attachments: record.files),
                 restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil,
-                keptSince: record.keptSince, drafts: record.drafts)
+                keptSince: record.keptSince, drafts: record.drafts, picks: record.picks)
             entry.message.filesRefused = record.filesRefused == true
             guard (record.signIn ?? "") == signIn else {
                 // The server ended the sign-in that wrote it: only the user sends it now. From here on it
@@ -231,6 +255,8 @@ public final class Outbox {
         // With what is left now: a wait does not start over at each start, passed ones go, and those of
         // the records no longer need them.
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
+        lost.onStored = { [weak self] in self?.forgetTold() }
+        lost.onRead = { [weak self] in self?.takeTold() }
         // Not the unreadable notes: a moment later they may be readable.
         if !notes.owed.isEmpty { retryNotes() }
     }
@@ -286,13 +312,15 @@ public final class Outbox {
     /// Stores a reply as "sending"; its `ThreadComposer` then sends it. Nil: the device could not, and the text
     /// has to stay where it is. [drafts]: as in `StoredMessage`.
     func addReply(
-        _ body: String, drafts: Set<String>, to rootID: String, in channelID: String, evenIfNotStored: Bool
+        _ body: String, picks: [MentionPick] = [], drafts: Set<String>, to rootID: String, in channelID: String,
+        evenIfNotStored: Bool
     ) -> StoredMessage? {
         var record = StoredMessage(
             clientMsgId: ClientMessageID.make(), channelId: channelID, authorId: accountID, signIn: signIn,
             body: body, createdAt: nextMoment, failed: false
         ).asReply(to: rootID)
         record.drafts = drafts
+        record.picks = picks.isEmpty ? nil : picks
         record.workspace = workspace(of: channelID)
         do { try store(record) } catch {
             // Whatever a failed write left must not be sent later: the text is still in the composer.
@@ -300,16 +328,23 @@ public final class Outbox {
             if !evenIfNotStored { return nil }
         }
         seen?.insert(record.clientMsgId)
+        notePress(record.clientMsgId)
+        lost.noteSentAgain(Self.readable(body, picks: picks), in: DraftPlace(channelID: channelID, rootID: rootID))
         return record
     }
 
-    func store(_ reply: StoredMessage) throws { try storage?.save(reply) }
+    func store(_ reply: StoredMessage) throws {
+        var record = reply
+        record.isUnsent = isUnsent(reply.clientMsgId, failed: reply.failed)
+        try storage?.save(record)
+    }
 
     /// The server has the reply. As in `confirm`, also once the sign-in is over.
     func replyStored(_ clientMsgId: String, in channelID: String) {
         // The record may be all that says that its draft is sent.
         drafts.retry()
         storage?.drop(clientMsgId, signIn: signIn)
+        noteStored([clientMsgId])
         if retired { onStoredLate?(clientMsgId, channelID) }
     }
 
@@ -381,7 +416,10 @@ public final class Outbox {
     }
 
     /// Writes the drafts now: the app goes to the background, or the reader leaves the channel.
-    public func saveDrafts() { drafts.flush() }
+    public func saveDrafts() {
+        lost.save()
+        drafts.flush()
+    }
 
     /// The channel is lost, or the sign-in over: nothing of it shows or goes out.
     func endThreads(in channelID: String, cancelling: Bool = false) {
@@ -391,7 +429,9 @@ public final class Outbox {
     }
 
     /// All of them, in every channel, replies too.
-    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId)) }
+    var clientMsgIds: Set<String> {
+        Set(entries.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId)).union(untold)
+    }
 
     /// The channels in a pause before their automatic retry.
     var pausedChannels: Set<String> { Set(waits.keys) }
@@ -419,8 +459,8 @@ public final class Outbox {
     /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824). [drafts]: as in
     /// `StoredMessage`.
     func add(
-        _ body: String, files: [FeedAttachment] = [], drafts: Set<String>? = nil, to channelID: String,
-        evenIfNotStored: Bool
+        _ body: String, files: [FeedAttachment] = [], picks: [MentionPick] = [], drafts: Set<String>? = nil,
+        to channelID: String, evenIfNotStored: Bool
     ) -> MessageFeed.SendOutcome {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
@@ -429,7 +469,7 @@ public final class Outbox {
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: nextMoment,
                 delivery: .sending, attachments: files),
-            restored: false, afterSeq: knownSeq(in: channelID), drafts: drafts)
+            restored: false, afterSeq: knownSeq(in: channelID), drafts: drafts, picks: picks.isEmpty ? nil : picks)
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
             entry.message.delivery = .failed
             (entry.retryAt, entry.attempts) = (date(wait.deadline), attempts[channelID, default: 0])
@@ -444,6 +484,8 @@ public final class Outbox {
         entries.append(entry)
         seen?.insert(key)
         writings[channelID, default: 0] += 1
+        notePress(key)
+        lost.noteSentAgain(Self.readable(body, picks: picks), in: DraftPlace(channelID: channelID))
         return .queued(id: key)
     }
 
@@ -479,6 +521,8 @@ public final class Outbox {
             ).withFiles(entry.message.attachments, refused: entry.message.filesRefused)
         record.drafts = entry.drafts
         record.workspace = workspace(of: entry.channelID)
+        record.picks = entry.picks
+        record.isUnsent = isUnsent(record.clientMsgId, failed: record.failed)
         try storage?.save(record)
     }
 
@@ -522,6 +566,7 @@ public final class Outbox {
             })
         else { return false }
         writings[channelID, default: 0] += 1
+        notePress(clientMsgId)
         // The user's own try starts a new count, for the whole channel.
         resetCount(channelID)
         waits.removeValue(forKey: channelID)?.task.cancel()
@@ -609,7 +654,118 @@ public final class Outbox {
         // The record may be all that says that its draft is sent.
         drafts.retry()
         remove { $0.channelID == channelID && clientMsgIds.contains($0.message.clientMsgId) }
+        noteStored(clientMsgIds)
         dropIdlePause(channelID)
+    }
+
+    // MARK: what is told of a lost channel
+
+    /// The person sent or retried it just now.
+    func notePress(_ clientMsgId: String) { pressedAt[clientMsgId] = SavedOrder.next() }
+
+    /// A request with it goes out.
+    func noteAsked(_ clientMsgId: String) { asked.insert(clientMsgId) }
+
+    /// That one failed. The channel may have been lost meanwhile.
+    func noteFailed(_ clientMsgId: String, _ error: any Error) {
+        asked.remove(clientMsgId)
+        if error.mayHaveWorked { unclear.insert(clientMsgId) } else if !unclear.contains(clientMsgId) { lost.refuse(clientMsgId) }
+    }
+
+    private func noteStored(_ clientMsgIds: Set<String>) {
+        asked.subtract(clientMsgIds)
+        unclear.subtract(clientMsgIds)
+        for id in clientMsgIds { pressedAt[id] = nil }
+        if retired { for id in clientMsgIds { storage?.dropLost(id, of: accountID) } } else { lost.hear(clientMsgIds) }
+    }
+
+    /// "Sending", it may go out before its record is written again.
+    private func isUnsent(_ clientMsgId: String, failed: Bool) -> Bool? {
+        failed && !unclear.contains(clientMsgId) && !asked.contains(clientMsgId) ? true : nil
+    }
+
+    /// The text of a body as it was typed.
+    private static func readable(_ body: String, picks: [MentionPick], people: [MentionCandidate] = []) -> String {
+        // The later of two entries of one person counts.
+        decodeMentions(body, candidates: people + picks.map { MentionCandidate(userId: $0.userId, name: $0.label) }).text
+    }
+
+    /// Everything that is not sent in [channels], for telling the person. Before any of it is taken away.
+    private func work(in channels: Set<String>) -> [LostWork] {
+        var work: [LostWork] = []
+        func add(_ id: String, _ body: String, _ picks: [MentionPick]?, files: Bool, _ channelID: String, _ rootID: String? = nil) {
+            let text = Self.readable(body, picks: picks ?? [], people: feeds[channelID]?.feed?.knownPeople ?? [])
+            work.append(
+                LostWork(
+                    text: LostText(
+                        key: id, channelId: channelID, rootId: rootID, signIn: signIn, text: text, hasFiles: files,
+                        mayBeSent: unclear.contains(id) || asked.contains(id)),
+                    writtenAt: pressedAt[id] ?? 0))
+        }
+        for entry in entries where channels.contains(entry.channelID) {
+            let message = entry.message
+            add(message.clientMsgId, message.body, entry.picks, files: !message.attachments.isEmpty, entry.channelID)
+        }
+        for reply in replies.sorted(by: { $0.createdAt < $1.createdAt }) where channels.contains(reply.channelId) {
+            add(reply.clientMsgId, reply.body, reply.picks, files: false, reply.channelId, reply.rootId)
+        }
+        for id in channels.sorted() {
+            // Noted, and its record could not be read at the start: it goes too, maybe unseen.
+            if let seen {
+                let missing = notes.messages(of: id).subtracting(seen)
+                let found = missing.isEmpty ? [] : storage?.load().filter { missing.contains($0.clientMsgId) } ?? []
+                for record in found {
+                    unclear.insert(record.clientMsgId)
+                    add(record.clientMsgId, record.body, record.picks, files: !record.files.isEmpty, id, record.rootId)
+                }
+                for key in missing.subtracting(found.map(\.clientMsgId)) {
+                    work.append(LostWork(text: LostText(key: key, channelId: id, signIn: signIn, text: "", isUnread: true)))
+                }
+            }
+            // First: it reads the drafts once more.
+            if drafts.hasUnread(in: id) {
+                let text = LostText(key: UUID().uuidString, channelId: id, signIn: signIn, text: "", isUnread: true)
+                work.append(LostWork(text: text))
+            }
+            let feed = feeds[id]?.feed
+            let files = feed?.uploads.items ?? []
+            var typed = drafts.work(in: id, signIn: signIn)
+            if let first = files.first, let feed {
+                let index = typed.firstIndex { $0.text.rootId == nil } ?? typed.endIndex
+                if index == typed.endIndex {
+                    let text = LostText(key: first.id.uuidString, channelId: id, signIn: signIn, text: "")
+                    typed.append(LostWork(text: text, isDraft: true))
+                }
+                typed[index].text.hasFiles = true
+                typed[index].writtenAt = max(typed[index].writtenAt, feed.uploads.attachedAt)
+            }
+            work += typed
+            work += feed?.changes.unsaved(in: id, signIn: signIn).map { [$0] } ?? []
+            for (_, composer) in (threadComposers[id] ?? [:]).sorted(by: { $0.key < $1.key }) {
+                work += composer.unsavedEdit(signIn: signIn).map { [$0] } ?? []
+            }
+        }
+        return work
+    }
+
+    /// Read late, the lost texts name what this run took for waiting.
+    private func takeTold() {
+        let told = lost.keys
+        drafts.forget(told: told)
+        let ids = Set(entries.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId)).intersection(told)
+        entries.removeAll { ids.contains($0.message.clientMsgId) }
+        for composer in composers { for id in ids { composer.remove(id) } }
+        untold.formUnion(ids)
+    }
+
+    /// The device has all that is told by now.
+    private func forgetTold() {
+        drafts.forgetSpared()
+        guard !untold.isEmpty else { return }
+        let ids = untold
+        untold = []
+        notes.lose([], owing: ids)
+        notes.settle(erase(ids))
     }
 
     /// Channels the user was removed from: nothing written there comes back, even with the access,
@@ -619,9 +775,13 @@ public final class Outbox {
     /// the record cannot be written either may it go out after a restart, once the access is back: nothing
     /// on the device can stop that when no write works. The server's time for the channel stays: it is not
     /// about these messages. The drafts there go too, those of threads included (UL-611).
-    func forget(channels: Set<String>) {
-        drafts.forget(channels: channels)
+    ///
+    /// What goes is told (`LostTexts`, UL-1105), and that is stored first: from then on a start takes the records for
+    /// forgotten. What the device cannot store now keeps its record until it can, as failed. [leftAt]: as in `LostTexts.add`.
+    func forget(channels: Set<String>, leftAt: Int? = nil) {
         retryNotes()
+        let notStored = lost.add(work(in: channels), leftAt: leftAt)
+        drafts.forget(channels: channels, sparing: notStored)
         listed.subtract(channels)
         let replies = replies.filter { channels.contains($0.channelId) }
         for channelID in channels {
@@ -631,10 +791,12 @@ public final class Outbox {
         }
         let gone = entries.filter { channels.contains($0.channelID) }
         let unsent = Set(gone.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId))
-        let lost = channels.reduce(into: unsent) { $0.formUnion(notes.messages(of: $1)) }
+        let all = channels.reduce(into: unsent) { $0.formUnion(notes.messages(of: $1)) }
+        let lost = all.subtracting(notStored)
         notes.lose(channels, owing: lost)
-        guard !lost.isEmpty else { return }
-        entries.removeAll { lost.contains($0.message.clientMsgId) }
+        guard !all.isEmpty else { return }
+        untold.formUnion(all.intersection(notStored))
+        entries.removeAll { all.contains($0.message.clientMsgId) }
         let done = erase(lost)
         for var entry in gone where !done.contains(entry.message.clientMsgId) {
             entry.message.delivery = .failed
@@ -667,6 +829,7 @@ public final class Outbox {
     func retryNotes() {
         // The entries are gone then, but not because their messages were forgotten.
         guard !retired else { return }
+        lost.expire()
         drafts.retry()
         unsaved = unsaved.filter { id in
             // As it is now, not to be sent.
@@ -700,9 +863,11 @@ public final class Outbox {
         }
     }
 
-    func leaveBegan(_ channelID: String) {
+    /// [moment]: when it was pressed, of `SavedOrder`.
+    func leaveBegan(_ channelID: String, at moment: Int = SavedOrder.next()) {
         let id = channelID.lowercased()
         retryNotes()
+        lost.leaveBegan(id, at: moment)
         notes.leaveBegan(id, unsent: threadWork(in: id).unsent.union(messages(in: id).map(\.clientMsgId)))
     }
 
@@ -716,9 +881,11 @@ public final class Outbox {
         retryNotes()
     }
 
-    /// A leave is over. [readableAt]: when the read was asked for that has the group.
-    func leaveEnded(_ channelID: String, readableAt: Int?) {
+    /// The leave pressed at [moment] is over. [readableAt]: when the read was asked for that has the group. [isLeft]: as in
+    /// `LostTexts.leaveEnded`.
+    func leaveEnded(_ channelID: String, at moment: Int = 0, isLeft: Bool = false, readableAt: Int?) {
         let id = channelID.lowercased()
+        lost.leaveEnded(id, at: moment, isLeft: isLeft)
         let isOver = readableAt.flatMap { at in notes.number(of: id).map { $0 < at } } ?? false
         notes.leaveEnded(id)
         if isOver { noteReadable([id], askedAt: SavedOrder.next()) }
@@ -856,6 +1023,7 @@ public final class Outbox {
                 continue
             }
             let askedAt = SavedOrder.next()
+            noteAsked(key)
             do {
                 let files = entry.message.attachments.map(\.fileId)
                 let stored = try await sending(to: channelID) { [client] in
@@ -869,6 +1037,7 @@ public final class Outbox {
                 guard !retired else {
                     // The session ended meanwhile, and the message must not wait as unsent.
                     storage?.drop(key, signIn: signIn)
+                    noteStored([key])
                     onStoredLate?(key, channelID)
                     return
                 }
@@ -885,6 +1054,7 @@ public final class Outbox {
                 }
             } catch {
                 guard !retired else { return }
+                noteFailed(key, error)
                 // It has not left: the loop holds it, or sends it if the workspace is back.
                 if error.isHeldBack { continue }
                 noteRefusal(error, askedAt: askedAt, in: channelID)
@@ -1094,7 +1264,11 @@ public final class Outbox {
     /// The sign-in is over: nothing more is sent, shown or written. `SessionStore` sees to the records.
     /// The files in the composers end at once too, before their feeds do. [awaitingAnswers]: a request on
     /// its way is not cancelled, since its answer says whether the message is still unsent (UL-875).
-    func retire(awaitingAnswers: Bool = false) {
+    ///
+    /// Returns what is told of lost channels and could not be stored.
+    @discardableResult
+    func retire(awaitingAnswers: Bool = false) -> [LostText] {
+        let notStored = lost.retire()
         retired = true
         for channelID in threadComposers.keys { endThreads(in: channelID, cancelling: !awaitingAnswers) }
         notes.retire()
@@ -1106,5 +1280,6 @@ public final class Outbox {
         senders = [:]
         for wait in waits.values { wait.task.cancel() }
         waits = [:]
+        return notStored
     }
 }

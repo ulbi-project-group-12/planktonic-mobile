@@ -17,6 +17,8 @@ final class DraftStore {
         var picks: [MentionPick] = []
         /// As the device had it at the start.
         var isUntouched = false
+        /// When it was last typed in, of `SavedOrder`.
+        var writtenAt = 0
 
         var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
     }
@@ -34,8 +36,12 @@ final class DraftStore {
     @ObservationIgnored private var written: Set<DraftPlace> = []
     /// The same for whole channels, lost meanwhile.
     @ObservationIgnored private var lost: Set<String> = []
-    /// The drafts that the unsent messages found at the start were made of.
+    /// Lost, but what is told of them is not on the device yet: what it has there stays until then (UL-1105).
+    @ObservationIgnored private var spared: Set<DraftPlace> = []
+    /// The drafts that the unsent messages found at the start were made of, and those told as lost.
     private let sent: Set<String>
+    /// Told as lost, but not stored as such at the start.
+    private let notStored: Set<String>
     @ObservationIgnored private var timer: Task<Void, Never>?
     /// Before the next write. It doubles up to a minute while the device refuses a text.
     @ObservationIgnored private var pause = writePause
@@ -47,10 +53,11 @@ final class DraftStore {
     private let clock: any PauseClock
 
     init(
-        storage: (any DraftStorage)?, signIn: String, accountID: String, sent: Set<String>, clock: any PauseClock
+        storage: (any DraftStorage)?, signIn: String, accountID: String, sent: Set<String>,
+        sparing notStored: Set<String> = [], clock: any PauseClock
     ) {
         (self.storage, self.signIn, self.accountID) = (storage, signIn, accountID.lowercased())
-        (self.sent, self.clock) = (sent, clock)
+        (self.sent, self.notStored, self.clock) = (sent, notStored, clock)
         read()
     }
 
@@ -61,7 +68,10 @@ final class DraftStore {
             let place = record.place
             guard drafts[place]?.id != record.id else { continue }
             stored[place, default: []].insert(record.id)
-            if sent.contains(record.id) || lost.contains(place.channelID) || written.contains(place) {
+            if notStored.contains(record.id) {
+                spared.insert(place)
+                unsaved.insert(place)
+            } else if sent.contains(record.id) || lost.contains(place.channelID) || written.contains(place) {
                 unsaved.insert(place)
             } else if drafts[place]?.isBlank ?? true {
                 drafts[place] = Draft(id: record.id, text: record.text, picks: record.picks, isUntouched: true)
@@ -108,7 +118,7 @@ final class DraftStore {
         // The first letter begins another draft: the one emptied before may be marked. So does the first change of
         // a stored one: a message that could not be read yet may have been made of that.
         if draft.isBlank || draft.isUntouched { (draft.id, draft.isUntouched) = (UUID().uuidString, false) }
-        draft.text = text
+        (draft.text, draft.writtenAt) = (text, SavedOrder.next())
         change(place, to: draft)
     }
 
@@ -178,6 +188,7 @@ final class DraftStore {
         guard let storage else { return }
         unsaved.insert(place)
         let draft = drafts[place] ?? Draft()
+        if draft.isBlank, spared.contains(place) { return }
         // The device may have a draft here that nobody has seen.
         if isIncomplete, draft.isBlank, !written.contains(place), stored[place] == nil { return }
         let record = StoredDraft(
@@ -187,6 +198,8 @@ final class DraftStore {
             stored[place, default: []].insert(draft.id)
             guard (try? storage.save(record)) != nil else { return }
             stored[place] = [draft.id]
+            // The older text is in memory only now, and told from there.
+            spared.remove(place)
         } else {
             guard storage.erase(record) || (try? storage.mark(stored[place] ?? [])) != nil else { return }
             stored[place] = nil
@@ -195,11 +208,17 @@ final class DraftStore {
     }
 
     /// Channels that are lost for certain: nothing written there comes back. Marked together first, so the app can
-    /// end between two of the deletions.
-    func forget(channels: Set<String>) {
+    /// end between two of the deletions. Those of [notStored], the ids of drafts, stay on the device until `forgetSpared`.
+    func forget(channels: Set<String>, sparing notStored: Set<String> = []) {
         guard !retired else { return }
         // One that is emptied already and could not be erased is tried again by `retry`.
-        let places = drafts.keys.filter { channels.contains($0.channelID) }
+        let all = drafts.keys.filter { channels.contains($0.channelID) }
+        let places = all.filter { place in drafts[place].map { !notStored.contains($0.id) } ?? true }
+        for place in all where !places.contains(place) {
+            drafts[place] = nil
+            spared.insert(place)
+            unsaved.insert(place)
+        }
         try? storage?.mark(places.reduce(into: []) { $0.formUnion(stored[$1] ?? []) })
         for place in places {
             drafts[place] = nil
@@ -208,7 +227,35 @@ final class DraftStore {
         guard isIncomplete else { return }
         lost.formUnion(channels)
         // What cannot be read goes by its name: the app may end before the next try.
-        for id in channels { try? storage?.deleteAll(of: accountID, in: id) }
+        for id in channels where !spared.contains(where: { $0.channelID == id }) { try? storage?.deleteAll(of: accountID, in: id) }
+    }
+
+    /// These were lost in an earlier run.
+    func forget(told ids: Set<String>) {
+        for place in drafts.filter({ ids.contains($0.value.id) }).keys {
+            drafts[place] = nil
+            write(place)
+        }
+    }
+
+    /// What is told of them is on the device.
+    func forgetSpared() {
+        guard !retired, !spared.isEmpty else { return }
+        let places = spared
+        spared = []
+        for place in places where drafts[place]?.isBlank ?? true { write(place) }
+    }
+
+    /// The texts of [channelID], for telling the person that they are lost.
+    func work(in channelID: String, signIn: String) -> [LostWork] {
+        drafts.filter { $0.key.channelID == channelID && !$0.value.isBlank }
+            .sorted { $0.key.rootID ?? "" < $1.key.rootID ?? "" }
+            .map { place, draft in
+                LostWork(
+                    text: LostText(
+                        key: draft.id, channelId: channelID, rootId: place.rootID, signIn: signIn, text: draft.text),
+                    writtenAt: draft.writtenAt, isDraft: true)
+            }
     }
 
     /// All that the device may have, for the marks of a sign-out.
