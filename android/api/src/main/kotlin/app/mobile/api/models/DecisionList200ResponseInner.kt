@@ -24,7 +24,9 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.DecisionList200ResponseInnerSourceMessage
+import app.mobile.api.models.DecisionList200ResponseInnerSourceThread
 import app.mobile.api.models.DecisionList200ResponseInnerSupersededBy
+import app.mobile.api.models.DecisionList200ResponseInnerTasksInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 
 import kotlinx.serialization.Serializable
@@ -38,10 +40,12 @@ import kotlinx.serialization.Contextual
  * @param id
  * @param projectKey
  * @param sourceMessage
+ * @param sourceThread
  * @param status
  * @param supersedeReason
  * @param supersededBy
  * @param supersedes
+ * @param tasks
  * @param title
  */
 @Serializable
@@ -66,6 +70,9 @@ data class DecisionList200ResponseInner (
     @SerialName(value = "sourceMessage")
     val sourceMessage: DecisionList200ResponseInnerSourceMessage?,
 
+    @SerialName(value = "sourceThread")
+    val sourceThread: DecisionList200ResponseInnerSourceThread?,
+
     @SerialName(value = "status")
     val status: kotlin.String,
 
@@ -77,6 +84,9 @@ data class DecisionList200ResponseInner (
 
     @SerialName(value = "supersedes")
     val supersedes: DecisionList200ResponseInnerSupersededBy?,
+
+    @SerialName(value = "tasks")
+    val tasks: kotlin.collections.List<DecisionList200ResponseInnerTasksInner>,
 
     @SerialName(value = "title")
     val title: kotlin.String

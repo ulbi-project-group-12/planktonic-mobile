@@ -7,18 +7,18 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-import app.mobile.api.models.AdminAudit400Response
-import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AdminStats401Response
+import app.mobile.api.models.AdminReleaseAiGate400Response
+import app.mobile.api.models.AdminReleaseAiGate401Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
 import app.mobile.api.models.BoardGet200Response
+import app.mobile.api.models.DecisionList200ResponseInnerTasksInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.TaskCreate409Response
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskListMine200ResponseInner
 import app.mobile.api.models.TaskListMine200ResponseInnerColumn
-import app.mobile.api.models.TaskMentions200ResponseInner
 import app.mobile.api.models.TaskMove200Response
 import app.mobile.api.models.TaskMoveRequest
 import app.mobile.api.models.TaskUpdate409Response
@@ -164,10 +164,10 @@ interface TasksApi {
      * @param slug 
      * @param key 
      * @param keys 
-     * @return [kotlin.collections.List<TaskMentions200ResponseInner>]
+     * @return [kotlin.collections.List<DecisionList200ResponseInnerTasksInner>]
      */
     @GET("api/workspaces/{slug}/projects/{key}/tasks/mentions")
-    suspend fun taskMentions(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Query("keys") keys: kotlin.String): kotlin.collections.List<TaskMentions200ResponseInner>
+    suspend fun taskMentions(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Query("keys") keys: kotlin.String): kotlin.collections.List<DecisionList200ResponseInnerTasksInner>
 
     /**
      * POST api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move

@@ -29,22 +29,22 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param code
- * @param message
- * @param statusCode
+ * @param id
+ * @param status
+ * @param title
  */
 @Serializable
 
-data class AdminStats401Response (
+data class TaskListDecisions200ResponseInner (
 
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @Contextual @SerialName(value = "id")
+    val id: java.util.UUID,
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+    @SerialName(value = "status")
+    val status: kotlin.String,
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int
+    @SerialName(value = "title")
+    val title: kotlin.String
 
 ) {
 

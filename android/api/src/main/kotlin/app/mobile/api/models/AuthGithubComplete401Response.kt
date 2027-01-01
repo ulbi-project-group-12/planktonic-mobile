@@ -23,7 +23,7 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 import app.mobile.api.models.AuthAppleSignIn401ResponseAnyOf1
 
 import kotlinx.serialization.Serializable
@@ -58,7 +58,7 @@ sealed interface AuthGithubComplete401Response {
     value class AuthAppleSignIn401ResponseAnyOf1Value(val value: AuthAppleSignIn401ResponseAnyOf1) : AuthGithubComplete401Response
 
     @JvmInline
-    value class AdminAudit403ResponseValue(val value: AdminAudit403Response) : AuthGithubComplete401Response
+    value class AdminReleaseAiGate403ResponseValue(val value: AdminReleaseAiGate403Response) : AuthGithubComplete401Response
 
 }
 
@@ -71,7 +71,7 @@ object AuthGithubComplete401ResponseSerializer : KSerializer<AuthGithubComplete4
         when (value) {
             is AuthGithubComplete401Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
             is AuthGithubComplete401Response.AuthAppleSignIn401ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthAppleSignIn401ResponseAnyOf1.serializer(), value.value)
-            is AuthGithubComplete401Response.AdminAudit403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminAudit403Response.serializer(), value.value)
+            is AuthGithubComplete401Response.AdminReleaseAiGate403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminReleaseAiGate403Response.serializer(), value.value)
         }
     }
 
@@ -91,10 +91,10 @@ object AuthGithubComplete401ResponseSerializer : KSerializer<AuthGithubComplete4
         }
         if (jsonElement !is JsonPrimitive) {
             try {
-                val instance = jsonDecoder.json.decodeFromJsonElement<AdminAudit403Response>(jsonElement)
-                return AuthGithubComplete401Response.AdminAudit403ResponseValue(instance)
+                val instance = jsonDecoder.json.decodeFromJsonElement<AdminReleaseAiGate403Response>(jsonElement)
+                return AuthGithubComplete401Response.AdminReleaseAiGate403ResponseValue(instance)
             } catch (e: Exception) {
-                errorMessages.add("Failed to deserialize as AdminAudit403Response: ${e.message}")
+                errorMessages.add("Failed to deserialize as AdminReleaseAiGate403Response: ${e.message}")
             }
         }
 

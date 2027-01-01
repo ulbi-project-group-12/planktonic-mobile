@@ -7,13 +7,15 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-import app.mobile.api.models.AdminAudit400Response
-import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AdminStats401Response
+import app.mobile.api.models.AdminReleaseAiGate400Response
+import app.mobile.api.models.AdminReleaseAiGate401Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
+import app.mobile.api.models.AdminTransferWorkspace200Response
 import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.InviteCreate201Response
 import app.mobile.api.models.InviteCreateRequest
 import app.mobile.api.models.InviteList200ResponseInner
+import app.mobile.api.models.ProjectAddMember201Response
 import app.mobile.api.models.ProjectAddMemberRequest
 import app.mobile.api.models.ProjectCreateRequest
 import app.mobile.api.models.ProjectGetByKey200Response
@@ -80,10 +82,10 @@ interface WorkspaceApi {
      * @param slug 
      * @param key 
      * @param projectAddMemberRequest 
-     * @return [ProjectListMembers200ResponseInner]
+     * @return [ProjectAddMember201Response]
      */
     @POST("api/workspaces/{slug}/projects/{key}/members")
-    suspend fun projectAddMember(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Body projectAddMemberRequest: ProjectAddMemberRequest): ProjectListMembers200ResponseInner
+    suspend fun projectAddMember(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Body projectAddMemberRequest: ProjectAddMemberRequest): ProjectAddMember201Response
 
     /**
      * PATCH api/workspaces/{slug}/projects/{key}/members/{userId}/role
@@ -100,10 +102,10 @@ interface WorkspaceApi {
      * @param key 
      * @param userId 
      * @param channelUpdateMemberRoleRequest 
-     * @return [ProjectListMembers200ResponseInner]
+     * @return [ProjectAddMember201Response]
      */
     @PATCH("api/workspaces/{slug}/projects/{key}/members/{userId}/role")
-    suspend fun projectChangeMemberRole(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("userId") userId: java.util.UUID, @Body channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest): ProjectListMembers200ResponseInner
+    suspend fun projectChangeMemberRole(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("userId") userId: java.util.UUID, @Body channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest): ProjectAddMember201Response
 
     /**
      * POST api/workspaces/{slug}/projects
@@ -193,23 +195,34 @@ interface WorkspaceApi {
     @GET("api/workspaces/{slug}/projects/{key}/member-candidates")
     suspend fun projectListMemberCandidates(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ProjectListMemberCandidates200ResponseInner>
 
+
+    /**
+    * enum for parameter includeBlocked
+    */
+    @Serializable
+    enum class IncludeBlockedProjectListMembers(val value: kotlin.String) {
+        @SerialName(value = "true") TRUE("true"),
+        @SerialName(value = "false") FALSE("false")
+    }
+
     /**
      * GET api/workspaces/{slug}/projects/{key}/members
      * List project members
-     * 
+     * Members whose account is blocked are not listed. With &#x60;includeBlocked&#x3D;true&#x60; a caller who may remove them gets them too, with &#x60;blocked: true&#x60;; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
      * Responses:
      *  - 200: List project members
-     *  - 400: Invalid workspace slug or project key
+     *  - 400: Invalid workspace slug, project key or query parameter
      *  - 401: Authentication required
      *  - 403: Permission denied
      *  - 404: Project not found
      *
      * @param slug 
      * @param key 
+     * @param includeBlocked  (optional)
      * @return [kotlin.collections.List<ProjectListMembers200ResponseInner>]
      */
     @GET("api/workspaces/{slug}/projects/{key}/members")
-    suspend fun projectListMembers(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ProjectListMembers200ResponseInner>
+    suspend fun projectListMembers(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Query("includeBlocked") includeBlocked: IncludeBlockedProjectListMembers? = null): kotlin.collections.List<ProjectListMembers200ResponseInner>
 
     /**
      * DELETE api/workspaces/{slug}/projects/{key}/members/{userId}
@@ -264,10 +277,10 @@ interface WorkspaceApi {
      * @param slug 
      * @param userId 
      * @param inviteCreateRequest 
-     * @return [WorkspaceListMembers200ResponseInner]
+     * @return [AdminTransferWorkspace200Response]
      */
     @PATCH("api/workspaces/{slug}/members/{userId}/role")
-    suspend fun workspaceChangeMemberRole(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID, @Body inviteCreateRequest: InviteCreateRequest): WorkspaceListMembers200ResponseInner
+    suspend fun workspaceChangeMemberRole(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID, @Body inviteCreateRequest: InviteCreateRequest): AdminTransferWorkspace200Response
 
     /**
      * POST api/workspaces
@@ -332,21 +345,32 @@ interface WorkspaceApi {
     @GET("api/workspaces")
     suspend fun workspaceList(): kotlin.collections.List<WorkspaceList200ResponseInner>
 
+
+    /**
+    * enum for parameter includeBlocked
+    */
+    @Serializable
+    enum class IncludeBlockedWorkspaceListMembers(val value: kotlin.String) {
+        @SerialName(value = "true") TRUE("true"),
+        @SerialName(value = "false") FALSE("false")
+    }
+
     /**
      * GET api/workspaces/{slug}/members
      * List workspace members
-     * 
+     * Members whose account is blocked are not listed. With &#x60;includeBlocked&#x3D;true&#x60; a caller who may remove them gets them too, with &#x60;blocked: true&#x60;; for anybody else the parameter changes nothing. In the workspace list an admin also gets a blocked owner, whom they cannot remove.
      * Responses:
      *  - 200: Workspace members
-     *  - 400: Invalid workspace slug
+     *  - 400: Invalid workspace slug or query parameter
      *  - 401: Authentication required
      *  - 404: Workspace not found
      *
      * @param slug 
+     * @param includeBlocked  (optional)
      * @return [kotlin.collections.List<WorkspaceListMembers200ResponseInner>]
      */
     @GET("api/workspaces/{slug}/members")
-    suspend fun workspaceListMembers(@Path("slug") slug: kotlin.String): kotlin.collections.List<WorkspaceListMembers200ResponseInner>
+    suspend fun workspaceListMembers(@Path("slug") slug: kotlin.String, @Query("includeBlocked") includeBlocked: IncludeBlockedWorkspaceListMembers? = null): kotlin.collections.List<WorkspaceListMembers200ResponseInner>
 
     /**
      * DELETE api/workspaces/{slug}/members/{userId}

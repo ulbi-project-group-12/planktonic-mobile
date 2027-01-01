@@ -23,33 +23,24 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param code
- * @param issues
- * @param message
- * @param statusCode
+ * @param answers
+ * @param covered
  */
 @Serializable
 
-data class AdminAudit400Response (
+data class StandupSummaryCoverage (
 
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @SerialName(value = "answers")
+    val answers: kotlin.Int,
 
-    @SerialName(value = "issues")
-    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
-
-    @SerialName(value = "message")
-    val message: kotlin.String,
-
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int
+    @SerialName(value = "covered")
+    val covered: kotlin.Int
 
 ) {
 

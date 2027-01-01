@@ -7,7 +7,7 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthCompleteGithubLink200Response

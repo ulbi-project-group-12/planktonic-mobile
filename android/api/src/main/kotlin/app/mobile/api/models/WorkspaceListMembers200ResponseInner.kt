@@ -32,6 +32,7 @@ import kotlinx.serialization.Contextual
  * @param name
  * @param role
  * @param userId
+ * @param blocked
  */
 @Serializable
 
@@ -44,7 +45,10 @@ data class WorkspaceListMembers200ResponseInner (
     val role: kotlin.String,
 
     @Contextual @SerialName(value = "userId")
-    val userId: java.util.UUID
+    val userId: java.util.UUID,
+
+    @SerialName(value = "blocked")
+    val blocked: kotlin.Boolean? = null
 
 ) {
 

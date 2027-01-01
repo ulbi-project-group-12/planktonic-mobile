@@ -23,8 +23,8 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit400ResponseIssuesInner
-import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AdminReleaseAiGate400ResponseIssuesInner
+import app.mobile.api.models.AdminReleaseAiGate403Response
 import app.mobile.api.models.AuthGithubComplete400ResponseAnyOf1
 
 import kotlinx.serialization.Serializable
@@ -59,7 +59,7 @@ sealed interface AuthTwoFactorRecoveryCancel400Response {
     value class AuthGithubComplete400ResponseAnyOf1Value(val value: AuthGithubComplete400ResponseAnyOf1) : AuthTwoFactorRecoveryCancel400Response
 
     @JvmInline
-    value class AdminAudit403ResponseValue(val value: AdminAudit403Response) : AuthTwoFactorRecoveryCancel400Response
+    value class AdminReleaseAiGate403ResponseValue(val value: AdminReleaseAiGate403Response) : AuthTwoFactorRecoveryCancel400Response
 
 }
 
@@ -72,7 +72,7 @@ object AuthTwoFactorRecoveryCancel400ResponseSerializer : KSerializer<AuthTwoFac
         when (value) {
             is AuthTwoFactorRecoveryCancel400Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
             is AuthTwoFactorRecoveryCancel400Response.AuthGithubComplete400ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthGithubComplete400ResponseAnyOf1.serializer(), value.value)
-            is AuthTwoFactorRecoveryCancel400Response.AdminAudit403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminAudit403Response.serializer(), value.value)
+            is AuthTwoFactorRecoveryCancel400Response.AdminReleaseAiGate403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminReleaseAiGate403Response.serializer(), value.value)
         }
     }
 
@@ -92,10 +92,10 @@ object AuthTwoFactorRecoveryCancel400ResponseSerializer : KSerializer<AuthTwoFac
         }
         if (jsonElement !is JsonPrimitive) {
             try {
-                val instance = jsonDecoder.json.decodeFromJsonElement<AdminAudit403Response>(jsonElement)
-                return AuthTwoFactorRecoveryCancel400Response.AdminAudit403ResponseValue(instance)
+                val instance = jsonDecoder.json.decodeFromJsonElement<AdminReleaseAiGate403Response>(jsonElement)
+                return AuthTwoFactorRecoveryCancel400Response.AdminReleaseAiGate403ResponseValue(instance)
             } catch (e: Exception) {
-                errorMessages.add("Failed to deserialize as AdminAudit403Response: ${e.message}")
+                errorMessages.add("Failed to deserialize as AdminReleaseAiGate403Response: ${e.message}")
             }
         }
 

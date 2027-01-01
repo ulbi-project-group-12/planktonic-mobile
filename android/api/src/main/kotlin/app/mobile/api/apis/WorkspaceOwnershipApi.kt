@@ -7,10 +7,10 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-import app.mobile.api.models.AdminAudit400Response
-import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AdminStats401Response
-import app.mobile.api.models.WorkspaceListMembers200ResponseInner
+import app.mobile.api.models.AdminReleaseAiGate400Response
+import app.mobile.api.models.AdminReleaseAiGate401Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
+import app.mobile.api.models.AdminTransferWorkspace200Response
 
 interface WorkspaceOwnershipApi {
     /**
@@ -27,9 +27,9 @@ interface WorkspaceOwnershipApi {
      *
      * @param slug 
      * @param userId 
-     * @return [WorkspaceListMembers200ResponseInner]
+     * @return [AdminTransferWorkspace200Response]
      */
     @POST("api/workspaces/{slug}/members/{userId}/ownership")
-    suspend fun workspaceTransferOwnership(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID): WorkspaceListMembers200ResponseInner
+    suspend fun workspaceTransferOwnership(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID): AdminTransferWorkspace200Response
 
 }

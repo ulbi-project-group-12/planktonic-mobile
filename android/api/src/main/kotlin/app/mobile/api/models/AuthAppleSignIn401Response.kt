@@ -23,7 +23,7 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AdminReleaseAiGate403Response
 import app.mobile.api.models.AuthAppleSignIn401ResponseAnyOf
 import app.mobile.api.models.AuthAppleSignIn401ResponseAnyOf1
 
@@ -62,7 +62,7 @@ sealed interface AuthAppleSignIn401Response {
     value class AuthAppleSignIn401ResponseAnyOf1Value(val value: AuthAppleSignIn401ResponseAnyOf1) : AuthAppleSignIn401Response
 
     @JvmInline
-    value class AdminAudit403ResponseValue(val value: AdminAudit403Response) : AuthAppleSignIn401Response
+    value class AdminReleaseAiGate403ResponseValue(val value: AdminReleaseAiGate403Response) : AuthAppleSignIn401Response
 
 }
 
@@ -76,7 +76,7 @@ object AuthAppleSignIn401ResponseSerializer : KSerializer<AuthAppleSignIn401Resp
             is AuthAppleSignIn401Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
             is AuthAppleSignIn401Response.AuthAppleSignIn401ResponseAnyOfValue -> jsonEncoder.encodeSerializableValue(AuthAppleSignIn401ResponseAnyOf.serializer(), value.value)
             is AuthAppleSignIn401Response.AuthAppleSignIn401ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthAppleSignIn401ResponseAnyOf1.serializer(), value.value)
-            is AuthAppleSignIn401Response.AdminAudit403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminAudit403Response.serializer(), value.value)
+            is AuthAppleSignIn401Response.AdminReleaseAiGate403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminReleaseAiGate403Response.serializer(), value.value)
         }
     }
 
@@ -104,10 +104,10 @@ object AuthAppleSignIn401ResponseSerializer : KSerializer<AuthAppleSignIn401Resp
         }
         if (jsonElement !is JsonPrimitive) {
             try {
-                val instance = jsonDecoder.json.decodeFromJsonElement<AdminAudit403Response>(jsonElement)
-                return AuthAppleSignIn401Response.AdminAudit403ResponseValue(instance)
+                val instance = jsonDecoder.json.decodeFromJsonElement<AdminReleaseAiGate403Response>(jsonElement)
+                return AuthAppleSignIn401Response.AdminReleaseAiGate403ResponseValue(instance)
             } catch (e: Exception) {
-                errorMessages.add("Failed to deserialize as AdminAudit403Response: ${e.message}")
+                errorMessages.add("Failed to deserialize as AdminReleaseAiGate403Response: ${e.message}")
             }
         }
 
