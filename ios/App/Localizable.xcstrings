@@ -8276,6 +8276,411 @@
           }
         }
       }
+    },
+    "Loading notifications": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка уведомлений"
+          }
+        }
+      }
+    },
+    "No notifications yet. Mentions and replies in your threads show up here.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомлений пока нет. Здесь появятся упоминания и ответы в ваших ветках."
+          }
+        }
+      }
+    },
+    "Show older notifications": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать более ранние"
+          }
+        }
+      }
+    },
+    "Couldn’t load older notifications": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить более ранние уведомления"
+          }
+        }
+      }
+    },
+    "Couldn’t open the notification": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открыть уведомление"
+          }
+        }
+      }
+    },
+    "New notifications": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новые уведомления"
+          }
+        }
+      }
+    },
+    "New notification": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новое уведомление"
+          }
+        }
+      }
+    },
+    "Unread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Непрочитано"
+          }
+        }
+      }
+    },
+    "Opens the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает задачу"
+          }
+        }
+      }
+    },
+    "Opens the thread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает ветку"
+          }
+        }
+      }
+    },
+    "This task is not available.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта задача недоступна."
+          }
+        }
+      }
+    },
+    "Something went wrong. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Что-то пошло не так. Попробуйте снова."
+          }
+        }
+      }
+    },
+    "Shows the notifications from all your workspaces": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывает уведомления из всех ваших пространств"
+          }
+        }
+      }
+    },
+    "%@ mentioned you in #%@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: упоминание в #%2$@"
+          }
+        }
+      }
+    },
+    "%@ mentioned you in a direct message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: упоминание в личных сообщениях"
+          }
+        }
+      }
+    },
+    "%@ mentioned you in a message that was deleted": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: упоминание в сообщении, которое удалено"
+          }
+        }
+      }
+    },
+    "%@ mentioned you in a channel you can no longer see": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: упоминание в канале, который вам больше не виден"
+          }
+        }
+      }
+    },
+    "New replies in a thread in a channel you can no longer see": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новые ответы в ветке в канале, который вам больше не виден"
+          }
+        }
+      }
+    },
+    "%@ assigned you %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: вам назначена задача %2$@ «%3$@»"
+          }
+        }
+      }
+    },
+    "%@ blocked %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: заблокирована ваша задача %2$@ «%3$@»"
+          }
+        }
+      }
+    },
+    "%@ is due %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Срок задачи %1$@ «%3$@» — %2$@"
+          }
+        }
+      }
+    },
+    "A task you can no longer see": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача, которая вам больше не видна"
+          }
+        }
+      }
+    },
+    "%@ asked for your review of %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: нужно ваше ревью %2$@ «%3$@»"
+          }
+        }
+      }
+    },
+    "You were asked for a review of %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вас просят о ревью %1$@ «%2$@»"
+          }
+        }
+      }
+    },
+    "A pull request you can no longer see": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пул-реквест, который вам больше не виден"
+          }
+        }
+      }
+    },
+    "Time to fill in the standup: %@, %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пора заполнить стендап: %1$@, %2$@"
+          }
+        }
+      }
+    },
+    "A standup of a project you can no longer see": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Стендап проекта, который вам больше не виден"
+          }
+        }
+      }
+    },
+    "Someone": {
+      "comment": "Instead of the name of a person, in a notification",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кто-то"
+          }
+        }
+      }
+    },
+    "%lld new replies in a thread in #%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@replies@ in a thread in #%2$@"
+          },
+          "substitutions": {
+            "replies": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg new reply"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg new replies"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@replies@ в ветке в #%2$@"
+          },
+          "substitutions": {
+            "replies": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg новый ответ"
+                    }
+                  },
+                  "few": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg новых ответа"
+                    }
+                  },
+                  "many": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg новых ответов"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg нового ответа"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld new replies in a thread in direct messages": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld new reply in a thread in direct messages"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld new replies in a thread in direct messages"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld новый ответ в ветке в личных сообщениях"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld новых ответа в ветке в личных сообщениях"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld новых ответов в ветке в личных сообщениях"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld нового ответа в ветке в личных сообщениях"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "version": "1.0"

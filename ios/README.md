@@ -262,6 +262,47 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   no client-side notification mute (D9/D10). The texts are the web's, which already say that Telegram and push
   wait, so that both read alike.
 
+## Notification centre
+
+The bell over the list of chats (UL-670) opens a sheet with the reader's notifications from all their workspaces, the newest
+first, older ones with "Show older notifications". It belongs to the sign-in, not to a workspace, and is kept in memory only: no text of it is
+written to disk or to a log.
+
+- **Rows** (`NotificationRows.swift`, the only place that reads the wire): one text and one target for each type, and "New
+  notification" for a type or a payload the app does not know, so no row fails its page. A row whose parts contradict each other leads
+  nowhere. A standup reminder leads nowhere, as the app has no standup screen; a review request names its pull request
+  and has no link yet (UL-1002).
+- **What may be shown** (`NotificationCenterStore.swift`): a row names its channel, task or project only if its page was asked for
+  after the last loss of that, or of its workspace, project or channel, was heard. Every refused request is heard, whoever asked and also when their
+  screen or workspace is gone: `RefusedPlacesMiddleware` (`RefusedPlaces.swift`) sits in the client of the sign-in and reads what is lost
+  from the path and the error code. It cannot see a channel, message or task that only the body names, or no part of the request: **whoever makes such a request
+  has to name it** with `RefusedPlaces.$unnamed.withValue`, as a forward (its target), a task from a message and the two requests of an upload do.
+  When the code may mean either of two places, both are hidden until the next list. Otherwise a screen that handles a 403 or 404 has nothing to add for it. `access.forbidden` and the rights to
+  read or write tasks or to make a channel count for the whole project; a right to one other action, or a part such as an invitation or a file, is no loss.
+  Lists that lack a place count as a loss of it.
+  A lost row stays in its place without its text; one read follows, and only a later answer names it again. An event is no answer:
+  it only has the list read. A 403 or 404 without an error code, or one about the account, is no refusal. A pull request
+  may be seen through any project, so a lost workspace, project or channel hides review requests until the next answer. What is still closed on
+  screen in the present workspace stays hidden here too.
+- **When it is read:** when it appears, on a pull, after such a loss or return and after a connect: all pages that are here, swapped in at once,
+  one request after the other. So a loss in a list of 40 pages takes 40 requests in a row, once; what else is lost meanwhile joins the next pass.
+  The cursor is an id in the order of time, so new rows move no older page. After a connect (`ChannelDirectory.noteConnected`, not the end of the
+  catch-up) the rows wait two seconds for the new answer (the web's UL-1113), counted from the first connect since the last good read, and go at once when a read fails or nobody looks. Without a connection
+  they stay until a read fails, be it of the newest or of older rows. After a 429 only the
+  reader's own presses ask until the pause has ended.
+- **Nothing moves under a finger:** new rows show at once at the top of the list; further down they wait for "New notifications"
+  (`NotificationHold`). What failed stands over the end of the list.
+- **A tap** (`NotificationOpening.swift`) asks the server for that one message or task first. A refusal is said and told to whoever shows
+  something of the place; nothing else opens instead. Then, with nothing awaited in between, the workspace changes
+  (`WorkspaceStore.enter`, `ChannelDirectory.enter`) and the place opens: a message in its channel, a reply's whole thread, a task.
+  If the switch would delete files or an edit that are not sent, the reader is asked first. Any newer wish of theirs wins,
+  also a workspace chosen in any window (`WorkspaceStore.choices`); an older choice that still waits yields to the tap. A workspace that is being created or joined
+  counts from the moment it was asked for: if something newer was chosen since, it is in the list but not opened. A place that was lost and is back
+  before the answer came does not open. A conversation that
+  no list has named yet is announced with `ChannelDirectory.expect`, so its feed is not taken for one of a project channel.
+- **Unread** is what the server said (`readAt`): a dot and heavier text, "Unread" for VoiceOver. Opening a row marks nothing; the number on the bell,
+  marking and "Read all" are UL-1004.
+
 ## Tasks
 
 - **The Tasks tab** (UL-634): a project picked in the title (`toolbarTitleMenu`, projects without

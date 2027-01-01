@@ -120,9 +120,7 @@ struct MainShell: View {
         .onChange(of: navigation.thread, initial: true) { _, thread in
             if !directory.showThread(thread, in: navigation.windowID) { navigation.closeThread() }
         }
-        .onChange(of: directory.shownThread(in: navigation.windowID)) { _, shown in
-            if shown == nil { navigation.closeThread() }
-        }
+        .onChange(of: directory.shownThread(in: navigation.windowID)) { navigation.followThread(in: directory) }
         .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
             Task { await AppBadgeUpdater.shared.set(count) }
         }
@@ -178,6 +176,14 @@ struct MainShell: View {
         }
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
             ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)
+        }
+        // Of all workspaces: it stays when the workspace changes.
+        .sheet(isPresented: Bindable(navigation).showsNotifications) {
+            NotificationsSheet(
+                directory: directory, workspaces: workspaces, navigation: navigation,
+                userID: { [session] in session.user?.id }
+            )
+            .coversFeed(navigation)
         }
     }
 
@@ -457,6 +463,14 @@ private struct ChannelListColumn: View {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSwitcher(workspaces: workspaces, onCreate: onCreateWorkspace)
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    navigation.showsNotifications = true
+                } label: {
+                    Label("Notifications", systemImage: "bell")
+                }
+                .accessibilityHint("Shows the notifications from all your workspaces")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

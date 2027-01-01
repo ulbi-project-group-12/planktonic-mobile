@@ -163,6 +163,8 @@ public final class WorkspaceStore {
     private var generation = 0
     /// `generation` before the newest search that changed the list: a load from then or earlier knows less.
     private var outdated = 0
+    /// Counts what the user chose: the newest one wins.
+    private(set) var choices = 0
     /// Bumped by reset only: a workspace created or joined before a sign-out is not the next user's.
     private var scope = 0
 
@@ -267,15 +269,34 @@ public final class WorkspaceStore {
         }
     }
 
-    /// Opens [slug] if it is one of the user's; otherwise reloads the list once (just joined).
-    public func select(_ slug: String) async {
-        if !workspaces.contains(where: { $0.slug == slug }) { await load() }
-        guard workspaces.contains(where: { $0.slug == slug }) else { return }
-        setCurrent(slug)
+    /// The user wants something whose workspace is known later: a choice that still waits yields to it. Returns `choices`, which
+    /// stays so until they choose again.
+    func beginChoice() -> Int {
+        choices += 1
+        return choices
     }
 
+    /// Opens [slug] if it is one of the user's; otherwise reloads the list once (just joined).
+    public func select(_ slug: String) async {
+        let mine = beginChoice()
+        if !workspaces.contains(where: { $0.slug == slug }) { await load() }
+        // Another one was chosen during the load.
+        if mine == choices { enter(slug) }
+    }
+
+    /// The same at once; false when [slug] is not in the list. Also of the one that is open: an older wish that still waits
+    /// does not take it back.
+    @discardableResult
+    func enter(_ slug: String) -> Bool {
+        guard workspaces.contains(where: { $0.slug == slug }) else { return false }
+        choices += 1
+        setCurrent(slug)
+        return true
+    }
+
+    /// The new one becomes current unless the user has chosen something newer meanwhile; it is in the list either way.
     public func create(name: String, slug: String) async -> WorkspaceFailure? {
-        let started = scope
+        let (started, mine) = (scope, beginChoice())
         do {
             let created = try await client.workspaceCreate(
                 body: .json(.init(name: name.trimmingCharacters(in: .whitespacesAndNewlines), slug: slug))
@@ -283,7 +304,7 @@ public final class WorkspaceStore {
             guard started == scope else { return nil }
             let workspace = Workspace(id: created.id, name: created.name, slug: created.slug)
             workspaces.append(workspace)
-            setCurrent(workspace.slug)
+            if mine == choices || currentSlug == nil { enter(workspace.slug) }
             return nil
         } catch {
             return WorkspaceFailure(error)
@@ -302,16 +323,17 @@ public final class WorkspaceStore {
         }
     }
 
-    /// Joins (or finds the user already in) the invitation's workspace and makes it current.
+    /// Joins (or finds the user already in) the invitation's workspace and makes it current, unless they have chosen something
+    /// newer meanwhile.
     public func accept(_ invite: PendingInvite) async -> WorkspaceFailure? {
-        let started = scope
+        let (started, mine) = (scope, beginChoice())
         do {
             let answer = try await client.inviteAccept(body: .json(.init(token: invite.token))).ok.body.json
             sessionClient.sightings.noteEverywhere()
             if pendingInvite == invite { pendingInvite = nil }
             guard started == scope else { return nil }
             // Current even if the reload fails; a later list settles it if the slug is missing.
-            setCurrent(answer.workspaceSlug)
+            if mine == choices { setCurrent(answer.workspaceSlug) }
             await load()
             return nil
         } catch {

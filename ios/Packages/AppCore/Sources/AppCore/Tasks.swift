@@ -451,7 +451,7 @@ public final class TaskStore {
     /// read tasks may also do all the rest there, so it is of the project. [listsFollow]: the caller reads the lists.
     func projectRefused(_ projectKey: String, _ failure: TaskFailure, askedAt: Int, listsFollow: Bool = false) {
         guard isLive else { return }
-        if isOutdated(projectKey, askedAt: askedAt) { return readDoubted(projectKey) }
+        if isOutdated(projectKey, askedAt: askedAt) { return readDoubted(projectKey, askedAt: askedAt) }
         askAnew(projectKey, reason: failure, askedAt: askedAt)
         rechecked.insert(projectKey)
         // Nothing is open of it: a read has to tell all the same.
@@ -469,13 +469,14 @@ public final class TaskStore {
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
         guard failure.isLoss, failure != .taskGone else { return }
         guard isLive else {
-            unsaved.store?.readDoubted(projectKey)
+            directory?.projectLost(projectKey, ticket, askedAt: askedAt)
+            unsaved.store?.readDoubted(projectKey, askedAt: askedAt)
             return
         }
         guard isOutdated(projectKey, askedAt: askedAt) || block(of: projectKey) != nil else {
             return projectRefused(projectKey, failure, askedAt: askedAt)
         }
-        doubt(projectKey)
+        doubt(projectKey, askedAt: askedAt)
         guard !isOutdated(projectKey, askedAt: askedAt) else { return }
         guard unsaved.shut(projectKey, reason: failure, askedAt: askedAt) else { return }
         // A read that is out was asked before this was heard: it does not take it back. The card asks for the pickers anew.
@@ -487,18 +488,18 @@ public final class TaskStore {
     /// A refusal of the project was heard that does not close it here, as something asked later let the reader in, or is
     /// closed already. Of two answers nobody knows which one the server gave last: "My work", which may be all there is of
     /// the project, shows its rows again from a later answer only (UL-1111). The caller has started the project's reads.
-    func doubt(_ projectKey: String) {
+    func doubt(_ projectKey: String, askedAt: Int) {
         guard isLive else { return }
         doubted[projectKey] = SavedOrder.next()
-        myWork.projectLost(projectKey, rereads: false)
+        myWork.projectLost(projectKey, rereads: false, askedAt: askedAt)
         readMyWork(after: projectKey)
     }
 
     /// The same, and what is open of the project is read again, unless it is closed already.
-    private func readDoubted(_ projectKey: String) {
+    private func readDoubted(_ projectKey: String, askedAt: Int) {
         guard isLive else { return }
         if unsaved.closed[projectKey] == nil { read(projectKey) }
-        doubt(projectKey)
+        doubt(projectKey, askedAt: askedAt)
     }
 
     /// True when the server refused the whole workspace to a request about a part of it: that closes all of it, also if
@@ -743,7 +744,7 @@ public final class TaskStore {
         if !byLists {
             // Lists asked before this was heard may open the project again.
             doubted[projectKey] = SavedOrder.next()
-            myWork.projectLost(projectKey, rereads: false)
+            myWork.projectLost(projectKey, rereads: false, askedAt: askedAt)
         }
         drop(projectKey, failure: nil, reason: reason, askedAt: askedAt)
         read(projectKey)
@@ -880,7 +881,7 @@ public final class TaskStore {
                 // The card was read later than this was asked.
                 if isOutdated(projectKey, askedAt: askedAt) {
                     wanted.insert(.list(projectKey))
-                    doubt(projectKey)
+                    doubt(projectKey, askedAt: askedAt)
                 } else {
                     drop(projectKey, failure: failure, askedAt: askedAt)
                 }
@@ -960,7 +961,7 @@ public final class TaskStore {
             switch TaskFailure(error) {
             case let failure where failure.isLoss && failure != .taskGone && isOutdated(route.projectKey, askedAt: askedAt):
                 wanted.insert(.card(route))
-                doubt(route.projectKey)
+                doubt(route.projectKey, askedAt: askedAt)
             case let failure where failure.isLoss:
                 let hadRows = lists[route.projectKey]?.items != nil
                 takeAway(route, failure, askedAt: askedAt)
@@ -1051,7 +1052,7 @@ public final class TaskStore {
     private func drop(_ projectKey: String, failure: TaskFailure?, reason: TaskFailure = .projectGone, askedAt: Int) {
         epochs[projectKey, default: 0] += 1
         unsaved.shut(projectKey, reason: failure ?? reason, askedAt: askedAt)
-        if failure != nil { myWork.projectLost(projectKey) }
+        if failure != nil { myWork.projectLost(projectKey, askedAt: askedAt) }
         unsaved.ledger.lose(projectKey)
         refuseEdits { $0.hasPrefix("\(projectKey)-") }
         columns[projectKey] = refusedAgain(columns[projectKey], projectKey)
@@ -1382,7 +1383,7 @@ public final class NewTask: Identifiable {
         let content = content
         guard failure == nil, let sending = attempt.begin(content, in: opening, now: clock.now) else { return false }
         let projectKey = content.projectKey
-        let moves = navigation.moves
+        let place = navigation.place
         let losses = store.losses(of: projectKey)
         let asked = store.unsaved.ledger.tick()
         let askedAt = SavedOrder.next()
@@ -1433,7 +1434,7 @@ public final class NewTask: Identifiable {
         }
         if source != nil {
             navigation.madeTask = route
-        } else if navigation.moves == moves {
+        } else if navigation.place == place {
             navigation.open(task: route)
         }
         return true
@@ -1480,11 +1481,11 @@ public final class NewTask: Identifiable {
         failure = nil
         let route = TaskRoute(projectKey: String(key.prefix { $0 != "-" }), taskKey: key)
         if store.server(route) == nil {
-            let moves = navigation.moves
+            let place = navigation.place
             let returns = store.returns(to: route.projectKey)
             let read = store.readNamed(route)
             _ = try? await clock.result(of: read, within: Self.deadline)
-            guard isShown(in: navigation), earlierKey == key, navigation.moves == moves else { return false }
+            guard isShown(in: navigation), earlierKey == key, navigation.place == place else { return false }
             guard store.server(route) != nil else {
                 let refusal = store.cards[route.taskKey]?.failure
                 // Let into a project since the question: the refusal may be the older news.
@@ -1525,15 +1526,17 @@ public final class NewTask: Identifiable {
                 && (self.source == nil || self.store.isLive)
         }
         let post = Departure.$mayLeave.withValue(mayLeave) {
-            Task {
-                TaskItem(
-                    try await client.taskCreate(
-                        path: .init(slug: slug, key: content.projectKey),
-                        body: .json(
-                            .init(
-                                clientRequestId: .value(key), description: content.details, sourceMessageId: message,
-                                title: content.title))
-                    ).created.body.json)
+            RefusedPlaces.$unnamed.withValue(message.map { [.message($0)] } ?? []) {
+                Task {
+                    TaskItem(
+                        try await client.taskCreate(
+                            path: .init(slug: slug, key: content.projectKey),
+                            body: .json(
+                                .init(
+                                    clientRequestId: .value(key), description: content.details, sourceMessageId: message,
+                                    title: content.title))
+                        ).created.body.json)
+                }
             }
         }
         defer { post.cancel() }

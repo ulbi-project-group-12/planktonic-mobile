@@ -349,9 +349,11 @@ public final class MyWorkStore {
     }
 
     /// The project (uppercased key) is lost or asked about anew, by an event or by a refusal. Said again it changes
-    /// nothing, unless there are new rows that may be of it. Without [rereads] the caller calls `readDue`.
-    func projectLost(_ projectKey: String, rereads: Bool = true) {
+    /// nothing, unless there are new rows that may be of it. Without [rereads] the caller calls `readDue`. [askedAt]: of the
+    /// question that was refused.
+    func projectLost(_ projectKey: String, rereads: Bool = true, askedAt: Int = SavedOrder.next()) {
         lostProjects[projectKey.uppercased()] = SavedOrder.next()
+        directory?.projectLost(projectKey, ticket, askedAt: askedAt)
         takeLost(rereads: rereads)
     }
 

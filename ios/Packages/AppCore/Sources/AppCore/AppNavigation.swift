@@ -95,6 +95,7 @@ public final class AppNavigation {
         tasksPath = [route]
         madeTask = nil
         showsChannelSwitcher = false
+        showsNotifications = false
     }
 
     /// Counts the changes of the section, channel, thread and task, and every channel or message opened,
@@ -184,6 +185,10 @@ public final class AppNavigation {
     public var showsChannelSwitcher = false {
         didSet { if showsChannelSwitcher, !oldValue { wishes += 1 } }
     }
+    /// The notification centre (UL-670): it closes once a place has opened.
+    public var showsNotifications = false {
+        didSet { if showsNotifications, !oldValue { wishes += 1 } }
+    }
     /// ⌘N: bumped on each request for a new message; the composer (UL-505) follows it.
     public private(set) var composeRequests = 0
     /// A new message needs a workspace; the toolbar button and ⌘N follow this.
@@ -226,6 +231,12 @@ public final class AppNavigation {
         thread = nil
     }
 
+    /// The thread that [directory] shows in this window has changed: it ends with its channel. Asked again now, as a switch of
+    /// the workspace and a thread of the new one can come in one turn: a view then hears of the old thread's end after that.
+    public func followThread(in directory: ChannelDirectory) {
+        if directory.shownThread(in: windowID) == nil { closeThread() }
+    }
+
     /// The iPad sidebar. A `List` clears its selection at times; a section is always shown.
     public var sidebarSelection: AppSection? {
         get { section }
@@ -243,6 +254,7 @@ public final class AppNavigation {
         section = .chats
         channelID = id
         showsChannelSwitcher = false
+        showsNotifications = false
     }
 
     /// Opens the channel around one of its messages.

@@ -168,7 +168,7 @@ extension ChannelDirectory {
     /// original", or once the reader went elsewhere.
     public func openOriginal(_ original: ForwardedOriginal, navigation: AppNavigation) async {
         guard let ticket = requestTicket() else { return }
-        let moves = navigation.moves
+        let place = navigation.place
         let lookup = navigation.beginOriginalLookup()
         let askedAt = SavedOrder.next()
         var seq: Int64?
@@ -187,7 +187,7 @@ extension ChannelDirectory {
                 noteRefused(original.channelID, askedAt: askedAt)
             }
         }
-        guard isCurrent(ticket), navigation.moves == moves, navigation.originalLookup == lookup else { return }
+        guard isCurrent(ticket), navigation.place == place, navigation.originalLookup == lookup else { return }
         guard let seq else { return navigation.originalNotOpened(outcome) }
         navigation.open(channel: original.channelID, message: original.messageID, seq: seq)
     }
@@ -448,10 +448,12 @@ public final class ForwardMessage: Identifiable {
         let mayLeave = { @MainActor @Sendable [directory] in !directory.isInRefusedWorkspace(target) }
         return try await bounded(by: deadline) {
             let copy = try await Departure.$mayLeave.withValue(mayLeave) {
-                try await client.messagesForward(
-                    path: .init(channelId: channelID, messageId: messageID),
-                    body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
-                ).created.body.json
+                try await RefusedPlaces.$unnamed.withValue([.channel(target)]) {
+                    try await client.messagesForward(
+                        path: .init(channelId: channelID, messageId: messageID),
+                        body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
+                    ).created.body.json
+                }
             }
             return Copy(channelID: copy.channelId, messageID: copy.id, seq: Int64(copy.seq))
         }

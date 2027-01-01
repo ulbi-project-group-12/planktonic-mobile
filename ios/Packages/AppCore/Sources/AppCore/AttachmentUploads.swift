@@ -365,9 +365,11 @@ public final class AttachmentUploads {
             let askedAt = SavedOrder.next()
             let issued: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload
             do {
-                issued = try await client.filesCreateUploadUrl(
-                    body: .json(.init(channelId: channelID, mime: file.mime, name: file.name, size: file.size))
-                ).created.body.json
+                issued = try await RefusedPlaces.$unnamed.withValue([.channel(channelID)]) {
+                    try await client.filesCreateUploadUrl(
+                        body: .json(.init(channelId: channelID, mime: file.mime, name: file.name, size: file.size))
+                    ).created.body.json
+                }
             } catch {
                 if MessageFeed.saysChannelNotFound(error) {
                     entry.refusals += 1
@@ -408,7 +410,9 @@ public final class AttachmentUploads {
         while true {
             try Task.checkCancellation()
             do {
-                let file = try await client.filesComplete(path: .init(fileId: id)).ok.body.json
+                let file = try await RefusedPlaces.$unnamed.withValue([.channel(channelID)]) {
+                    try await client.filesComplete(path: .init(fileId: id)).ok.body.json
+                }
                 try Task.checkCancellation()
                 let status = FeedAttachmentStatus(rawValue: file.status)
                 guard status != .rejected else { throw APIError(status: 409, code: "file.rejected") }

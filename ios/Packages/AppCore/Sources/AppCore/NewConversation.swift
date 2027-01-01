@@ -237,7 +237,7 @@ public final class NewConversation: Identifiable {
         var held = true
         defer { if held { submitting = false } }
         failure = nil
-        let moves = navigation.moves
+        let place = navigation.place
         let removals = directory.removalCount
         let askedAt = SavedOrder.next()
         let channelID: String
@@ -293,7 +293,7 @@ public final class NewConversation: Identifiable {
         directory.noteOpened(
             Conversation(id: channelID, people: chosen.map(\.name), isGroup: isGroup, active: true),
             members: chosen.map { MentionCandidate(userId: $0.id, name: $0.name) })
-        if navigation.moves == moves { navigation.open(channel: channelID) }
+        if navigation.place == place { navigation.open(channel: channelID) }
         if !isGroup { closing() }
         return true
     }
@@ -314,7 +314,7 @@ public final class NewConversation: Identifiable {
         defer { submitting = false }
         failure = nil
         if directory.conversation(for: id) == nil || !directory.reaches(id) {
-            let moves = navigation.moves
+            let place = navigation.place
             let removals = directory.removalCount
             let seen = directory.sightings.count(in: id)
             let askedAt = SavedOrder.next()
@@ -322,7 +322,7 @@ public final class NewConversation: Identifiable {
                 let group = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: id)).ok.body.json
                 // A feed that was refused opens only by a read of its own.
                 if isLive { await directory.reopen(id) }
-                guard isLive, directory.maySpeak(askedAt: askedAt), earlier?.id == id, navigation.moves == moves else { return }
+                guard isLive, directory.maySpeak(askedAt: askedAt), earlier?.id == id, navigation.place == place else { return }
                 guard !directory.isRemoved(id, after: removals) else { return attempt.earlierIsGone() }
                 let people = group.groupParticipants ?? []
                 directory.noteOpened(
