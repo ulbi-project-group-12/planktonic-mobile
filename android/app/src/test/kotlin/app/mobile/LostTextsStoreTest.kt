@@ -37,6 +37,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -988,6 +991,35 @@ class LostTextsStoreTest {
             }
             feed.viewModelScope.cancel()
         }
+    }
+
+    /**
+     * The server turns out to have the text of an earlier edit in the very moment in which another edit of that message begins: the feed goes by the
+     * list of now, and the new edit is not taken for one whose word the user has closed (UL-1110).
+     */
+    @Test
+    fun aWordThatGoesWhileAnEditBeginsWasNotClosedByTheUser() = stored {
+        val process = next()
+        process.messages.refreshLatest(channel)
+        val feed = process.feed(SavedStateHandle())
+        later()
+        val save = LostText.Save("new words", "new words", 1)
+        val key = LostTexts.editKey("$ME", "own")
+        val lostTexts = process.messages.lostTexts
+        lostTexts.press(key, save)
+        process.messages.tellLost(listOf(LostText(key, channel, null, tokens.signIns.current!!, "new words", isEdit = true, save = save, authorId = "$ME")))
+        process.noteLost(feed)
+        assertEquals(listOf("new words"), process.texts)
+        // In the middle of what the feed does about the edit.
+        process.scope.launch(Dispatchers.Unconfined) {
+            lostTexts.changes.drop(1).first()
+            lostTexts.hear("$ME", "own", "new words", 2)
+        }
+        feed.startEdit(own("own"))
+        later()
+        assertEquals(emptyList<String>(), process.texts)
+        assertEquals("old", feed.editing.value?.text)
+        feed.viewModelScope.cancel()
     }
 
     /** Nothing says that it is the same. */

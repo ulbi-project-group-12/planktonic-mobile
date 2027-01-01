@@ -642,6 +642,7 @@ class ConversationRepository @Inject constructor(
 
     /** Opens (or finds) the direct message with [userId]; the caller reads the list after. */
     suspend fun openDirectMessage(slug: String, userId: String): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
+        val askedAt = closed.nextMoment()
         val channelId = try {
             // The other person may be the one who is not there.
             hearingWorkspace(tasks, slug, HttpException::namesNoWorkspace) {
@@ -654,8 +655,8 @@ class ConversationRepository @Inject constructor(
         } catch (_: IOException) {
             return@boundOr OpenResult.Offline
         }
-        // At once: the list that would show it may fail, and an older "not found" be on its way.
-        access.note(channelId)
+        // At once: the list that would show it may fail, and an older "not found" be on its way. Not of before a refusal of the workspace.
+        if (!closed.isOutdated(slug, askedAt)) access.note(channelId)
         OpenResult.Opened(channelId)
     }
 
@@ -668,13 +669,20 @@ class ConversationRepository @Inject constructor(
     /** A `channel:removed` was heard after the request was [asked], and nothing asked for after it has had the channel. */
     suspend fun isRemovedSince(channelId: String, asked: Asked): Boolean = unreadLock.withLock { isOutSince(channelId, asked) }
 
+    /**
+     * Whether the answer to what was [asked] may list or open the conversation (UL-1110). One that is older than the last refusal of its workspace may
+     * not, also when that is open again, unless the list that opened it names the conversation; and none while the workspace is refused.
+     */
+    fun mayBring(slug: String, channelId: String, asked: Asked): Boolean =
+        !closed.isRefusedWorkspace(slug) && (!closed.isOutdated(slug, asked.refusals) || listAnswers.value[slug]?.channels?.contains(channelId.lowercase()) == true)
+
     /** Under [unreadLock]. */
     private fun isOutSince(channelId: String, asked: Asked): Boolean = (removedAt[channelId] ?: -1) > asked.at && access.isRemoved(channelId)
 
     /**
      * A conversation the server has just made or found (UL-625): it is listed by what is known of it
      * until a list answer brings its row. A row that is there already stays. False, and nothing is changed, when the
-     * channel was removed after the request was [asked]: only a read can bring it back (UL-619).
+     * channel was removed after the request was [asked]: only a read can bring it back (UL-619). The same when [mayBring] says no.
      *
      * A list that dropped it meanwhile says the same of a channel that was new. One that may have been there before ([isFound])
      * can be missing from a list that is older than this answer: it is listed again, and a list asked for from now on decides.
@@ -694,12 +702,13 @@ class ConversationRepository @Inject constructor(
     ): Boolean = signIns.bound {
         write {
             unreadLock.withLock {
+                // Refusals are heard in a write too, so none comes between this and the row.
+                if (asked != null && !mayBring(slug, channelId, asked)) return@withLock false
                 val rows = dao.workspaceRows(slug)
                 if (rows.none { it.id == channelId }) {
                     if (asked != null && (isOutSince(channelId, asked) || (!isFound && (droppedAt[channelId] ?: -1) > asked.at))) return@withLock false
                     // As in a list: refused since the request went out, it closes before it shows.
                     if (asked != null) closed.noteListed(listOf(channelId), asked.refusals)
-                    if (asked != null && !closed.opensWorkspace(slug, asked.refusals)) closed.onWorkspaceListed(slug, listOf(channelId), asked.refusals)
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     val made = Conversation(channelId, kind, name, isPrivate = isPrivate, projectKey = projectKey, projectName = projectName)

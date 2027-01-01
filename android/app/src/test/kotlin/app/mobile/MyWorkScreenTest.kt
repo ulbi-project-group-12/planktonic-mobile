@@ -136,7 +136,8 @@ class MyWorkScreenTest {
         tasks = WorkspaceTasks(mine = MyTasks(failure = TaskFailure.UNAVAILABLE))
         screen()
         image("tasks-failed")
-        compose.onNodeWithText("Couldn’t load your tasks.").assertIsDisplayed()
+        compose.onNodeWithText("Couldn’t load your tasks.").assertIsDisplayed().assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Heading))
+        compose.onNodeWithText("Tasks").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         compose.onNode(hasContentDescription("could you look at the build", substring = true)).assertIsDisplayed()
         compose.onNodeWithText("Try again").performClick()
         assertEquals(listOf("tasks"), pressed)
@@ -175,6 +176,8 @@ class MyWorkScreenTest {
         image("refresh-failed")
         compose.onNodeWithText("Couldn’t refresh your tasks").assertIsDisplayed()
         compose.onNodeWithText("Couldn’t refresh your mentions").assertIsDisplayed()
+        // Each stands for the title of its half, which TalkBack steps through by headings (UL-1110).
+        for (title in listOf("Couldn’t refresh your tasks", "Couldn’t refresh your mentions")) compose.onNodeWithText(title).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         assertEquals(before, tops())
         compose.onAllNodesWithText("Try again")[0].performClick()
         assertEquals(listOf("tasks"), pressed)

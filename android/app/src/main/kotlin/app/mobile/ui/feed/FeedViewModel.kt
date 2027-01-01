@@ -820,7 +820,7 @@ class FeedViewModel @Inject constructor(
         savedState.remove<String>("drafts")
         viewModelScope.launch {
             // The edit stays here, but nobody gets back to it. A word about one that is not here any more stays, as that about a message.
-            combine(closure, editor.state, messages.lostTexts.all, ::Triple).collect { (closure, edit, all) ->
+            combine(closure, editor.state, messages.lostTexts.all) { closure, edit, _ -> closure to edit }.collect { (closure, edit) ->
                 if (edit == null || !edit.channelId.equals(channel.value, ignoreCase = true)) return@collect
                 val key = LostTexts.editKey(edit.authorId, edit.clientMsgId)
                 if (closure == ChannelClosure.OPEN && edit.token == toldEdit) {
@@ -832,10 +832,11 @@ class FeedViewModel @Inject constructor(
                 if (closure == ChannelClosure.LOST) tellLost(edit)
                 // Also before the loss is known here: the list may be from the disk, and the user closes it then.
                 val listed = listedEdit?.takeIf { it.token == edit.token }
-                val entry = all.firstOrNull { it.key == key }
+                // As it is now: an entry that has gone meanwhile would count as closed by the user with the next news (UL-1110).
+                val entry = messages.lostTexts.all.value.firstOrNull { it.key == key }
                 if (entry != null) {
                     if (listed == null || listed.isClosed || listed.save != entry.save) listedEdit = ListedEdit(edit.token, entry.save, edit.text)
-                } else if (listed != null && messages.lostTexts.all.value.none { it.key == key }) {
+                } else if (listed != null) {
                     // The user has closed or copied it: the saved state must not bring it back (UL-1103). What was typed since stays.
                     if (!listed.isClosed) {
                         listed.isClosed = true
@@ -1075,8 +1076,8 @@ class FeedViewModel @Inject constructor(
                 if (!offScreen && listed.any { it.equals(channel.value, ignoreCase = true) }) moderation.ask()
             }
         }
-        // Author names follow the workspace; a failure keeps the stored ones. After a refusal of it (UL-1100) they are read once it is
-        // open again, and nobody of before is offered.
+        // Author names follow the workspace; a failure keeps the stored ones, and each list of it that is stored since brings one more try (UL-1110).
+        // After a refusal of it (UL-1100) they are read once it is open again, and nobody of before is offered.
         viewModelScope.launch {
             slug.filterNotNull().collectLatest { current ->
                 val closed = messages.closedChannels
@@ -1086,11 +1087,16 @@ class FeedViewModel @Inject constructor(
                     if (closings != seen) roster.forget()
                     seen = closings
                     if (isRefused) return@collectLatest
-                    try {
-                        messages.refreshMembers(current)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
+                    while (true) {
+                        val listed = conversations.listAnswers.value[current]?.request ?: 0
+                        try {
+                            messages.refreshMembers(current)
+                            return@collectLatest
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                        }
+                        conversations.listAnswers.first { (it[current]?.request ?: 0) > listed }
                     }
                 }
             }

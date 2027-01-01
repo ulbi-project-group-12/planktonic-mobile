@@ -203,7 +203,7 @@ private fun LazyListScope.myMentions(state: MentionListState?, actions: MyWorkAc
 
 /**
  * The title of a half. A refresh that failed says so in its place, which has the room for both from the start: a read that nobody asked for moves no
- * row under the reader's finger.
+ * row under the reader's finger. Whichever of them shows is the heading of the half for TalkBack (UL-1110).
  */
 @Composable
 private fun SectionTitle(title: Int, failure: Int, hasFailed: Boolean, onRetry: () -> Unit, isEnabled: Boolean) {
@@ -214,7 +214,7 @@ private fun SectionTitle(title: Int, failure: Int, hasFailed: Boolean, onRetry: 
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 16.dp).shownIf(!hasFailed).then(if (hasFailed) Modifier else Modifier.semantics { heading() }),
         )
-        Problem(failure, onRetry, isEnabled && hasFailed, Modifier.shownIf(hasFailed))
+        Problem(failure, onRetry, isEnabled && hasFailed, Modifier.shownIf(hasFailed), isHeading = true)
     }
 }
 
@@ -222,13 +222,16 @@ private fun SectionTitle(title: Int, failure: Int, hasFailed: Boolean, onRetry: 
 private fun Modifier.shownIf(isShown: Boolean): Modifier = if (isShown) this else alpha(0f).clearAndSetSemantics {}
 
 @Composable
-private fun Problem(text: Int, onRetry: () -> Unit, isEnabled: Boolean, modifier: Modifier = Modifier) {
+private fun Problem(text: Int, onRetry: () -> Unit, isEnabled: Boolean, modifier: Modifier = Modifier, isHeading: Boolean = false) {
     Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             stringResource(text),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.weight(1f).semantics {
+                liveRegion = LiveRegionMode.Polite
+                if (isHeading) heading()
+            },
         )
         TextButton(onClick = onRetry, enabled = isEnabled, modifier = Modifier.atMostHalf()) { Text(stringResource(R.string.action_retry), textAlign = TextAlign.Center) }
     }

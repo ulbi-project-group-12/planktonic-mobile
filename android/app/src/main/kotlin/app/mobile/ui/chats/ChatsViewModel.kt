@@ -561,7 +561,7 @@ class ChatsViewModel @Inject constructor(
                 } else {
                     // The attempt says it. Released at once; what is read next must not hold the sheet.
                     show(ready.copy(opening = false, failed = null))
-                    if (failure is CreateFailure.KeyUsed) failure.id?.let(conversations::noteSeen)
+                    if (failure is CreateFailure.KeyUsed) failure.id?.takeIf { conversations.mayBring(asked.slug, it, sent) }?.let(conversations::noteSeen)
                     refresh()
                 }
             }
@@ -571,17 +571,24 @@ class ChatsViewModel @Inject constructor(
 
     /** The server has made or found it: the sheet goes, and the conversation opens. */
     private suspend fun openMade(channelId: String, form: Form, ready: NewMessageState.Ready, asked: Asked, sent: ConversationRepository.Asked, wish: Int) {
-        conversations.noteSeen(channelId)
-        // Named and known for a group even when the list cannot be read. False when the user is out of it again.
+        if (conversations.mayBring(asked.slug, channelId, sent)) conversations.noteSeen(channelId)
+        // Named and known for a group even when the list cannot be read. False when the user is out of it again, or the workspace was refused since.
         val isThere = list(asked.slug, channelId, ready, sent)
         if (!asked.stillCurrent) return
         val sending = form.sending
         form.sending = null
+        if (!conversations.mayBring(asked.slug, channelId, sent)) {
+            // As good as lost (UL-1110): a list that is asked for from now on may name it, and the next press finds it. Who was ticked stays.
+            sending?.let { form.attempt.made(channelId, it, isShown = false) }
+            releaseOutdated(ready)
+            if (!closedChannels.isRefusedWorkspace(asked.slug)) refresh()
+            return
+        }
         show(null)
         // In doubt until the shell shows it: a newer wish, a removal or the end of the process may come first, and nobody is
         // told of the group then. The next press finds it.
         sending?.let { form.attempt.made(channelId, it, isShown = false) }
-        val opening = ChannelOpening(channelId, form.signIn, asked.slug, wish, yields = true) { isOpen ->
+        val opening = ChannelOpening(channelId, form.signIn, asked.slug, wish, yields = true, isWanted = { conversations.mayBring(asked.slug, channelId, sent) }) { isOpen ->
             if (isOpen) sending?.let { form.attempt.shown(channelId, it) }
         }
         // At once: an opening that waited for the list could take the user away from
@@ -631,7 +638,7 @@ class ChatsViewModel @Inject constructor(
                 if (asked.isOutdated) return@boundOr releaseOutdated(ready)
                 if (failed != null) return@boundOr show(ready.copy(opening = false, failed = failed.reason))
                 show(null)
-                openings.offer(ChannelOpening(id, form.signIn, current, wish, yields = true))
+                openings.offer(ChannelOpening(id, form.signIn, current, wish, yields = true, isWanted = { !asked.isOutdated }))
                 // The group answers: its messages are asked for again, and that opens it.
                 if (id in closedChannels) closedChannels.retry(id)
                 refresh()

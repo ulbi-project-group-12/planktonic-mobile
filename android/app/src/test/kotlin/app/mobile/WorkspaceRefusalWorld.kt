@@ -22,6 +22,7 @@ import app.mobile.chats.PendingRemovals
 import app.mobile.chats.PresenceRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.push.PendingPushOpen
 import app.mobile.realtime.ConnectionState
@@ -59,7 +60,11 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
     val slugs = listOf("team", "other")
     val channels = slugs.associateWith { slug -> listOf("one", "two", "dm").map { idOf("$slug $it") } }
     val all = channels.values.flatten()
-    fun slugOf(id: UUID) = slugs.first { id in channels.getValue(it) }
+    fun slugOf(id: UUID) = if (id == made) "team" else slugs.first { id in channels.getValue(it) }
+
+    /** What "New message" and "New channel" make in "team" (UL-1110), and as what its lists name it. */
+    val made: UUID = idOf("made")
+    var madeListedAs: ConversationKind? = null
 
     private val dispatcher = StandardTestDispatcher(test.testScheduler)
     val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
@@ -219,6 +224,12 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
 
     var personOf: (String) -> String = { "$it person" }
 
+    /** Others in each workspace, beside that one. */
+    var others = emptyList<String>()
+
+    /** The key of each request for a group. */
+    val groupKeys = mutableListOf<String>()
+
     private fun projectOf(slug: String) = slug.uppercase()
     private val workspaceApi = object : app.mobile.api.apis.WorkspaceApi by FakeWorkspaceApi() {
         override suspend fun workspaceList(): List<app.mobile.api.models.WorkspaceList200ResponseInner> {
@@ -240,24 +251,30 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         }
 
         override suspend fun projectList(slug: String) = ofWorkspace(slug, "projects") { listOf(project(projectOf(slug))) }
-        override suspend fun workspaceListMembers(slug: String) = ofWorkspace(slug, "members") { listOf(member(personOf(slug))) }
+        override suspend fun workspaceListMembers(slug: String) = ofWorkspace(slug, "members") { listOf(member(personOf(slug))) + others.map(::member) }
         override suspend fun workspaceGetPresence(slug: String) = ofWorkspace(slug, "presence") { WorkspaceGetPresence200Response(emptyList()) }
     }
     val channelsApi = object : app.mobile.api.apis.ChannelsApi by FakeChannelsApi() {
         override suspend fun channelList(slug: String, key: String) = ofWorkspace(slug, "channels") {
-            channels.getValue(slug).take(2).filter { it !in hidden }.mapIndexed { index, id -> channel("$slug channel $index").copy(id = id) }
+            channels.getValue(slug).take(2).filter { it !in hidden }.mapIndexed { index, id -> channel("$slug channel $index").copy(id = id) } + listOfNotNull(channel("made").copy(id = made).takeIf { slug == "team" && madeListedAs == ConversationKind.CHANNEL })
         }
 
         override suspend fun channelListDirectMessages(slug: String): List<ChannelListDirectMessages200ResponseInner> = ofWorkspace(slug, "directs") {
-            listOf(directMessage("$slug friend").copy(channelId = channels.getValue(slug)[2]))
+            listOf(directMessage("$slug friend").copy(channelId = channels.getValue(slug)[2])) +
+                listOfNotNull(directMessage("made").copy(channelId = made).takeIf { slug == "team" && madeListedAs == ConversationKind.DIRECT })
         }
 
         override suspend fun channelOpenDirectMessage(slug: String, channelOpenDirectMessageRequest: app.mobile.api.models.ChannelOpenDirectMessageRequest): app.mobile.api.models.ChannelOpenDirectMessage200Response =
-            ofWorkspace(slug, "open direct") { error("not made here") }
+            ofWorkspace(slug, "open direct") { app.mobile.api.models.ChannelOpenDirectMessage200Response(made) }
 
-        override suspend fun channelListGroupConversations(slug: String) = ofWorkspace(slug, "groups") { emptyList<app.mobile.api.models.ChannelListGroupConversations200ResponseInner>() }
+        override suspend fun channelCreateGroupConversation(slug: String, channelCreateGroupConversationRequest: app.mobile.api.models.ChannelCreateGroupConversationRequest): app.mobile.api.models.ChannelOpenDirectMessage200Response {
+            groupKeys += "${channelCreateGroupConversationRequest.clientRequestId}"
+            return ofWorkspace(slug, "create group") { app.mobile.api.models.ChannelOpenDirectMessage200Response(made) }
+        }
+
+        override suspend fun channelListGroupConversations(slug: String) = ofWorkspace(slug, "groups") { listOfNotNull(groupConversation("made").copy(channelId = made).takeIf { slug == "team" && madeListedAs == ConversationKind.GROUP }) }
         override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: app.mobile.api.models.ChannelCreateRequest): app.mobile.api.models.ChannelUpdate200Response =
-            ofWorkspace(slug, "create") { error("not made here") }
+            ofWorkspace(slug, "create") { app.mobile.api.models.ChannelUpdate200Response(archivedAt = null, description = "", id = made, name = channelCreateRequest.name, type = "PUBLIC") }
 
         override suspend fun channelListMembers(slug: String, channelId: UUID) = ofChannel(channelId, "names") {
             val name = personOf(slug)
