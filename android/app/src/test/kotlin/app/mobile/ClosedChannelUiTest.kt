@@ -217,17 +217,103 @@ class ClosedChannelUiTest {
     private fun clipboard() = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
         .getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text
 
+    /** The list takes what it is told to, as the screen does. */
+    private fun lostFeed(vararg texts: LostText) {
+        ui = ui.copy(items = null, closure = ChannelClosure.LOST, lost = texts.toList())
+        val close = { keys: List<String> ->
+            done += keys
+            ui = ui.copy(lost = ui.lost.filterNot { it.key in keys })
+        }
+        compose.setContent { AppTheme { ChannelFeed(ui, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}, actions = MessageActions(onCloseLost = close)) } }
+    }
+
+    /** Copied, it is off the list, and the word about the copy stays until it is closed (UL-1103). */
     @Test
     fun whatWasNotSentIsToldAndCopied() {
-        ui = ui.copy(items = null, closure = ChannelClosure.LOST, lost = listOf(lost("a"), lost("b", hasFiles = true), lost("c", isEdit = true)))
-        compose.setContent { AppTheme { ChannelFeed(ui, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}, actions = MessageActions(onCloseLost = { done += it })) } }
-        compose.onNodeWithText("2 messages of yours were not sent. The attached files were not sent. Your edit was not saved.")
+        lostFeed(lost("a"), lost("b", hasFiles = true), lost("c", isEdit = true), lost("d", text = "", hasFiles = true))
+        compose.onNodeWithText("3 messages of yours were not sent. The attached files were not sent. Your edit was not saved.")
             .assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onNodeWithText("Copy my text").performClick()
         assertEquals("text a\n\ntext b\n\ntext c", clipboard())
-        compose.onNodeWithText("Text copied.").assertIsDisplayed()
-        compose.onNodeWithText("Close").performClick()
         assertEquals(listOf("a", "b", "c"), done)
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        compose.onNodeWithText("Copy my text").assertDoesNotExist()
+        compose.onNodeWithText("1 message of yours was not sent. The attached files were not sent.").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        assertEquals(listOf("a", "b", "c", "d"), done)
+        compose.onNodeWithText("Close").assertDoesNotExist()
+    }
+
+    @Test
+    fun theWordAboutACopyIsClosedToo() {
+        lostFeed(lost("a"))
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        // Another loss: that text is not copied.
+        ui = ui.copy(lost = listOf(lost("b")))
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        assertEquals(listOf("a", "b"), done)
+    }
+
+    /** Of an edit that is saved and lost again the key is the same, and the text is not copied. */
+    @Test
+    fun theWordAboutACopyIsNotOfALaterEdit() {
+        lostFeed(lost("a", isEdit = true))
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        ui = ui.copy(lost = listOf(lost("a", text = "another text", isEdit = true)))
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        compose.onNodeWithText("Copy my text").performClick()
+        assertEquals("another text", clipboard())
+        compose.waitForIdle()
+        // The same text again is another loss too.
+        ui = ui.copy(lost = listOf(lost("a", text = "another text", isEdit = true)))
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+    }
+
+    /** It is lost again before the list is drawn without it. */
+    @Test
+    fun theWordAboutACopyIsNotOfATextThatCameAtOnce() {
+        var texts by mutableStateOf(listOf(lost("a", isEdit = true)))
+        compose.setContent { AppTheme { app.mobile.ui.feed.LostTextsNotice(texts, { texts = listOf(lost("a", text = "another text", isEdit = true)) }) } }
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        compose.onNodeWithText("Copy my text").assertIsDisplayed()
+    }
+
+    @Test
+    fun theWordAboutACopySurvivesARotation() {
+        val tester = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        var texts by mutableStateOf(listOf(lost("a"), lost("d", text = "", hasFiles = true)))
+        tester.setContent { AppTheme { app.mobile.ui.feed.LostTextsNotice(texts, { keys -> texts = texts.filterNot { it.key in keys } }) } }
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        tester.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        texts = texts + lost("b")
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+    }
+
+    /** Some devices refuse the clipboard by policy. */
+    @Test
+    @Config(shadows = [RefusingClipboard::class])
+    fun aFailedCopyKeepsTheText() {
+        lostFeed(lost("a"))
+        compose.onNodeWithText("Copy my text").performClick()
+        assertEquals(emptyList<String>(), done)
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        compose.onNodeWithText("Copy my text").assertIsDisplayed()
+        compose.onNodeWithText("Could not copy the text.").assertIsDisplayed()
+    }
+
+    @org.robolectric.annotation.Implements(android.content.ClipboardManager::class)
+    class RefusingClipboard : org.robolectric.shadows.ShadowClipboardManager() {
+        @Suppress("unused")
+        @org.robolectric.annotation.Implementation
+        override fun setPrimaryClip(clip: android.content.ClipData?) = throw SecurityException("by policy")
     }
 
     /** Of a request without a clear answer nobody knows. */

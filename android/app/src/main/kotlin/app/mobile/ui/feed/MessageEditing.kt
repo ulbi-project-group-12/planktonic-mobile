@@ -85,6 +85,8 @@ data class MessageEdit(
     val saving: Boolean = false,
     /** The texts of saves that are out, or that ended without a clear answer, the last one last: the server may have one. */
     val sent: List<String> = emptyList(),
+    /** What Save was pressed on last, until the server has it, for [LostTexts]. */
+    val pressed: LostText.Save? = null,
     val problem: EditProblem? = null,
     /** When a rate limit ends, on the wall clock. */
     val retryAt: Long? = null,
@@ -106,7 +108,7 @@ data class MessageEdit(
 
     /** For [LostTexts], which knows whether Save was pressed, and on what. */
     internal fun lost(signIn: Int, rootId: String?): LostText =
-        LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true)
+        LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true, authorId = authorId)
 
     fun with(field: ComposerText): MessageEdit = copy(
         text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,

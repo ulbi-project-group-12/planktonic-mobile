@@ -22,6 +22,7 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.LostTextEntity
 import app.mobile.data.local.DraftOwner
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MemberEntity
@@ -351,12 +352,14 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
         val before = messages.value
         val draftsBefore = drafts.value
         val keptBefore = kept.value
+        val lostBefore = lostRows.value
         try {
             write()
         } catch (error: Throwable) {
             messages.value = before
             drafts.value = draftsBefore
             kept.value = keptBefore
+            lostRows.value = lostBefore
             throw error
         }
     }
@@ -370,9 +373,9 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     /** Only the deletion of this channel fails with [deleteChannelFailure]; null: of any. */
     var deleteChannelFailureOf: String? = null
 
-    override suspend fun deleteChannel(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>?) {
+    override suspend fun deleteChannel(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>?, lost: List<LostTextEntity>) {
         deleteChannelFailure?.takeIf { (deleteChannelFailureOf ?: channelId) == channelId }?.let { throw it }
-        super.deleteChannel(channelId, signIn, author, now, only)
+        super.deleteChannel(channelId, signIn, author, now, only, lost)
         afterClear()
     }
 
@@ -381,18 +384,20 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
     }
 
     /** All or nothing, as in Room. */
-    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>?) {
+    override suspend fun deleteChannelAndRow(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>?, lost: List<LostTextEntity>) {
         val before = messages.value
         val historyBefore = history.value
+        val lostBefore = lostRows.value
         val keptBefore = kept.value
         val draftsBefore = drafts.value
         try {
-            super.deleteChannelAndRow(channelId, signIn, author, now, only)
+            super.deleteChannelAndRow(channelId, signIn, author, now, only, lost)
         } catch (error: Throwable) {
             messages.value = before
             history.value = historyBefore
             kept.value = keptBefore
             drafts.value = draftsBefore
+            lostRows.value = lostBefore
             throw error
         }
     }
@@ -661,6 +666,34 @@ open class FakeMessageDao(private val conversations: FakeConversationDao? = null
 
     override suspend fun draftIds(channelId: String, signIn: String, author: String?) =
         drafts.value.filter { it.channelId == channelId && (it.signInId == signIn || it.authorId == author) }.map { it.id }
+
+    override suspend fun draftsIn(channelId: String, signIn: String, author: String?) =
+        drafts.value.filter { it.channelId == channelId && (it.signInId == signIn || it.authorId == author) }
+
+    val lostRows = MutableStateFlow<List<LostTextEntity>>(emptyList())
+
+    /** Thrown instead of writing a lost text on its own. */
+    var lostFailure: Exception? = null
+
+    override suspend fun putLost(texts: List<LostTextEntity>) =
+        lostRows.update { all -> all.filterNot { old -> texts.any { it.authorId == old.authorId && it.key == old.key } } + texts }
+
+    override suspend fun lost(authorId: String) = lostRows.value.filter { it.authorId == authorId }.sortedBy { it.lostAt }
+
+    override suspend fun deleteLost(authorId: String, key: String) = lostRows.update { all -> all.filterNot { it.authorId == authorId && it.key == key } }
+
+    override suspend fun lostOwners() = lostRows.value.map { DraftOwner(it.authorId, it.signInId) }.distinct()
+
+    override suspend fun deleteLostOf(authorId: String, signInId: String) = lostRows.update { all -> all.filterNot { it.authorId == authorId && it.signInId == signInId } }
+
+    override suspend fun deleteLostUntil(time: Long) = lostRows.update { all -> all.filterNot { it.lostAt <= time } }
+
+    override suspend fun claimLost(authorId: String, signIn: String) = lostRows.update { all -> all.map { if (it.authorId == authorId) it.copy(signInId = signIn) else it } }
+
+    override suspend fun storeLost(texts: List<LostTextEntity>, gone: List<Pair<String, String>>) = asAWhole {
+        lostFailure?.let { throw it }
+        super.storeLost(texts, gone)
+    }
 
     override suspend fun draftChannels(author: String) = drafts(author).map { it.channelId }.distinct()
 

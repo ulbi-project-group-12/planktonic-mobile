@@ -131,15 +131,15 @@ class LostTextsTest {
         assertEquals(listOf("my text"), lost.map { it.text })
     }
 
-    /** What an earlier process left is no press of now: it goes as ever. */
+    /** What an earlier process left was pressed there: nobody else would say that it is gone (UL-1103). */
     @Test
-    fun anOldUnsentMessageGoesAsEver() = feedTest {
+    fun anOldUnsentMessageIsTold() = feedTest {
         world.api.createFailure = { httpError(400) }
         send("old")
         restart(world.messageDao.messages.value.single { it.id == null })
         removed()
         assertTrue(unsent.isEmpty())
-        assertEquals(emptyList<LostText>(), lost)
+        assertEquals(listOf("old"), lost.map { it.text })
     }
 
     /** The same row under a key that this process has not seen. */
@@ -335,6 +335,22 @@ class LostTextsTest {
         world.later(20_000)
         assertEquals("first", world.api.server.last().body)
         assertEquals(emptyList<String>(), lost.map { it.text })
+    }
+
+    /** Emptied after the save, the field is no word about it. What was never saved is not told, blank or not. */
+    @Test
+    fun aSavedTextIsToldAlsoWhenTheFieldIsEmpty() {
+        for (isSaved in listOf(true, false)) feedTest {
+            world.api.changeFailure = { IOException("reset") }
+            model.startEdit(model.items.value!!.first { it.canEdit })
+            if (isSaved) assertTrue(model.saveEdit(ComposerText("first")))
+            settle()
+            model.setEditText(ComposerText(""))
+            drop()
+            removed()
+            world.later(20_000)
+            assertEquals("saved: $isSaved", if (isSaved) listOf("first") else emptyList(), lost.map { it.text })
+        }
     }
 
     /** The first request is out when the channel goes, and the server's clear no comes after that. */

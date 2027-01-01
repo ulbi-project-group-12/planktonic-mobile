@@ -261,15 +261,17 @@ abstract class MessageDao {
      * nothing is deleted (UL-889). Of this one's unsent messages and drafts only those in [only] (`clientMsgId`, the draft's id) go, null: all.
      * [author] is its user, null while not known: the drafts that an earlier sign-in of theirs left go too, since Room may
      * have failed to read them so far, and they would be back after the loss (UL-612). Its unsent messages wait on (UL-876).
+     * [lost] is what the user is told of it, in the same step: a process that ends leaves the one or the other (UL-1103).
      */
     @Transaction
-    open suspend fun deleteChannel(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>? = null) {
+    open suspend fun deleteChannel(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>? = null, lost: List<LostTextEntity> = emptyList()) {
         val (others, own) = unsent().filter { it.channelId == channelId }.partition { it.signInId != null && it.signInId != signIn }
         upsertKept(others.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
         clearChannelMessages(channelId)
         if (only != null) upsert(own.filterNot { it.clientMsgId in only })
         clearChannelHistory(channelId)
         if (signIn != null) deleteDrafts(draftIds(channelId.lowercase(), signIn, author).filter { only == null || it in only })
+        putLost(lost)
     }
 
     @Query("DELETE FROM conversations WHERE id = :channelId")
@@ -277,8 +279,8 @@ abstract class MessageDao {
 
     /** [deleteChannel] and its row in the lists, all or nothing: a leave that fails keeps the unsent messages (UL-938). */
     @Transaction
-    open suspend fun deleteChannelAndRow(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>? = null) {
-        deleteChannel(channelId, signIn, author, now, only)
+    open suspend fun deleteChannelAndRow(channelId: String, signIn: String?, author: String?, now: Long, only: Set<String>? = null, lost: List<LostTextEntity> = emptyList()) {
+        deleteChannel(channelId, signIn, author, now, only, lost)
         clearConversationRow(channelId)
     }
 
@@ -378,6 +380,7 @@ abstract class MessageDao {
         unsent().filter(::covered).forEach { deleteUnsent(it.authorId, it.clientMsgId) }
         allKept().map { it.message }.filter(::covered).forEach { deleteKept(it.authorId, it.clientMsgId) }
         draftOwners().filter { owner -> notes.any { it.covers(owner.authorId, owner.signInId) } }.forEach { deleteDraftsOf(it.authorId, it.signInId) }
+        lostOwners().filter { owner -> notes.any { it.covers(owner.authorId, owner.signInId) } }.forEach { deleteLostOf(it.authorId, it.signInId) }
     }
 
     /**
@@ -429,6 +432,10 @@ abstract class MessageDao {
     /** Of [channelId] in the sign-in [signIn] and in the earlier ones of its user [author]: those of another person are none of its business. */
     @Query("SELECT id FROM drafts WHERE channelId = :channelId AND (signInId = :signIn OR authorId = :author)")
     abstract suspend fun draftIds(channelId: String, signIn: String, author: String?): List<String>
+
+    /** The same rows. */
+    @Query("SELECT * FROM drafts WHERE channelId = :channelId AND (signInId = :signIn OR authorId = :author)")
+    abstract suspend fun draftsIn(channelId: String, signIn: String, author: String?): List<DraftEntity>
 
     /** The channels with a draft or an unconfirmed reply of [author], in lower case. */
     @Query("SELECT DISTINCT channelId FROM drafts WHERE authorId = :author")
@@ -496,6 +503,47 @@ abstract class MessageDao {
     open suspend fun upsertKeptSent(message: KeptMessageEntity, draft: SentDraft?) {
         upsertKept(listOf(message))
         eraseSent(message.message.authorId, draft)
+    }
+
+    // Lost texts (UL-1103).
+
+    @Upsert
+    abstract suspend fun putLost(texts: List<LostTextEntity>)
+
+    /** The oldest first. */
+    @Query("SELECT * FROM lost_texts WHERE authorId = :authorId ORDER BY lostAt")
+    abstract suspend fun lost(authorId: String): List<LostTextEntity>
+
+    @Query("DELETE FROM lost_texts WHERE authorId = :authorId AND `key` = :key")
+    abstract suspend fun deleteLost(authorId: String, key: String)
+
+    @Query("SELECT DISTINCT authorId, signInId FROM lost_texts")
+    abstract suspend fun lostOwners(): List<DraftOwner>
+
+    @Query("DELETE FROM lost_texts WHERE authorId = :authorId AND signInId = :signInId")
+    abstract suspend fun deleteLostOf(authorId: String, signInId: String)
+
+    @Query("DELETE FROM lost_texts WHERE lostAt <= :time")
+    abstract suspend fun deleteLostUntil(time: Long)
+
+    @Query("UPDATE lost_texts SET signInId = :signIn WHERE authorId = :authorId")
+    abstract suspend fun claimLost(authorId: String, signIn: String)
+
+    /** [texts] in, with the drafts that they were out, and those that [gone] names, by author and key, out. */
+    @Transaction
+    open suspend fun storeLost(texts: List<LostTextEntity>, gone: List<Pair<String, String>>) {
+        gone.forEach { (authorId, key) -> deleteLost(authorId, key) }
+        putLost(texts)
+        deleteDrafts(texts.map { it.key })
+    }
+
+    /** As [restoreDrafts]: the person is signed in, in [signIn], and gets what they lost since [lostUntil]. */
+    @Transaction
+    open suspend fun restoreLost(authorId: String, signIn: String, notes: Set<SignOutNote>, lostUntil: Long): List<LostTextEntity> {
+        eraseSignedOut(notes)
+        deleteLostUntil(lostUntil)
+        claimLost(authorId, signIn)
+        return lost(authorId)
     }
 
     private suspend fun eraseSent(authorId: String, draft: SentDraft?) {

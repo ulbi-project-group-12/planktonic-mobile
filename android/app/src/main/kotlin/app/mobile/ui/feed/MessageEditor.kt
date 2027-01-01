@@ -28,6 +28,9 @@ interface EditTarget {
     /** The server said a clear no to this save, and has the text from no earlier one. */
     fun noteNotSaved(edit: MessageEdit, save: LostText.Save)
 
+    /** The server has this [copy] of the edited message. */
+    fun noteHeard(copy: MessageEntity)
+
     /** Sends [body] over [MessageEdit.version]. */
     suspend fun update(edit: MessageEdit, body: String): ChangeResult
 
@@ -143,7 +146,7 @@ internal class MessageEditor(
     private fun save(edit: MessageEdit, body: String) {
         val asked = edit.copy(saving = true, sent = (edit.sent - body + body).takeLast(FeedViewModel.SENT_KEPT), problem = null, retryAt = null, latest = null)
         target.noteSave(asked, asked.save)
-        set(asked)
+        set(asked.copy(pressed = asked.save))
         heardSaved = false
         scope.launch {
             var result: ChangeResult = ChangeResult.Unavailable
@@ -206,7 +209,7 @@ internal class MessageEditor(
     private fun saved(edit: MessageEdit, body: String, version: Int) {
         if (edit.body == body) return closeSaved(edit)
         unanswered -= edit.key
-        set(edit.copy(original = body, version = version, saving = false, sent = emptyList(), problem = null, retryAt = null, latest = null))
+        set(edit.copy(original = body, version = version, saving = false, sent = emptyList(), pressed = null, problem = null, retryAt = null, latest = null))
     }
 
     private fun closeSaved(edit: MessageEdit) {
@@ -227,7 +230,10 @@ internal class MessageEditor(
      */
     fun noteCopy(copy: MessageEntity) {
         val edit = editState.value ?: return
-        if (edit.problem == EditProblem.GONE || copy.authorId != edit.authorId || copy.clientMsgId != edit.clientMsgId) return
+        if (copy.authorId != edit.authorId || copy.clientMsgId != edit.clientMsgId) return
+        // Maybe stored before this edit was restored, and not heard of since.
+        target.noteHeard(copy)
+        if (edit.problem == EditProblem.GONE) return
         if (edit.saving) {
             if (!copy.deleted && copy.version > edit.version && copy.body == edit.sent.last()) heardSaved = true
             return
@@ -247,7 +253,7 @@ internal class MessageEditor(
             edit.problem?.unsure == true -> {
                 val latest = LatestText(copy.version, copy.body, sentEarlier = copy.body in edit.sent)
                 // None of them can be stored any more: they named an older version.
-                set(edit.copy(problem = EditProblem.CONFLICT, retryAt = null, latest = latest, sent = emptyList()))
+                set(edit.copy(problem = EditProblem.CONFLICT, retryAt = null, latest = latest, sent = emptyList(), pressed = edit.pressed?.takeUnless { it.isIn(copy.body, copy.version) }))
             }
         }
     }
@@ -306,7 +312,18 @@ internal class MessageEditor(
     fun restore(saved: MessageEdit) {
         tokens = maxOf(tokens, saved.token)
         val edit = saved.copy(readingLatest = false, sendingNew = false)
+        // Save was pressed in the process that ended: should its channel go now, that is told (UL-1103).
+        edit.pressed?.let { save ->
+            target.noteSave(edit, save)
+            // As in [onAnswer]. A newer copy has emptied the list of a conflict, which says nothing of this save.
+            if (edit.problem?.unsure == false && save.body !in edit.sent) target.noteNotSaved(edit, save)
+        }
         set(if (edit.saving) edit.copy(saving = false, problem = EditProblem.INTERRUPTED) else edit)
+    }
+
+    /** The user is done with the word about [save]: a later process does not tell it again. */
+    fun forgetSave(save: LostText.Save) {
+        editState.value?.takeIf { it.pressed == save }?.let { set(it.copy(pressed = null)) }
     }
 
     /** The edit goes, whatever it has. */

@@ -14,9 +14,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class, KeptMessageEntity::class,
-        DraftEntity::class,
+        DraftEntity::class, LostTextEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -109,6 +109,18 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE drafts ADD COLUMN failure TEXT")
                 db.execSQL("UPDATE drafts SET failure = 'REFUSED' WHERE sentAt IS NOT NULL")
+            }
+        }
+
+        /** Version 13 keeps the texts that went with a lost channel (UL-1103). Nothing stored changes. */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `lost_texts` (`authorId` TEXT NOT NULL, `key` TEXT NOT NULL, `signInId` TEXT NOT NULL, " +
+                        "`channelId` TEXT NOT NULL, `rootId` TEXT, `text` TEXT NOT NULL, `hasFiles` INTEGER NOT NULL, `isEdit` INTEGER NOT NULL, " +
+                        "`mayBeSent` INTEGER NOT NULL, `savedBody` TEXT, `savedVersion` INTEGER, `lostAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`authorId`, `key`))",
+                )
             }
         }
     }

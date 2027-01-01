@@ -12,6 +12,7 @@ import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.DraftEntity
 import app.mobile.data.local.ReplyFailure
 import app.mobile.data.local.KeptMessageEntity
+import app.mobile.data.local.LostTextEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.MessageTask
@@ -125,6 +126,30 @@ class MessageDaoTransactionTest {
         assertEquals(listOf(theirs.copy(status = MessageStatus.FAILED, keptAt = 5)), runBlocking { dao.allKept() }.map { it.message })
         assertEquals(listOf(elsewhere), runBlocking { dao.unsent() })
         assertEquals(emptyList<Long>(), runBlocking { dao.seqs("general") })
+    }
+
+    /** What is told of a loss goes in with the deletion, or both wait (UL-1103). */
+    @Test
+    fun aLostTextIsStoredWithTheDeletionOrNotAtAll() {
+        val waiting = row(1).copy(clientMsgId = "mine", id = null, seq = null, status = MessageStatus.PENDING, signInId = "now")
+        val draft = DraftEntity("ada", "general", "", "d", "now", "typed")
+        val lost = listOf("mine", "d").mapIndexed { at, key -> LostTextEntity("ada", key, "now", "general", null, key, false, false, false, null, null, at + 1L) }
+        runBlocking {
+            dao.upsert(listOf(waiting))
+            dao.putDraft(draft)
+        }
+        val sql = db.openHelper.writableDatabase
+        suspend fun all() = Triple(dao.unsent(), dao.drafts("ada"), dao.lost("ada"))
+        // The first step of the deletion that fails, and the last.
+        for (refusal in listOf("INSERT ON lost_texts WHEN NEW.`key` = 'd'", "DELETE ON conversations")) {
+            runBlocking { db.conversationDao().insert(listOf(ConversationEntity("team", "general", ConversationKind.CHANNEL, "general", false, true, null, null, 0, null, null, null))) }
+            sql.execSQL("CREATE TRIGGER refuse BEFORE $refusal BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general", "now", "ada", 5, lost = lost) } }
+            assertEquals(refusal, Triple(listOf(waiting), listOf(draft), emptyList<LostTextEntity>()), runBlocking { all() })
+            sql.execSQL("DROP TRIGGER refuse")
+        }
+        runBlocking { dao.deleteChannelAndRow("general", "now", "ada", 5, lost = lost) }
+        assertEquals(Triple(emptyList<MessageEntity>(), emptyList<DraftEntity>(), lost), runBlocking { all() })
     }
 
     /** Of a deletion that is repeated: what this sign-in wrote since stays, and nothing else (UL-889). */

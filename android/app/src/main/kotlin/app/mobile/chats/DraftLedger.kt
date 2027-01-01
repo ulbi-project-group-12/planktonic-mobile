@@ -44,6 +44,12 @@ class DraftWrite internal constructor(
  */
 @Singleton
 class DraftLedger @Inject constructor() {
+    /** A text that left its field to be sent. */
+    private class Sending(val sent: SentDraft, val text: String) {
+        /** The message is in Room. */
+        var isStored = false
+    }
+
     private class Slot(var draft: Draft? = null, var onDisk: String? = null) {
         /** The disk lags behind [draft]. */
         var isDirty = false
@@ -52,10 +58,13 @@ class DraftLedger @Inject constructor() {
         var version = 0
 
         /** Taken out of the field, before [claim]. */
-        var taken: SentDraft? = null
+        var taken: Sending? = null
 
         /** On their way into Room. Until they are over the field writes nothing: its row may be all there is of them. */
-        val sends = mutableListOf<SentDraft>()
+        val sends = mutableListOf<Sending>()
+
+        /** Those that only memory has: the disk has an older text of them, or none. */
+        val waiting get() = (sends + listOfNotNull(taken)).filterNot { it.isStored }
     }
 
     private var owner: LastSignIn? = null
@@ -110,9 +119,9 @@ class DraftLedger @Inject constructor() {
     fun take(key: DraftKey) {
         val slot = slots[key] ?: return
         val draft = slot.draft ?: return
-        val others = slot.sends.flatMapTo(mutableSetOf()) { it.ids.orEmpty() }
+        val others = slot.sends.flatMapTo(mutableSetOf()) { it.sent.ids.orEmpty() }
         // Not read yet: what the disk has was replaced by what was typed here.
-        slot.taken = SentDraft(key.channelId, key.slot, draft.id, if (isRead) setOfNotNull(draft.id, slot.onDisk) - others else null)
+        slot.taken = Sending(SentDraft(key.channelId, key.slot, draft.id, if (isRead) setOfNotNull(draft.id, slot.onDisk) - others else null), draft.text)
         slot.draft = null
         slot.isDirty = true
         slot.version += 1
@@ -127,7 +136,7 @@ class DraftLedger @Inject constructor() {
         slot.taken = null
         slot.isDirty = false
         slot.sends += sent
-        return sent
+        return sent.sent
     }
 
     /**
@@ -138,7 +147,7 @@ class DraftLedger @Inject constructor() {
     @Synchronized
     fun reply(by: LastSignIn, key: DraftKey, body: String, now: Long, asNew: String? = null): String {
         enter(by, now)
-        val id = asNew ?: slots.getOrPut(key, ::Slot).let { slot -> (slot.taken?.id ?: Uuid7.generate(now).toString()).also { slot.taken = null } }
+        val id = asNew ?: slots.getOrPut(key, ::Slot).let { slot -> (slot.taken?.sent?.id ?: Uuid7.generate(now).toString()).also { slot.taken = null } }
         val author = by.userId ?: return id
         lastSentAt = maxOf(now, lastSentAt + 1)
         val row = DraftEntity(author, key.channelId, key.slot, id, by.id, body, sentAt = lastSentAt)
@@ -172,11 +181,17 @@ class DraftLedger @Inject constructor() {
         replies[id] = DraftWrite(by.userId ?: return, by.id, key, row = null, replyId = id)
     }
 
+    /** In the step that puts the message of [sent] into Room: from here on that is the text. */
+    @Synchronized
+    fun noteSent(sent: SentDraft) {
+        slots[DraftKey(sent.channelId, sent.slot)]?.sends?.forEach { if (it.sent === sent) it.isStored = true }
+    }
+
     /** The end of a send; when it was not [stored], the disk still has what it had. */
     @Synchronized
     fun settle(sent: SentDraft, stored: Boolean) {
         val slot = slots[DraftKey(sent.channelId, sent.slot)] ?: return
-        if (slot.sends.remove(sent) && stored && (sent.ids == null || slot.onDisk in sent.ids)) slot.onDisk = null
+        if (slot.sends.removeAll { it.sent === sent } && stored && (sent.ids == null || slot.onDisk in sent.ids)) slot.onDisk = null
     }
 
     val isBehind: Boolean
@@ -251,7 +266,29 @@ class DraftLedger @Inject constructor() {
     /** What memory has in the channel, also of an earlier sign-in of [author] that could not write it. */
     @Synchronized
     fun idsIn(channelId: String, author: String?): Set<String> =
-        namesState.value.byChannel[channelId.lowercase()].orEmpty() + former.value.filter { it.isIn(channelId, author) }.mapNotNull { it.row?.id }
+        namesState.value.byChannel[channelId.lowercase()].orEmpty() + slots.filterKeys { it.channelId == channelId.lowercase() }.values.flatMap { slot -> slot.waiting.map { it.sent.id } } + former.value.filter { it.isIn(channelId, author) }.mapNotNull { it.row?.id }
+
+    /**
+     * What [author] has typed in the channel and its threads, or sent there as replies that are not confirmed: [stored], which the
+     * disk has, with what it does not know yet.
+     */
+    @Synchronized
+    fun textsIn(channelId: String, author: String?, stored: List<DraftEntity>): List<DraftEntity> {
+        val id = channelId.lowercase()
+        val rows = stored.associateByTo(linkedMapOf()) { it.id }
+        fun empty(slot: String) = rows.values.removeAll { it.slot == slot && it.sentAt == null }
+        for (write in former.value.filter { it.isIn(channelId, author) } + replies.values.filter { it.key.channelId == id }) {
+            if (write.replyId == null || write.row != null && write.ofField) empty(write.key.slot)
+            if (write.row != null) rows[write.row.id] = write.row else if (write.replyId != null) rows -= write.replyId
+        }
+        for ((key, slot) in slots) {
+            if (key.channelId != id) continue
+            empty(key.slot)
+            val texts = slot.waiting.map { it.sent.id to it.text } + listOfNotNull(slot.draft?.let { it.id to it.text })
+            texts.associateTo(rows) { (name, text) -> name to DraftEntity(owner?.userId.orEmpty(), id, key.slot, name, owner?.id.orEmpty(), text) }
+        }
+        return rows.values.toList()
+    }
 
     private fun DraftWrite.isIn(channelId: String, author: String?) = authorId == author && key.channelId == channelId.lowercase()
 

@@ -151,6 +151,7 @@ class ThreadComposer internal constructor(
     private var sender: Job? = null
 
     /** The reply whose request is out. */
+    @Volatile
     private var outgoing: String? = null
 
     /** The unsent replies that came from the disk and that nobody has pressed since. */
@@ -170,6 +171,7 @@ class ThreadComposer internal constructor(
 
     val draft = drafts.field(channelId, rootId)
     private var draftName: String? = null
+    @Volatile
     private var editName: String? = null
 
     /** The last edit sent as a new reply. It is saved as long as only this process knows that reply: a worker may send what the disk has. */
@@ -221,7 +223,7 @@ class ThreadComposer internal constructor(
     fun send(field: ComposerText): Boolean {
         val body = field.body
         if (editing.value != null || !FeedViewModel.canSend(body)) return false
-        return add(body) { drafts.reply(it, channelId, rootId, body) }
+        return add(body) { drafts.reply(it, channelId, rootId, body) }.also { if (it) messages.lostTexts.noteSentAgain(channelId, rootId, field.text) }
     }
 
     private fun add(body: String, key: (LastSignIn) -> String): Boolean {
@@ -591,6 +593,8 @@ class ThreadComposer internal constructor(
 
     override fun noteNotSaved(edit: MessageEdit, save: LostText.Save) = messages.lostTexts.refuse(LostTexts.editKey(edit.authorId, edit.clientMsgId), save)
 
+    override fun noteHeard(copy: MessageEntity) = messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body, copy.version)
+
     override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
         answer = null
         val (result, copy) = change(edit.id, edit.seq, ReplyChange.Edit(body, edit.version)) { threads.update(channelId, rootId, edit.id, body, edit.version) }
@@ -662,10 +666,10 @@ class ThreadComposer internal constructor(
         noteTyped()
     }
 
-    /** What is written here for [LostTexts]; of it, what [only] names. */
+    /** What was sent or saved here, for [LostTexts]; of it, what [only] names. On any thread. */
     internal fun justSent(only: Set<String>?): List<LostText> {
         fun goes(name: String?) = only == null || name in only
-        val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body, mayBeSent = it.maybeStored || it.clientMsgId == outgoing) }
+        val replies = writtenState.value.unsent.filter { goes(it.clientMsgId) }.map { LostText(it.clientMsgId, channelId, rootId, signIn, it.body, mayBeSent = it.maybeStored || it.clientMsgId == outgoing, authorId = it.authorId) }
         val edit = editor.state.value?.takeIf { goes(editName) }
         return replies + listOfNotNull(edit?.lost(signIn, rootId))
     }
@@ -738,6 +742,7 @@ class ThreadComposers @Inject constructor(
 
     init {
         drafts.onStored = ::refresh
+        messages.inThreads = ::justSent
         threads.onStored = { channelId, rootId, replies ->
             replies.forEach { messages.lostTexts.hear(it.authorId, it.clientMsgId, it.body, it.version) }
             composers[rootId.lowercase()]?.let { replies.forEach(it::hear) }
@@ -841,12 +846,16 @@ class ThreadComposers @Inject constructor(
         textsState.value = if (signInId == null) emptyMap() else composers.mapNotNull { (id, composer) -> composer.texts(signInId, removals.count(composer.channelId))?.let { id to it } }.toMap()
     }
 
+    private fun justSent(channelId: String, only: Set<String>?): List<LostText> =
+        composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }.flatMap { it.justSent(only) }
+
     /** On any thread. */
     override suspend fun removeChannel(channelId: String, only: Set<String>?) {
         removals.note(channelId, only)
         withContext(Dispatchers.Main.immediate) {
             val gone = composers.values.filter { it.channelId.equals(channelId, ignoreCase = true) }
-            val lost = gone.flatMap { it.justSent(only) }
+            // Told already, but for what came since or when Room has refused the deletion: then the fields here are emptied all the same.
+            val lost = justSent(channelId, only) + messages.draftsInThreads(channelId, only)
             gone.forEach { it.remove(only) }
             drafts.removeThreads(channelId, only, others = gone.mapTo(mutableSetOf()) { it.rootId })
             messages.tellLost(lost)

@@ -119,7 +119,7 @@ class SignInBindingTest {
         val logout = FakeLogoutApi()
     }
 
-    private inner class World(private val db: AppDatabase, change: Change, random: Random? = null) {
+    private inner class World(private val db: AppDatabase, private val change: Change, random: Random? = null) {
         val turns = Turns(random)
 
         /** The change, or the work's own sign-out, is through. */
@@ -234,6 +234,8 @@ class SignInBindingTest {
             val tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", null).use { names ->
                 generateSequence { if (names.moveToNext()) names.getString(0) else null }.toList()
             }.filterNot { it.startsWith("android") || it.startsWith("room") || it.startsWith("sqlite") || it == "kept_messages" }
+                // What went with a lost channel waits for its author as those do (UL-1103), and a sign-out erases it.
+                .filterNot { it == "lost_texts" && !this.change.asked }
             val rows = tables.flatMap { table ->
                 db.query("SELECT * FROM `$table`", null).use { row ->
                     generateSequence {
@@ -390,6 +392,7 @@ class SignInBindingTest {
                 assertTrue("$label: failed", jobs.none { it.isCancelled })
                 assertTrue("$label: sent in ${world.asked}", world.asked.all { it == world.first })
                 kept = world.kept()
+                built.query("SELECT authorId FROM lost_texts", null).use { while (it.moveToNext()) assertEquals("$label: whose", "$ME", it.getString(0)) }
                 world.scope.launch {
                     waiting = world.waiting()
                     unsentShown = world.unsentShown()

@@ -94,7 +94,7 @@ class ChatsViewModelTest {
         screen.cancel()
         advanceTimeBy(60_000)
 
-        texts.clear()
+        texts.end()
         tokens.save(null)
         tokens.save(Tokens("next", "next"))
         assertNull(viewModel.lost.value)
