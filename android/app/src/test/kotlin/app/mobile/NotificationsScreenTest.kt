@@ -11,13 +11,16 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -30,6 +33,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -438,6 +442,9 @@ class NotificationsScreenTest {
         unread = 1
         val first = compose.onNodeWithContentDescription("Notifications, 1 unread notification").assertIsDisplayed()
         assertFalse("the first number is no news", isLive(first))
+        // Where a finger finds it, and what TalkBack calls it.
+        first.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        assertEquals(Role.Button, first.fetchSemanticsNode().config[SemanticsProperties.Role])
         unread = 99
         compose.onNodeWithText("99", useUnmergedTree = true).assertIsDisplayed()
         assertTrue("more are", isLive(compose.onNodeWithContentDescription("Notifications, 99 unread notifications")))
@@ -489,6 +496,8 @@ class NotificationsScreenTest {
         state = state.copy(rows = rows.map { if (it.id in listOf("5", "7")) it.copy(isUnread = true) else it })
         screen()
         val row = node("Ada Lovelace mentioned you")
+        // The button is no stop of its own, which would have no name.
+        compose.onAllNodes(hasClickAction() and SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription) and SemanticsMatcher.keyNotDefined(SemanticsProperties.Text)).assertCountEquals(0)
         row.fetchSemanticsNode().config[SemanticsActions.CustomActions].single().let {
             assertEquals("Mark read", it.label)
             compose.runOnUiThread { it.action() }
@@ -505,10 +514,13 @@ class NotificationsScreenTest {
     @Test
     fun `a row that is read moves nothing`() {
         screen()
+        node("Unread. Ada Lovelace").assertExists()
+        node("Unread. 1 new reply").assertExists()
         val before = top("WEB-12") to width("Ada Lovelace")
         show(state.copy(rows = rows.map { it.copy(isUnread = false) }))
         assertEquals(before, top("WEB-12") to width("Ada Lovelace"))
-        compose.onAllNodesWithText("Unread", substring = true).assertCountEquals(0)
+        node("Ada Lovelace mentioned you").assertExists()
+        node("Unread").assertDoesNotExist()
     }
 
     private fun top(text: String) = node(text).fetchSemanticsNode().positionInRoot.y
@@ -529,6 +541,26 @@ class NotificationsScreenTest {
         image("all-read")
         button.assertIsNotEnabled().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "No unread notifications"))
         assertTrue(isLive(button))
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land", fontScale = 2f)
+    fun `each of three failures can be repeated in a short window`() {
+        state = state.copy(hasUnread = true, readFailed = true, failed = true)
+        opening = NotificationOpening("1", hasFailed = true)
+        screen()
+        image("short-200")
+        val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        for ((index, press) in listOf("open 1", "retry read", "reload").withIndex()) {
+            val retry = compose.onAllNodesWithText("Try again")[index].performScrollTo()
+            val bounds = retry.fetchSemanticsNode().boundsInRoot
+            assertTrue("$bounds", bounds.top >= 0 && bounds.bottom <= window.bottom && bounds.height > 0)
+            retry.performClick()
+            assertEquals(press, pressed.last())
+        }
+        assertEquals(3, pressed.size)
+        // Some of the list is always there.
+        assertTrue(compose.onNode(hasScrollToNodeAction()).fetchSemanticsNode().boundsInRoot.top < compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and !hasScrollToNodeAction()).fetchSemanticsNode().boundsInRoot.top)
     }
 
     @Test

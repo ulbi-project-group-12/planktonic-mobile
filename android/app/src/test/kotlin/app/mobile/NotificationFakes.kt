@@ -96,7 +96,16 @@ class NotificationServer(private val world: MyWorkWorld) {
             NotificationList200Response(rows.take(pageSize).map(::wire), rows.getOrNull(pageSize - 1)?.takeIf { rows.size > pageSize }?.let { notificationId(it.n) })
         }
 
-        override suspend fun notificationGetUnreadCount() = world.answerOf("unread") { NotificationGetUnreadCount200Response(unread) }
+        override suspend fun notificationGetUnreadCount(): NotificationGetUnreadCount200Response {
+            counting += 1
+            mostCounting = maxOf(mostCounting, counting)
+            onCount()
+            try {
+                return world.answerOf("unread") { NotificationGetUnreadCount200Response(unread) }
+            } finally {
+                counting -= 1
+            }
+        }
 
         override suspend fun notificationMarkAllRead() = world.answerOf("read all") {
             val upTo = clock()
@@ -117,6 +126,13 @@ class NotificationServer(private val world: MyWorkWorld) {
             NotificationMarkRead200Response(id, READ_AT)
         }
     }
+
+    /** Requests for the number that are out, and the most there were at one time. */
+    private var counting = 0
+    var mostCounting = 0
+
+    /** Each time the phone asks for the number. */
+    var onCount: () -> Unit = {}
 
     /** How many are unread now. */
     val unread: Int get() = all.count { !it.isRead }

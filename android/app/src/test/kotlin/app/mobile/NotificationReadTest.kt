@@ -235,6 +235,266 @@ class NotificationReadTest {
         assertEquals(5, badge)
     }
 
+    @Test
+    fun `a retry that waits is not sent without a connection, and the connect asks`() = myWorkWorld {
+        fail("unread", httpError(500))
+        comes(5)
+        later(GATHER_MS)
+        val before = count("unread")
+        disconnect()
+        later(HOUR)
+        assertEquals(before, count("unread"))
+        connect()
+        assertEquals(5, badge)
+        assertEquals(before + 1, count("unread"))
+    }
+
+    @Test
+    fun `neither an event nor the end of a pause asks without a connection`() = myWorkWorld {
+        val before = count("unread")
+        comes(5)
+        disconnect()
+        later(HOUR)
+        assertEquals(before, count("unread"))
+        connect()
+        fail("unread", httpError(429, """{"retryAfterMs":60000}"""))
+        comes(6)
+        later(GATHER_MS)
+        disconnect()
+        val limited = count("unread")
+        later(HOUR)
+        assertEquals(limited, count("unread"))
+    }
+
+    @Test
+    fun `what the reader does asks also without a connection`() = myWorkWorld {
+        look()
+        disconnect()
+        notifications.all += ServerNotification(5, "general")
+        look()
+        assertEquals(5, badge)
+        markRead(3)
+        later(GATHER_MS)
+        assertEquals(4, badge)
+        fail("unread", httpError(500))
+        look()
+        assertEquals(4, badge)
+        markRead(2)
+        later(GATHER_MS)
+        assertEquals("the failure before it holds nothing up", 3, badge)
+        center.readAll()
+        later(GATHER_MS)
+        assertEquals(0, badge)
+    }
+
+    @Test
+    fun `opening the list during a retry asks behind it`() = myWorkWorld {
+        fail("unread", httpError(500))
+        comes(5)
+        later(GATHER_MS)
+        held += "unread"
+        later(10_000)
+        val before = count("unread")
+        notifications.all += ServerNotification(6, "general")
+        center.open()
+        center.open()
+        later(GATHER_MS)
+        assertEquals("the retry is still out", before, count("unread"))
+        release("unread")
+        later(GATHER_MS)
+        assertEquals(6, badge)
+        assertEquals(before + 1, count("unread"))
+        assertEquals(1, notifications.mostCounting)
+    }
+
+    @Test
+    fun `a retry that fails keeps back no request of the reader`() = myWorkWorld {
+        fail("unread", httpError(500), httpError(500))
+        comes(5)
+        later(GATHER_MS)
+        held += "unread"
+        later(10_000)
+        center.open()
+        release("unread")
+        assertEquals(5, badge)
+        assertEquals(1, notifications.mostCounting)
+    }
+
+    @Test
+    fun `a connect ends the request that is out and asks after it`() = myWorkWorld {
+        held += "unread"
+        comes(5)
+        later(GATHER_MS)
+        readElsewhere(isHeard = false)
+        disconnect()
+        connect()
+        disconnect()
+        connect()
+        release("unread")
+        later(HOUR)
+        assertEquals(0, badge)
+        assertEquals(1, notifications.mostCounting)
+    }
+
+    @Test
+    fun `after an outage the reader's own reading brings the number, but not in a pause`() = myWorkWorld {
+        look()
+        for (press in listOf<suspend () -> Unit>({ markRead(4) }, { center.readAll() })) {
+            fail("unread", *Array(6) { httpError(500) })
+            comes(5 + count("read"))
+            later(400_000)
+            val before = count("unread")
+            failures.clear()
+            press()
+            later(GATHER_MS)
+            assertEquals(before + 1, count("unread"))
+            assertEquals(notifications.unread, badge)
+        }
+        fail("unread", httpError(429, """{"retryAfterMs":60000}"""))
+        comes(8)
+        later(GATHER_MS)
+        val before = count("unread")
+        markRead(8)
+        later(50_000)
+        assertEquals(before, count("unread"))
+        later(10_000)
+        assertEquals(before + 1, count("unread"))
+        assertEquals(0, badge)
+    }
+
+    @Test
+    fun `a press just before the drop is still asked for, but not after a pause`() = myWorkWorld {
+        look()
+        markRead(4)
+        disconnect()
+        later(GATHER_MS)
+        assertEquals(3, badge)
+        connect()
+        fail("unread", httpError(429, """{"retryAfterMs":60000}"""))
+        comes(5)
+        later(GATHER_MS)
+        markRead(5)
+        later(GATHER_MS)
+        val before = count("unread")
+        disconnect()
+        later(HOUR)
+        assertEquals(before, count("unread"))
+    }
+
+    @Test
+    fun `a steady stream of events does not put the number off`() = myWorkWorld {
+        for (n in 5..9) {
+            comes(n)
+            later(GATHER_MS / 2)
+        }
+        assertTrue("$badge", badge!! >= 8)
+    }
+
+    @Test
+    fun `all that is read on the web is no longer counted`() = myWorkWorld {
+        readElsewhere()
+        later(GATHER_MS)
+        assertEquals(0, badge)
+    }
+
+    @Test
+    fun `once a pause is over the next event is not slower`() = myWorkWorld {
+        fail("unread", httpError(429, """{"retryAfterMs":1000}"""))
+        comes(5)
+        later(GATHER_MS + 1_000)
+        assertEquals(5, badge)
+        comes(6)
+        later(GATHER_MS)
+        assertEquals(6, badge)
+    }
+
+    /** One after the other on the same phone. The ids are the same here, so whatever is left of the last person shows. */
+    private fun nextPerson(ofLast: suspend MyWorkWorld.() -> Unit, ofNext: suspend MyWorkWorld.() -> Unit) = myWorkWorld {
+        notifications.clock = { createdAt(6) }
+        look()
+        ofLast()
+        signOut()
+        signIn("other")
+        failures.clear()
+        notifications.all.clear()
+        notifications.all += (1..4).map { ServerNotification(it, "general") }
+        ofNext()
+    }
+
+    @Test
+    fun `a pause of the last person holds back nothing of the next one`() = nextPerson(
+        {
+            fail("unread", httpError(429, """{"retryAfterMs":$HOUR}"""))
+            comes(5)
+            later(GATHER_MS)
+        },
+        {
+            connect()
+            assertEquals(4, badge)
+        },
+    )
+
+    @Test
+    fun `a repeat of the last person holds back nothing of the next one`() = nextPerson(
+        {
+            fail("unread", *Array(6) { httpError(500) })
+            comes(5)
+            later(400_000)
+        },
+        {
+            center.openCount()
+            later(GATHER_MS)
+            assertEquals(4, badge)
+        },
+    )
+
+    @Test
+    fun `a request of the last person holds back nothing of the next one`() = nextPerson(
+        {
+            held += "unread"
+            comes(5)
+            later(GATHER_MS)
+        },
+        {
+            held -= "unread"
+            center.openCount()
+            later(GATHER_MS)
+            assertEquals(4, badge)
+        },
+    )
+
+    @Test
+    fun `what the last person read, could not read or was reading is unread for the next one`() = nextPerson(
+        {
+            markRead(1)
+            fail("read", httpError(500))
+            markRead(2)
+            held += "read"
+            markRead(3)
+        },
+        {
+            look()
+            assertEquals(listOf(4, 3, 2, 1), unreadRows())
+            assertFalse(state.readFailed)
+        },
+    )
+
+    @Test
+    fun `the same moment of two persons is not the same reading`() = nextPerson(
+        {
+            center.readAll()
+            later(GATHER_MS)
+            assertEquals(emptyList<Int>(), unreadRows())
+        },
+        {
+            look()
+            held += "notifications"
+            center.readAll()
+            now()
+            assertEquals(emptyList<Int>(), unreadRows())
+        },
+    )
+
     // New rows.
 
     @Test
@@ -314,6 +574,44 @@ class NotificationReadTest {
         release("notifications")
         later(60_000)
         assertFalse("${told()}", "mention in general" in told()!!)
+    }
+
+    /** The workspace is open again by then, so only the moment of the list tells. */
+    @Test
+    fun `an event that was written before a workspace was closed names nothing after it`() = myWorkWorld {
+        look()
+        notifications.all += ServerNotification(5, "general")
+        val late = notifications.news(5)
+        isMember = false
+        tasks.closeWorkspace("team", tasks.asking())
+        now()
+        held += "notifications"
+        isMember = true
+        readChats()
+        now()
+        hear("notification:new", late)
+        assertEquals("mention hidden", told()!!.first())
+        release("notifications")
+        assertEquals("mention in general", told()!!.first())
+    }
+
+    @Test
+    fun `a project that comes back is read again for a row that an event brought`() = myWorkWorld {
+        notifications.all.clear()
+        notifications.all += ServerNotification(4, "elsewhere")
+        look()
+        comes(5)
+        held += "notifications"
+        joined -= "WEB"
+        hearProject("WEB", isAdded = false)
+        assertEquals("mention hidden", told()!!.first())
+        val before = count("notifications")
+        joined += "WEB"
+        hearProject("WEB", isAdded = true)
+        releaseFirst("notifications")
+        assertEquals("the answer may be from before the return", before + 1, count("notifications"))
+        release("notifications")
+        assertEquals("mention in general", told()!!.first())
     }
 
     @Test
@@ -422,6 +720,39 @@ class NotificationReadTest {
         assertEquals(5, state.rows!!.size)
     }
 
+    /** A row, one that came by an event after it was read, and one whose list is on its way. */
+    @Test
+    fun `a thousand other readings take none back`() = myWorkWorld {
+        suspend fun others(from: Int) = repeat(1_100) { hear("notification:read", notifications.readOne(from + it)) }
+        look()
+        markRead(3)
+        notifications.all += ServerNotification(5, "general")
+        val late = notifications.news(5)
+        readElsewhere(5)
+        hear("notification:new", late)
+        others(from = 1_000)
+        assertEquals(listOf(4, 2, 1), unreadRows())
+        held += "notifications"
+        center.open()
+        now()
+        readElsewhere(2)
+        others(from = 3_000)
+        release("notifications")
+        assertEquals(listOf(4, 1), unreadRows())
+    }
+
+    @Test
+    fun `a failure is over when the next try finds the row gone`() = myWorkWorld {
+        look()
+        fail("read", httpError(500), httpError(404, """{"code":"notification.not_found"}"""))
+        markRead(3)
+        assertTrue(state.readFailed)
+        held += "notifications"
+        center.retryRead()
+        now()
+        assertFalse(state.readFailed)
+    }
+
     // All.
 
     @Test
@@ -492,6 +823,60 @@ class NotificationReadTest {
         hear("notification:read", buildJsonObject { put("all", true); put("upTo", "${createdAt(7).toInstant()}") })
         later(GATHER_MS)
         assertEquals("the list decides", listOf(6, 5), unreadRows())
+    }
+
+    @Test
+    fun `the event of a "Read all" that is known does not touch one that was committed late`() = myWorkWorld {
+        notifications.clock = { createdAt(6) }
+        look()
+        val told = mutableListOf<suspend () -> Unit>()
+        notifications.publish = { name, payload -> told += { hear(name, payload) } }
+        center.readAll()
+        now()
+        comes(5)
+        later(GATHER_MS)
+        assertEquals(listOf(5), unreadRows())
+        val before = count("notifications")
+        told.forEach { it() }
+        later(GATHER_MS)
+        assertEquals(listOf(5), unreadRows())
+        assertEquals(before, count("notifications"))
+        // Also when there was another one in between. That may as well be news, so the list is asked.
+        notifications.all.replaceAll { it.copy(isRead = true) }
+        hear("notification:read", notifications.readAllAt(createdAt(7)))
+        notifications.clock = { createdAt(8) }
+        comes(6)
+        later(GATHER_MS)
+        held += "notifications"
+        told.forEach { it() }
+        assertEquals(listOf(6), unreadRows())
+        release("notifications")
+        assertEquals(listOf(6), unreadRows())
+    }
+
+    /** One of before that moment that was committed after it: unread on the server, whichever of the answer and the event comes second. */
+    @Test
+    fun `the second of the answer and the event does not touch one that was committed between them`() {
+        for (isEventFirst in listOf(true, false)) for (isListRead in listOf(true, false)) myWorkWorld {
+            notifications.clock = { createdAt(6) }
+            look()
+            val event = notifications.readAllAt(createdAt(6))
+            notifications.publish = { _, _ -> }
+            held += "read all"
+            center.readAll()
+            now()
+            val steps = listOf<suspend () -> Unit>({ hear("notification:read", event) }, { release("read all") }).let { if (isEventFirst) it else it.reversed() }
+            notifications.all += ServerNotification(5, "general")
+            held += "notifications"
+            steps[0]()
+            if (isListRead) release("notifications")
+            steps[1]()
+            release("notifications")
+            later(HOUR)
+            val story = "event first: $isEventFirst, list read: $isListRead"
+            assertEquals(story, listOf(5), unreadRows())
+            assertEquals(story, 1, badge)
+        }
     }
 
     @Test

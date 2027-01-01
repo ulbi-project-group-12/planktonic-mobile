@@ -136,7 +136,7 @@ class NotificationCenter @Inject constructor(
     /** What events brought since [reading] was asked for: its answer may lack it. */
     private val heard = mutableListOf<NotificationRow>()
 
-    /** The rows that were read one by one. That never changes back, whatever an older answer says. */
+    /** What was read one by one. That never changes back: [rows] and [heard] say it themselves, and this is for what an older answer or a late event brings. */
     private val reads = linkedSetOf<String>()
 
     /** Those on their way to the server: they show as read. */
@@ -151,7 +151,11 @@ class NotificationCenter @Inject constructor(
     // The number of the unread ones.
     private var count: Int? = null
     private var counting: Any? = null
+    private var countJob: Job? = null
     private var isCountWanted = false
+
+    /** Not only an event or a retry wants it: it waits neither for a connection nor, when the request before it fails, for the retry. */
+    private var isCountAsked = false
 
     /** The next one waits: for what else comes, or after a failure. */
     private var countWait: Job? = null
@@ -238,13 +242,24 @@ class NotificationCenter @Inject constructor(
 
     // What is unread.
 
-    private fun isUnread(row: NotificationRow): Boolean = row.isUnread && row.id !in reads && row.id !in marking
+    private fun isUnread(row: NotificationRow): Boolean = row.isUnread && row.id !in marking
+
+    private fun NotificationRow.read() = if (isUnread) copy(isUnread = false) else this
+
+    private fun NotificationRow.ifRead() = if (id in reads) read() else this
+
+    private inline fun readWhere(isRead: (NotificationRow) -> Boolean) {
+        rows = rows?.map { if (isRead(it.shown)) Row(it.askedAt, it.ledgerAt, it.shown.read()) else it }
+        heard.forEachIndexed { at, row -> if (isRead(row)) heard[at] = row.read() }
+    }
 
     private fun hasUnread() = (count ?: 0) > 0 || rows.orEmpty().any { isUnread(it.shown) }
 
     private fun noteRead(id: String) {
         reads += id
-        if (reads.size > MOST_READS) reads -= reads.first()
+        readWhere { it.id == id }
+        // The answer that is on its way may be older than any of them.
+        if (reading == null) while (reads.size > MOST_READS) reads -= reads.first()
     }
 
     /** The reader opens that row, or marks it. It shows as read at once, and as unread again when the server did not take it. */
@@ -262,7 +277,7 @@ class NotificationCenter @Inject constructor(
                 else -> failedMarks += id
             }
             // Also after a failure: the server may have done it, and its event may be lost.
-            wantCount()
+            wantCount(isAsked = true)
         }
     }
 
@@ -276,7 +291,7 @@ class NotificationCenter @Inject constructor(
         ask(signIn, { notificationMarkAllRead() }) { answer, error ->
             isReadingAll = false
             if (answer != null) noteReadAll(answer.upTo.toInstant().toEpochMilli()) else readAllFailed = error != null
-            wantCount()
+            wantCount(isAsked = true)
         }
     }
 
@@ -287,7 +302,7 @@ class NotificationCenter @Inject constructor(
     }
 
     /** One request that changes something on the server; [done] is told the answer or why there is none, unless the sign-in is over. */
-    private fun <T : Any> ask(signIn: Int, request: suspend NotificationsApi.() -> T, done: (answer: T?, error: UploadApiException?) -> Unit) {
+    private fun <T : Any> ask(signIn: Int, request: suspend NotificationsApi.() -> T, done: (answer: T?, error: UploadApiException?) -> Unit): Job =
         scope.launch {
             try {
                 signIns.bound(signIn) {
@@ -305,19 +320,21 @@ class NotificationCenter @Inject constructor(
                 }
             }
         }
-    }
 
     /**
      * Everything up to the server's moment [upTo] was read. A notification gets its time before it is committed, so one of before [upTo] may have come after that
      * and be unread: the list is read again, and its answer decides.
      */
     private fun noteReadAll(upTo: Long) {
-        fun NotificationRow.read() = if (isUnread && createdAt <= upTo) copy(isUnread = false) else this
-        rows = rows?.map { Row(it.askedAt, it.ledgerAt, it.shown.read()) }
-        heard.replaceAll { it.read() }
-        reading?.let { it.readUpTo = maxOf(it.readUpTo, upTo) }
-        if (upTo == lastReadAll) return
-        lastReadAll = upTo
+        val last = lastReadAll
+        // Told once more. What is unread here by now came after it.
+        if (upTo == last) return
+        // The same for one of before the last, but that may be news: only the list says.
+        if (last == null || upTo > last) {
+            lastReadAll = upTo
+            readWhere { it.createdAt <= upTo }
+            reading?.let { it.readUpTo = maxOf(it.readUpTo, upTo) }
+        }
         if (rows != null || reading != null) wantList()
     }
 
@@ -362,7 +379,8 @@ class NotificationCenter @Inject constructor(
     }
 
     /** Where the server lists it. Not what is here already, nor what comes with an older page. */
-    private fun insert(row: NotificationRow) {
+    private fun insert(news: NotificationRow) {
+        val row = news.ifRead()
         val here = rows ?: return
         // Ids are in the order of time.
         val at = here.indexOfFirst { it.shown.id <= row.id }.let { if (it < 0) here.size else it }
@@ -374,11 +392,16 @@ class NotificationCenter @Inject constructor(
     // Their number.
 
     /** The list of chats came on screen with its bell. */
-    fun openCount(): Unit = change { if (signIns.current != null && count == null) wantCount() }
+    fun openCount(): Unit = change { if (signIns.current != null && count == null) wantCount(isAsked = true) }
 
-    /** Asks for the number after [wait]; what changes it meanwhile is in the same answer. */
-    private fun wantCount(wait: Long = GATHER_MS) {
+    /** Asks for the number after [wait]; what changes it meanwhile is in the same answer. [isAsked]: the reader did something, see [isCountAsked]. */
+    private fun wantCount(wait: Long = GATHER_MS, isAsked: Boolean = false) {
         isCountWanted = true
+        if (isAsked) {
+            isCountAsked = true
+            // A retry may be minutes away.
+            if (countFailures > 0) dropCountWait()
+        }
         if (counting != null || countWait != null) return
         countWait = scope.launch {
             delay(wait)
@@ -390,24 +413,31 @@ class NotificationCenter @Inject constructor(
         }
     }
 
-    /** At once, whatever was asked before. */
-    private fun renewCount() {
+    private fun dropCountWait() {
         countWait?.cancel()
         countWait = null
-        counting = null
+    }
+
+    /** At once, or right after the request that is out. */
+    private fun renewCount() {
+        dropCountWait()
         countFailures = 0
         isCountWanted = true
+        isCountAsked = true
         readCount()
     }
 
     private fun readCount() {
         // The end of the pause asks.
         if (!isCountWanted || counting != null || pauses.isNotEmpty()) return
+        // Without a connection, which is also in the background, nothing is asked by itself: the next connect asks.
+        if (!isLive && !isCountAsked) return
         val signIn = signIns.current ?: return
         val mine = Any()
         counting = mine
         isCountWanted = false
-        ask(signIn, { notificationGetUnreadCount() }) { answer, error ->
+        isCountAsked = false
+        countJob = ask(signIn, { notificationGetUnreadCount() }) { answer, error ->
             if (counting !== mine) return@ask
             counting = null
             if (answer != null) {
@@ -420,8 +450,9 @@ class NotificationCenter @Inject constructor(
             }
             isCountWanted = true
             countFailures += 1
-            // The next connect asks, and the end of a pause does.
-            if (isLive && error?.status != 429) wantCount((FIRST_PAUSE_MS shl (countFailures - 1).coerceAtMost(PAUSE_DOUBLINGS)).coerceAtMost(LONGEST_PAUSE_MS))
+            // The end of a pause asks too.
+            if (isCountAsked) readCount()
+            else if (error?.status != 429) wantCount((FIRST_PAUSE_MS shl (countFailures - 1).coerceAtMost(PAUSE_DOUBLINGS)).coerceAtMost(LONGEST_PAUSE_MS))
         }
     }
 
@@ -432,7 +463,7 @@ class NotificationCenter @Inject constructor(
         if (signIns.current == null) return
         isShown = true
         // Whatever the events have missed.
-        if (countFailures > 0) renewCount() else wantCount()
+        if (countFailures > 0) renewCount() else wantCount(isAsked = true)
         if (reading?.isOlder == false) return
         isAsked = true
         if (reading == null) read(isOlder = false)
@@ -455,6 +486,9 @@ class NotificationCenter @Inject constructor(
         isLive = true
         recoveredAt = 0
         reading = null
+        // It may hang on the connection that is gone.
+        countJob?.cancel()
+        counting = null
         renewCount()
         if (!isShown) return drop()
         if (rows != null) {
@@ -475,6 +509,8 @@ class NotificationCenter @Inject constructor(
     fun disconnected(): Unit = change {
         isLive = false
         recoveredAt = 0
+        // By the end of a pause the press is long over.
+        if (pauses.isNotEmpty()) isCountAsked = false
     }
 
     /** The server answers again, which the connect found failing: what failed here is read once more. */
@@ -552,7 +588,7 @@ class NotificationCenter @Inject constructor(
     private fun land(mine: Reading, page: List<Row>, next: UUID?, read: Int) {
         if (reading !== mine) return
         reading = null
-        val answer = page.map { row -> if (row.shown.isUnread && row.shown.createdAt <= mine.readUpTo) Row(row.askedAt, row.ledgerAt, row.shown.copy(isUnread = false)) else row }
+        val answer = page.map { Row(it.askedAt, it.ledgerAt, if (it.shown.createdAt <= mine.readUpTo) it.shown.read() else it.shown.ifRead()) }
         limited = 0
         // An id is in the order of time and the cursor is one: a notification that came meanwhile moves no older page.
         rows = (if (mine.isOlder) rows.orEmpty() + answer else answer).distinctBy { it.shown.id }
@@ -649,10 +685,10 @@ class NotificationCenter @Inject constructor(
         isReadingAll = false
         readAllFailed = false
         lastReadAll = null
-        countWait?.cancel()
-        countWait = null
+        dropCountWait()
         counting = null
         isCountWanted = false
+        isCountAsked = false
         countFailures = 0
         count = null
     }

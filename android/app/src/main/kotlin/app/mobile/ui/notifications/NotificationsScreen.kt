@@ -16,7 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -44,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -166,8 +169,8 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
                     modifier = Modifier.align(Alignment.TopCenter).padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 ) { Text(stringResource(R.string.notifications_newer), textAlign = TextAlign.Center) }
             }
-            // Over the list, wherever the reader is in it: it moves no row under a finger.
-            Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { problemsHeight = it.height }) {
+            // Over the list, wherever the reader is in it: it moves no row under a finger. In a short window it scrolls, and leaves the list half of it.
+            Column(Modifier.align(Alignment.BottomCenter).atMostHalfHigh().onSizeChanged { problemsHeight = it.height }.verticalScroll(rememberScrollState())) {
                 if (failed != null) FloatingProblem { Problem(R.string.notifications_open_failed, isEnabled = true) { actions.onOpen(failed) } }
                 if (state.readFailed) FloatingProblem { Problem(R.string.notifications_read_failed, isEnabled = true, actions.onRetryRead) }
                 if (state.failed && rows != null) FloatingProblem { Problem(R.string.notifications_load_failed, isEnabled = !state.loading, actions.onReload) }
@@ -227,6 +230,11 @@ private fun rememberNews(rows: List<NotificationRow>?, list: LazyListState): New
     }
     LaunchedEffect(list) { snapshotFlow { list.isAtTop }.collect { if (it) news.isAbove = false } }
     return news
+}
+
+private fun Modifier.atMostHalfHigh(): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = constraints.maxHeight / 2))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
 }
 
 @Composable

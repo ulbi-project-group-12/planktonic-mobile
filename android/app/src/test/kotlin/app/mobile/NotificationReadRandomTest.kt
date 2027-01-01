@@ -1,7 +1,11 @@
 package app.mobile
 
+import app.mobile.realtime.ConnectionState
 import kotlin.random.Random
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,21 +37,57 @@ class NotificationReadRandomTest {
         var isUp = true
         server.publish = { name, payload ->
             val sent = connection
-            if (isUp) scope.launch {
-                delay(random.nextLong(0, 400))
+            // Now and then twice, the second time much later.
+            for (latest in if (random.nextInt(4) == 0) listOf(400L, 8_000L) else listOf(400L)) if (isUp) scope.launch {
+                delay(random.nextLong(0, latest))
                 if (isUp && connection == sent) sync.onEvent(name, payload).also { log += "heard $name $payload" }
             }
         }
         pause = { delay(random.nextLong(0, 300)) }
         server.isLost = { random.nextInt(8) == 0 }
-        onAnswer = { name, _, answer -> log += "$name ${answer.getOrNull() ?: answer.exceptionOrNull()}" }
         // The first is of before the connect of this world.
         val numbers = mutableSetOf(4)
         var isLooking = true
         val tapped = mutableSetOf<Int>()
         var hasLate = false
+        var unknown = 0
+
+        fun time() = test.testScheduler.currentTime
+
+        /** When the reader last did something, or had the answer to it. */
+        var actedAt = time()
+        var refusals = 0
+        var pausedUntil = 0L
+        onAnswer = { name, _, answer ->
+            log += "$name ${answer.getOrNull() ?: answer.exceptionOrNull()}"
+            if (name.startsWith("read")) actedAt = time()
+            // What the reader asked for may wait for the end of that pause.
+            if ((answer.exceptionOrNull() as? retrofit2.HttpException)?.code() == 429) pausedUntil = maxOf(pausedUntil, time() + (10_000L shl refusals++).coerceAtMost(300_000) + 1_500)
+        }
+        val wrong = mutableListOf<String>()
+        server.mostCounting = 0
+        server.onCount = {
+            if (server.mostCounting > 1) wrong += "two requests for the number at one time"
+            if (!isUp && time() > maxOf(actedAt + 1_500, pausedUntil)) wrong += "the number was asked for without a connection"
+        }
+
+        /** As the client does: a drop ends the catch-up, and nobody hears of a connection after it. */
+        var connecting: Job? = null
+        suspend fun connectUntilLost() {
+            sync.onState(ConnectionState.SYNCING)
+            runCatching { sync.onConnected() }
+            currentCoroutineContext().ensureActive()
+            sync.onState(ConnectionState.CONNECTED)
+        }
+        fun lose() {
+            isUp = false
+            connection += 1
+            connecting?.cancel()
+            disconnect()
+        }
 
         fun check() {
+            assertEquals("seed $seed\n${log.takeLast(20).joinToString("\n")}", emptyList<String>(), wrong)
             numbers += server.unread
             center.unread.value?.let { assertTrue("seed $seed: $it is none of the server's numbers", it in numbers) }
             if (hasLate) return
@@ -71,7 +111,7 @@ class NotificationReadRandomTest {
 
         center.open()
         repeat(60) {
-            when (random.nextInt(18)) {
+            when (random.nextInt(21).also { if (it in listOf(5, 6, 7, 8, 11, 12)) actedAt = time() }) {
                 0, 1, 2 -> commit(next++)
                 3 -> uncommitted += next++
                 4 -> uncommitted.removeFirstOrNull()?.let { hasLate = true; commit(it) }
@@ -83,17 +123,26 @@ class NotificationReadRandomTest {
                 12 -> if (random.nextBoolean()) center.open().also { isLooking = true } else center.loadOlder()
                 13 -> if (random.nextInt(3) == 0) center.close().also { isLooking = false }
                 14 -> {
-                    isUp = false
-                    connection += 1
-                    disconnect()
+                    lose()
                 }
                 15 -> if (!isUp) {
                     // The server has the socket before the catch-up begins.
                     isUp = true
-                    scope.launch { connect() }
+                    connecting = scope.launch { connectUntilLost() }
                 }
                 16 -> fail(listOf("unread", "read", "read all", "notifications", "notifications older").random(random), listOf(httpError(500), httpError(429), java.io.IOException("offline")).random(random))
                 17 -> later(random.nextLong(500, 20_000))
+                // Long ago, and not here.
+                18 -> if (random.nextInt(6) == 0) repeat(1_001) { sync.onEvent("notification:read", server.readOne(100_000 + unknown++)) }
+                19 -> fail("unread", httpError(500), httpError(500))
+                // The connection goes while a retry waits.
+                20 -> if (isUp) {
+                    fail("unread", httpError(500))
+                    commit(next++)
+                    later(1_000)
+                    lose()
+                    later(15_000)
+                }
             }
             now()
             check()
@@ -107,7 +156,7 @@ class NotificationReadRandomTest {
         failures.clear()
         if (!isUp) {
             isUp = true
-            scope.launch { connect() }
+            connecting = scope.launch { connectUntilLost() }
         }
         later(1_200_000)
         check()
