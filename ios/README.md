@@ -279,15 +279,18 @@ written to disk or to a log.
   may be seen through any project, so a loss of anything hides review requests until the next answer. What is still closed on
   screen in the present workspace stays hidden here too.
 - **When it is read:** when it appears, on a pull, after such a loss or return and after a connect: all pages that are here, swapped in at once.
-  The cursor is an id in the order of time, so new rows move no older page. After a connect the rows wait two seconds for the
-  new answer (the web's UL-1113) and go at once when it fails or nobody looks. Without a connection they stay until a read fails. After a 429 only the
+  The cursor is an id in the order of time, so new rows move no older page. After a connect (`ChannelDirectory.noteConnected`, not the end of the
+  catch-up) the rows wait two seconds for the new answer (the web's UL-1113) and go at once when a read fails or nobody looks. Without a connection
+  they stay until a read fails, be it of the newest or of older rows. After a 429 only the
   reader's own presses ask until the pause has ended.
 - **Nothing moves under a finger:** new rows show at once at the top of the list; further down they wait for "New notifications"
   (`NotificationHold`). What failed stands over the end of the list.
 - **A tap** (`NotificationOpening.swift`) asks the server for that one message or task first. A refusal is said and told to whoever shows
   something of the place; nothing else opens instead. Then, with nothing awaited in between, the workspace changes
   (`WorkspaceStore.enter`, `ChannelDirectory.enter`) and the place opens: a message in its channel, a reply's whole thread, a task.
-  If the switch would delete files or an edit that are not sent, the reader is asked first. Any newer wish of theirs wins. A conversation that
+  If the switch would delete files or an edit that are not sent, the reader is asked first. Any newer wish of theirs wins,
+  also a workspace chosen in any window (`WorkspaceStore.choices`); an older choice that still waits yields to the tap. A place that was lost and is back
+  before the answer came does not open. A conversation that
   no list has named yet is announced with `ChannelDirectory.expect`, so its feed is not taken for one of a project channel.
 - **Unread** is what the server said (`readAt`): a dot and heavier text, "Unread" for VoiceOver. Opening a row marks nothing; the number on the bell,
   marking and "Read all" are UL-1004.

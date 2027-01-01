@@ -81,8 +81,10 @@ public final class NotificationCenterStore {
     @ObservationIgnored private var workspaceLosses: [String: Int] = [:]
     /// Of anything that a pull request may be seen through.
     @ObservationIgnored private var repositoryLoss = 0
-    /// The newest lists of each workspace, and the ones that came during the read that is out.
+    /// The newest lists of each workspace, and the ones that came during a read or a lookup that is out.
     @ObservationIgnored private var listings: [String: [Listing]] = [:]
+    /// When each lookup of a row that is being opened was asked for.
+    @ObservationIgnored private var lookups: Set<Int> = []
     /// The places that rows were lost with.
     @ObservationIgnored private var cut: [NotificationPlace] = []
 
@@ -174,7 +176,13 @@ public final class NotificationCenterStore {
     }
 
     /// A repository was disconnected, or others see it now.
-    func repositoriesChanged() { if isLive { lost(at: SavedOrder.next()) } }
+    func repositoriesChanged() {
+        guard isLive else { return }
+        repositoryLoss = SavedOrder.next()
+        // Those that are hidden may be seen again.
+        let mayBeBack = reading != nil || loaded?.contains { $0.shown.text == .hiddenReview } == true
+        if takeLost() || mayBeBack { want() }
+    }
 
     private func lost(at now: Int) {
         repositoryLoss = now
@@ -186,20 +194,21 @@ public final class NotificationCenterStore {
         guard isLive else { return }
         let listing = Listing(projects: projects, joined: joined, channels: channels, answeredAt: answeredAt)
         let before = listings[slug]?.last
-        // A page on its way is compared with every one that came meanwhile.
-        listings[slug] = (reading == nil ? [] : listings[slug] ?? []) + [listing]
+        // A page on its way is compared with every one that came meanwhile, and so is the lookup of a tap.
+        listings[slug] = (reading == nil && lookups.isEmpty ? [] : listings[slug] ?? []) + [listing]
         if let before, listing.lacks(of: before) { repositoryLoss = answeredAt }
-        if takeLost() { want() }
         let isBack = cut.contains { $0.slug == slug && listing.names($0) }
         cut.removeAll { $0.slug == slug && listing.names($0) }
-        if isBack || before.map({ $0.lacks(of: listing) }) == true { mayBeBack() }
+        let isMore = (isBack || before.map { $0.lacks(of: listing) } == true) && mayShowMore
+        if takeLost() || isMore { want() }
     }
 
     /// The reader may see something again. An event is no answer: a read has to tell.
     func mayBeBack() {
-        guard isLive, reading != nil || loaded?.contains(where: { $0.shown.text.isHidden }) == true else { return }
-        want()
+        if isLive, mayShowMore { want() }
     }
+
+    private var mayShowMore: Bool { reading != nil || loaded?.contains { $0.shown.text.isHidden } == true }
 
     /// Opening [row] has shown that what it is about is not there any more.
     func lose(_ row: NotificationRow) {
@@ -210,6 +219,9 @@ public final class NotificationCenterStore {
 
     /// Opening a row has shown that the list is out of date.
     func reread() { if isLive { want() } }
+
+    func beginLookup(_ askedAt: Int) { lookups.insert(askedAt) }
+    func endLookup(_ askedAt: Int) { lookups.remove(askedAt) }
 
     /// Whether what [row] is about was lost after [moment].
     func isLost(_ row: NotificationRow, since moment: Int) -> Bool { isLost(Row(askedAt: moment, shown: row)) }
@@ -346,11 +358,14 @@ public final class NotificationCenterStore {
         guard let reading, reading.at == at else { return }
         self.reading = nil
         if let api = error.apiError, api.status == 429 { hold(for: api.limitedFor) }
-        if reading.isOlder {
+        if doubt != nil || !isConnected {
+            // Either read was to tell whether the rows still hold.
+            drop()
+            failed = true
+        } else if reading.isOlder {
             olderFailed = true
         } else {
             failed = true
-            if doubt != nil || !isConnected { drop() }
         }
         readOn()
     }

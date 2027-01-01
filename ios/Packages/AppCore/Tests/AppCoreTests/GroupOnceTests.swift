@@ -947,7 +947,7 @@ struct GroupOnceTests {
         #expect(await world.keys.count == 2)
     }
 
-    private enum Overtaken: CaseIterable { case closed, otherWorkspace, signedOut, wentElsewhere }
+    private enum Overtaken: CaseIterable { case closed, otherWorkspace, signedOut, wentElsewhere, notifications }
 
     @Test(arguments: Overtaken.allCases)
     private func anOpenOvertakenOpensNothing(by: Overtaken) async throws {
@@ -964,6 +964,7 @@ struct GroupOnceTests {
         case .otherWorkspace: world.screen.slug = "other"
         case .signedOut: world.signOut()
         case .wentElsewhere: world.navigation.section = .tasks
+        case .notifications: world.navigation.showsNotifications = true
         }
         await read.release.raise()
         await open.value

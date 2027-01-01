@@ -474,7 +474,7 @@ struct NewConversationTests {
     }
 
     private enum Move: CaseIterable {
-        case anotherChat, thereAndBack, anotherSection, messageHere, sameChatAgain
+        case anotherChat, thereAndBack, anotherSection, messageHere, sameChatAgain, notifications
     }
 
     @Test(arguments: Move.allCases)
@@ -493,12 +493,14 @@ struct NewConversationTests {
         case .messageHere: world.navigation.open(channel: oldGroup, message: "m1", seq: 1)
         case .sameChatAgain: world.navigation.open(channel: oldGroup)
         case .anotherSection: world.navigation.section = .profile
+        case .notifications: world.navigation.showsNotifications = true
         }
         let place = (world.navigation.section, world.navigation.channelID)
         await list.release.raise()
         _ = await submit.value
         #expect(world.navigation.section == place.0)
         #expect(world.navigation.channelID == place.1)
+        #expect(world.navigation.showsNotifications == (move == .notifications))
     }
 
     @Test func aGroupRemovedBeforeItsAnswerIsNotOpened() async throws {

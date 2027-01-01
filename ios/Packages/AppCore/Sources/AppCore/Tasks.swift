@@ -1383,7 +1383,7 @@ public final class NewTask: Identifiable {
         let content = content
         guard failure == nil, let sending = attempt.begin(content, in: opening, now: clock.now) else { return false }
         let projectKey = content.projectKey
-        let moves = navigation.moves
+        let place = navigation.place
         let losses = store.losses(of: projectKey)
         let asked = store.unsaved.ledger.tick()
         let askedAt = SavedOrder.next()
@@ -1434,7 +1434,7 @@ public final class NewTask: Identifiable {
         }
         if source != nil {
             navigation.madeTask = route
-        } else if navigation.moves == moves {
+        } else if navigation.place == place {
             navigation.open(task: route)
         }
         return true
@@ -1481,11 +1481,11 @@ public final class NewTask: Identifiable {
         failure = nil
         let route = TaskRoute(projectKey: String(key.prefix { $0 != "-" }), taskKey: key)
         if store.server(route) == nil {
-            let moves = navigation.moves
+            let place = navigation.place
             let returns = store.returns(to: route.projectKey)
             let read = store.readNamed(route)
             _ = try? await clock.result(of: read, within: Self.deadline)
-            guard isShown(in: navigation), earlierKey == key, navigation.moves == moves else { return false }
+            guard isShown(in: navigation), earlierKey == key, navigation.place == place else { return false }
             guard store.server(route) != nil else {
                 let refusal = store.cards[route.taskKey]?.failure
                 // Let into a project since the question: the refusal may be the older news.

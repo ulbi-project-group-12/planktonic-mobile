@@ -42,6 +42,7 @@ private final class NotificationModel {
     var heard: [Loss] = []
     var connectedAt: (order: Int, time: ContinuousClock.Instant)?
     var isDown = false
+    var connections = 0
     var loads = 0
     var tap: Tap?
     var opened = 0
@@ -209,7 +210,8 @@ private final class NotificationModel {
             let isLost = server.lost[account, default: []].contains(place)
             if isLost { server.lost[account]?.remove(place) } else { server.lost[account, default: []].insert(place) }
             log.append("\(isLost ? "regains" : "loses") \(place)")
-        case 46..<54:
+        case 46..<48: loseAndReturn()
+        case 48..<54:
             let place = places.randomElement(using: &random)!
             log.append("hears of \(place)")
             await tell(place)
@@ -225,11 +227,11 @@ private final class NotificationModel {
         case 69..<72:
             log.append("off and on screen")
             world.center.disappear(in: world.window)
-            if Bool.random(using: &random) { world.center.appear(in: world.window) } else { world.directory.noteReconnected(); noteConnect(); world.center.appear(in: world.window) }
+            if Bool.random(using: &random) { connect() }
+            world.center.appear(in: world.window)
         case 72..<77:
             log.append(isDown ? "connects" : "disconnects")
-            isDown ? world.directory.noteReconnected() : world.directory.noteDisconnected()
-            if isDown { noteConnect() }
+            if isDown { connect() } else { world.disconnect() }
             isDown.toggle()
         case 77..<82:
             log.append("time goes by")
@@ -253,8 +255,10 @@ private final class NotificationModel {
             if Bool.random(using: &random) {
                 let slug = ["team", "side"].randomElement(using: &random)!
                 log.append("picks \(slug)")
-                if world.workspaces.currentSlug != slug { wish() }
+                // Also the one that is open, and before the shell has heard of it.
+                wish()
                 world.workspaces.enter(slug)
+                break
             }
             log.append("the shell follows")
             let before = world.navigation.place
@@ -275,7 +279,38 @@ private final class NotificationModel {
         try checkAll()
     }
 
-    func noteConnect() { connectedAt = (SavedOrder.next(), world.clock.now) }
+    /// The catch-up loads the lists, however long that takes, and only then tells the feeds.
+    func connect() {
+        world.disconnect()
+        connectedAt = (SavedOrder.next(), world.clock.now)
+        world.realtime.apply(.connected)
+        connections += 1
+        loads += 1
+        let mine = connections
+        Task {
+            if let slug = world.directory.workspaceSlug { await world.directory.load(workspace: slug) }
+            if mine == connections, !isDown { world.directory.noteReconnected() }
+            loads -= 1
+        }
+    }
+
+    /// Lists come without a place that the next ones have again.
+    func loseAndReturn() {
+        let places = places.filter { $0 != "team" && $0 != "side" }
+        let place = places.randomElement(using: &random)!
+        let slug = place.contains("/") ? String(place.prefix { $0 != "/" }) : NotificationPlaces.home(of: place).slug
+        log.append("out of \(place) and back")
+        let projects = NotificationPlaces.projects[slug]!
+        let channels = NotificationPlaces.channels.filter { $0.key.hasPrefix(slug + "/") }.map(\.value) + [NotificationPlaces.direct[slug]!]
+        for lost in ["", place, ""] {
+            let at = SavedOrder.next()
+            let listed = Set(projects.filter { "\(slug)/\($0)" != lost })
+            // Without its project a channel is not in the lists either.
+            let inside = Set(channels.filter { $0 != lost && (NotificationPlaces.home(of: $0).project.map(listed.contains) ?? true) })
+            world.center.listed(slug, projects: listed, joined: listed, channels: inside, answeredAt: at)
+            if !lost.isEmpty { heard.append(Loss(place: lost, at: at)) }
+        }
+    }
 
     func finish() async throws {
         log.append("all is well")
@@ -285,7 +320,8 @@ private final class NotificationModel {
         try await rest()
         world.opening.cancel()
         wish()
-        if isDown { world.directory.noteReconnected() }
+        if isDown { world.connect() }
+        isDown = false
         for slug in ["side", "team"] {
             world.workspaces.enter(slug)
             await world.follow()

@@ -168,7 +168,7 @@ extension ChannelDirectory {
     /// original", or once the reader went elsewhere.
     public func openOriginal(_ original: ForwardedOriginal, navigation: AppNavigation) async {
         guard let ticket = requestTicket() else { return }
-        let moves = navigation.moves
+        let place = navigation.place
         let lookup = navigation.beginOriginalLookup()
         let askedAt = SavedOrder.next()
         var seq: Int64?
@@ -187,7 +187,7 @@ extension ChannelDirectory {
                 noteRefused(original.channelID, askedAt: askedAt)
             }
         }
-        guard isCurrent(ticket), navigation.moves == moves, navigation.originalLookup == lookup else { return }
+        guard isCurrent(ticket), navigation.place == place, navigation.originalLookup == lookup else { return }
         guard let seq else { return navigation.originalNotOpened(outcome) }
         navigation.open(channel: original.channelID, message: original.messageID, seq: seq)
     }

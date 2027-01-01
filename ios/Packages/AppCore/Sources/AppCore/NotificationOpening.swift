@@ -80,13 +80,17 @@ public final class NotificationOpening {
         guard let target = row.target, center.isLive, !navigation.isGone else { return }
         cancel()
         let (mine, place, askedAt) = (number, navigation.place, SavedOrder.next())
+        // In any window, and before this one's shell has followed it.
+        let choice = workspaces.beginChoice()
         openingID = row.id
+        center.beginLookup(askedAt)
         let lookup = Task { await look(up: target, of: row) }
         Task {
             let found = (try? await clock.result(of: lookup, within: Self.limit)) ?? .failure(.failed)
+            defer { center.endLookup(askedAt) }
             guard number == mine else { return }
             openingID = nil
-            guard center.isLive, navigation.place == place, !navigation.isGone else { return }
+            guard center.isLive, navigation.place == place, workspaces.choices == choice, !navigation.isGone else { return }
             switch found {
             case .failure(let reason): failure = Failure(row: row, reason: reason)
             // Lost while the answer was on its way.

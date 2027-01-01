@@ -1208,6 +1208,23 @@ struct ForwardedMessageTests {
         #expect(world.navigation.channelID == nil)
     }
 
+    /// Beside the open channel the reader opened the notifications: those stay.
+    @Test func aLateOriginalDoesNotCloseTheNotifications() async throws {
+        for answer in [page([message(origin, in: random, seq: 4)]), refusal(404, "channel.not_found")] {
+            let world = ForwardWorld()
+            _ = try await forwardedRow(world)
+            await world.server.answer(around: answer)
+            let gate = await world.server.hold("aroundMessageId")
+            let press = Task { await world.directory.openOriginal(quoted, navigation: world.navigation) }
+            await gate.arrived.untilRaised()
+            world.navigation.showsNotifications = true
+            await gate.release.raise()
+            await press.value
+            #expect(world.navigation.showsNotifications && !world.navigation.showsOriginalOutcome)
+            #expect(world.navigation.channelID == nil)
+        }
+    }
+
     @Test(arguments: [true, false])
     func aLateOriginalDoesNotPullTheReader(otherWorkspace: Bool) async throws {
         for answer in [page([message(origin, in: random, seq: 4)]), refusal(404, "channel.not_found")] {

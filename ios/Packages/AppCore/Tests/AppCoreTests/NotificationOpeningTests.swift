@@ -212,6 +212,69 @@ struct NotificationOpeningTests {
         #expect(stays(world))
     }
 
+    /// Lists without it came during the lookup, and others that have it again: the reader was out meanwhile.
+    @Test(arguments: [(2, api, "aroundMessageId"), (3, "team/WEB", "/tasks/WEB-1")])
+    func aPlaceLostAndBackDuringTheLookupDoesNotOpen(index: Int, lost: String, part: String) async {
+        let world = await lookingUp(index, part)
+        world.server.lost["a"] = [lost]
+        await world.directory.load(workspace: "team")
+        #expect(await until { !world.center.isReading })
+        world.server.lost["a"] = []
+        await world.directory.load(workspace: "team")
+        #expect(await until { !world.center.isReading })
+        #expect(await until { world.hidden.isEmpty })
+        world.server.release(part)
+        #expect(await until { world.opening.failure?.reason == .gone })
+        #expect(stays(world))
+        // It counts for that lookup only.
+        world.server.holds = { _ in false }
+        await world.tap(index)
+        #expect(world.opening.opened == 1)
+    }
+
+    private enum Choice: CaseIterable { case picked, pickedAgain, created, joined }
+
+    /// Also one of another window, and before this window's shell has followed it.
+    @Test(arguments: Choice.allCases) private func aNewerChoiceOfAWorkspaceWins(choice: Choice) async {
+        let world = await lookingUp(choice == .pickedAgain ? 6 : 0)
+        switch choice {
+        case .picked: await world.workspaces.select("side")
+        case .pickedAgain: await world.workspaces.select("team")
+        case .created:
+            world.server.instead["/api/workspaces"] = (201, #"{"id":"\#(NotificationPlaces.uuid(63))","name":"New","slug":"new","role":"OWNER"}"#)
+            #expect(await world.workspaces.create(name: "New", slug: "new") == nil)
+        case .joined:
+            world.server.instead["/accept"] = (200, #"{"workspaceSlug":"side","outcome":"joined"}"#)
+            #expect(await world.workspaces.accept(PendingInvite(token: "t")) == nil)
+        }
+        let slug = world.workspaces.currentSlug
+        #expect(slug == ["side", "team", "new", "side"][Choice.allCases.firstIndex(of: choice)!])
+        world.server.release("aroundMessageId")
+        #expect(await until { world.opening.openingID == nil })
+        await quiet(rounds: 3)
+        #expect(world.opening.opened == 0 && world.opening.failure == nil && world.navigation.channelID == nil)
+        #expect(world.workspaces.currentSlug == slug)
+    }
+
+    /// The tap is the newer wish than a choice that still waits for the list of workspaces.
+    @Test func anOlderChoiceThatIsStillWaitingYieldsToTheTap() async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = ["side"]
+        await world.open()
+        world.server.lost["a"] = []
+        world.server.holds = { $0 == "/api/workspaces" || $0.contains("aroundMessageId") }
+        let older = Task { await world.workspaces.select("side") }
+        #expect(await until { world.server.isHeld("/api/workspaces") })
+        world.opening.open(world.rows[0])
+        #expect(await until { world.server.isHeld("aroundMessageId") })
+        world.server.release("/api/workspaces")
+        await older.value
+        #expect(world.workspaces.currentSlug == "team")
+        world.server.release("aroundMessageId")
+        #expect(await until { world.opening.opened == 1 })
+        #expect(world.navigation.channelID == web && world.workspaces.currentSlug == "team")
+    }
+
     @Test func aSignOutEndsIt() async {
         let world = await lookingUp(6)
         world.signIn("b")

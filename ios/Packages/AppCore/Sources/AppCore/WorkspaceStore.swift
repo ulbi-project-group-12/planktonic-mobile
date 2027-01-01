@@ -163,8 +163,8 @@ public final class WorkspaceStore {
     private var generation = 0
     /// `generation` before the newest search that changed the list: a load from then or earlier knows less.
     private var outdated = 0
-    /// Counts what the user chose.
-    private var choices = 0
+    /// Counts what the user chose: the newest one wins.
+    private(set) var choices = 0
     /// Bumped by reset only: a workspace created or joined before a sign-out is not the next user's.
     private var scope = 0
 
@@ -269,10 +269,16 @@ public final class WorkspaceStore {
         }
     }
 
+    /// The user wants something whose workspace is known later: a choice that still waits yields to it. Returns `choices`, which
+    /// stays so until they choose again.
+    func beginChoice() -> Int {
+        choices += 1
+        return choices
+    }
+
     /// Opens [slug] if it is one of the user's; otherwise reloads the list once (just joined).
     public func select(_ slug: String) async {
-        choices += 1
-        let mine = choices
+        let mine = beginChoice()
         if !workspaces.contains(where: { $0.slug == slug }) { await load() }
         // Another one was chosen during the load.
         if mine == choices { enter(slug) }
@@ -297,6 +303,7 @@ public final class WorkspaceStore {
             guard started == scope else { return nil }
             let workspace = Workspace(id: created.id, name: created.name, slug: created.slug)
             workspaces.append(workspace)
+            choices += 1
             setCurrent(workspace.slug)
             return nil
         } catch {
@@ -324,6 +331,7 @@ public final class WorkspaceStore {
             sessionClient.sightings.noteEverywhere()
             if pendingInvite == invite { pendingInvite = nil }
             guard started == scope else { return nil }
+            choices += 1
             // Current even if the reload fails; a later list settles it if the slug is missing.
             setCurrent(answer.workspaceSlug)
             await load()

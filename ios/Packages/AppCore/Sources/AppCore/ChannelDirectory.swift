@@ -132,6 +132,8 @@ public final class ChannelDirectory {
 
     /// The notification centre (UL-670) is of the sign-in, not of a workspace.
     @ObservationIgnored private var keptNotifications: NotificationCenterStore?
+    /// The same as `disconnected`, but it ends with the connect itself.
+    @ObservationIgnored private var isOffline = false
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -797,6 +799,7 @@ public final class ChannelDirectory {
     /// listed again before the socket is back.
     func noteDisconnected() {
         disconnected = true
+        isOffline = true
         eventsStopped()
         notifications?.disconnected()
         lostChannels.noteDisconnected()
@@ -809,6 +812,11 @@ public final class ChannelDirectory {
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
         tasks?.refresh()
+    }
+
+    /// The socket is up. What the feeds do waits for the catch-up (`noteReconnected`); the notifications wait for nothing.
+    func noteConnected() {
+        isOffline = false
         notifications?.connected()
     }
 
@@ -1566,7 +1574,7 @@ public final class ChannelDirectory {
                 signIn: signIn, client: client, clock: clock, projectOf: { [weak self] in self?.projectKey(of: $0) },
                 isShut: { [weak self] in self?.isShut($0) == true })
         }
-        if disconnected { notifications?.disconnected() }
+        if isOffline { notifications?.disconnected() }
         if let workspaceSlug, loadedSlug == workspaceSlug, !isRefused {
             notifications?.listed(
                 workspaceSlug, projects: Set(listedProjects.map(\.key)),
@@ -1580,8 +1588,11 @@ public final class ChannelDirectory {
     private func isShut(_ place: NotificationPlace) -> Bool {
         guard let slug = place.slug, slug == workspaceSlug else { return false }
         if isRefused { return true }
-        if case .channel(let id, _, _) = place { return isClosed(id) }
-        return false
+        switch place {
+        case .channel(let id, _, _): return isClosed(id)
+        case .task(let project, _), .standup(let project, _): return tasks?.unsaved.closed[project] != nil
+        case .repository: return false
+        }
     }
 
     func projectLost(_ projectKey: String, _ ticket: RequestTicket) {

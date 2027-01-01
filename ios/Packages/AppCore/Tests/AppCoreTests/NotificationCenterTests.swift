@@ -216,12 +216,87 @@ struct NotificationCenterTests {
         #expect(await until { world.hidden.isEmpty })
     }
 
+    /// The tasks of the project are closed on screen until their own read or the lists say otherwise.
+    @Test func aTaskProjectThatIsStillRefusedOnScreenStaysHidden() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead["/projects/WEB/tasks"] = refusal(403, "task.read_forbidden")
+        let route = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
+        world.directory.taskRefused(route, .forbidden, askedAt: SavedOrder.next(), world.directory.ticket(for: "team")!)
+        #expect(world.hidden == [0, 1, 3, 4, 9])
+        // The answer names them all.
+        #expect(await until { world.hidden == [3, 4] && world.isStill })
+        world.server.instead = [:]
+        await world.directory.load(workspace: "team")
+        #expect(await until { world.hidden.isEmpty && world.isStill })
+    }
+
+    @Test func aRepositoryThatMayBeBackHasHiddenReviewsRead() async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = ["repo"]
+        await world.open()
+        #expect(world.hidden == [9])
+        world.server.lost["a"] = []
+        let before = world.server.count(list)
+        await world.event(#"["task:pull-requests:changed",{"workspaceSlug":"side","projectKey":"OPS","taskKeys":null}]"#)
+        #expect(await until { world.hidden.isEmpty && world.isStill })
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    /// Lists that lack one place and have another one back: one read for both.
+    @Test func aLossAndAReturnInOneListAreReadOnce() async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = [web]
+        await world.open()
+        #expect(world.hidden == [0, 1])
+        world.server.lost["a"] = [api]
+        let before = world.server.count(list)
+        await world.directory.load(workspace: "team")
+        #expect(await until { world.hidden == [2] && world.isStill })
+        #expect(world.server.count(list) == before + 1)
+    }
+
     // MARK: the connection
+
+    /// The two seconds begin with the connection, not once the lists of the catch-up have come.
+    @Test func theCatchUpDoesNotHoldTheTwoSecondsBack() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.disconnect()
+        world.server.holds = { $0.hasPrefix(list) || $0.hasSuffix("/team/projects") }
+        world.realtime.apply(.connected)
+        let catchUp = Task { await world.realtime.connected() }
+        #expect(await until { world.server.isHeld("/team/projects") && world.server.isHeld(list) })
+        #expect(world.rows.count == 10)
+        world.clock.advance(by: .seconds(2))
+        #expect(await until { world.center.rows == nil })
+        world.server.release(list)
+        #expect(await until { world.rows.count == 10 })
+        // What the catch-up does then begins nothing anew.
+        let before = world.server.count(list)
+        world.server.holds = { _ in false }
+        world.server.release("/team/projects")
+        await catchUp.value
+        #expect(await world.settle())
+        #expect(world.rows.count == 10 && world.server.count(list) == before)
+    }
+
+    /// First opened while the catch-up is on its way: the connection is there.
+    @Test func aListOpenedDuringTheCatchUpKeepsItsRows() async {
+        let world = NotificationWorld()
+        world.disconnect()
+        world.realtime.apply(.connected)
+        await world.open()
+        world.directory.noteReconnected()
+        world.server.instead[list] = (503, "{}")
+        await world.center.refreshed()
+        #expect(world.center.failed && world.rows.count == 10)
+    }
 
     /// The connection was lost before the list was first opened.
     @Test func aListOpenedWithoutAConnectionGoesWithAFailedRead() async {
         let world = NotificationWorld()
-        world.directory.noteDisconnected()
+        world.disconnect()
         await world.open()
         #expect(world.rows.count == 10)
         world.server.instead[list] = (503, "{}")
@@ -233,8 +308,8 @@ struct NotificationCenterTests {
         let world = NotificationWorld()
         await world.open()
         holdList(world)
-        world.directory.noteDisconnected()
-        world.directory.noteReconnected()
+        world.disconnect()
+        world.connect()
         #expect(await until { world.server.isHeld(list) })
         #expect(world.rows.count == 10)
         #expect(await until { world.clock.waiting >= 1 })
@@ -252,7 +327,7 @@ struct NotificationCenterTests {
     @Test func aGoodAnswerInTimeKeepsTheRows() async {
         let world = NotificationWorld()
         await world.open()
-        world.directory.noteReconnected()
+        world.connect()
         #expect(await world.settle())
         world.clock.advance(by: .seconds(5))
         await quiet(rounds: 4)
@@ -263,7 +338,7 @@ struct NotificationCenterTests {
         let world = NotificationWorld()
         await world.open()
         world.server.instead[list] = status == 403 ? refusal(403, "auth.email_unverified") : (status, "{}")
-        world.directory.noteReconnected()
+        world.connect()
         #expect(await until { world.center.rows == nil && world.center.couldNotLoad })
         world.server.instead = [:]
         // An event brings nothing back.
@@ -276,7 +351,7 @@ struct NotificationCenterTests {
     @Test func withoutAConnectionTheRowsStayUntilAReadFails() async {
         let world = NotificationWorld()
         await world.open()
-        world.directory.noteDisconnected()
+        world.disconnect()
         world.clock.advance(by: .seconds(600))
         await quiet(rounds: 4)
         #expect(world.rows.count == 10)
@@ -303,7 +378,7 @@ struct NotificationCenterTests {
         holdList(world)
         world.center.refresh()
         #expect(await until { world.server.isHeld(list) })
-        world.directory.noteReconnected()
+        world.connect()
         #expect(await until { world.server.held.count == 2 })
         world.server.release(as: (503, "{}"))
         await quiet(rounds: 4)
@@ -320,7 +395,7 @@ struct NotificationCenterTests {
         let before = world.server.count(list)
         world.directory.noteRefused(ops, askedAt: 0)
         #expect(world.hidden == [6, 9])
-        world.directory.noteReconnected()
+        world.connect()
         #expect(world.center.rows == nil && !world.center.isReading)
         await quiet(rounds: 4)
         #expect(world.server.count(list) == before)
@@ -416,16 +491,42 @@ struct NotificationCenterTests {
         #expect(await until { world.rows.count == 6 && !world.center.olderFailed })
     }
 
+    /// A read that fails without a connection, whichever it is, takes the rows.
+    @Test(arguments: [503, NotificationServer.offline]) func aFailedOlderPageWithoutAConnectionTakesTheRows(status: Int) async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        world.disconnect()
+        world.server.instead["cursor="] = (status, "{}")
+        world.center.showOlder()
+        #expect(await until { world.center.rows == nil && world.isStill })
+        #expect(world.center.couldNotLoad && !world.center.olderFailed)
+        world.server.instead = [:]
+        world.center.refresh()
+        #expect(await until { world.rows.count == 3 && !world.center.failed })
+    }
+
+    /// The rows are of before the connect, and the read of the newest ones waits for a pause.
+    @Test func aFailedOlderPageAfterAConnectTakesTheRows() async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        world.server.instead[list] = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":60000}"#)
+        await world.center.refreshed()
+        world.connect()
+        world.center.showOlder()
+        #expect(await until { world.center.rows == nil && world.isStill })
+        #expect(world.center.couldNotLoad)
+    }
+
     @Test func anOlderPageGoesWithTheRowsItFollows() async {
         let world = NotificationWorld()
         await world.open(many(8), pageSize: 3)
-        world.directory.noteReconnected()
+        world.connect()
         #expect(await world.settle())
         holdList(world)
         world.center.refresh()
         #expect(await until { world.server.isHeld(list) })
         world.center.showOlder()
-        world.directory.noteReconnected()
+        world.connect()
         #expect(await until { world.server.held.count == 2 && world.clock.waiting >= 1 })
         world.clock.advance(by: .seconds(2))
         #expect(await until { world.center.rows == nil && !world.center.isReadingOlder })
@@ -442,7 +543,7 @@ struct NotificationCenterTests {
         await world.center.refreshed()
         world.server.instead = [:]
         holdList(world)
-        world.directory.noteReconnected()
+        world.connect()
         world.center.showOlder()
         #expect(await until { world.server.isHeld("cursor=") && world.clock.waiting >= 3 })
         world.center.refresh()
@@ -470,7 +571,7 @@ struct NotificationCenterTests {
         holdList(world)
         world.center.showOlder()
         #expect(await until { world.server.isHeld("cursor=") })
-        world.directory.noteReconnected()
+        world.connect()
         #expect(world.center.isReadingOlder)
         #expect(await until { world.server.held.count == 2 })
         world.server.release("cursor=")

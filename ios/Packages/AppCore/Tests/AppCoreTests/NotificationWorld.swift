@@ -283,6 +283,14 @@ final class NotificationWorld {
         tokens.save(SessionTokens(accessToken: "\(account)2", refreshToken: "r2"))
     }
 
+    func disconnect() { realtime.apply(.reconnecting) }
+
+    /// The socket is up, and its catch-up has come to the feeds at once.
+    func connect() {
+        realtime.apply(.connected)
+        directory.noteReconnected()
+    }
+
     func event(_ json: String) async { await realtime.handle(SocketEvent(payload: json)!) }
 
     /// Opens the row at [index] and waits for what comes of it.

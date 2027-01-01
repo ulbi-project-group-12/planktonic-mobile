@@ -711,17 +711,18 @@ struct TasksTests {
         #expect(store.lists["WEB"]?.failure == .forbidden)
     }
 
-    @Test func aReaderWhoWentElsewhereIsNotTakenToTheNewTask() async throws {
+    @Test(arguments: [true, false]) func aReaderWhoWentElsewhereIsNotTakenToTheNewTask(toNotifications: Bool) async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
         let gate = await world.server.hold("POST")
         let model = world.sheet(store, title: "New one")
         let sent = Task { await model.submit(opening: world.navigation) }
         await gate.arrived.untilRaised()
-        world.navigation.section = .search
+        if toNotifications { world.navigation.showsNotifications = true } else { world.navigation.section = .search }
+        let section = world.navigation.section
         await gate.release.raise()
         #expect(await sent.value)
-        #expect(world.navigation.section == .search)
+        #expect(world.navigation.section == section && world.navigation.showsNotifications == toNotifications)
         #expect(world.navigation.tasksPath.isEmpty)
     }
 

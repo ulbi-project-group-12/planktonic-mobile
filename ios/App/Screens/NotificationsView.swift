@@ -51,6 +51,8 @@ private struct NotificationList: View {
     let center: NotificationCenterStore
     let opening: NotificationOpening
     @State private var hold = NotificationHold()
+    /// The row to go to once the list has it.
+    @State private var destination: String?
     @AccessibilityFocusState private var focused: String?
 
     var body: some View {
@@ -84,9 +86,7 @@ private struct NotificationList: View {
                 if hold.hasNew(center.rows ?? []) {
                     Button {
                         hold.showAll()
-                        guard let first = center.rows?.first?.id else { return }
-                        scroll.scrollTo(first, anchor: .top)
-                        focused = first
+                        destination = center.rows?.first?.id
                     } label: {
                         Label("New notifications", systemImage: "arrow.up").frame(minHeight: 32)
                     }
@@ -97,6 +97,16 @@ private struct NotificationList: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if center.failed, center.rows != nil { refreshFailed }
+            }
+            // It runs after the update that put the held rows into the list: before it there is no such row to scroll to, and
+            // VoiceOver can go only to one that is on screen.
+            .task(id: destination) {
+                guard let row = destination else { return }
+                scroll.scrollTo(row, anchor: .top)
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                focused = row
+                destination = nil
             }
         }
         .onChange(of: hold.hasNew(center.rows ?? [])) { _, hasNew in

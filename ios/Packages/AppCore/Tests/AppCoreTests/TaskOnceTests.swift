@@ -1308,7 +1308,7 @@ struct TaskOnceTests {
         #expect(form.notice == .earlierHidden)
     }
 
-    private enum Overtaken: CaseIterable { case closed, switched, signedOut, moved }
+    private enum Overtaken: CaseIterable { case closed, switched, signedOut, moved, notifications }
 
     @Test(arguments: Overtaken.allCases)
     private func anOpenOvertakenOpensNothing(by: Overtaken) async throws {
@@ -1322,6 +1322,7 @@ struct TaskOnceTests {
         case .switched: world.navigation.shows(workspace: "other")
         case .signedOut: await world.signIn("a2")
         case .moved: world.navigation.section = .search
+        case .notifications: world.navigation.showsNotifications = true
         }
         await gate.release.raise()
         #expect(await open.value == false)

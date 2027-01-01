@@ -456,6 +456,7 @@ public final class RealtimeStore {
             connections += 1
             catchUps = 0
             liveConnection = connections
+            directory.noteConnected()
         } else {
             connectionLost()
         }
