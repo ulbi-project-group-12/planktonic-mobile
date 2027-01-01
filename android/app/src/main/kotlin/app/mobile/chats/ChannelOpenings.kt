@@ -19,6 +19,8 @@ class ChannelOpening(
     val isWanted: () -> Boolean = { true },
     /** The message to show there (UL-608); null opens the conversation as the list does. */
     val seq: Long? = null,
+    /** The thread to open over it (UL-671). */
+    val threadRootId: String? = null,
     private val onEnd: (isOpen: Boolean) -> Unit = {},
 ) {
     private var isEnded = false

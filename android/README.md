@@ -261,6 +261,16 @@ Versions without a path in their filter leave its links to the browser.
     A project that is back has the mentions read again too (`TaskRepository.returnsOf`). `workspace.not_found` closes the workspace at once, whichever request about its tasks hears it.
   - A refresh that failed stands in the place of the half's title, which has the room for it from the start, so no row moves under a finger. It is then the half's heading for TalkBack (UL-1110).
   - Mentions in a channel that is closed here do not show. If there are no others the screen says so, and not that nobody mentioned the reader.
+- **Notification centre** (UL-671): a bell on the list of chats leads to the reader's notifications from all their workspaces, newest first, 30 at a time with "Show older".
+  It takes the place of the list (`NotificationsKey` under the open conversation), so back from a message leads to it, and on a tablet the conversation stays beside it.
+  `notifications/NotificationRows.kt` alone reads the wire: one text and one target for each type, and "New notification" for a type or a payload it does not know, so no row fails its page.
+  A review request is one of those, since the pinned API document has no `pullRequest` yet (UL-1003), and a standup reminder leads nowhere, as the app has no standup screen. The badge, marking as read and `notification:new` are UL-1005.
+  - `notifications/NotificationCenter.kt` keeps it in memory, by the rules of "My work": a row names its channel, task or project only if its page was asked for after the last loss of the workspace,
+    project and channel was heard. A lost row stays in its place, says that the reader can no longer see it and leads nowhere; one read follows, or once the place is open again if it is closed here. Only a later answer names it again.
+  - It is read when it appears, on a pull, after such a loss or return and after a connect: all pages that are here, swapped in at once. The cursor is an id in the order of time, so new rows move no older page.
+    After a connect the rows wait two seconds for the new answer, as on the web (UL-1113), and go at once when it fails or the list is not on screen. Nothing is repeated by itself after a failure, except once when the server is found to answer again, and what waited for a 429.
+  - A tap asks the server for that one message (`Forwards.find`) or task (`TaskRepository.find`) first, one at a time. Then a message goes the way of a tapped push (`PendingPushOpen`, now with a place in the conversation or a thread), a task by
+    `TasksViewModel.openTask`; both put its workspace on screen first. It yields to any newer wish of the reader (`ChannelOpenings`). A refusal with a code, or "not found", turns the row; any other failure offers "Try again". Replies open their thread, not one reply in it.
 - **Tasks from messages** (UL-643): "Create task" in a message's menu (and as a TalkBack action) opens the New task sheet
   with the message's first line as the title and all of it as the description (`tasks/TaskSourceText.kt`, the web's
   `source-text.ts`), the channel's project picked if the reader can create tasks there. The sheet's text belongs to that

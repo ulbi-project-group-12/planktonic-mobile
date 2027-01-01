@@ -1000,4 +1000,36 @@
     <string name="my_work_task_label">%1$s, %2$s, %3$s, priority: %4$s</string>
     <string name="my_work_task_due">due %1$s</string>
     <string name="my_work_task_overdue">overdue, due %1$s</string>
+    <!-- The notification centre (UL-671). -->
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_loading">Loading notifications</string>
+    <string name="notifications_load_failed">Couldn’t load notifications.</string>
+    <string name="notifications_empty">No notifications yet. Mentions and replies in your threads show up here.</string>
+    <string name="notifications_older">Show older</string>
+    <string name="notifications_older_failed">Couldn’t load older notifications.</string>
+    <string name="notifications_unread">Unread</string>
+    <string name="notifications_open">Open</string>
+    <string name="notifications_opening">Opening</string>
+    <string name="notifications_open_failed">Couldn’t open the notification.</string>
+    <string name="notifications_other">New notification</string>
+    <string name="notifications_someone">Someone</string>
+    <string name="notifications_mention_channel">%1$s mentioned you in #%2$s</string>
+    <string name="notifications_mention_direct">%1$s mentioned you in a direct message</string>
+    <string name="notifications_mention_deleted">%1$s mentioned you in a message that was deleted</string>
+    <string name="notifications_mention_hidden">%1$s mentioned you in a channel you can no longer see</string>
+    <plurals name="notifications_replies_channel">
+        <item quantity="one">%1$d new reply in a thread in #%2$s</item>
+        <item quantity="other">%1$d new replies in a thread in #%2$s</item>
+    </plurals>
+    <plurals name="notifications_replies_direct">
+        <item quantity="one">%1$d new reply in a thread in direct messages</item>
+        <item quantity="other">%1$d new replies in a thread in direct messages</item>
+    </plurals>
+    <string name="notifications_replies_hidden">New replies in a thread in a channel you can no longer see</string>
+    <string name="notifications_task_assigned">%1$s assigned you %2$s: %3$s</string>
+    <string name="notifications_task_blocked">%1$s blocked %2$s: %3$s</string>
+    <string name="notifications_task_due">%1$s is due %2$s: %3$s</string>
+    <string name="notifications_task_hidden">A task you can no longer see</string>
+    <string name="notifications_standup">Time to fill in the standup: %1$s, %2$s</string>
+    <string name="notifications_standup_hidden">A standup of a project you can no longer see</string>
 </resources>

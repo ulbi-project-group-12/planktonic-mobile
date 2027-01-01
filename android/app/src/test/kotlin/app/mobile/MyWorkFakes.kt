@@ -25,6 +25,7 @@ import app.mobile.chats.MentionRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.notifications.NotificationCenter
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.tasks.MyTasks
@@ -131,6 +132,11 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
         if (key !in joined) throw if (isAdmin) httpError(403, """{"code":"task.read_forbidden"}""") else httpError(404, """{"code":"project.not_found"}""")
     }
 
+    /** The notification centre (UL-671): its server, and what is asked for one message. */
+    val notifications = NotificationServer(this)
+
+    suspend fun <T> answerOf(name: String, read: () -> T): T = answer(name, read)
+
     private fun wire(mention: ServerMention) = MentionListMine200ResponseItemsInner(
         MentionListMine200ResponseItemsInnerChannel(idOf(mention.channel), mention.channel.takeIf { it != "bob" }, if (mention.channel == "bob") "DM" else "PUBLIC"),
         MENTIONED_AT.plusMinutes(mention.n.toLong()), idOf("mention:${mention.n}"), mention.kind,
@@ -173,8 +179,9 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
         override suspend fun channelListDirectMessages(slug: String) = if (slug != "team") emptyList() else answer("directs") { enter(); listOf(directMessage("Bob").copy(channelId = idOf("bob"))).filter { mayRead("bob") } }
     }
     private val messagesFake = FakeMessagesApi(pageSize = 10)
-    private val messagesApi = object : MessagesApi by messagesFake {
+    val messagesApi = object : MessagesApi by messagesFake {
         override suspend fun messagesList(channelId: UUID, afterSeq: String?, beforeSeq: String?, aroundSeq: String?, aroundMessageId: UUID?, limit: String?): MessagesList200Response {
+            if (aroundMessageId != null) return notifications.look(channelId, aroundMessageId)
             val name = projectOf.keys.first { idOf(it) == channelId }
             return answer("page $name") {
                 if (!mayRead(name)) throw noChannel()
@@ -196,7 +203,8 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
     val current = MemoryCurrentWorkspaceStore("team")
     val workspaces = WorkspaceRepository(FakeWorkspaceDao(), current, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, tasks = tasks, closed = messages.closedChannels)
     val mentioned = MentionRepository(messages, conversations, SessionApi(mentionsApi), tokens.signIns, scope, tasks)
-    val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(1), tasks = tasks, mentions = mentioned)
+    val center = NotificationCenter(messages, conversations, tasks, SessionApi(notifications.api), tokens.signIns, scope)
+    val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(1), tasks = tasks, mentions = mentioned, notifications = center)
 
     val signIn: Int get() = tokens.signIns.current!!
     val mine: MyTasks? get() = tokens.signIns.current?.let { tasks.current(it, "team").mine }
@@ -305,6 +313,7 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
     suspend fun signOut() {
         tokens.signIns.change {
             mentioned.onSignOut()
+            center.onSignOut()
             sync.onSignOut()
             conversations.onSignOut()
             projects.onSignOut()

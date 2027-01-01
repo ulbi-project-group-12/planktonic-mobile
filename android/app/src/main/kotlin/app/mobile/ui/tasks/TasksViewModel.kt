@@ -356,6 +356,17 @@ class TasksViewModel @Inject constructor(
         openedTaskState.value = TaskRoute.of(project, taskKey)
     }
 
+    /** The same in the workspace [slug], which was put on screen for it (UL-671): the place follows a moment later. False when it did not, or the wish [isWanted] no more. */
+    suspend fun openTask(slug: String, route: TaskRoute, isWanted: () -> Boolean): Boolean {
+        withTimeoutOrNull(PLACE_TIMEOUT_MS) { place.first { it?.slug == slug } } ?: return false
+        if (!isWanted()) return false
+        openTask(route.projectKey, route.taskKey)
+        return true
+    }
+
+    /** The back stack on screen is that of the workspace [slug]: a task of another one waits for its own. */
+    fun isOpenedIn(slug: String?): Boolean = opened?.stay.let { it == null || it.slug == slug }
+
     fun consumeOpenedTask() {
         val shown = opened
         dropOpenedTask()
@@ -670,5 +681,6 @@ class TasksViewModel @Inject constructor(
 
         /** A press that shows nothing for longer seems to be lost. */
         const val OPENING_MS = 500L
+        const val PLACE_TIMEOUT_MS = 5_000L
     }
 }

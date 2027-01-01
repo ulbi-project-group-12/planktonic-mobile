@@ -30,6 +30,7 @@ import app.mobile.data.local.MessageTask
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
 import app.mobile.tasks.MessageRef
+import app.mobile.notifications.NotificationCenter
 import app.mobile.tasks.TaskRepository
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
@@ -86,6 +87,7 @@ class RealtimeSync @Inject constructor(
     private val saved: SavedRepository? = null,
     private val typing: TypingRepository? = null,
     private val mentions: MentionRepository? = null,
+    private val notifications: NotificationCenter? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -235,6 +237,7 @@ class RealtimeSync @Inject constructor(
         pins?.recovered(missed.slug)
         saved?.recovered(missed.slug)
         mentions?.recovered(missed.slug)
+        notifications?.recovered()
     }
 
     /** A channel that closes is asked about, by [lostChannels] alone. One that opens again reads what it missed, and a list that lacks it is read. */
@@ -423,6 +426,7 @@ class RealtimeSync @Inject constructor(
         if (state == ConnectionState.CONNECTED) pins?.connected() else pins?.disconnected()
         if (state == ConnectionState.CONNECTED) saved?.connected() else saved?.disconnected()
         if (state == ConnectionState.CONNECTED) mentions?.connected() else mentions?.disconnected()
+        if (state == ConnectionState.CONNECTED) notifications?.connected() else notifications?.disconnected()
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
