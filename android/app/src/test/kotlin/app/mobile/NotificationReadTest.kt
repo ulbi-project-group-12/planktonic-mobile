@@ -187,7 +187,79 @@ class NotificationReadTest {
         assertEquals(listOf(2, 1), unreadRows())
     }
 
+    @Test
+    fun `the end of a pause asks no second time beside a request that is out`() = myWorkWorld {
+        held += "unread"
+        comes(5)
+        later(GATHER_MS)
+        fail("notifications", httpError(429, """{"retryAfterMs":1000}"""))
+        center.open()
+        now()
+        comes(6)
+        val before = count("unread")
+        later(2_000)
+        assertEquals(before, count("unread"))
+        release("unread")
+        later(GATHER_MS)
+        assertEquals(6, badge)
+    }
+
+    @Test
+    fun `opening the list finds what the events have missed`() = myWorkWorld {
+        notifications.all += ServerNotification(5, "general")
+        look()
+        assertEquals(5, badge)
+    }
+
+    @Test
+    fun `the reader does not wait for the end of a growing pause`() = myWorkWorld {
+        repeat(5) { fail("unread", httpError(500)) }
+        comes(5)
+        later(200_000)
+        failures.clear()
+        assertEquals(4, badge)
+        center.open()
+        now()
+        assertEquals(5, badge)
+    }
+
+    @Test
+    fun `a server that answers again is asked before the pause is over`() = myWorkWorld {
+        disconnect()
+        notifications.all += ServerNotification(5, "general")
+        trouble = { httpError(500) }
+        connect()
+        assertEquals(4, badge)
+        trouble = null
+        later(9_000)
+        assertEquals(5, badge)
+    }
+
     // New rows.
+
+    @Test
+    fun `one that came during a read and was read with all others`() = myWorkWorld {
+        held += "notifications"
+        center.open()
+        now()
+        comes(5)
+        readElsewhere()
+        releaseFirst("notifications")
+        assertEquals(emptyList<Int>(), unreadRows())
+        assertEquals(5, state.rows!!.size)
+    }
+
+    @Test
+    fun `what came during one read is not put in after the next`() = myWorkWorld {
+        held += "notifications"
+        center.open()
+        now()
+        comes(5)
+        release("notifications")
+        notifications.all.removeAll { it.n == 5 }
+        look()
+        assertEquals(listOf(4, 3, 2, 1), unreadRows())
+    }
 
     @Test
     fun `an event before the answer that lacks it, and one after the answer that has it`() = myWorkWorld {

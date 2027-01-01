@@ -466,6 +466,17 @@ class NotificationsViewModelTest {
     // Reading (UL-1005).
 
     @Test
+    fun `the bell has its number also where no live connection comes up`() = notificationScreens(connected = false) { screens ->
+        screens.model.hide()
+        later(1_000)
+        assertEquals(4, screens.model.unread.value)
+        signOut()
+        signIn("other")
+        later(1_000)
+        assertEquals("for the next person too", 4, screens.model.unread.value)
+    }
+
+    @Test
     fun `a tap opens at once and marks as read beside that`() = notificationScreens { screens ->
         held += "read"
         screens.tap(1)

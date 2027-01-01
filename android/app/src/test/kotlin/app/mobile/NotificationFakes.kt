@@ -231,7 +231,7 @@ class NotificationScreens(private val world: MyWorkWorld) {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-fun notificationScreens(test: suspend MyWorkWorld.(NotificationScreens) -> Unit) = myWorkWorld {
+fun notificationScreens(connected: Boolean = true, test: suspend MyWorkWorld.(NotificationScreens) -> Unit) = myWorkWorld(connected) {
     Dispatchers.setMain(StandardTestDispatcher(this.test.testScheduler))
     val screens = NotificationScreens(this)
     try {
