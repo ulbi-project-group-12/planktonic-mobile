@@ -168,7 +168,7 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
     private val fakeWorkspaces = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     private val workspaceApi = object : WorkspaceApi by fakeWorkspaces {
         override suspend fun projectList(slug: String) = if (slug != "team") emptyList() else answer("projects") { enter(); listOf("CORE", "WEB").filter { isAdmin || it in joined }.map { key -> project(key).copy(canCreateChannel = key in joined) } }
-        override suspend fun workspaceListMembers(slug: String) = if (slug != "team") emptyList() else answer("members") { enter(); emptyList<app.mobile.api.models.WorkspaceListMembers200ResponseInner>() }
+        override suspend fun workspaceListMembers(slug: String, includeBlocked: WorkspaceApi.IncludeBlockedWorkspaceListMembers?) = if (slug != "team") emptyList() else answer("members") { enter(); emptyList<app.mobile.api.models.WorkspaceListMembers200ResponseInner>() }
     }
     private val channelsApi = object : ChannelsApi by FakeChannelsApi() {
         override suspend fun channelList(slug: String, key: String) = answer("channels $key") {

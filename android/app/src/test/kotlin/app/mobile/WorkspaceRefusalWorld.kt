@@ -251,7 +251,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         }
 
         override suspend fun projectList(slug: String) = ofWorkspace(slug, "projects") { listOf(project(projectOf(slug))) }
-        override suspend fun workspaceListMembers(slug: String) = ofWorkspace(slug, "members") { listOf(member(personOf(slug))) + others.map(::member) }
+        override suspend fun workspaceListMembers(slug: String, includeBlocked: app.mobile.api.apis.WorkspaceApi.IncludeBlockedWorkspaceListMembers?) = ofWorkspace(slug, "members") { listOf(member(personOf(slug))) + others.map(::member) }
         override suspend fun workspaceGetPresence(slug: String) = ofWorkspace(slug, "presence") { WorkspaceGetPresence200Response(emptyList()) }
     }
     val channelsApi = object : app.mobile.api.apis.ChannelsApi by FakeChannelsApi() {
@@ -276,7 +276,7 @@ class WorkspaceRefusalWorld(private val test: TestScope, private val random: Ran
         override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: app.mobile.api.models.ChannelCreateRequest): app.mobile.api.models.ChannelUpdate200Response =
             ofWorkspace(slug, "create") { app.mobile.api.models.ChannelUpdate200Response(archivedAt = null, description = "", id = made, name = channelCreateRequest.name, type = "PUBLIC") }
 
-        override suspend fun channelListMembers(slug: String, channelId: UUID) = ofChannel(channelId, "names") {
+        override suspend fun channelListMembers(slug: String, channelId: UUID, includeBlocked: app.mobile.api.apis.ChannelsApi.IncludeBlockedChannelListMembers?) = ofChannel(channelId, "names") {
             val name = personOf(slug)
             app.mobile.api.models.ChannelListMembers200Response(
                 canInvite = false, inviteCandidates = emptyList(),

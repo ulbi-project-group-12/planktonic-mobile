@@ -163,7 +163,8 @@ class RefusalHeardTest {
         val channelsWire = object : ChannelsApi by channelsApi {
             override suspend fun channelGetById(slug: String, channelId: UUID) = serve("rights") { channelsApi.channelGetById(slug, channelId) }
 
-            override suspend fun channelListMembers(slug: String, channelId: UUID) = serve("members") { channelsApi.channelListMembers(slug, channelId) }
+            override suspend fun channelListMembers(slug: String, channelId: UUID, includeBlocked: ChannelsApi.IncludeBlockedChannelListMembers?) =
+                serve("members") { channelsApi.channelListMembers(slug, channelId, includeBlocked) }
 
             override suspend fun channelListInvites(slug: String, channelId: UUID) = serve("invitations") { channelsApi.channelListInvites(slug, channelId) }
 

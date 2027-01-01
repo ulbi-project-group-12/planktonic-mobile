@@ -23,8 +23,8 @@ class NotificationRowsTest {
     private val task = idOf("task")
 
     private fun json(
-        type: String, entityType: String = "MESSAGE", entityId: Any = this.message, payload: String = "{}", message: String = "null", task: String = "null", actor: String = """{"id":"${idOf("Ada")}","name":"Ada"}""", extra: String = "",
-    ) = """{"id":"${idOf("n")}","type":"$type","entityType":"$entityType","entityId":"$entityId","payload":$payload,"groupKey":null,"createdAt":"2026-12-26T10:00:00.000Z","readAt":null,"actor":$actor,"message":$message,"task":$task$extra}"""
+        type: String, entityType: String = "MESSAGE", entityId: Any = this.message, payload: String = "{}", message: String = "null", task: String = "null", actor: String = """{"id":"${idOf("Ada")}","name":"Ada"}""", pullRequest: String = "null",
+    ) = """{"id":"${idOf("n")}","type":"$type","entityType":"$entityType","entityId":"$entityId","payload":$payload,"groupKey":null,"createdAt":"2026-12-26T10:00:00.000Z","readAt":null,"actor":$actor,"message":$message,"task":$task,"pullRequest":$pullRequest}"""
 
     private fun rows(vararg items: String): List<NotificationRow> =
         Serializer.kotlinxSerializationJson.decodeFromString(NotificationList200Response.serializer(), """{"items":[${items.joinToString()}],"nextCursor":null}""").items.map(::notificationOf)
@@ -101,7 +101,7 @@ class NotificationRowsTest {
         val found = """{"id":"$task","key":"WEB-1","title":"Fix","projectKey":"WEB","workspaceSlug":"team"}"""
         val broken = listOf(
             json("new_thing", "ROCKET", "x", """{"a":{"b":[1]}}"""),
-            json("review_requested", "PULL_REQUEST", root, extra = ""","pullRequest":{"id":"$root","repository":"a/b","number":1,"title":"t","url":"https://example.com"}"""),
+            json("review_requested", "PULL_REQUEST", root, pullRequest = """{"id":"$root","repository":"a/b","number":1,"title":"t","url":"https://example.com"}"""),
             json("thread_replies", message = message()),
             json("thread_replies", payload = """{"count":"many"}""", message = message()),
             json("thread_replies", payload = """{"count":"3"}""", message = message()),

@@ -83,7 +83,7 @@ class NotificationServer(private val world: MyWorkWorld) {
             message = channel?.let {
                 NotificationList200ResponseItemsInnerMessage(NotificationList200ResponseItemsInnerMessageChannel(it.takeIf { it != "bob" }, if (it == "bob") "DM" else "PUBLIC", slugOf(it)), idOf(it), one.isDeleted, one.messageId, one.root)
             },
-            payload = payload, readAt = READ_AT.takeIf { one.isRead },
+            payload = payload, pullRequest = null, readAt = READ_AT.takeIf { one.isRead },
             task = task?.let { NotificationList200ResponseItemsInnerTask(idOf("task:$it"), it, it.substringBefore('-'), "title of $it", "team") }, type = one.type,
         )
     }
