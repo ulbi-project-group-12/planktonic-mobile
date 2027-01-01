@@ -58,6 +58,8 @@ class Drafts @Inject constructor(
             messages.left.collect { left -> left.forEach { field(it).set(ComposerText()) } }
         }
         scope.launch(Dispatchers.Main.immediate) { ledger.former.collect { write() } }
+        // A text that the user is done with is off the disk before the next start.
+        scope.launch(Dispatchers.Main.immediate) { messages.lostTexts.changes.collect { writeNow() } }
     }
 
     private val author: LastSignIn? get() = signIns.last?.takeIf { it.signIn == signIns.current }
@@ -169,14 +171,17 @@ class Drafts @Inject constructor(
     }
 
     suspend fun writeNow() {
-        if (ledger.isBehind && !store()) write()
+        if (isBehind && !store()) write()
     }
 
+    /** The texts that went with a channel are stored here too (UL-1103). */
+    private val isBehind: Boolean get() = ledger.isBehind || messages.lostTexts.isBehind
+
     private fun write() {
-        if (writer?.isActive == true || !ledger.isBehind) return
+        if (writer?.isActive == true || !isBehind) return
         writer = scope.launch(Dispatchers.Main.immediate) {
             var pause = WRITE_PAUSE_MS
-            while (ledger.isBehind) {
+            while (isBehind) {
                 delay(pause)
                 pause = if (store()) WRITE_PAUSE_MS else longer(pause)
             }

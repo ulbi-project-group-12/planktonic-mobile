@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.DraftEntity
+import app.mobile.data.local.LostTextEntity
 import app.mobile.data.local.ReplyFailure
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.flow.first
@@ -62,7 +63,7 @@ class MigrationTest {
 
     private fun migrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13)
             .allowMainThreadQueries()
             .build()
 
@@ -240,6 +241,28 @@ class MigrationTest {
         }
     }
 
+    /** Only a table more (UL-1103), and what is not sent is as it was. */
+    @Test
+    fun from12To13AddsTheLostTexts() = runBlocking {
+        val draft = DraftEntity("ada", "general", "", "d1", "in1", "typed", null)
+        create(12) {
+            execSQL(insertMessage("pending1", "PENDING", withServerId = false))
+            execSQL("INSERT INTO drafts(authorId, channelId, slot, id, signInId, text) VALUES('ada', 'general', '', 'd1', 'in1', 'typed')")
+        }
+        val room = migrated()
+        try {
+            val dao = room.messageDao()
+            assertEquals(listOf("pending1"), dao.unsent().map { it.clientMsgId })
+            assertEquals(listOf(draft), dao.drafts("ada"))
+            assertEquals(emptyList<LostTextEntity>(), dao.lost("ada"))
+            val texts = listOf(LostTextEntity("ada", "k1", "in1", "general", null, "text", true, false, true, null, null, 7), LostTextEntity("ada", "k2", "in1", "general", "root", "text", false, true, false, "body", 3, 8))
+            dao.putLost(texts.reversed())
+            assertEquals(texts, dao.lost("ada"))
+        } finally {
+            room.close()
+        }
+    }
+
     /** As after `adb install -d` of an older app: it does not start its database, and what is in the file waits for the newer one. */
     @Test
     fun aFileOfANewerVersionIsNotWiped() {
@@ -269,7 +292,7 @@ class MigrationTest {
             execSQL("ALTER TABLE kept_messages ADD COLUMN reactionsJson TEXT")
         }
         val room = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
+            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13)
             .fallbackToDestructiveMigrationFrom(true, *AppDatabase.PRE_RELEASE_VERSIONS)
             .allowMainThreadQueries()
             .build()

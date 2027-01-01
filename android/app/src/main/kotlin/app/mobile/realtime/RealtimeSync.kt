@@ -572,8 +572,9 @@ class RealtimeSync @Inject constructor(
                 counting {
                     val noted = signIns.currentId?.let { removals.note(it, ids) }.orEmpty()
                     uploads?.removeChannels(ids)
-                    ids.forEach { threadWork?.removeChannel(it) }
+                    // First the rows: what is in the threads is told in the same step, see [LostTexts].
                     val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
+                    ids.forEach { threadWork?.removeChannel(it) }
                     if (done { conversations.removeChannels(ids) }) {
                         noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
                     }

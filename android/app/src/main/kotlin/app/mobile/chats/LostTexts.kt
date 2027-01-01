@@ -1,6 +1,7 @@
 package app.mobile.chats
 
 import app.mobile.auth.OfSignIn
+import app.mobile.data.local.LostTextEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,9 +12,9 @@ import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** What the user pressed Send or Save on in this process, and what went with a channel they lost before the server had it. */
+/** What the user wrote and the server had not confirmed when they lost its channel. */
 data class LostText(
-    /** The `clientMsgId`, or the name of an edit. */
+    /** The `clientMsgId`, the id of a draft, or the name of an edit. */
     val key: String,
     val channelId: String,
     /** Null in the channel itself. */
@@ -27,21 +28,46 @@ data class LostText(
     val mayBeSent: Boolean = false,
     /** Of an edit. */
     val save: Save? = null,
+    /** Only typed: Send was not pressed. */
+    val isDraft: Boolean = false,
+    /** Blank while it is not known: then it stays in memory. */
+    val authorId: String = "",
+    /** The id of [signIn] that outlives the process. */
+    val signInId: String = "",
+    /** When it was told; 0: not yet. */
+    val lostAt: Long = 0,
 ) {
     /** What Save was pressed on: [text] as it was typed, [body] as the server would have it, over [version], the one the user has seen. */
     data class Save(val text: String, val body: String, val version: Int) {
         /** A page from before the save may have the same text. */
         fun isIn(body: String, version: Int) = this.body == body && version > this.version
     }
+
+    /** Null: it is for memory only. */
+    internal fun toEntity(): LostTextEntity? = if (authorId.isBlank() || signInId.isBlank() || text.length > LostTexts.MAX_CHARS) null else LostTextEntity(
+        authorId, key, signInId, channelId, rootId, text, hasFiles, isEdit, mayBeSent, save?.body?.takeIf { it != text }, save?.version, lostAt,
+    )
 }
 
+private fun LostTextEntity.toLostText(signIn: Int) = LostText(
+    key, channelId, rootId, signIn, text, hasFiles, isEdit, mayBeSent, savedVersion?.let { LostText.Save(text, savedBody ?: text, it) },
+    authorId = authorId, signInId = signInId, lostAt = lostAt,
+)
+
+/** One change of the table; [row] null: the entry goes. */
+class LostWrite internal constructor(val authorId: String, val key: String, val row: LostTextEntity?)
+
 /**
- * Those texts, until the user closes the notice about them (UL-1055): the loss deletes them (UL-889), and nobody else would say
- * so. In memory only, and for the sign-in that wrote them. One rule: told is what was [press]ed in this process and not
- * [hear]d of from the server since, whichever comes first, the loss, the server's copy or the answer.
+ * Those texts, until the user copies them, closes the notice about them (UL-1055) or sends them again: the loss deletes them (UL-889),
+ * and nobody else would say so. For the person who wrote them, and on the disk too (UL-1103): [MessageRepository] does the writes, under
+ * its lock, and what the disk lacks is [due]. The newest [MAX_COUNT] with [MAX_CHARS] in all, the oldest go first.
  *
- * What was pressed before the user asked to leave the channel goes with it: while the answer to that is out it waits, as the
+ * One rule: told is what went with its channel and was not [hear]d of from the server, whichever comes first, the loss, the server's copy
+ * or the answer. It does not matter which process wrote it. An edit counts only once Save was [press]ed on it.
+ *
+ * What was written before the user asked to leave the channel goes with it: while the answer to that is out it waits, as the
  * leave's own `channel:removed` may come first and is no loss. After a 204 it is not told, unless the user is in the channel after all.
+ * Of a process that ends while it waits nobody learns the answer, and the next one tells it.
  */
 @Singleton
 class LostTexts @Inject constructor() {
@@ -50,7 +76,7 @@ class LostTexts @Inject constructor() {
 
     private class Leave(val at: Long, val isDone: Boolean = false)
 
-    /** Under the lock of this object, as everything here. */
+    /** Under the lock of this object, as everything here. The oldest first, by [LostText.lostAt]. */
     private var texts = emptyList<LostText>()
 
     /** The keys of those that wait for the answer to a leave. */
@@ -59,12 +85,32 @@ class LostTexts @Inject constructor() {
     /** By the key of the text. */
     private val pressed = mutableMapOf<String, Press>()
 
+    /** When the user last wrote in a channel, by its lowercase id: of what has no press, only typed or from an earlier process. */
+    private val writings = mutableMapOf<String, Long>()
+
+    /** The server has these, or the user is done with them: the same loss may be told again. The last [OVER_KEPT]. */
+    private val over = LinkedHashSet<String>()
+
     /** By lowercase id of the channel. */
     private val leaves = mutableMapOf<String, Leave>()
     private var moment = 0L
 
+    /** What the disk has of this sign-in's person, as far as is known. */
+    private val onDisk = mutableMapOf<String, LostTextEntity>()
+
+    /** What ended sign-ins could not write any more. Of what a sign-out covers nothing is written. */
+    private var former = emptyList<LostWrite>()
+
+    /** The sign-in whose texts were read from the disk. */
+    private var readFor: Int? = null
+
     private val state = MutableStateFlow<List<LostText>>(emptyList())
     val all: StateFlow<List<LostText>> = state.asStateFlow()
+
+    private val changesState = MutableStateFlow(0)
+
+    /** Grows with each change that the disk may lack. */
+    val changes: StateFlow<Int> = changesState.asStateFlow()
 
     /** With the sign-in, for [app.mobile.auth.onlyFor]: a screen's state may keep the last ones while nobody collects it. */
     fun of(signIns: Flow<Int?>): Flow<OfSignIn<List<LostText>?>> =
@@ -73,25 +119,74 @@ class LostTexts @Inject constructor() {
     @Synchronized
     private fun change(block: () -> Unit) {
         block()
+        var chars = 0
+        texts = texts.takeLast(MAX_COUNT).takeLastWhile { text ->
+            // One that is not stored takes no room there.
+            if (text.text.length <= MAX_CHARS) chars += text.text.length
+            chars <= MAX_CHARS
+        }
         held.retainAll(texts.mapTo(mutableSetOf()) { it.key })
         state.value = texts.filter { it.key !in held }
+        changesState.update { it + 1 }
+    }
+
+    private fun finish(keys: Collection<String>) {
+        over += keys
+        if (over.size > OVER_KEPT) over.iterator().run { repeat(over.size - OVER_KEPT) { next(); remove() } }
     }
 
     /** Send, Retry or Save. [save]: of an edit. */
-    fun press(key: String, save: LostText.Save? = null): Unit = synchronized(this) { pressed[key] = Press(++moment, save) }
+    fun press(key: String, save: LostText.Save? = null): Unit = synchronized(this) {
+        pressed[key] = Press(++moment, save)
+        over -= key
+    }
 
     /** An edit begins anew: what was saved in an earlier one is not in it. */
     fun forgetPress(key: String): Unit = synchronized(this) { pressed -= key }
 
+    /** The user writes in the channel. */
+    fun noteWriting(channelId: String): Unit = synchronized(this) { writings[channelId.lowercase()] = ++moment }
+
+    /** The leave that [text] is a part of. */
+    private fun leaveOf(text: LostText): Leave? {
+        val id = text.channelId.lowercase()
+        val writtenAt = pressed[text.key]?.at ?: writings[id] ?: 0
+        return leaves[id]?.takeIf { writtenAt < it.at }
+    }
+
+    /** Null: it is not to be told. */
+    private fun judge(text: LostText, now: Long): LostText? {
+        val press = pressed[text.key]
+        val known = texts.firstOrNull { it.key == text.key }
+        fun LostText.isSame() = channelId.equals(text.channelId, ignoreCase = true) && rootId == text.rootId && this.text == text.text
+        return when {
+            text.text.isBlank() && !text.hasFiles -> null
+            if (text.isEdit) press == null else press == null && text.key in over -> null
+            leaveOf(text)?.isDone == true -> null
+            // A field that still shows what was told of it has it as a new draft.
+            text.isDraft && known == null && texts.any { it.isSame() } -> null
+            else -> {
+                val saved = press?.save?.let { text.copy(text = it.text, mayBeSent = !press.isRefused, save = it) } ?: text
+                saved.copy(lostAt = known?.lostAt ?: text.lostAt.takeIf { it > 0 } ?: maxOf(now, (texts.lastOrNull()?.lostAt ?: 0) + 1))
+            }
+        }
+    }
+
+    /** What of these [add] would tell now, for the transaction that deletes what they were. */
+    @Synchronized
+    fun judge(lost: List<LostText>, now: Long): List<LostText> {
+        var last = now - 1
+        return lost.mapNotNull { text -> judge(text, last + 1)?.also { last = maxOf(last, it.lostAt) } }
+    }
+
     /** These went with their channel. Of an edit it is told what was saved: the field may have had more by then. */
-    fun add(lost: List<LostText>) = change {
+    fun add(lost: List<LostText>, now: Long = 0) = change {
         for (text in lost) {
-            val press = pressed[text.key] ?: continue
-            val leave = leaves[text.channelId.lowercase()]?.takeIf { press.at < it.at }
-            if (leave?.isDone == true) continue
-            val told = press.save?.let { text.copy(text = it.text, mayBeSent = !press.isRefused, save = it) } ?: text
-            texts = texts.filterNot { it.key == text.key } + told
-            if (leave != null) held += text.key else held -= text.key
+            val told = judge(text, now) ?: continue
+            val isKnown = texts.any { it.key == told.key }
+            // Told twice by two who know of it, it is as it was. An edit may have been saved again.
+            if (!isKnown) texts = texts + told.copy(lostAt = maxOf(told.lostAt, (texts.lastOrNull()?.lostAt ?: 0) + 1)) else if (told.isEdit) texts = texts.map { if (it.key == told.key) told else it }
+            if (leaveOf(told) != null) held += told.key else held -= told.key
         }
     }
 
@@ -103,16 +198,29 @@ class LostTexts @Inject constructor() {
 
     /** The server has this copy of a message or a reply. */
     fun hear(authorId: String, clientMsgId: String, body: String, version: Int): Unit = synchronized(this) {
-        if (pressed.isEmpty() && texts.isEmpty()) return
         pressed -= clientMsgId
+        finish(listOf(clientMsgId))
         val edit = editKey(authorId, clientMsgId)
         if (pressed[edit]?.save?.isIn(body, version) == true) pressed -= edit
         fun LostText.isHeard() = key == clientMsgId || key == edit && save?.isIn(body, version) == true
         if (texts.any { it.isHeard() }) change { texts = texts.filterNot { it.isHeard() } }
     }
 
-    /** The user has read of them, or it is over. */
-    fun close(keys: Collection<String>) = change { texts = texts.filterNot { it.key in keys } }
+    /** The user has read of them or copied them. */
+    fun close(keys: Collection<String>) = change {
+        texts = texts.filterNot { it.key in keys }
+        pressed -= keys.toSet()
+        finish(keys)
+    }
+
+    /** An edit is in its field again, and is told again when that goes. */
+    fun withdraw(key: String) = change { texts = texts.filterNot { it.key == key } }
+
+    /** The user has sent the same text there again. */
+    fun noteSentAgain(channelId: String, rootId: String?, text: String): Unit = synchronized(this) {
+        val again = texts.filter { !it.isEdit && it.channelId.equals(channelId, ignoreCase = true) && it.rootId.equals(rootId, ignoreCase = true) && it.text == text }
+        if (again.isNotEmpty()) close(again.map { it.key })
+    }
 
     /** The user asks to leave the channel. */
     fun noteLeave(channelId: String): Unit = synchronized(this) { leaves[channelId.lowercase()] = Leave(++moment) }
@@ -130,13 +238,61 @@ class LostTexts @Inject constructor() {
     /** The user is in the channel, as the server says: what goes from now on is no part of a leave that is done. */
     fun noteBack(channelId: String): Unit = synchronized(this) { if (leaves[channelId.lowercase()]?.isDone == true) leaves -= channelId.lowercase() }
 
-    fun clear() = change {
+    // The disk. Its writes and these calls are under the lock of [MessageRepository].
+
+    /** What the disk lacks, those of ended sign-ins first. */
+    @Synchronized
+    fun due(): List<LostWrite> {
+        val now = texts.mapNotNull { it.toEntity() }
+        val puts = now.filter { onDisk[it.key] != it }.map { LostWrite(it.authorId, it.key, it) }
+        val gone = onDisk - now.mapTo(mutableSetOf()) { it.key }
+        return former + gone.values.map { LostWrite(it.authorId, it.key, row = null) } + puts
+    }
+
+    val isBehind: Boolean get() = due().isNotEmpty()
+
+    @Synchronized
+    fun noteStored(writes: List<LostWrite>) {
+        val now = writes - former.toSet()
+        former = former - writes.toSet()
+        for (write in now) if (write.row != null) onDisk[write.key] = write.row else onDisk -= write.key
+    }
+
+    @Synchronized
+    fun isRead(signIn: Int): Boolean = readFor == signIn
+
+    /** What the disk has for [signIn], the oldest first. What was lost since the start comes after it. */
+    fun noteRead(signIn: Int, rows: List<LostTextEntity>) = change {
+        readFor = signIn
+        rows.associateByTo(onDisk) { it.key }
+        val known = texts.mapTo(mutableSetOf()) { it.key }
+        var last = rows.lastOrNull()?.lostAt ?: 0
+        val since = texts.map { text -> text.copy(lostAt = maxOf(text.lostAt, last + 1)).also { last = it.lostAt } }
+        texts = rows.filter { it.key !in known && it.key !in over }.map { it.toLostText(signIn) } + since
+    }
+
+    /** Those told until [time] are too old. */
+    fun expire(time: Long) = change { texts = texts.filter { it.lostAt > time } }
+
+    /** The sign-in is over. What the disk lacks of it is still due, see [former]. */
+    fun end() = change {
+        former = due()
         texts = emptyList()
+        onDisk.clear()
+        readFor = null
         pressed.clear()
+        writings.clear()
+        over.clear()
         leaves.clear()
     }
 
     companion object {
+        const val MAX_COUNT = 50
+
+        /** In all: a row of this size can still be read, and the clipboard takes them together. */
+        const val MAX_CHARS = 200_000
+        private const val OVER_KEPT = 2_000
+
         fun editKey(authorId: String, clientMsgId: String) = "edit:$authorId:$clientMsgId"
     }
 }

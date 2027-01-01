@@ -306,7 +306,22 @@ internal class MessageEditor(
     fun restore(saved: MessageEdit) {
         tokens = maxOf(tokens, saved.token)
         val edit = saved.copy(readingLatest = false, sendingNew = false)
+        // Save was pressed in the process that ended: should its channel go now, that is told (UL-1103).
+        pressedSave(edit)?.let { save ->
+            target.noteSave(edit, save)
+            if (edit.sent.isEmpty()) target.noteNotSaved(edit, save)
+        }
         set(if (edit.saving) edit.copy(saving = false, problem = EditProblem.INTERRUPTED) else edit)
+    }
+
+    /** What is known of the last save that the server has not confirmed. After a clear no only the field has its text. */
+    private fun pressedSave(edit: MessageEdit): LostText.Save? {
+        val body = edit.sent.lastOrNull()
+        return when {
+            body == edit.body || body == null && edit.problem in CLEAR_REFUSALS -> edit.save
+            body == null -> null
+            else -> LostText.Save(decodeMentions(body, withMentionLabels(edit.picks.map { MentionCandidate(it.userId, it.label) })).first, body, edit.version)
+        }
     }
 
     /** The edit goes, whatever it has. */
@@ -322,5 +337,10 @@ internal class MessageEditor(
     private fun set(edit: MessageEdit?) {
         editState.value = edit
         onChange(edit)
+    }
+
+    private companion object {
+        /** Of a save. A message that is gone may have been found so without one. */
+        val CLEAR_REFUSALS = setOf(EditProblem.UNAUTHORIZED, EditProblem.FORBIDDEN, EditProblem.REFUSED, EditProblem.RATE_LIMITED)
     }
 }

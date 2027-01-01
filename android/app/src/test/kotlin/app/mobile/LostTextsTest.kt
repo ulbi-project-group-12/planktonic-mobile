@@ -131,15 +131,15 @@ class LostTextsTest {
         assertEquals(listOf("my text"), lost.map { it.text })
     }
 
-    /** What an earlier process left is no press of now: it goes as ever. */
+    /** What an earlier process left was pressed there: nobody else would say that it is gone (UL-1103). */
     @Test
-    fun anOldUnsentMessageGoesAsEver() = feedTest {
+    fun anOldUnsentMessageIsTold() = feedTest {
         world.api.createFailure = { httpError(400) }
         send("old")
         restart(world.messageDao.messages.value.single { it.id == null })
         removed()
         assertTrue(unsent.isEmpty())
-        assertEquals(emptyList<LostText>(), lost)
+        assertEquals(listOf("old"), lost.map { it.text })
     }
 
     /** The same row under a key that this process has not seen. */

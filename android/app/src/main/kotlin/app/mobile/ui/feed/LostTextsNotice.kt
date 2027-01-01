@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,19 +28,26 @@ import androidx.compose.ui.unit.dp
 import app.mobile.R
 import app.mobile.chats.LostText
 
-/** What the user has just sent went with the channel (UL-1055): that it did, and the last chance to take the text. [isInList]: outside the channel. */
+/**
+ * What the user wrote went with the channel (UL-1055): that it did, and the last chance to take the text. [isInList]: outside the channel.
+ * A copied text leaves the list with [onClose] (UL-1103), and the word about the copy stays until it is closed.
+ */
 @Composable
 internal fun LostTextsNotice(texts: List<LostText>, onClose: (keys: List<String>) -> Unit, modifier: Modifier = Modifier, isInList: Boolean = false) {
-    if (texts.isEmpty()) return
     val context = LocalContext.current
-    var told by remember(texts) { mutableStateOf<Int?>(null) }
+    /** Null: nothing was copied since the last of [texts] came. */
+    var isCopied by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val keys = texts.map { it.key }
+    val known = remember { mutableSetOf<String>() }
+    if (known.addAll(keys)) isCopied = null
+    if (texts.isEmpty() && isCopied != true) return
     val (unclear, unsent) = texts.partition { it.mayBeSent }
     val messages = unsent.count { !it.isEdit }
     val maybe = unclear.count { !it.isEdit }
     val typed = texts.map { it.text }.filter { it.isNotBlank() }
     Card(modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text(
+            if (texts.isNotEmpty()) Text(
                 listOfNotNull(
                     stringResource(R.string.lost_texts_where).takeIf { isInList },
                     if (messages > 0) pluralStringResource(R.plurals.lost_texts_messages, messages, messages) else null,
@@ -51,15 +59,32 @@ internal fun LostTextsNotice(texts: List<LostText>, onClose: (keys: List<String>
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
+            isCopied?.let {
+                Text(
+                    stringResource(if (it) R.string.lost_texts_copied else R.string.lost_texts_not_copied),
+                    style = if (texts.isEmpty()) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             FlowRow {
                 if (typed.isNotEmpty()) {
-                    TextButton(onClick = { told = if (copyTyped(context, typed.joinToString("\n\n"))) R.string.lost_texts_copied else R.string.lost_texts_not_copied }) {
+                    TextButton(
+                        onClick = {
+                            val isDone = copyTyped(context, typed.joinToString("\n\n"))
+                            isCopied = isDone
+                            if (isDone) onClose(texts.filter { it.text.isNotBlank() }.map { it.key })
+                        },
+                    ) {
                         Text(stringResource(R.string.lost_texts_copy))
                     }
                 }
-                TextButton(onClick = { onClose(texts.map { it.key }) }) { Text(stringResource(R.string.action_close)) }
+                TextButton(
+                    onClick = {
+                        isCopied = null
+                        if (keys.isNotEmpty()) onClose(keys)
+                    },
+                ) { Text(stringResource(R.string.action_close)) }
             }
-            told?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         }
     }
 }

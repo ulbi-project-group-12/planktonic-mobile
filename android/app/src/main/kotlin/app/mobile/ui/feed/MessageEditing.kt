@@ -106,7 +106,7 @@ data class MessageEdit(
 
     /** For [LostTexts], which knows whether Save was pressed, and on what. */
     internal fun lost(signIn: Int, rootId: String?): LostText =
-        LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true)
+        LostText(LostTexts.editKey(authorId, clientMsgId), channelId, rootId, signIn, text, isEdit = true, authorId = authorId)
 
     fun with(field: ComposerText): MessageEdit = copy(
         text = field.text, picks = field.picks, selectionStart = field.value.selection.start, selectionEnd = field.value.selection.end,

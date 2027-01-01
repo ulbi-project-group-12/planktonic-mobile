@@ -253,6 +253,27 @@ class DraftLedger @Inject constructor() {
     fun idsIn(channelId: String, author: String?): Set<String> =
         namesState.value.byChannel[channelId.lowercase()].orEmpty() + former.value.filter { it.isIn(channelId, author) }.mapNotNull { it.row?.id }
 
+    /**
+     * What [author] has typed in the channel and its threads, or sent there as replies that are not confirmed: [stored], which the
+     * disk has, with what it does not know yet.
+     */
+    @Synchronized
+    fun textsIn(channelId: String, author: String?, stored: List<DraftEntity>): List<DraftEntity> {
+        val id = channelId.lowercase()
+        val rows = stored.associateByTo(linkedMapOf()) { it.id }
+        fun empty(slot: String) = rows.values.removeAll { it.slot == slot && it.sentAt == null }
+        for (write in former.value.filter { it.isIn(channelId, author) } + replies.values.filter { it.key.channelId == id }) {
+            if (write.replyId == null || write.row != null && write.ofField) empty(write.key.slot)
+            if (write.row != null) rows[write.row.id] = write.row else if (write.replyId != null) rows -= write.replyId
+        }
+        for ((key, slot) in slots) {
+            if (key.channelId != id) continue
+            empty(key.slot)
+            slot.draft?.let { rows[it.id] = DraftEntity(owner?.userId.orEmpty(), id, key.slot, it.id, owner?.id.orEmpty(), it.text) }
+        }
+        return rows.values.toList()
+    }
+
     private fun DraftWrite.isIn(channelId: String, author: String?) = authorId == author && key.channelId == channelId.lowercase()
 
     /**

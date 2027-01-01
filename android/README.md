@@ -484,16 +484,29 @@ Versions without a path in their filter leave its links to the browser.
     Replies that an ended process left on their way go at the opening too, by `ThreadComposers`; one sent while the channel is closed says "not sent".
   - A refusal deletes nothing. What waits to be sent, drafts, files and an open edit are hidden, and the words say that they are kept.
     The place in the list and a history window stay in memory, so a reader comes back to the same message. A thread is read again.
-  - A loss deletes what is unsent (UL-889). A message, a reply or an edit on which Send, Retry or Save was pressed in this process is told all
-    the same (`LostTexts`), with "Copy my text", in the closed channel and thread, and over the chat list for whoever is elsewhere, without
+  - A loss deletes what is unsent (UL-889). What the user wrote there is told all
+    the same (`LostTexts`): messages and replies that the server had not confirmed, drafts, and edits on which Save was pressed, whichever process
+    they are from. It stands with "Copy my text" in the closed channel and thread, and over the chat list for whoever is elsewhere, without
     the channel's name: "was not sent" when it never left or was clearly refused, "may not have been sent" when a request left without a clear
-    answer. In memory only, until it is closed, the sign-in ends or the server turns out to have it, whichever is heard first. Files are named,
-    not copied. The one rule: told is what was pressed and not heard of from the server since, in whichever order the loss, the server's copy
-    and the answer come. Of an edit it is told what was saved, not what was typed after it, and only that very text in a newer version than
-    the one it was saved over closes it. A clear refusal that comes after the loss turns "may not have been sent" into "was not sent". A leave with a 204 takes along what was pressed before it; what is sent while
+    answer. A draft counts as "not sent". Files are named,
+    not copied. The one rule: told is what went with its channel and was not heard of from the server, in whichever order the loss, the server's copy
+    and the answer come. An edit that was only typed is not told. Of an edit it is told what was saved, not what was typed after it, and only that very text in a newer version than
+    the one it was saved over closes it. A clear refusal that comes after the loss turns "may not have been sent" into "was not sent". A leave with a 204 takes along what was written before it; what is sent while
     its request is out is told. Its own
     `channel:removed` may come before that answer, so what goes meanwhile waits for it, and is told when the answer is another one. A leave
     that ends with the user in the group is over: a later loss is told. What was told stays told when the user leaves afterwards.
+  - The lost texts are on the disk too (UL-1103, table `lost_texts`), so a restart does not take them, and a loss that the worker or the start learns of
+    with no screen open is told at the next look. An entry goes in with the deletion of what it was, in one transaction, and has its key: a process
+    that ends at any point neither loses nor doubles it. The row has the text, the ids of the channel and the thread, when it was lost and whether it may
+    have been sent. But for what the user typed it has no name of a channel, a person or a file. An edit in the channel's own field is in no table: it is stored when its feed tells it.
+    - An entry goes when its text is copied (the notice then only says so), closed, or sent again in the same place, or when the server turns out to have
+      it; from the disk at once, and a refused write is repeated as those of the drafts are (`ui/feed/Drafts.kt`). A copy that the device refused keeps it.
+      When the channel comes back the list stays, and nothing of it is sent by itself.
+    - Limits for each person: the newest 50 texts with 200 000 characters in all, for 30 days after the loss, as unsent messages wait (checked at a start, a
+      sign-in and a sign-out). The oldest go first. One text above 200 000 characters is told in this process only, as such a draft is kept.
+    - A sign-out erases them with the unsent messages, by the same note when Room fails. A session that the server ended keeps them for the same person, and
+      nobody else sees or erases them.
+    - A process that ends while a leave has no answer tells what the leave took: the next one cannot know whether the answer was a 204.
   - The channel's notification goes when it closes, and a push that comes to the app in front is not shown while it is closed. With a refused workspace
     go also the notifications of a channel that no list has had and that nobody can place (`ClosedChannelNotifications`), at each refusal, also a repeated one, and at the start of a process
     that has one: in the background FCM shows a push itself, and tells no more than the channel. The app's own ones carry the workspace's id, so those of another one stay. `PushService` asks for the
@@ -872,7 +885,7 @@ Versions without a path in their filter leave its links to the browser.
     server ended keeps them 30 days for the same person. Nobody else sees or erases them.
   - A leave or a removal deletes those of the channel and its threads in the transaction of its messages, with those
     that an earlier sign-in of the same person left and that were not read back yet. A channel that is archived, closed or only
-    missing from a list keeps them. The fields of threads that are not open are emptied too.
+    missing from a list keeps them. The fields of threads that are not open are emptied too. What a removal took is told, see `LostTexts` above.
   - Open edits and chosen files are not in the table.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:
