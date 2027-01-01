@@ -75,6 +75,21 @@ struct WorkspaceStoreTests {
         #expect(store.current == Workspace(id: "0190f5c4-0000-7000-8000-000000000003", name: "New Team", slug: "new-team"))
     }
 
+    /// Something newer was wished for that did not come true.
+    @Test func aFirstWorkspaceIsCurrentWhateverWasChosenMeanwhile() async {
+        let world = NotificationWorld()
+        world.server.instead["/api/workspaces"] = (
+            201, #"{"id":"\#(NotificationPlaces.uuid(63))","name":"New","slug":"new","role":"OWNER"}"#
+        )
+        world.server.holds = { _ in true }
+        let creation = Task { await world.workspaces.create(name: "New", slug: "new") }
+        #expect(await until { world.server.isHeld("/api/workspaces") })
+        _ = world.workspaces.beginChoice()
+        world.server.release()
+        #expect(await creation.value == nil)
+        #expect(world.workspaces.current?.slug == "new")
+    }
+
     @Test func aTakenSlugIsExplained() async {
         let transport = ScriptedTransport { _, _, _ in
             (409, #"{"statusCode":409,"code":"workspace.slug_taken","message":"Slug taken","error":"Conflict","issues":[{"path":"slug","code":"workspace.slug_taken","message":"taken"}]}"#)

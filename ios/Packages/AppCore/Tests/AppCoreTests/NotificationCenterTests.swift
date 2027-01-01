@@ -664,6 +664,40 @@ struct NotificationCenterTests {
         #expect(await until { world.rows.count == 3 && world.isStill })
     }
 
+    /// The pull had asked, or waited for the older page that was on its way; its own request never ends.
+    @Test(arguments: [true, false]) func aPullEndsWithTheReadThatReplacedItsOwn(duringOlder: Bool) async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        holdList(world)
+        if duringOlder {
+            world.center.showOlder()
+            #expect(await until { world.server.isHeld("cursor=") })
+        }
+        let pull = Pull(world.center)
+        #expect(await until { world.server.isHeld(list) && (!duringOlder || world.center.isReading) })
+        world.connect()
+        #expect(await until { world.server.held.count == 2 })
+        await quiet(rounds: 3)
+        #expect(!pull.hasEnded && world.center.isReading)
+        world.server.holds = { _ in false }
+        world.server.releaseLast()
+        #expect(await until { !world.center.isReading })
+        #expect(await until { pull.hasEnded })
+        #expect(world.server.held.count == 1)
+        world.server.release()
+    }
+
+    @Test func aPullEndsWithTheSignIn() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        let pull = Pull(world.center)
+        #expect(await until { world.server.isHeld(list) })
+        world.signIn("b")
+        #expect(await until { pull.hasEnded })
+        world.server.release()
+    }
+
     /// After a 429 no read goes out at the connect, so the reader's two presses meet the two seconds.
     @Test func aPressThatWaitedForADroppedOlderPageGoesOut() async {
         let world = NotificationWorld()
@@ -675,17 +709,19 @@ struct NotificationCenterTests {
         world.connect()
         world.center.showOlder()
         #expect(await until { world.server.isHeld("cursor=") && world.clock.waiting >= 3 })
-        world.center.refresh()
+        let pull = Pull(world.center)
+        #expect(await until { world.center.isReading })
         #expect(world.server.held.count == 1 && world.rows.count == 3)
         world.clock.advance(by: .seconds(2))
         #expect(await until { world.server.held.count == 2 })
         #expect(world.center.rows == nil && !world.center.isReadingOlder)
+        world.server.releaseLast()
+        #expect(await until { world.rows.count == 3 && world.isStill })
+        #expect(await until { pull.hasEnded })
         // The dropped page says nothing.
         world.server.release("cursor=")
         await quiet(rounds: 3)
-        #expect(world.center.rows == nil)
-        world.server.release()
-        #expect(await until { world.rows.count == 3 && world.isStill })
+        #expect(world.rows.count == 3 && world.isStill)
     }
 
     /// The connect drops the read of an older page, and its answer with it.

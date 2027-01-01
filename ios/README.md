@@ -273,9 +273,11 @@ written to disk or to a log.
   nowhere. A standup reminder leads nowhere, as the app has no standup screen; a review request names its pull request
   and has no link yet (UL-1002).
 - **What may be shown** (`NotificationCenterStore.swift`): a row names its channel, task or project only if its page was asked for
-  after the last loss of that, or of its workspace, project or channel, was heard. Every refusal is heard, whoever asked and also when their
+  after the last loss of that, or of its workspace, project or channel, was heard. Every refused request is heard, whoever asked and also when their
   screen or workspace is gone: `RefusedPlacesMiddleware` (`RefusedPlaces.swift`) sits in the client of the sign-in and reads what is lost
-  from the path and the error code. A screen that handles a 403 or 404 has nothing to add for it. `access.forbidden` and the rights to
+  from the path and the error code. It cannot see a channel, message or task that only the body names, or no part of the request: **whoever makes such a request
+  has to name it** with `RefusedPlaces.$unnamed.withValue`, as a forward (its target), a task from a message and the two requests of an upload do.
+  When the code may mean either of two places, both are hidden until the next list. Otherwise a screen that handles a 403 or 404 has nothing to add for it. `access.forbidden` and the rights to
   read or write tasks or to make a channel count for the whole project; a right to one other action, or a part such as an invitation or a file, is no loss.
   Lists that lack a place count as a loss of it.
   A lost row stays in its place without its text; one read follows, and only a later answer names it again. An event is no answer:
@@ -294,7 +296,8 @@ written to disk or to a log.
   something of the place; nothing else opens instead. Then, with nothing awaited in between, the workspace changes
   (`WorkspaceStore.enter`, `ChannelDirectory.enter`) and the place opens: a message in its channel, a reply's whole thread, a task.
   If the switch would delete files or an edit that are not sent, the reader is asked first. Any newer wish of theirs wins,
-  also a workspace chosen in any window (`WorkspaceStore.choices`); an older choice that still waits yields to the tap. A place that was lost and is back
+  also a workspace chosen in any window (`WorkspaceStore.choices`); an older choice that still waits yields to the tap. A workspace that is being created or joined
+  counts from the moment it was asked for: if something newer was chosen since, it is in the list but not opened. A place that was lost and is back
   before the answer came does not open. A conversation that
   no list has named yet is announced with `ChannelDirectory.expect`, so its feed is not taken for one of a project channel.
 - **Unread** is what the server said (`readAt`): a dot and heavier text, "Unread" for VoiceOver. Opening a row marks nothing; the number on the bell,

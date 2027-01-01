@@ -16,6 +16,9 @@ enum LostPlace: Equatable, Sendable {
 /// their screen, their workspace or the wait for the answer is over. Only the notification centre listens: it shows
 /// something of every workspace, and the stores that ask know only their own.
 final class RefusedPlaces: Sendable {
+    /// What the requests made inside `withValue` are about and only their body names, or nothing of them. Whoever makes one says it.
+    @TaskLocal static var unnamed: [LostPlace] = []
+
     typealias Listener = @MainActor @Sendable (_ signIn: Int, [LostPlace]) -> Void
 
     private let kept = Mutex<Listener?>(nil)
@@ -43,7 +46,7 @@ struct RefusedPlacesMiddleware: ClientMiddleware {
             return try await next(request, body, baseURL)
         } catch {
             if let signIn, let refusal = error.apiError, let listener = places.listener {
-                let lost = Self.lost(by: refusal, at: request.path ?? "")
+                let lost = Self.lost(by: refusal, at: request.path ?? "", unnamed: RefusedPlaces.unnamed)
                 // Before whoever asked goes on.
                 if !lost.isEmpty { await listener(signIn, lost) }
             }
@@ -51,24 +54,28 @@ struct RefusedPlacesMiddleware: ClientMiddleware {
         }
     }
 
-    /// The codes of a right that the whole project needs: the app closes its tasks with them.
-    private static let ofProject: Set<String> = ["task.read_forbidden", "task.write_forbidden", "channel.create_forbidden"]
+    /// No more of it than that, or a right that the whole project needs: the app closes its tasks with those.
+    private static let ofWhole: Set<String> = [
+        "resource.not_found", "access.forbidden", "task.read_forbidden", "task.write_forbidden", "channel.create_forbidden",
+    ]
 
-    /// What [refusal] says is lost of the things that [path] names. The code tells which one. Empty for a refusal of the
-    /// account, of the right to one action, or of something beside them, like an invitation or a file.
-    static func lost(by refusal: APIError, at path: String) -> [LostPlace] {
+    /// What [refusal] says is lost of the things that [path] names, and of the [unnamed]. The code tells which one; where it
+    /// may be either of two, both are lost until the next list. Empty for a refusal of the account, of the right to one action,
+    /// or of something beside them, like an invitation or a file.
+    static func lost(by refusal: APIError, at path: String, unnamed: [LostPlace] = []) -> [LostPlace] {
         guard [403, 404].contains(refusal.status), let code = refusal.code else { return [] }
         let asked = Asked(path)
         switch code {
         case "workspace.not_found": return [asked.workspace ?? asked.channel].compactMap(\.self)
         case "project.not_found": return [asked.project].compactMap(\.self)
-        case "channel.not_found": return [asked.channel].compactMap(\.self)
+        case "channel.not_found": return [asked.channel].compactMap(\.self) + unnamed
+        case "task.source_message_forbidden": return unnamed
         case "task.not_found": return [asked.task].compactMap(\.self)
         // Of a reply's path the code does not tell which of the two: the next read does.
         case "message.not_found": return asked.messages
-        case "resource.not_found", "access.forbidden", _ where ofProject.contains(code):
+        default:
+            guard ofWhole.contains(code) else { return [] }
             return [asked.project ?? asked.channel ?? asked.workspace].compactMap(\.self)
-        default: return []
         }
     }
 

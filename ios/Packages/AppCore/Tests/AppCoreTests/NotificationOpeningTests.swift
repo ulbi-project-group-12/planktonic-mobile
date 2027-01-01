@@ -275,6 +275,37 @@ struct NotificationOpeningTests {
         #expect(world.navigation.channelID == web && world.workspaces.currentSlug == "team")
     }
 
+    /// It was asked for before the tap and is answered after it. The workspace is there, but not the current one.
+    @Test(arguments: [Choice.created, .joined]) private func aWorkspaceThatIsStillBeingMadeYieldsToTheTap(choice: Choice) async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = ["side"]
+        await world.open()
+        let part = choice == .created ? "/api/workspaces" : "/accept"
+        world.server.instead[part] =
+            choice == .created
+            ? (201, #"{"id":"\#(NotificationPlaces.uuid(62))","name":"side","slug":"side","role":"OWNER"}"#)
+            : (200, #"{"workspaceSlug":"side","outcome":"joined"}"#)
+        world.server.holds = { $0.hasSuffix(part) || $0.contains("aroundMessageId") }
+        let invite = PendingInvite(token: "t")
+        world.workspaces.pendingInvite = invite
+        let older = Task {
+            choice == .created
+                ? await world.workspaces.create(name: "side", slug: "side") : await world.workspaces.accept(invite)
+        }
+        #expect(await until { world.server.isHeld(part) })
+        world.opening.open(world.rows[0])
+        #expect(await until { world.server.isHeld("aroundMessageId") })
+        world.server.lost["a"] = []
+        world.server.holds = { $0.contains("aroundMessageId") }
+        world.server.release(part)
+        #expect(await older.value == nil)
+        #expect(world.workspaces.currentSlug == "team" && world.workspaces.workspaces.map(\.slug) == ["team", "side"])
+        #expect((world.workspaces.pendingInvite == nil) == (choice == .joined))
+        world.server.release("aroundMessageId")
+        #expect(await until { world.opening.opened == 1 })
+        #expect(world.navigation.channelID == web && world.workspaces.currentSlug == "team")
+    }
+
     @Test func aSignOutEndsIt() async {
         let world = await lookingUp(6)
         world.signIn("b")

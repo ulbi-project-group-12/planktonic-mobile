@@ -1526,15 +1526,17 @@ public final class NewTask: Identifiable {
                 && (self.source == nil || self.store.isLive)
         }
         let post = Departure.$mayLeave.withValue(mayLeave) {
-            Task {
-                TaskItem(
-                    try await client.taskCreate(
-                        path: .init(slug: slug, key: content.projectKey),
-                        body: .json(
-                            .init(
-                                clientRequestId: .value(key), description: content.details, sourceMessageId: message,
-                                title: content.title))
-                    ).created.body.json)
+            RefusedPlaces.$unnamed.withValue(message.map { [.message($0)] } ?? []) {
+                Task {
+                    TaskItem(
+                        try await client.taskCreate(
+                            path: .init(slug: slug, key: content.projectKey),
+                            body: .json(
+                                .init(
+                                    clientRequestId: .value(key), description: content.details, sourceMessageId: message,
+                                    title: content.title))
+                        ).created.body.json)
+                }
             }
         }
         defer { post.cancel() }

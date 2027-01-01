@@ -90,6 +90,15 @@ final class NotificationServer {
         one.end.resume(returning: answer ?? one.answer)
     }
 
+    /// The newest of them; the others stay out.
+    func releaseLast() {
+        guard let one = held.popLast() else {
+            Issue.record("Nothing is held")
+            return
+        }
+        one.end.resume(returning: one.answer)
+    }
+
     nonisolated static func refusal(_ status: Int, _ code: String) -> (Int, String) {
         (status, #"{"statusCode":\#(status),"code":"\#(code)","message":"No"}"#)
     }
@@ -310,5 +319,18 @@ final class NotificationWorld {
     func tap(_ index: Int) async {
         opening.open(rows[index])
         _ = await until { self.opening.openingID == nil }
+    }
+}
+
+/// The reader has pulled the list down.
+@MainActor
+final class Pull {
+    private(set) var hasEnded = false
+
+    init(_ center: NotificationCenterStore) {
+        Task {
+            await center.refreshed()
+            hasEnded = true
+        }
     }
 }

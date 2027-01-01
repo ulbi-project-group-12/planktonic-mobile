@@ -79,6 +79,90 @@ struct NotificationRefusalTests {
         #expect(await until { world.hidden == [0, 1, 2, 3, 4, 5, 9] })
     }
 
+    /// Its channel WEB is open with the message of the first row.
+    private func reading() async throws -> (NotificationWorld, MessageFeed, FeedMessage) {
+        let world = NotificationWorld()
+        await world.open()
+        let id = world.server.items["a"]!.last!.messageID
+        world.server.instead["\(webChannel)/messages"] = (200, #"{"messages":[{"id":"\#(id)","seq":"5","channelId":"\#(webChannel)","authorId":"\#(NotificationPlaces.uuid(1))","clientMsgId":"k","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":false}"#)
+        let feed = try #require(world.directory.feed(for: webChannel, authorID: NotificationPlaces.me))
+        await feed.loadLatest()
+        world.server.instead = [:]
+        return (world, feed, try #require(feed.messages.first))
+    }
+
+    private enum Gone: CaseIterable { case source, target, unknown }
+
+    /// The answer does not tell whether the channel of the message or the chosen one is gone, and only the body names that one.
+    /// Both rows go at once, whatever the sheet finds out; the next list brings back the one that can be read.
+    @Test(arguments: Gone.allCases) private func aRefusedForwardTakesBothChannelsUntilTheNextList(gone: Gone) async throws {
+        let (world, feed, message) = try await reading()
+        let direct = NotificationPlaces.direct["team"]!
+        world.server.instead["/forward"] = no(404, "channel.not_found")
+        if gone == .unknown { world.server.instead["aroundMessageId"] = (503, "{}") }
+        world.server.lost["a"] = [gone == .source ? webChannel : direct]
+        let sheet = try #require(ForwardMessage(directory: world.directory, feed: feed, message: message, clock: world.clock))
+        sheet.pick(direct)
+        world.server.holds = { $0.contains("aroundMessageId") || $0.hasPrefix(list) }
+        let press = Task { await sheet.submit() }
+        #expect(await until { world.server.isHeld("aroundMessageId") && world.server.isHeld(list) })
+        #expect(world.hidden == [0, 1, 5, 9])
+        world.server.release("aroundMessageId")
+        await press.value
+        #expect(world.hidden == [0, 1, 5, 9])
+        world.server.holds = { _ in false }
+        world.server.release(list)
+        #expect(await until { world.isStill && world.hidden == (gone == .source ? [0, 1] : [5]) }, "\(world.hidden)")
+    }
+
+    /// Only the body names the message.
+    @Test func aRefusedSourceOfATaskTakesItsMessage() async throws {
+        let (world, feed, message) = try await reading()
+        let form = try #require(NewTask(directory: world.directory, feed: feed, message: message, clock: world.clock))
+        form.title = "New"
+        world.server.instead["/projects/WEB/tasks"] = no(403, "task.source_message_forbidden")
+        world.server.holds = { $0.hasPrefix(list) }
+        #expect(await !form.submit(opening: world.navigation))
+        #expect(form.failure == .sourceGone && world.hidden == [0])
+    }
+
+    /// Neither path of an upload names its channel.
+    @Test(arguments: ["/files/upload-url", "/complete"]) func aRefusedUploadTakesItsChannel(part: String) async throws {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.holds = { $0.hasPrefix(list) }
+        world.server.instead["/files/upload-url"] = (
+            201, UploadAnswers.issued(NotificationPlaces.uuid(77), name: "a.txt", mime: "text/plain", size: 5)
+        )
+        world.server.instead[part] = no(404, "channel.not_found")
+        let root = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let uploads = AttachmentUploads(
+            client: try #require(world.directory.requestTicket()).client, channelID: webChannel,
+            support: UploadSupport(root: root, network: FakeUploadNetwork()), clock: world.clock)
+        uploads.attach([.bytes("a.txt")])
+        #expect(await until { world.hidden == [0, 1, 9] })
+    }
+
+    /// The first message of a thread, without the channel: the reply's row leads there.
+    @Test func aThreadThatIsLostTakesTheRowsOfItsReplies() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.holds = { $0.hasPrefix(list) }
+        world.center.lost([.message(Array(world.server.items["a"]!.reversed())[1].rootID)])
+        #expect(world.hidden == [1])
+    }
+
+    /// A code that does not say what is lost takes the row that was tapped.
+    @Test func aTapRefusedWithAnotherCodeTakesItsRow() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead["aroundMessageId"] = no(403, "message.edit_forbidden")
+        world.server.holds = { $0.hasPrefix(list) }
+        await world.tap(0)
+        #expect(world.opening.failure?.reason == .gone && world.hidden == [0])
+    }
+
     @Test func aTaskThatIsGoneIsHeardFromItsCard() async {
         let world = NotificationWorld()
         await world.open()
@@ -179,6 +263,16 @@ struct NotificationRefusalTests {
         #expect(lost(404, "task.not_found", task + "/events") == [.task("WEB-1", slug: "team")])
         #expect(lost(404, "channel.not_found", "/workspaces/team/channels/c/invites/i/accept") == [.channel("c")])
         #expect(lost(404, "workspace.not_found", "/channels/c/messages") == [.channel("c")])
+        // Named in the body only.
+        func lost(_ code: String, also: [LostPlace], _ path: String) -> [LostPlace] {
+            RefusedPlacesMiddleware.lost(by: APIError(status: 404, code: code), at: "/api" + path, unnamed: also)
+        }
+        let forward = "/channels/c/messages/m/forward"
+        #expect(lost("channel.not_found", also: [.channel("t")], forward) == [.channel("c"), .channel("t")])
+        #expect(lost("message.not_found", also: [.channel("t")], forward) == [.message("m")])
+        #expect(lost("channel.not_found", also: [.channel("t")], "/files/upload-url") == [.channel("t")])
+        #expect(lost("task.source_message_forbidden", also: [.message("m")], "/workspaces/team/projects/WEB/tasks") == [.message("m")])
+        #expect(lost("task.write_forbidden", also: [.message("m")], "/workspaces/team/projects/WEB/tasks") == [.project("WEB", slug: "team")])
         #expect(lost(404, "message.not_found", "/channels/c/messages/m/replies/r") == [.message("m"), .message("r")])
         #expect(lost(404, "message.not_found", "/channels/c/messages?limit=2&aroundMessageId=m") == [.message("m")])
         #expect(lost(404, "message.not_found", "/channels/c/pins/m") == [.message("m")])

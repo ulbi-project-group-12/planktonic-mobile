@@ -448,10 +448,12 @@ public final class ForwardMessage: Identifiable {
         let mayLeave = { @MainActor @Sendable [directory] in !directory.isInRefusedWorkspace(target) }
         return try await bounded(by: deadline) {
             let copy = try await Departure.$mayLeave.withValue(mayLeave) {
-                try await client.messagesForward(
-                    path: .init(channelId: channelID, messageId: messageID),
-                    body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
-                ).created.body.json
+                try await RefusedPlaces.$unnamed.withValue([.channel(target)]) {
+                    try await client.messagesForward(
+                        path: .init(channelId: channelID, messageId: messageID),
+                        body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
+                    ).created.body.json
+                }
             }
             return Copy(channelID: copy.channelId, messageID: copy.id, seq: Int64(copy.seq))
         }

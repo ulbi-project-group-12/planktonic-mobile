@@ -294,8 +294,9 @@ public final class WorkspaceStore {
         return true
     }
 
+    /// The new one becomes current unless the user has chosen something newer meanwhile; it is in the list either way.
     public func create(name: String, slug: String) async -> WorkspaceFailure? {
-        let started = scope
+        let (started, mine) = (scope, beginChoice())
         do {
             let created = try await client.workspaceCreate(
                 body: .json(.init(name: name.trimmingCharacters(in: .whitespacesAndNewlines), slug: slug))
@@ -303,8 +304,7 @@ public final class WorkspaceStore {
             guard started == scope else { return nil }
             let workspace = Workspace(id: created.id, name: created.name, slug: created.slug)
             workspaces.append(workspace)
-            choices += 1
-            setCurrent(workspace.slug)
+            if mine == choices || currentSlug == nil { enter(workspace.slug) }
             return nil
         } catch {
             return WorkspaceFailure(error)
@@ -323,17 +323,17 @@ public final class WorkspaceStore {
         }
     }
 
-    /// Joins (or finds the user already in) the invitation's workspace and makes it current.
+    /// Joins (or finds the user already in) the invitation's workspace and makes it current, unless they have chosen something
+    /// newer meanwhile.
     public func accept(_ invite: PendingInvite) async -> WorkspaceFailure? {
-        let started = scope
+        let (started, mine) = (scope, beginChoice())
         do {
             let answer = try await client.inviteAccept(body: .json(.init(token: invite.token))).ok.body.json
             sessionClient.sightings.noteEverywhere()
             if pendingInvite == invite { pendingInvite = nil }
             guard started == scope else { return nil }
-            choices += 1
             // Current even if the reload fails; a later list settles it if the slug is missing.
-            setCurrent(answer.workspaceSlug)
+            if mine == choices { setCurrent(answer.workspaceSlug) }
             await load()
             return nil
         } catch {

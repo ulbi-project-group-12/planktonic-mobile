@@ -150,7 +150,7 @@ public final class NotificationCenterStore {
     func retire() {
         isLive = false
         drop()
-        reading = nil
+        supersede()
         screens = []
         (isWanted, isAsked, failed) = (false, false, false)
         endPause()
@@ -273,7 +273,7 @@ public final class NotificationCenterStore {
         isConnected = true
         // The press for it is kept.
         if reading?.isOlder == true { isOlderWanted = true }
-        reading = nil
+        supersede()
         guard !screens.isEmpty else { return drop() }
         // Another connect gives them no more time: only a good read does.
         if loaded != nil, doubt == nil {
@@ -297,11 +297,17 @@ public final class NotificationCenterStore {
 
     // MARK: the reads
 
+    /// Nothing more comes of the read that is out, and who waits for it goes on. Its request ends by itself: a refusal is heard then too.
+    private func supersede() {
+        reading?.run.cancel()
+        reading = nil
+    }
+
     private func drop() {
         doubt?.cancel()
         doubt = nil
         // It goes on from rows that are not here any more, and would stand alone.
-        if reading?.isOlder == true { reading = nil }
+        if reading?.isOlder == true { supersede() }
         (loaded, cursor, pages, cut) = (nil, nil, 0, [])
         (olderFailed, isOlderWanted) = (false, false)
     }
