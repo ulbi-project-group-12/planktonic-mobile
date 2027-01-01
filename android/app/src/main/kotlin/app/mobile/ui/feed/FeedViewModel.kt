@@ -819,11 +819,11 @@ class FeedViewModel @Inject constructor(
             combine(closure, editor.state, messages.lostTexts.all, ::Triple).collect { (closure, edit, all) ->
                 if (edit == null || !edit.channelId.equals(channel.value, ignoreCase = true)) return@collect
                 val key = LostTexts.editKey(edit.authorId, edit.clientMsgId)
+                // Also before the loss is known here: the list may be from the disk, and the user closes it then.
+                if (all.any { it.key == key }) listedEdit = edit.token
                 if (closure == ChannelClosure.LOST) {
                     tellLost(edit)
-                    if (all.any { it.key == key }) {
-                        listedEdit = edit.token
-                    } else if (listedEdit == edit.token && messages.lostTexts.all.value.none { it.key == key }) {
+                    if (listedEdit == edit.token && messages.lostTexts.all.value.none { it.key == key }) {
                         // The user has closed or copied it: the saved state must not bring it back (UL-1103).
                         editor.close()
                     }

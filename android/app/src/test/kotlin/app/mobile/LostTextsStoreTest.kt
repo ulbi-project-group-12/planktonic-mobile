@@ -67,8 +67,8 @@ class LostTextsStoreTest {
     // What outlives a process.
     private lateinit var db: AppDatabase
     private val dao get() = db.messageDao()
-    private val preferences = FakePreferences()
-    private val tokens = signedInStore()
+    private var preferences = FakePreferences()
+    private var tokens = signedInStore()
     private val users = FakeCurrentUserDao()
     private val api = FakeMessagesApi().apply { seed(4) }
     private var now = 1_765_000_000_000L
@@ -128,6 +128,9 @@ class LostTextsStoreTest {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
             .allowMainThreadQueries().setQueryCoroutineContext(dispatcher).build()
         users.user.value = user("$ME")
+        // A store keeps a note of each sign-out.
+        tokens = signedInStore()
+        preferences = FakePreferences()
         processes.clear()
         try {
             test()
@@ -761,6 +764,111 @@ class LostTextsStoreTest {
         assertEquals(listOf("new words" to false), second.told.map { it.text to it.mayBeSent })
     }
 
+    /** Room refused the first word of it, so its row is still there when the leave takes the channel. */
+    private suspend fun TestScope.toldBeforeALeave(): Process {
+        next().run {
+            drafts.field(channel, root).set(ComposerText("half a reply"))
+            later()
+        }
+        return next().also {
+            refuse()
+            runCatching { it.removed() }
+            accept()
+            assertEquals(listOf("half a reply"), it.texts)
+            it.messages.lostTexts.noteBack(channel)
+        }
+    }
+
+    @Test
+    fun toldStaysToldAfterALeave() {
+        for (isWritten in listOf(true, false)) for (leaves in 1..2) stored {
+            val second = toldBeforeALeave()
+            if (isWritten) later(120_000)
+            repeat(leaves) {
+                second.messages.lostTexts.noteLeave(channel)
+                second.removed()
+                second.messages.lostTexts.noteLeaveAnswer(channel, isLeft = true)
+                assertEquals("written: $isWritten, leave $it", listOf("half a reply"), second.texts)
+                second.messages.lostTexts.noteBack(channel)
+            }
+            later()
+            assertEquals(listOf("half a reply"), onDisk())
+            assertEquals(listOf("half a reply"), next().texts)
+        }
+    }
+
+    /** The leave deletes its row: the word goes in with that, or a process that ends then has neither. */
+    @Test
+    fun aLeaveStoresWhatWasToldBefore() {
+        val texts = LostTexts()
+        val text = LostText("a", channel, root, 1, "half a reply", isDraft = true)
+        texts.add(listOf(text), 5)
+        texts.noteLeave(channel)
+        assertEquals("no answer yet", texts.all.value, texts.judge(listOf(text), 9))
+        texts.noteLeaveAnswer(channel, isLeft = true)
+        assertEquals("left", texts.all.value, texts.judge(listOf(text), 9))
+        assertEquals("another one is a part of the leave", emptyList<LostText>(), texts.judge(listOf(text.copy(key = "b", text = "more")), 9))
+    }
+
+    /** Send was pressed while the removal had the lock, and the process ends before the send goes on. */
+    @Test
+    fun aDraftOnItsWayIsTold() {
+        for (isClaimed in listOf(true, false)) stored {
+            val first = next()
+            first.drafts.field(channel).set(ComposerText("typed"))
+            later()
+            first.drafts.field(channel).take()
+            if (isClaimed) first.drafts.claim(channel)
+            first.messages.removeChannels(listOf(channel))
+            assertEquals("claimed: $isClaimed", listOf("typed"), next().texts)
+        }
+    }
+
+    /** Nothing says that it is the same. */
+    @Test
+    fun otherFilesCloseNoWord() {
+        val texts = LostTexts()
+        texts.add(listOf(LostText("a", channel, null, 1, "", hasFiles = true)), 5)
+        texts.noteSentAgain(channel, null, "")
+        assertEquals(listOf("a"), texts.all.value.map { it.key })
+    }
+
+    /** The list has it from the disk, and is closed before the feed knows what became of its channel. */
+    @Test
+    fun anEditClosedBeforeTheLossIsKnownStaysClosed() = stored {
+        val saved = SavedStateHandle()
+        val first = next()
+        first.messages.refreshLatest(channel)
+        val feed = first.feed(saved)
+        later()
+        api.changeFailure = { IOException("reset") }
+        feed.startEdit(own("own"))
+        assertTrue(feed.saveEdit(ComposerText("new words")))
+        later()
+        val state = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
+        first.messages.tellLost(listOf(feed.editing.value!!.lost(tokens.signIns.current!!, null)))
+        later()
+        assertEquals(listOf("new words"), onDisk())
+        feed.viewModelScope.cancel()
+        val second = next()
+        val again = second.feed(state)
+        later()
+        assertEquals(listOf("new words"), second.texts)
+        again.closeLost(second.told.map { it.key })
+        later()
+        assertEquals("the channel may be open", "new words", again.editing.value?.text)
+        api.listFailure = ::noChannel
+        api.accessAnswer = { noChannel() }
+        second.messages.noteRefused(channel, ChannelAsk.Press)
+        second.removed()
+        second.access.noteMissing(listOf(channel))
+        later()
+        assertEquals(ChannelClosure.LOST, again.closure.value)
+        assertEquals(null, again.editing.value)
+        again.viewModelScope.cancel()
+        assertEquals(emptyList<String>(), second.texts + onDisk())
+    }
+
     // Any order.
 
     /**
@@ -877,8 +985,113 @@ class LostTextsStoreTest {
         }
     }
 
+    /** With replies, leaves and both ways of a loss: nothing vanishes, nothing that is done with comes back, nothing is there twice. */
+    @Test
+    fun anyOrderOfLeavesKeepsWhatWasTold() {
+        for (seed in 1..ORDERS) stored { anyLeaves(seed) }
+    }
+
+    private suspend fun TestScope.anyLeaves(seed: Int) {
+        val random = Random(seed)
+        val alive = mutableSetOf<String>()
+        val done = mutableSetOf<String>()
+        val place = mutableMapOf<String, String>()
+        val log = mutableListOf<String>()
+        val roots = mapOf(channel to root, other to "${idOf("message:2")}")
+        var count = 0
+        var process = next()
+
+        fun new(id: String) = "text ${++count}".also {
+            alive += it
+            place[it] = id
+        }
+        repeat(30) {
+            val id = listOf(channel, other).random(random)
+            val step = random.nextInt(14)
+            log += "$step"
+            when (step) {
+                0, 1 -> process.queue(new(id), to = id)
+                2 -> {
+                    process.composers.open(id, roots.getValue(id))!!.run {
+                        alive -= draft.draft.text
+                        draft.set(ComposerText(new(id)))
+                        assertTrue(send(draft.take()))
+                    }
+                    later()
+                }
+                3, 4 -> {
+                    val field = process.drafts.field(id, if (random.nextBoolean()) "" else roots.getValue(id))
+                    alive -= field.draft.text
+                    field.set(ComposerText(new(id)))
+                    later()
+                }
+                5 -> process.removed(id)
+                6 -> process.lost(id)
+                7 -> {
+                    val isLeft = random.nextBoolean()
+                    val isEventFirst = random.nextBoolean()
+                    val there = alive.filter { place[it] == id && it !in process.texts }
+                    val lost = process.messages.lostTexts
+                    lost.noteLeave(id)
+                    if (isEventFirst) process.removed(id)
+                    if (random.nextInt(4) == 0) {
+                        if (random.nextBoolean()) later()
+                        process = next()
+                    } else {
+                        lost.noteLeaveAnswer(id, isLeft)
+                        if (isLeft) {
+                            if (!isEventFirst) {
+                                process.messages.leaveChannel(id, closesChat = { false }) { _, delete ->
+                                    delete(null)
+                                    true
+                                }
+                                process.composers.removeChannel(id)
+                            }
+                            alive -= there.toSet()
+                            done += there
+                            lost.noteBack(id)
+                        }
+                    }
+                }
+                8 -> {
+                    refuse()
+                    runCatching { process.removed(id) }
+                    if (random.nextBoolean()) later(5_000)
+                    accept()
+                }
+                9 -> process.told.randomOrNull(random)?.let {
+                    process.messages.lostTexts.close(listOf(it.key))
+                    later(10)
+                    alive -= it.text
+                    done += it.text
+                }
+                10 -> process = next()
+                11, 12 -> {
+                    process.endSession()
+                    signIn("$ME")
+                    later()
+                    process.messages.onSignedIn("$ME")
+                }
+                13 -> if (random.nextInt(4) == 0) {
+                    process.signOut()
+                    done += alive
+                    alive.clear()
+                    signIn("$ME")
+                }
+            }
+            later(120_000)
+            val case = "seed $seed, $log"
+            val everywhere = process.texts + dao.unsent().map { it.body } + dao.drafts("$ME").map { it.text } + dao.kept("$ME").map { it.message.body }
+            assertEquals("$case: vanished", emptySet<String>(), alive - everywhere.toSet())
+            assertEquals("$case: came back", emptySet<String>(), done intersect process.texts.toSet())
+            assertEquals("$case: twice", process.texts.distinct(), process.texts)
+            assertEquals("$case: the disk", process.texts, onDisk())
+        }
+    }
+
     private companion object {
-        const val ORDERS = 60
+        /** More of them: `LOST_ORDERS=10000`. */
+        val ORDERS = System.getenv("LOST_ORDERS")?.toInt() ?: 60
         const val DAY_MS = 24 * 60 * 60_000L
     }
 }

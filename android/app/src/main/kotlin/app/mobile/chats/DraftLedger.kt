@@ -268,7 +268,8 @@ class DraftLedger @Inject constructor() {
         }
         for ((key, slot) in slots) {
             if (key.channelId != id) continue
-            empty(key.slot)
+            // Of what is on its way into Room the row is all there is, as in [Slot.sends].
+            if (slot.sends.isEmpty() && slot.taken == null) empty(key.slot)
             slot.draft?.let { rows[it.id] = DraftEntity(owner?.userId.orEmpty(), id, key.slot, it.id, owner?.id.orEmpty(), it.text) }
         }
         return rows.values.toList()

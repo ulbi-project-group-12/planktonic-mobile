@@ -162,7 +162,8 @@ class LostTexts @Inject constructor() {
         return when {
             text.text.isBlank() && !text.hasFiles -> null
             if (text.isEdit) press == null else press == null && text.key in over -> null
-            leaveOf(text)?.isDone == true -> null
+            // What was told before stays told.
+            known == null && leaveOf(text)?.isDone == true -> null
             // A field that still shows what was told of it has it as a new draft.
             text.isDraft && known == null && texts.any { it.isSame() } -> null
             else -> {
@@ -186,7 +187,8 @@ class LostTexts @Inject constructor() {
             val isKnown = texts.any { it.key == told.key }
             // Told twice by two who know of it, it is as it was. An edit may have been saved again.
             if (!isKnown) texts = texts + told.copy(lostAt = maxOf(told.lostAt, (texts.lastOrNull()?.lostAt ?: 0) + 1)) else if (told.isEdit) texts = texts.map { if (it.key == told.key) told else it }
-            if (leaveOf(told) != null) held += told.key else held -= told.key
+            // Told before the leave, it is no part of it: the 204 must not take it.
+            if (leaveOf(told) == null) held -= told.key else if (!isKnown) held += told.key
         }
     }
 
@@ -216,8 +218,9 @@ class LostTexts @Inject constructor() {
     /** An edit is in its field again, and is told again when that goes. */
     fun withdraw(key: String) = change { texts = texts.filterNot { it.key == key } }
 
-    /** The user has sent the same text there again. */
+    /** The user has sent the same text there again. Without a text nobody knows that it is the same. */
     fun noteSentAgain(channelId: String, rootId: String?, text: String): Unit = synchronized(this) {
+        if (text.isBlank()) return
         val again = texts.filter { !it.isEdit && it.channelId.equals(channelId, ignoreCase = true) && it.rootId.equals(rootId, ignoreCase = true) && it.text == text }
         if (again.isNotEmpty()) close(again.map { it.key })
     }
