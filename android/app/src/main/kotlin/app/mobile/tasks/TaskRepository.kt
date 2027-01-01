@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1107,6 +1108,8 @@ class WorkspaceTaskStore internal constructor(
                             waits.remove(read)
                         }
                         perform(read)
+                        // A connect may have cancelled it just now: what is wanted then is for the next job.
+                        coroutineContext.ensureActive()
                         // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
                         val isDone = synchronized(lock) { (read !in wanted || restLocked(read)).also { if (it) endLocked(read) } }
                     } while (!isDone)

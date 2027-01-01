@@ -691,6 +691,24 @@ class ReconnectListsTest {
         assertEquals("whoever hears first which one it is", asked + 1, count("tasks WEB"))
     }
 
+    /** The catch-up has not begun, and nothing of it tells the connect. */
+    @Test
+    fun `a connect before the workspace is known takes the old chats without its catch-up`() = reconnectWorld { lists ->
+        disconnect()
+        val rows = workspaceDao.rows.value
+        workspaceDao.rows.value = emptyList()
+        now()
+        held += lists.reads.values
+        sync.onState(ConnectionState.SYNCING)
+        now()
+        workspaceDao.rows.value = rows
+        later(LIMIT - 1)
+        assertEquals(ListTrust.SHOWN, conversations.observeList("team").first().trust)
+        later(1)
+        assertEquals(ListTrust.AWAITED, conversations.observeList("team").first().trust)
+        assertTrue("channels" !in lists.shown())
+    }
+
     /** A connection that is over has nobody to read for. */
     @Test
     fun `a workspace that is known after the connection was lost is not read`() = reconnectWorld { lists ->
