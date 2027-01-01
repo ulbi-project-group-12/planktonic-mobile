@@ -394,6 +394,26 @@ struct MyWorkLateRefusalTests {
         await run.value
     }
 
+    /// The project's own read may refuse it again: asked before it, "My work" would be asked twice.
+    @Test(arguments: [Act.columns, .creation]) private func myWorkIsAskedAfterTheProjectsOwnReads(act: Act) async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        let run = try await world.press(act)
+        await world.letIn()
+        let before = await world.reads()
+        await world.server.update {
+            $0.isIn = false
+            $0.holds = [listPath]
+        }
+        await world.server.release(act.path, as: ofProject(403))
+        #expect(await until { await world.server.isHeld(listPath) && world.showsNoWeb })
+        await run.value
+        #expect(await world.reads() == before)
+        await world.server.release(listPath)
+        #expect(await world.settled())
+        #expect(await until { await world.reads() == before.map { $0 + 1 } } && world.showsNoWeb)
+    }
+
     // MARK: what is no refusal of the project
 
     @Test(arguments: Act.allCases)
@@ -435,6 +455,10 @@ struct MyWorkLateRefusalTests {
             #expect(await world.settled())
             #expect(world.keys == nil && world.mentions == nil && world.mine.isRefused, "late \(isLate)")
             #expect(world.tasks.isRefused == !isLate && world.keepsText(of: act), "late \(isLate)")
+            // A value that was being saved goes with its task, and the text waits in its editor.
+            if act == .save, !isLate { #expect(world.tasks.edit(of: .title, web) == nil) }
+            // No picker is left loading.
+            if act == .columns, isLate { #expect(world.tasks.columns["WEB"]?.failure == .unavailable) }
             await world.server.update { $0.instead = [:] }
             #expect(await world.directory.load(workspace: "team"))
             #expect(await until { world.showsAll })
@@ -518,17 +542,42 @@ struct MyWorkLateRefusalTests {
         }
     }
 
+    /// Of the message, not of the project.
+    @Test func aRefusedMessageOfAnEarlierVisitTakesNothing() async throws {
+        let world = LateWorld()
+        await world.opened()
+        let run = try await world.press(.creation)
+        #expect(await world.directory.load(workspace: "other"))
+        await world.opened()
+        let before = await world.reads()
+        await world.server.release("POST", as: refusal(403, "task.source_message_forbidden"))
+        await run.value
+        #expect(await world.settled())
+        #expect(await world.reads() == before && world.showsAll)
+    }
+
     // MARK: a project that comes back while the section is open
 
-    enum Return: CaseIterable, Sendable { case event, lists, listsAfterARefusal, ownRead }
+    enum Return: CaseIterable, Sendable { case event, lists, listsAfterARefusal, listsOfANewProject, ownRead }
 
     @Test(arguments: Return.allCases) func aReturnedProjectBringsBothHalves(how: Return) async throws {
         let world = LateWorld()
-        await world.opened()
+        if how == .listsOfANewProject {
+            await world.server.update { $0.isIn = false }
+            #expect(await world.directory.load(workspace: "team"))
+            await world.mine.refresh().value
+        } else {
+            await world.opened()
+        }
         await world.server.update { $0.isIn = false }
         switch how {
-        // The lists before have it still.
-        case .listsAfterARefusal, .ownRead: await world.tasks.readList("WEB").value
+        case .listsOfANewProject: break
+        // The lists before have it still: a 403 asks for no new ones.
+        case .listsAfterARefusal:
+            await world.server.update { $0.instead[listPath] = ofProject(403) }
+            await world.tasks.readList("WEB").value
+            #expect(world.directory.projectKeys.contains("WEB"))
+        case .ownRead: await world.tasks.readList("WEB").value
         default: #expect(await world.directory.load(workspace: "team"))
         }
         #expect(await until { world.showsNoWeb })
@@ -537,12 +586,32 @@ struct MyWorkLateRefusalTests {
         let before = await world.reads()
         switch how {
         case .event: await world.membership("added")
-        case .lists, .listsAfterARefusal: #expect(await world.directory.load(workspace: "team"))
+        case .lists, .listsAfterARefusal, .listsOfANewProject: #expect(await world.directory.load(workspace: "team"))
         case .ownRead: await world.tasks.readList("WEB").value
         }
         #expect(await until { world.showsAll })
         #expect(await world.settled())
         #expect(await zip(world.reads(), before).allSatisfy { $0 <= $1 + 2 })
+    }
+
+    /// The first lists are no news, and a section that nobody opened asks for nothing.
+    @Test(arguments: [true, false]) func listsAskOnlyForAnOpenedSectionAndForNews(isOpened: Bool) async throws {
+        let world = LateWorld()
+        await world.server.update { $0.holds = ["\(base)/projects"] }
+        let load = Task { await world.directory.load(workspace: "team") }
+        #expect(await until { await world.server.isHeld("\(base)/projects") })
+        if isOpened { await world.mine.refresh().value }
+        await world.server.release("\(base)/projects")
+        #expect(await load.value)
+        #expect(await world.settled())
+        #expect(await world.reads() == (isOpened ? [1, 1] : [0, 0]))
+        guard !isOpened else { return }
+        for isIn in [false, true] {
+            await world.server.update { $0.isIn = isIn }
+            #expect(await world.directory.load(workspace: "team"))
+            #expect(await world.settled())
+        }
+        #expect(await world.reads() == [0, 0])
     }
 
     @Test func listsWithoutNewsReadNothing() async throws {

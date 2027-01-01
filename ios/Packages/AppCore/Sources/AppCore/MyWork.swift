@@ -330,9 +330,8 @@ public final class MyWorkStore {
         listing = (projects, channels, answeredAt)
         listedAskedAt = askedAt
         guard isRefused, askedAt > refusalAskedAt else {
-            let refreshes = bringsProjects && opened && !isRefused
-            takeLost(rereads: !refreshes)
-            if refreshes { refresh() }
+            takeLost()
+            if bringsProjects { refreshIfOpened() }
             return
         }
         // The reader is in the workspace, after all. A read here that fails now has failed for a reason of its own.
