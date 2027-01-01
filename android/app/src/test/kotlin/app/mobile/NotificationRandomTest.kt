@@ -33,15 +33,17 @@ class NotificationRandomTest {
             if (name == "notifications" && answer.isSuccess) tops += "${(answer.getOrThrow() as NotificationList200Response).items.first().id}"
             if (name.startsWith("notifications") && answer.isSuccess) (answer.getOrThrow() as NotificationList200Response).items.forEach { askedAt["${it.id}"] = at }
         }
+        /** No event has told of them yet: an answer may, or nothing. */
+        val untold = mutableSetOf<Int>()
         pause = { delay(random.nextLong(0, 40)) }
 
         fun check() {
             val rows = center.list.value.rows ?: return
             assertEquals("seed $seed: no doubles", rows.size, rows.distinctBy { it.id }.size)
             assertEquals("seed $seed: in order", rows.sortedByDescending { it.createdAt }.map { it.id }, rows.map { it.id })
-            // No gaps: what is here is all of the server's from the first to the last.
+            // No gaps: what is here is all of the server's from the first to the last, but for what only an event could have told.
             val numbers = rows.map { it.id.takeLast(4).toInt(16) }
-            assertEquals("seed $seed: no gaps", (numbers.last()..numbers.first()).toList().reversed(), numbers)
+            assertEquals("seed $seed: no gaps", emptySet<Int>(), (numbers.last()..numbers.first()).toSet() - numbers.toSet() - untold)
             assertTrue("seed $seed: nothing newer is left out", rows.first().id in tops)
             for (row in rows) {
                 val place = row.place
@@ -59,7 +61,7 @@ class NotificationRandomTest {
         var next = 13
         center.open()
         repeat(60) {
-            when (random.nextInt(15)) {
+            when (random.nextInt(17)) {
                 0, 1 -> center.open()
                 2, 3 -> center.loadOlder()
                 4 -> center.close()
@@ -97,7 +99,24 @@ class NotificationRandomTest {
                     later(random.nextLong(1, 2_500))
                     release("notifications older")
                 }
-                13 -> notifications.all += ServerNotification(next++, listOf("general", "backend", "bob", "elsewhere").random(random))
+                13 -> notifications.all += ServerNotification(next.also { untold += it; next += 1 }, listOf("general", "backend", "bob", "elsewhere").random(random))
+                // The event is written now and arrives later: what was lost meanwhile it must not name.
+                15, 16 -> {
+                    val n = next++
+                    untold += n
+                    notifications.all += ServerNotification(n, listOf("general", "backend", "bob", "elsewhere").random(random))
+                    val writtenAt = tasks.asking()
+                    val event = notifications.news(n)
+                    val id = "${notificationId(n)}"
+                    scope.launch {
+                        delay(random.nextLong(0, 60))
+                        // A row that an answer has brought is not replaced.
+                        if (id !in askedAt) askedAt[id] = writtenAt
+                        tops += id
+                        sync.onEvent("notification:new", event)
+                        untold -= n
+                    }
+                }
             }
             now()
             check()
@@ -120,7 +139,7 @@ class NotificationRandomTest {
         later(1_200_000)
         center.open()
         later(1_000)
-        repeat(12) {
+        repeat(30) {
             center.loadOlder()
             later(1_000)
         }

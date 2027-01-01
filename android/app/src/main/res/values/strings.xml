@@ -1002,6 +1002,15 @@
     <string name="my_work_task_overdue">overdue, due %1$s</string>
     <!-- The notification centre (UL-671). -->
     <string name="notifications_title">Notifications</string>
+    <plurals name="notifications_title_unread">
+        <item quantity="one">Notifications, %1$d unread notification</item>
+        <item quantity="other">Notifications, %1$d unread notifications</item>
+    </plurals>
+    <string name="notifications_read_all">Read all</string>
+    <string name="notifications_reading_all">Marking as read</string>
+    <string name="notifications_all_read">No unread notifications</string>
+    <string name="notifications_mark_read">Mark read</string>
+    <string name="notifications_read_failed">Couldn’t mark notifications as read.</string>
     <string name="notifications_loading">Loading notifications</string>
     <string name="notifications_load_failed">Couldn’t load notifications.</string>
     <string name="notifications_empty">No notifications yet. Mentions and replies in your threads show up here.</string>

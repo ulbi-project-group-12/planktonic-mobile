@@ -11,13 +11,17 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -29,10 +33,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import app.mobile.chats.ChannelOpening
 import app.mobile.data.local.ConversationKind
 import app.mobile.notifications.NotificationListState
@@ -86,7 +92,7 @@ class NotificationsScreenTest {
     private var state by mutableStateOf(NotificationListState(rows, hasOlder = true))
     private var opening by mutableStateOf<NotificationOpening?>(null)
     private val pressed = mutableListOf<String>()
-    private val actions = NotificationsActions({ pressed += "back" }, { pressed += "reload" }, { pressed += "older" }, { pressed += "open ${it.id}" })
+    private val actions = NotificationsActions({ pressed += "back" }, { pressed += "reload" }, { pressed += "older" }, { pressed += "open ${it.id}" }, { pressed += "read ${it.id}" }, { pressed += "read all" }, { pressed += "retry read" })
 
     private fun screen() = compose.setContent { AppTheme { Surface { NotificationsScreen(state, opening, actions) } } }
 
@@ -287,6 +293,8 @@ class NotificationsScreenTest {
     private var toOpen by mutableStateOf<ChannelOpening?>(null)
     private val places = mutableListOf<Boolean>()
 
+    private var unread by mutableStateOf<Int?>(null)
+
     private var window by mutableStateOf<WindowAdaptiveInfo?>(null)
 
     private val again by lazy { StateRestorationTester(compose) }
@@ -302,6 +310,7 @@ class NotificationsScreenTest {
                 onPlace = { _, isWish -> places += isWish },
                 conversation = { id, _ -> Text("feed of $id at ${LocalOpenRequests.current?.waiting?.seq}") },
                 thread = { id, root, _, onClose -> Column { Text("thread $root of $id"); TextButton(onClose) { Text("close") } } },
+                unreadNotifications = unread,
                 notifications = { onBack -> NotificationsScreen(state, opening, actions.copy(onBack = onBack)) },
             )
         }
@@ -420,5 +429,147 @@ class NotificationsScreenTest {
         tapBell()
         image("tablet-dark")
         compose.onNodeWithText("Select a conversation", substring = true).assertExists()
+    }
+
+    // Reading (UL-1005).
+
+    private fun isLive(node: androidx.compose.ui.test.SemanticsNodeInteraction) = SemanticsProperties.LiveRegion in node.fetchSemanticsNode().config
+
+    @Test
+    fun `the bell has the number, spoken with it, and up to 99`() {
+        shell()
+        compose.onNodeWithContentDescription("Notifications").assertIsDisplayed()
+        unread = 1
+        val first = compose.onNodeWithContentDescription("Notifications, 1 unread notification").assertIsDisplayed()
+        assertFalse("the first number is no news", isLive(first))
+        // Where a finger finds it, and what TalkBack calls it.
+        first.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+        assertEquals(Role.Button, first.fetchSemanticsNode().config[SemanticsProperties.Role])
+        unread = 99
+        compose.onNodeWithText("99", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue("more are", isLive(compose.onNodeWithContentDescription("Notifications, 99 unread notifications")))
+        unread = 100
+        image("bell")
+        assertWhole("99+")
+        compose.onNodeWithContentDescription("Notifications, 100 unread notifications").assertIsDisplayed()
+        unread = 2
+        assertFalse("fewer are none", isLive(compose.onNodeWithContentDescription("Notifications, 2 unread notifications")))
+        unread = 0
+        compose.onNodeWithContentDescription("Notifications").assertIsDisplayed().performClick()
+        node("Ada Lovelace mentioned you").assertIsDisplayed()
+    }
+
+    /** Nothing around it cuts it off. */
+    private fun assertWhole(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().let {
+        assertEquals(it.size.width.toFloat() to it.size.height.toFloat(), it.boundsInRoot.width to it.boundsInRoot.height)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w411dp-h891dp-night", fontScale = 2f)
+    fun `the bell in Russian, with large text in the dark theme`() {
+        shell()
+        for ((count, text) in listOf(1 to "1 непрочитанное уведомление", 3 to "3 непрочитанных уведомления", 5 to "5 непрочитанных уведомлений", 21 to "21 непрочитанное уведомление", 120 to "120 непрочитанных уведомлений")) {
+            unread = count
+            compose.onNodeWithContentDescription("Уведомления, $text").assertIsDisplayed()
+        }
+        image("bell-ru-dark-200")
+        assertWhole("99+")
+        state = state.copy(hasUnread = true, readFailed = true)
+        compose.onNodeWithContentDescription("Уведомления, 120 непрочитанных уведомлений").performClick()
+        compose.waitForIdle()
+        image("read-ru-dark-200")
+        compose.onNodeWithText("Прочитать все").assertIsDisplayed()
+        compose.onNodeWithText("Не удалось отметить уведомления прочитанными.").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1000dp-h800dp")
+    fun `the number on a tablet`() {
+        unread = 7
+        shell()
+        image("bell-tablet")
+        compose.onNodeWithContentDescription("Notifications, 7 unread notifications").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a row is marked by its button, by an action of TalkBack, or by a tap when it leads nowhere`() {
+        state = state.copy(rows = rows.map { if (it.id in listOf("5", "7")) it.copy(isUnread = true) else it })
+        screen()
+        val row = node("Ada Lovelace mentioned you")
+        // The button is no stop of its own, which would have no name.
+        compose.onAllNodes(hasClickAction() and SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription) and SemanticsMatcher.keyNotDefined(SemanticsProperties.Text)).assertCountEquals(0)
+        row.fetchSemanticsNode().config[SemanticsActions.CustomActions].single().let {
+            assertEquals("Mark read", it.label)
+            compose.runOnUiThread { it.action() }
+        }
+        row.performTouchInput { click(centerRight - androidx.compose.ui.geometry.Offset(28.dp.toPx(), 0f)) }
+        row.performTouchInput { click(centerLeft + androidx.compose.ui.geometry.Offset(60.dp.toPx(), 0f)) }
+        assertEquals(listOf("read 1", "read 1", "open 1"), pressed)
+        node("Unread. Someone mentioned you in a channel").assert(SemanticsMatcher("is called by what it does") { it.config[SemanticsActions.OnClick].label == "Mark read" }).performClick()
+        assertEquals("read 5", pressed.last())
+        // Read ones have none of it.
+        assertFalse(SemanticsActions.CustomActions in node("Someone assigned you").fetchSemanticsNode().config)
+    }
+
+    @Test
+    fun `a row that is read moves nothing`() {
+        screen()
+        node("Unread. Ada Lovelace").assertExists()
+        node("Unread. 1 new reply").assertExists()
+        val before = top("WEB-12") to width("Ada Lovelace")
+        show(state.copy(rows = rows.map { it.copy(isUnread = false) }))
+        assertEquals(before, top("WEB-12") to width("Ada Lovelace"))
+        node("Ada Lovelace mentioned you").assertExists()
+        node("Unread").assertDoesNotExist()
+    }
+
+    private fun top(text: String) = node(text).fetchSemanticsNode().positionInRoot.y
+
+    private fun width(text: String) = node(text).fetchSemanticsNode().size
+
+    @Test
+    fun `read all tells whoever pressed it what came of it`() {
+        state = state.copy(hasUnread = true)
+        screen()
+        val button = compose.onNodeWithText("Read all").assertIsDisplayed()
+        assertFalse(isLive(button))
+        button.performClick()
+        assertEquals(listOf("read all"), pressed)
+        show(state.copy(isReadingAll = true))
+        button.assertIsNotEnabled().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Marking as read"))
+        show(state.copy(isReadingAll = false, hasUnread = false, rows = rows.map { it.copy(isUnread = false) }))
+        image("all-read")
+        button.assertIsNotEnabled().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "No unread notifications"))
+        assertTrue(isLive(button))
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h320dp-land", fontScale = 2f)
+    fun `each of three failures can be repeated in a short window`() {
+        state = state.copy(hasUnread = true, readFailed = true, failed = true)
+        opening = NotificationOpening("1", hasFailed = true)
+        screen()
+        image("short-200")
+        val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        for ((index, press) in listOf("open 1", "retry read", "reload").withIndex()) {
+            val retry = compose.onAllNodesWithText("Try again")[index].performScrollTo()
+            val bounds = retry.fetchSemanticsNode().boundsInRoot
+            assertTrue("$bounds", bounds.top >= 0 && bounds.bottom <= window.bottom && bounds.height > 0)
+            retry.performClick()
+            assertEquals(press, pressed.last())
+        }
+        assertEquals(3, pressed.size)
+        // Some of the list is always there.
+        assertTrue(compose.onNode(hasScrollToNodeAction()).fetchSemanticsNode().boundsInRoot.top < compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and !hasScrollToNodeAction()).fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    @Test
+    fun `a reading that failed is told and can be repeated`() {
+        state = state.copy(hasUnread = true, readFailed = true)
+        screen()
+        image("read-failed")
+        compose.onNodeWithText("Couldn’t mark notifications as read.").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(listOf("retry read"), pressed)
     }
 }

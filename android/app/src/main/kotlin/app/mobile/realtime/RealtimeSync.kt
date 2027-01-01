@@ -3,6 +3,7 @@ package app.mobile.realtime
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.api.models.NotificationList200ResponseItemsInner
 import app.mobile.api.models.PinsList200ResponsePinsInner
 import app.mobile.api.models.ThreadsList200ResponseRepliesInner
 import app.mobile.auth.SignInChangedException
@@ -58,6 +59,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -593,6 +595,15 @@ class RealtimeSync @Inject constructor(
                 // A status of a newer server does not say "online".
                 presence?.apply(userId, isOnline = (text(data, "status") ?: return) == ONLINE)
             }
+            // Of every workspace. One that cannot be read still says that something has come.
+            NOTIFICATION_NEW -> notifications?.heardNew(
+                runCatching { Serializer.kotlinxSerializationJson.decodeFromJsonElement(NotificationList200ResponseItemsInner.serializer(), data.getValue("notification")) }.getOrNull(),
+            )
+            NOTIFICATION_READ -> {
+                uuid(data, "id")?.let { return notifications?.heardRead(it) ?: Unit }
+                val upTo = text(data, "upTo")?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return
+                notifications?.heardReadAll(upTo.toEpochMilli())
+            }
             TypingRepository.TYPING -> typing?.heard(uuid(data, "channelId") ?: return, uuid(data, "userId") ?: return)
             TASK_CREATED, TASK_UPDATED -> {
                 val slug = text(data, "workspaceSlug") ?: return
@@ -1073,6 +1084,8 @@ class RealtimeSync @Inject constructor(
         private const val ONLINE = "online"
         const val PIN_ADDED = "pin:added"
         const val PIN_REMOVED = "pin:removed"
+        const val NOTIFICATION_NEW = "notification:new"
+        const val NOTIFICATION_READ = "notification:read"
         const val THREAD_REPLY_NEW = "thread:reply:new"
         const val THREAD_REPLY_UPDATED = "thread:reply:updated"
         const val THREAD_REPLY_DELETED = "thread:reply:deleted"

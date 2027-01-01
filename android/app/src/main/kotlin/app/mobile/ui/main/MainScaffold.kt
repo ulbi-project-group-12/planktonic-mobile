@@ -122,6 +122,7 @@ fun MainScaffold(
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
     notifications: (@Composable (onBack: () -> Unit) -> Unit)? = null,
+    unreadNotifications: Int? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -226,9 +227,9 @@ fun MainScaffold(
         CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOpenRequests provides requests, LocalOnlinePeople provides online) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications, unreadNotifications = unreadNotifications)
                 } else {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications, unreadNotifications = unreadNotifications)
                 }
                 Destination.TASKS -> if (tasks != null) {
                     tasks(tasksBackStack, adaptiveInfo, TasksShell(tasksSection, { tasksSection = it }, openForUser))

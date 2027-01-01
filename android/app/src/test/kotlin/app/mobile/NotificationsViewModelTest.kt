@@ -462,4 +462,57 @@ class NotificationsViewModelTest {
         release("look")
         assertTrue(screens.opened.isEmpty())
     }
+
+    // Reading (UL-1005).
+
+    @Test
+    fun `the bell has its number also where no live connection comes up`() = notificationScreens(connected = false) { screens ->
+        screens.model.hide()
+        later(1_000)
+        assertEquals(4, screens.model.unread.value)
+        signOut()
+        signIn("other")
+        later(1_000)
+        assertEquals("for the next person too", 4, screens.model.unread.value)
+    }
+
+    @Test
+    fun `a tap opens at once and marks as read beside that`() = notificationScreens { screens ->
+        held += "read"
+        screens.tap(1)
+        assertEquals(1, screens.opened.size)
+        assertEquals(listOf(4, 3, 2), unreadRows())
+        release("read")
+        later(1_000)
+        assertEquals(3, screens.model.unread.value)
+        screens.tap(1)
+        assertEquals("it is read already", 1, count("read"))
+    }
+
+    @Test
+    fun `it is read also when it does not open, or cannot be marked while it opens`() = notificationScreens { screens ->
+        fail("look", httpError(500))
+        screens.tap(1)
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        assertEquals(listOf(4, 3, 2), unreadRows())
+        fail("read", httpError(500))
+        screens.tap(2)
+        assertEquals(1, screens.opened.size)
+        assertTrue(screens.model.list.value.readFailed)
+        assertEquals(listOf(4, 3, 2), unreadRows())
+    }
+
+    @Test
+    fun `one that leads nowhere is marked, and the button opens nothing`() = notificationScreens { screens ->
+        hidden += "general"
+        screens.model.reload()
+        now()
+        screens.model.markRead(screens.row(1))
+        screens.model.markRead(screens.row(4))
+        later(1_000)
+        assertEquals(listOf(3, 2), unreadRows())
+        assertEquals(2, screens.model.unread.value)
+        assertEquals(emptyList<String>(), screens.opened)
+        assertEquals(0, count("look"))
+    }
 }
