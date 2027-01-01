@@ -116,6 +116,7 @@ fun SessionRoot(
             val newChannelViewModel: NewChannelViewModel = viewModel()
             val forwardViewModel: ForwardViewModel = viewModel()
             val notificationsViewModel: NotificationsViewModel = viewModel()
+            val unreadNotifications by notificationsViewModel.unread.collectAsStateWithLifecycle()
             val host = rememberChatsHost(chatsViewModel, newChannelViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
             val tasksNow by tasksViewModel.now.collectAsStateWithLifecycle()
@@ -150,6 +151,7 @@ fun SessionRoot(
                     thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose, forwardViewModel::openOriginal) },
                     pins = { channelId -> PinsRoute(channelId) },
                     notifications = { onBack -> NotificationsRoute(notificationsViewModel, tasksViewModel::openTask, onBack) },
+                    unreadNotifications = unreadNotifications,
                     notice = { NotificationPrompt() },
                     channelInfo = { channelId, title, onBack ->
                         ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))

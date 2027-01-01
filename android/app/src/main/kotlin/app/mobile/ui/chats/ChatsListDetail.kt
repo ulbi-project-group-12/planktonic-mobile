@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -33,13 +35,19 @@ import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -195,6 +203,7 @@ fun ChatsListDetail(
     pins: (@Composable (channelId: String) -> Unit)? = null,
     onPick: () -> Unit = {},
     notifications: (@Composable (onBack: () -> Unit) -> Unit)? = null,
+    unreadNotifications: Int? = null,
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -211,7 +220,7 @@ fun ChatsListDetail(
                     onPick()
                     backStack.openChannel(id)
                 }
-                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice, onNotifications = notifications?.let { { backStack.openNotifications() } })
+                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice, onNotifications = notifications?.let { { backStack.openNotifications() } }, unreadNotifications = unreadNotifications)
             }
             entry<NotificationsKey>(metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoChannelSelected() })) { key ->
                 notifications?.invoke { backStack.remove(key) }
@@ -254,17 +263,14 @@ fun ChannelListPane(
     title: @Composable () -> Unit = { Text(stringResource(R.string.nav_chats)) },
     notice: @Composable () -> Unit = {},
     onNotifications: (() -> Unit)? = null,
+    unreadNotifications: Int? = null,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         // The title slot holds the workspace switcher (UL-515).
         TopAppBar(
             title = title,
             actions = {
-                if (onNotifications != null) {
-                    IconButton(onClick = onNotifications) {
-                        Icon(painterResource(R.drawable.ic_notifications), contentDescription = stringResource(R.string.notifications_title))
-                    }
-                }
+                if (onNotifications != null) NotificationsBell(unreadNotifications, onNotifications)
             },
         )
         ConnectionBanner(chats.connection)
@@ -364,6 +370,37 @@ private fun SectionHeader(title: SectionTitle, onNewChannel: (() -> Unit)? = nul
         }
     }
 }
+
+/** The way into the notification centre with the number of the unread ones (UL-1005), of all workspaces, as the server said last. TalkBack is told when it grows, as on the web. */
+@Composable
+internal fun NotificationsBell(unread: Int?, onOpen: () -> Unit) {
+    val count = unread ?: 0
+    // Not the first one that is known.
+    var known by remember { mutableStateOf(unread) }
+    var hasGrown by remember { mutableStateOf(false) }
+    if (unread != known) {
+        hasGrown = (unread ?: 0) > (known ?: Int.MAX_VALUE)
+        known = unread
+    }
+    val label = if (count > 0) pluralStringResource(R.plurals.notifications_title_unread, count, count) else stringResource(R.string.notifications_title)
+    // The number has its own room: an icon button would cut "99+" off, and with large text all of it.
+    Row(
+        Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onOpen)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                if (hasGrown) liveRegion = LiveRegionMode.Polite
+            }
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy((-10).dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_notifications), contentDescription = null)
+        if (count > 0) Badge(Modifier.padding(bottom = 16.dp).clearAndSetSemantics {}) { Text(if (count > MOST_COUNTED) "$MOST_COUNTED+" else "$count") }
+    }
+}
+
+/** `OVERFLOW_CAP` of the web's badge. */
+private const val MOST_COUNTED = 99
 
 @Composable
 private fun ChannelListItem(channel: ChannelRow, selected: Boolean, onOpen: (String) -> Unit) {

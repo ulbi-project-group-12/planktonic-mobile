@@ -51,6 +51,9 @@ class NotificationsViewModel @Inject constructor(
 ) : ViewModel() {
     val list: StateFlow<NotificationListState> = center.list
 
+    /** For the bell, see [NotificationCenter.unread]. */
+    val unread: StateFlow<Int?> = center.unread
+
     private val slug: StateFlow<String?> = workspaces.current.map { it?.slug }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val openings = pushOpen.openings
 
@@ -64,6 +67,8 @@ class NotificationsViewModel @Inject constructor(
     init {
         // This model outlives the sign-in.
         viewModelScope.launch { signIns.changes.drop(1).collect { forget() } }
+        // Also without the live connection, whose every start asks for it.
+        viewModelScope.launch { signIns.changes.collect { center.openCount() } }
     }
 
     fun show() {
@@ -78,6 +83,12 @@ class NotificationsViewModel @Inject constructor(
 
     fun loadOlder() = center.loadOlder()
 
+    fun markRead(row: NotificationRow) = center.markRead(row.id)
+
+    fun readAll() = center.readAll()
+
+    fun retryRead() = center.retryRead()
+
     private fun forget() {
         looking?.cancel()
         openingState.value = null
@@ -86,8 +97,11 @@ class NotificationsViewModel @Inject constructor(
     /**
      * The server says first whether the reader may still see it, and where it is. One is looked up at a time: a second tap on the same row does nothing, and
      * another row takes its place. An answer that comes after the user went elsewhere opens and says nothing.
+     *
+     * It is read from the tap on, whatever becomes of the opening, as on the web; the opening does not wait for that.
      */
     fun open(row: NotificationRow, openTask: OpenTask) {
+        center.markRead(row.id)
         val target = row.target ?: return
         val signIn = signIns.current ?: return
         val isOut = looking?.isActive == true && openings.isNewest(wish)

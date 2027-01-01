@@ -1027,6 +1027,17 @@
     <string name="my_work_task_overdue">просрочено, срок %1$s</string>
     <!-- The notification centre (UL-671). -->
     <string name="notifications_title">Уведомления</string>
+    <plurals name="notifications_title_unread">
+        <item quantity="one">Уведомления, %1$d непрочитанное уведомление</item>
+        <item quantity="few">Уведомления, %1$d непрочитанных уведомления</item>
+        <item quantity="many">Уведомления, %1$d непрочитанных уведомлений</item>
+        <item quantity="other">Уведомления, %1$d непрочитанных уведомлений</item>
+    </plurals>
+    <string name="notifications_read_all">Прочитать все</string>
+    <string name="notifications_reading_all">Отмечаем прочитанными</string>
+    <string name="notifications_all_read">Непрочитанных уведомлений нет</string>
+    <string name="notifications_mark_read">Отметить прочитанным</string>
+    <string name="notifications_read_failed">Не удалось отметить уведомления прочитанными.</string>
     <string name="notifications_loading">Загрузка уведомлений</string>
     <string name="notifications_load_failed">Не удалось загрузить уведомления.</string>
     <string name="notifications_empty">Уведомлений пока нет. Здесь появятся упоминания и ответы в ваших ветках.</string>

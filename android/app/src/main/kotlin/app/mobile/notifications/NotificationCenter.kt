@@ -1,6 +1,7 @@
 package app.mobile.notifications
 
 import app.mobile.api.apis.NotificationsApi
+import app.mobile.api.models.NotificationList200ResponseItemsInner
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
@@ -39,6 +40,12 @@ data class NotificationListState(
     val hasOlder: Boolean = false,
     val loadingOlder: Boolean = false,
     val olderFailed: Boolean = false,
+    /** Something is unread, here or further down. */
+    val hasUnread: Boolean = false,
+    /** "Read all" is on its way. */
+    val isReadingAll: Boolean = false,
+    /** Something that the reader wanted to mark as read is still unread. */
+    val readFailed: Boolean = false,
 )
 
 /**
@@ -51,6 +58,10 @@ data class NotificationListState(
  *
  * What was missed without a connection is unknown: after a connect the rows wait [CONFIRM_MS] for a new answer, then they go, and at once when that read
  * fails or nobody looks.
+ *
+ * What is unread (UL-1005) is the server's to say, as on the web. The number is only ever its own number, asked for again after everything that may have
+ * changed it, one request at a time: nothing is added or subtracted here, so the order of events and answers does not matter. A row that was read once stays
+ * read whatever an older answer says; "Read all" goes by the server's moment, and the list is read after it.
  */
 @Singleton
 class NotificationCenter @Inject constructor(
@@ -64,7 +75,8 @@ class NotificationCenter @Inject constructor(
     /** [askedAt]: when its page was, by [TaskPlaques.asking]; [ledgerAt]: the same by the moments of the workspaces. */
     private class Row(val askedAt: Long, val ledgerAt: Long, val shown: NotificationRow)
 
-    private class Reading(val at: Long, val isOlder: Boolean)
+    /** [readUpTo]: the latest "Read all" heard since it was asked for, which its answer may not know of. */
+    private class Reading(val at: Long, val askedAt: Long, val isOlder: Boolean, var readUpTo: Long = Long.MIN_VALUE)
 
     private val ledger = messages.reactions
     private val closed = messages.closedChannels
@@ -72,6 +84,11 @@ class NotificationCenter @Inject constructor(
 
     private val listState = MutableStateFlow(NotificationListState())
     val list: StateFlow<NotificationListState> = listState.asStateFlow()
+
+    private val unreadState = MutableStateFlow<Int?>(null)
+
+    /** How many notifications of all workspaces are unread, as the server said last; null before it has. */
+    val unread: StateFlow<Int?> = unreadState.asStateFlow()
 
     private val lock = Any()
 
@@ -112,6 +129,33 @@ class NotificationCenter @Inject constructor(
 
     /** When the server was found to answer again on this connection, see [recovered]. */
     private var recoveredAt = 0L
+
+    /** When the newest page of [rows] was asked for, as [Row.askedAt] and [Row.ledgerAt]: what an event brings names no more than that page may. */
+    private var listAt = 0L to 0L
+
+    /** What events brought since [reading] was asked for: its answer may lack it. */
+    private val heard = mutableListOf<NotificationRow>()
+
+    /** The rows that were read one by one. That never changes back, whatever an older answer says. */
+    private val reads = linkedSetOf<String>()
+
+    /** Those on their way to the server: they show as read. */
+    private val marking = mutableSetOf<String>()
+    private val failedMarks = mutableSetOf<String>()
+    private var isReadingAll = false
+    private var readAllFailed = false
+
+    /** The moment of the last "Read all": its answer and its event say the same. */
+    private var lastReadAll: Long? = null
+
+    // The number of the unread ones.
+    private var count: Int? = null
+    private var counting: Any? = null
+    private var isCountWanted = false
+
+    /** The next one waits: for what else comes, or after a failure. */
+    private var countWait: Job? = null
+    private var countFailures = 0
 
     init {
         scope.launch {
@@ -192,12 +236,203 @@ class NotificationCenter @Inject constructor(
         returns.clear()
     }
 
+    // What is unread.
+
+    private fun isUnread(row: NotificationRow): Boolean = row.isUnread && row.id !in reads && row.id !in marking
+
+    private fun hasUnread() = (count ?: 0) > 0 || rows.orEmpty().any { isUnread(it.shown) }
+
+    private fun noteRead(id: String) {
+        reads += id
+        if (reads.size > MOST_READS) reads -= reads.first()
+    }
+
+    /** The reader opens that row, or marks it. It shows as read at once, and as unread again when the server did not take it. */
+    fun markRead(id: String): Unit = change {
+        val signIn = signIns.current ?: return
+        if (rows.orEmpty().none { it.shown.id == id && isUnread(it.shown) }) return
+        failedMarks -= id
+        marking += id
+        ask(signIn, { notificationMarkRead(UUID.fromString(id)) }) { _, error ->
+            marking -= id
+            when {
+                error == null -> noteRead(id)
+                // It is not there any more: the list says so too.
+                error.status == 404 && error.code == NOT_FOUND -> wantList()
+                else -> failedMarks += id
+            }
+            // Also after a failure: the server may have done it, and its event may be lost.
+            wantCount()
+        }
+    }
+
+    /** All there are when the server hears it, as on the web. Rows that come after that stay unread, so nothing shows as read before its answer. */
+    fun readAll(): Unit = change {
+        val signIn = signIns.current ?: return
+        if (isReadingAll || !hasUnread()) return
+        isReadingAll = true
+        readAllFailed = false
+        failedMarks.clear()
+        ask(signIn, { notificationMarkAllRead() }) { answer, error ->
+            isReadingAll = false
+            if (answer != null) noteReadAll(answer.upTo.toInstant().toEpochMilli()) else readAllFailed = error != null
+            wantCount()
+        }
+    }
+
+    /** What could not be marked, once more. Nothing else repeats it. */
+    fun retryRead() {
+        val ids = synchronized(lock) { if (readAllFailed) null else failedMarks.toList() }
+        if (ids == null) readAll() else ids.forEach(::markRead)
+    }
+
+    /** One request that changes something on the server; [done] is told the answer or why there is none, unless the sign-in is over. */
+    private fun <T : Any> ask(signIn: Int, request: suspend NotificationsApi.() -> T, done: (answer: T?, error: UploadApiException?) -> Unit) {
+        scope.launch {
+            try {
+                signIns.bound(signIn) {
+                    val answer = notificationsApi { request() }
+                    write { change { done(answer, null) } }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: SignInChangedException) {
+            } catch (error: Exception) {
+                val answer = (error as? HttpException)?.let(UploadApiException::of) ?: UploadApiException(0, null, null)
+                land(signIn) {
+                    hold(answer)
+                    done(null, answer)
+                }
+            }
+        }
+    }
+
+    /**
+     * Everything up to the server's moment [upTo] was read. A notification gets its time before it is committed, so one of before [upTo] may have come after that
+     * and be unread: the list is read again, and its answer decides.
+     */
+    private fun noteReadAll(upTo: Long) {
+        fun NotificationRow.read() = if (isUnread && createdAt <= upTo) copy(isUnread = false) else this
+        rows = rows?.map { Row(it.askedAt, it.ledgerAt, it.shown.read()) }
+        heard.replaceAll { it.read() }
+        reading?.let { it.readUpTo = maxOf(it.readUpTo, upTo) }
+        if (upTo == lastReadAll) return
+        lastReadAll = upTo
+        if (rows != null || reading != null) wantList()
+    }
+
+    // The events, in the sign-in of their connection.
+
+    /** `notification:new`; null when this app cannot read it. */
+    suspend fun heardNew(item: NotificationList200ResponseItemsInner?) {
+        val row = item?.let { placed(listOf(notificationOf(it))).single() }
+        signIns.boundOr(Unit) {
+            write {
+                change {
+                    if (row == null) {
+                        if (rows != null || reading != null) wantList()
+                    } else {
+                        if (reading != null) heard += row
+                        insert(row)
+                    }
+                    wantCount()
+                }
+            }
+        }
+    }
+
+    /** `notification:read` of one, on any device. */
+    suspend fun heardRead(id: String): Unit = signIns.boundOr(Unit) {
+        write {
+            change {
+                noteRead(id)
+                wantCount()
+            }
+        }
+    }
+
+    /** `notification:read` of all up to [upTo], in epoch milliseconds. */
+    suspend fun heardReadAll(upTo: Long): Unit = signIns.boundOr(Unit) {
+        write {
+            change {
+                noteReadAll(upTo)
+                wantCount()
+            }
+        }
+    }
+
+    /** Where the server lists it. Not what is here already, nor what comes with an older page. */
+    private fun insert(row: NotificationRow) {
+        val here = rows ?: return
+        // Ids are in the order of time.
+        val at = here.indexOfFirst { it.shown.id <= row.id }.let { if (it < 0) here.size else it }
+        if (here.getOrNull(at)?.shown?.id == row.id || (at == here.size && cursor != null)) return
+        rows = here.take(at) + Row(listAt.first, listAt.second, row) + here.drop(at)
+        row.place?.slug?.let { slug -> returns.getOrPut(slug) { tasks.returnsOf(slug) } }
+    }
+
+    // Their number.
+
+    /** The list of chats came on screen with its bell. */
+    fun openCount(): Unit = change { if (signIns.current != null && count == null) wantCount() }
+
+    /** Asks for the number after [wait]; what changes it meanwhile is in the same answer. */
+    private fun wantCount(wait: Long = GATHER_MS) {
+        isCountWanted = true
+        if (counting != null || countWait != null) return
+        countWait = scope.launch {
+            delay(wait)
+            change {
+                if (countWait !== coroutineContext.job) return@change
+                countWait = null
+                readCount()
+            }
+        }
+    }
+
+    /** At once, whatever was asked before. */
+    private fun renewCount() {
+        countWait?.cancel()
+        countWait = null
+        counting = null
+        countFailures = 0
+        isCountWanted = true
+        readCount()
+    }
+
+    private fun readCount() {
+        // The end of the pause asks.
+        if (!isCountWanted || counting != null || pauses.isNotEmpty()) return
+        val signIn = signIns.current ?: return
+        val mine = Any()
+        counting = mine
+        isCountWanted = false
+        ask(signIn, { notificationGetUnreadCount() }) { answer, error ->
+            if (counting !== mine) return@ask
+            counting = null
+            if (answer != null) {
+                count = answer.unreadCount.coerceAtLeast(0)
+                countFailures = 0
+                limited = 0
+                // What came since may not be in it.
+                if (isCountWanted) wantCount()
+                return@ask
+            }
+            isCountWanted = true
+            countFailures += 1
+            // The next connect asks, and the end of a pause does.
+            if (isLive && error?.status != 429) wantCount((FIRST_PAUSE_MS shl (countFailures - 1).coerceAtMost(PAUSE_DOUBLINGS)).coerceAtMost(LONGEST_PAUSE_MS))
+        }
+    }
+
     // The screen.
 
     /** The list came on screen, or the reader asks for it again. */
     fun open(): Unit = change {
         if (signIns.current == null) return
         isShown = true
+        // Whatever the events have missed.
+        if (countFailures > 0) renewCount() else wantCount()
         if (reading?.isOlder == false) return
         isAsked = true
         if (reading == null) read(isOlder = false)
@@ -220,6 +455,7 @@ class NotificationCenter @Inject constructor(
         isLive = true
         recoveredAt = 0
         reading = null
+        renewCount()
         if (!isShown) return drop()
         if (rows != null) {
             doubt?.cancel()
@@ -244,6 +480,7 @@ class NotificationCenter @Inject constructor(
     /** The server answers again, which the connect found failing: what failed here is read once more. */
     fun recovered(): Unit = change {
         if (!isLive) return
+        if (countFailures > 0) renewCount()
         recoveredAt = ledger.nextMoment()
         if (isShown && failed && reading == null) wantList()
     }
@@ -258,8 +495,9 @@ class NotificationCenter @Inject constructor(
     /** Reads the next older page, or again all pages that are here. */
     private fun read(isOlder: Boolean) {
         val signIn = signIns.current ?: return
-        val mine = Reading(ledger.nextMoment(), isOlder)
+        val mine = Reading(ledger.nextMoment(), plaques.asking(), isOlder)
         reading = mine
+        heard.clear()
         if (isOlder) {
             isOlderWanted = false
         } else {
@@ -311,9 +549,10 @@ class NotificationCenter @Inject constructor(
         return page.map { row -> row.place?.channelId?.let(projects::get)?.let { row.copy(place = row.place.copy(projectKey = it)) } ?: row }
     }
 
-    private fun land(mine: Reading, answer: List<Row>, next: UUID?, read: Int) {
+    private fun land(mine: Reading, page: List<Row>, next: UUID?, read: Int) {
         if (reading !== mine) return
         reading = null
+        val answer = page.map { row -> if (row.shown.isUnread && row.shown.createdAt <= mine.readUpTo) Row(row.askedAt, row.ledgerAt, row.shown.copy(isUnread = false)) else row }
         limited = 0
         // An id is in the order of time and the cursor is one: a notification that came meanwhile moves no older page.
         rows = (if (mine.isOlder) rows.orEmpty() + answer else answer).distinctBy { it.shown.id }
@@ -324,7 +563,9 @@ class NotificationCenter @Inject constructor(
             failed = false
             doubt?.cancel()
             doubt = null
+            listAt = mine.askedAt to mine.at
         }
+        heard.forEach(::insert)
         for (slug in answer.mapNotNull { it.shown.place?.slug }) returns.getOrPut(slug) { tasks.returnsOf(slug) }
         // What was lost while the answer was on its way is asked for by the same next read as what waited.
         checkPlaces()
@@ -356,6 +597,7 @@ class NotificationCenter @Inject constructor(
             change {
                 pauses -= coroutineContext.job
                 if (pauses.isEmpty() && isWanted && reading == null) wantList()
+                readCount()
             }
         }
         pauses += pause
@@ -363,15 +605,26 @@ class NotificationCenter @Inject constructor(
     }
 
     private fun show() {
+        val shown = rows?.map { row ->
+            val now = if (row.shown.place?.let(::isShut) == true) row.shown.hidden else row.shown
+            if (now.isUnread && !isUnread(now)) now.copy(isUnread = false) else now
+        }
+        unreadState.value = count
+        // All was read in another way. What comes later is no part of that failure.
+        if (!hasUnread()) readAllFailed = false
         val isOnItsWay = isShown && (isWanted || isAsked) && pauses.isEmpty()
         listState.value = NotificationListState(
-            rows = rows?.map { row -> if (row.shown.place?.let(::isShut) == true) row.shown.hidden else row.shown },
+            rows = shown,
             loading = reading?.isOlder == false || isOnItsWay,
             // Also when nothing is here and the read has to wait for a pause.
             failed = failed || (rows == null && reading == null && isWanted && pauses.isNotEmpty()),
             hasOlder = cursor != null,
             loadingOlder = reading?.isOlder == true || isOlderWanted,
             olderFailed = olderFailed,
+            hasUnread = hasUnread(),
+            isReadingAll = isReadingAll,
+            // Not once it was read in another way.
+            readFailed = readAllFailed || shown.orEmpty().any { it.isUnread && it.id in failedMarks },
         )
     }
 
@@ -389,6 +642,19 @@ class NotificationCenter @Inject constructor(
         pauses.clear()
         limited = 0
         recoveredAt = 0
+        heard.clear()
+        reads.clear()
+        marking.clear()
+        failedMarks.clear()
+        isReadingAll = false
+        readAllFailed = false
+        lastReadAll = null
+        countWait?.cancel()
+        countWait = null
+        counting = null
+        isCountWanted = false
+        countFailures = 0
+        count = null
     }
 
     companion object {
@@ -397,5 +663,12 @@ class NotificationCenter @Inject constructor(
         private const val FIRST_PAUSE_MS = 10_000L
         private const val LONGEST_PAUSE_MS = 300_000L
         private const val PAUSE_DOUBLINGS = 5
+
+        /** `COUNT_RELOAD_DELAY_MS` of the web: what changes the number within it is one request. */
+        const val GATHER_MS = 300L
+
+        /** Only a bound of the memory, as on the web. */
+        private const val MOST_READS = 1_000
+        private const val NOT_FOUND = "notification.not_found"
     }
 }

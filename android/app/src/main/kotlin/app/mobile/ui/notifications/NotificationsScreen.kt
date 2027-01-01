@@ -51,8 +51,10 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -80,6 +82,9 @@ internal data class NotificationsActions(
     val onReload: () -> Unit = {},
     val onOlder: () -> Unit = {},
     val onOpen: (NotificationRow) -> Unit = {},
+    val onRead: (NotificationRow) -> Unit = {},
+    val onReadAll: () -> Unit = {},
+    val onRetryRead: () -> Unit = {},
 )
 
 /** The notification centre (UL-671), in the place of the list of chats. */
@@ -91,7 +96,10 @@ fun NotificationsRoute(viewModel: NotificationsViewModel, openTask: OpenTask, on
         viewModel.show()
         onDispose { viewModel.hide() }
     }
-    NotificationsScreen(state, opening, NotificationsActions(onBack, viewModel::reload, viewModel::loadOlder, onOpen = { viewModel.open(it, openTask) }))
+    NotificationsScreen(
+        state, opening,
+        NotificationsActions(onBack, viewModel::reload, viewModel::loadOlder, { viewModel.open(it, openTask) }, viewModel::markRead, viewModel::readAll, viewModel::retryRead),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,6 +114,7 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
                 }
             },
         )
+        ReadAll(state, actions.onReadAll)
         val rows = state.rows
         // Not for a row that leads nowhere any more.
         val failed = opening?.takeIf { it.hasFailed }?.let { rows?.firstOrNull { row -> row.id == it.id && row.target != null } }
@@ -135,7 +144,7 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
                     return@LazyColumn
                 }
                 items(rows, key = { it.id }) { row ->
-                    NotificationItem(row, isOpening = opening?.id == row.id && !opening.hasFailed) { actions.onOpen(row) }
+                    NotificationItem(row, isOpening = opening?.id == row.id && !opening.hasFailed, { actions.onOpen(row) }, { actions.onRead(row) })
                     HorizontalDivider()
                 }
                 if (state.olderFailed) {
@@ -160,9 +169,35 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
             // Over the list, wherever the reader is in it: it moves no row under a finger.
             Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { problemsHeight = it.height }) {
                 if (failed != null) FloatingProblem { Problem(R.string.notifications_open_failed, isEnabled = true) { actions.onOpen(failed) } }
+                if (state.readFailed) FloatingProblem { Problem(R.string.notifications_read_failed, isEnabled = true, actions.onRetryRead) }
                 if (state.failed && rows != null) FloatingProblem { Problem(R.string.notifications_load_failed, isEnabled = !state.loading, actions.onReload) }
             }
         }
+    }
+}
+
+/** Always in its place, so that it moves no row. Whoever pressed it hears what came of it. */
+@Composable
+private fun ReadAll(state: NotificationListState, onReadAll: () -> Unit) {
+    var isPressed by remember { mutableStateOf(false) }
+    val told = when {
+        state.isReadingAll -> stringResource(R.string.notifications_reading_all)
+        !state.hasUnread -> stringResource(R.string.notifications_all_read).takeIf { isPressed }
+        else -> null
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.End, Alignment.CenterVertically) {
+        if (state.isReadingAll) CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+        TextButton(
+            onClick = {
+                isPressed = true
+                onReadAll()
+            },
+            enabled = state.hasUnread && !state.isReadingAll,
+            modifier = Modifier.semantics {
+                if (told != null) stateDescription = told
+                if (isPressed) liveRegion = LiveRegionMode.Polite
+            },
+        ) { Text(stringResource(R.string.notifications_read_all), textAlign = TextAlign.Center) }
     }
 }
 
@@ -198,31 +233,41 @@ private fun rememberNews(rows: List<NotificationRow>?, list: LazyListState): New
 private fun FloatingProblem(content: @Composable () -> Unit) =
     Surface(Modifier.fillMaxWidth().padding(8.dp), shape = MaterialTheme.shapes.medium, tonalElevation = 3.dp, shadowElevation = 3.dp, content = content)
 
-/** One node for TalkBack, with an action only where the row leads somewhere. */
+/**
+ * One node for TalkBack. A tap opens what the row is about, which also marks it as read; one that leads nowhere is only marked. The button marks it without
+ * opening, as on the web; for TalkBack that is an action of the row.
+ */
 @Composable
-private fun NotificationItem(row: NotificationRow, isOpening: Boolean, onOpen: () -> Unit) {
+private fun NotificationItem(row: NotificationRow, isOpening: Boolean, onOpen: () -> Unit, onRead: () -> Unit) {
     val text = notificationText(row.text)
     val at = time(row.createdAt)
     val label = listOfNotNull(stringResource(R.string.notifications_unread).takeIf { row.isUnread }, text, at).joinToString(". ")
     val openingLabel = stringResource(R.string.notifications_opening)
-    val click = if (row.target == null) Modifier else Modifier.clickable(onClickLabel = stringResource(R.string.notifications_open), role = Role.Button, onClick = onOpen)
+    val readLabel = stringResource(R.string.notifications_mark_read)
+    val click = when {
+        row.target != null -> Modifier.clickable(onClickLabel = stringResource(R.string.notifications_open), role = Role.Button, onClick = onOpen)
+        row.isUnread -> Modifier.clickable(onClickLabel = readLabel, role = Role.Button, onClick = onRead)
+        else -> Modifier
+    }
     Row(
         Modifier.fillMaxWidth().then(click)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 if (isOpening) stateDescription = openingLabel
+                if (row.isUnread && row.target != null) customActions = listOf(CustomAccessibilityAction(readLabel) { true.also { onRead() } })
             }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // Its room and that of the button are there from the start: a tap moves no text.
+        Box(Modifier.padding(top = 8.dp).size(8.dp).then(if (row.isUnread) Modifier.background(MaterialTheme.colorScheme.primary, CircleShape) else Modifier))
         Column(Modifier.weight(1f).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text, style = MaterialTheme.typography.bodyLarge, fontWeight = if (row.isUnread) FontWeight.SemiBold else null)
             Text(at, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        // Its room is there from the start: a tap moves no text.
-        Box(Modifier.size(24.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(48.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
             if (isOpening) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            else if (row.isUnread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+            else if (row.isUnread) IconButton(onClick = onRead) { Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
