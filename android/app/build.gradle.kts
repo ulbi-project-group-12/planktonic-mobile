@@ -1,3 +1,5 @@
+import java.time.Duration
+
 // :app module. AGP 9 has built-in Kotlin: do not apply org.jetbrains.kotlin.android.
 plugins {
     alias(libs.plugins.android.application)
@@ -223,6 +225,8 @@ android {
         unitTests.isReturnDefaultValues = true
         // The screenshot tests (UL-536) render real resources under Robolectric.
         unitTests.isIncludeAndroidResources = true
+        // A test that waits for ever fails the run instead of holding it unnoticed. CI takes about 16 minutes.
+        unitTests.all { it.timeout = Duration.ofMinutes(20) }
     }
 }
 

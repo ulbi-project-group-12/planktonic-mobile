@@ -306,6 +306,9 @@ class NotificationsScreenTest {
 
     private fun tapBell() = compose.onNodeWithContentDescription("Notifications").performClick().also { compose.waitForIdle() }
 
+    /** The button merges its label into itself, so only the unmerged tree finds it by the text. */
+    private fun newMessage() = compose.onNodeWithText("New message", useUnmergedTree = true)
+
     private fun opens(seq: Long? = null, root: String? = null) {
         toOpen = ChannelOpening("c1", 1, "team", 1, yields = true, seq = seq, threadRootId = root)
         compose.waitForIdle()
@@ -314,10 +317,11 @@ class NotificationsScreenTest {
     @Test
     fun `the bell leads to the list, a row to its message, and back leads the same way`() {
         shell()
+        newMessage().assertExists()
         tapBell()
         node("Ada Lovelace mentioned you").assertIsDisplayed()
         // The "New message" button is not over the list on a phone.
-        compose.onNodeWithText("New message").assertDoesNotExist()
+        newMessage().assertDoesNotExist()
         assertEquals("the way into it is a wish", true, places.last())
         opens(seq = 7)
         compose.onNodeWithText("feed of c1 at 7").assertIsDisplayed()
@@ -356,6 +360,20 @@ class NotificationsScreenTest {
         node("Ada Lovelace mentioned you").assertDoesNotExist()
         compose.onNodeWithContentDescription("Notifications").assertIsDisplayed()
         compose.onNodeWithText("feed of c1 at 7").assertIsDisplayed()
+    }
+
+    /** A phone on its side: two panes, and the button floats above a bottom bar, where the end of the list is. */
+    @Test
+    @Config(qualifiers = "w1000dp-h400dp")
+    fun `on a short wide screen the new message button goes with the list`() {
+        shell()
+        newMessage().assertExists()
+        tapBell()
+        node("Ada Lovelace mentioned you").assertIsDisplayed()
+        newMessage().assertDoesNotExist()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        newMessage().assertExists()
     }
 
     /** A tablet that is turned, or a window made narrow. */

@@ -833,7 +833,8 @@ class NewTaskSheetStatesTest {
         process.viewModel.submitNewTask()
         runCurrent()
         val storing = CompletableDeferred<Unit>()
-        launch { process.tokens.signIns.bound { write { storing.await(); process.tasks.projectRemoved("team", "WEB") } } }
+        // Not in the scope of the test: a check that fails before the release would wait for it for ever.
+        backgroundScope.launch { process.tokens.signIns.bound { write { storing.await(); process.tasks.projectRemoved("team", "WEB") } } }
         runCurrent()
         answer.complete(Unit)
         runCurrent()
