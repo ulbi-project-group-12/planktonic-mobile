@@ -1,12 +1,14 @@
 package app.mobile.workspace
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -25,12 +27,17 @@ internal suspend fun WorkspaceRepository.enter(
 ): Boolean {
     val before = shown.value
     val choice = switchTo(target, isWanted) ?: return false
-    val arrivals = shown.filter { it == target }.map { true }
-    val isThere = withTimeoutOrNull(SWITCH_TIMEOUT_MS) { (if (over == null) arrivals else merge(arrivals, flow { over.join(); emit(false) })).first() } == true
-    // The user may have asked for something else while the switch waited for the screen.
-    if (isThere && isWanted()) return true
-    if (before != null) undoSwitch(choice, before, isAdopted)
-    return false
+    var isIn = false
+    try {
+        val arrivals = shown.filter { it == target }.map { true }
+        val isThere = withTimeoutOrNull(SWITCH_TIMEOUT_MS) { (if (over == null) arrivals else merge(arrivals, flow { over.join(); emit(false) })).first() } == true
+        // The user may have asked for something else while the switch waited for the screen.
+        isIn = isThere && isWanted()
+        return isIn
+    } finally {
+        // Also when a newer wish cancels this one: that may lead nowhere, and the user stays where they were.
+        if (!isIn && before != null) withContext(NonCancellable) { undoSwitch(choice, before, isAdopted) }
+    }
 }
 
 private const val SWITCH_TIMEOUT_MS = 5_000L

@@ -176,6 +176,9 @@ private class News {
     }
 }
 
+/** Known before the first layout too, when a restored place is there and `canScrollBackward` is not. */
+private val LazyListState.isAtTop: Boolean get() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0
+
 /** The list keeps the row that is on top of the screen in its place. Whoever is at the very top goes on seeing the newest, and anybody else is told. */
 @Composable
 private fun rememberNews(rows: List<NotificationRow>?, list: LazyListState): News {
@@ -185,9 +188,9 @@ private fun rememberNews(rows: List<NotificationRow>?, list: LazyListState): New
     SideEffect {
         if (top == news.top) return@SideEffect
         news.top = top
-        if (!list.canScrollBackward) list.requestScrollToItem(0) else news.isAbove = true
+        if (list.isAtTop) list.requestScrollToItem(0) else news.isAbove = true
     }
-    LaunchedEffect(list) { snapshotFlow { list.canScrollBackward }.collect { if (!it) news.isAbove = false } }
+    LaunchedEffect(list) { snapshotFlow { list.isAtTop }.collect { if (it) news.isAbove = false } }
     return news
 }
 

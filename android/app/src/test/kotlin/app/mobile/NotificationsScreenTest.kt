@@ -276,7 +276,10 @@ class NotificationsScreenTest {
         compose.onNode(hasScrollToNodeAction()).performTouchInput { swipeUp() }
         compose.waitForIdle()
         val end = compose.onNodeWithText("Show older").fetchSemanticsNode().boundsInRoot.bottom
-        assertTrue(end <= compose.onNodeWithText("Couldn’t load notifications.").fetchSemanticsNode().boundsInRoot.top)
+        // Of all that stands there, the texts and the higher buttons beside them.
+        val problems = listOf("Couldn’t open the notification.", "Couldn’t load notifications.").map(compose::onNodeWithText) + List(2) { compose.onAllNodesWithText("Try again")[it] }
+        val top = problems.minOf { it.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top }
+        assertTrue("$end is under $top", end <= top)
     }
 
     // The shell.
@@ -330,6 +333,24 @@ class NotificationsScreenTest {
         node("Ada Lovelace mentioned you").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("general").assertIsDisplayed()
+    }
+
+    @Test
+    fun `coming back leads to the same place, and new rows are told`() {
+        state = numbered(40 downTo 1)
+        shell()
+        tapBell()
+        scrolled(10)
+        opens(seq = 7)
+        node("channel-30.").assertDoesNotExist()
+        state = numbered(41 downTo 2)
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        node("channel-41.").assertDoesNotExist()
+        node("channel-31.").assertIsDisplayed()
+        compose.onNodeWithText("New notifications").assertIsDisplayed().performClick()
+        node("channel-41.").assertIsDisplayed()
+        compose.onNodeWithText("New notifications").assertDoesNotExist()
     }
 
     @Test

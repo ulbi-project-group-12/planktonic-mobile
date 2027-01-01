@@ -138,7 +138,7 @@ class NotificationScreens(private val world: MyWorkWorld) {
 
     init {
         world.scope.launch { chats.opened.filterNotNull().collect { if (takes && chats.take(it)) opened += it.told() } }
-        world.scope.launch { tab.openedTask.filterNotNull().collect { if (!takes) return@collect; opened += "${world.current.slug.value} ${it.taskKey}"; tab.consumeOpenedTask() } }
+        world.scope.launch { tab.openedTask.filterNotNull().collect { if (takes && tab.takeOpenedTask(it)) opened += "${world.current.slug.value} ${it.taskKey}" } }
         world.now()
     }
 

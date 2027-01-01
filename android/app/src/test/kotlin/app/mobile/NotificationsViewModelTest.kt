@@ -327,8 +327,7 @@ class NotificationsViewModelTest {
 
     @Test
     fun `a switch that is under way is taken back with the failure`() = notificationScreens { screens ->
-        workspaceDao.hidden = "other"
-        workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+        workspaceDao.hide("other")
         workspaceDao.onSlugOf = { delay(7_000) }
         val places = tapElsewhere(screens)
         later(9_999)
@@ -356,6 +355,85 @@ class NotificationsViewModelTest {
         assertTrue(screens.tab.openedTask.value != null)
         assertFalse(screens.tab.isOpenedIn("other"))
         assertTrue(screens.tab.isOpenedIn("team"))
+    }
+
+    @Test
+    fun `a card that waits for the shell gives way to a newer wish`() = notificationScreens { screens ->
+        screens.takes = false
+        screens.tap(4)
+        val waiting = screens.tab.openedTask.value!!
+        screens.goElsewhere()
+        assertFalse(screens.tab.takeOpenedTask(waiting))
+        assertNull("nor later", screens.tab.openedTask.value)
+        screens.tap(4)
+        assertTrue(screens.tab.takeOpenedTask(screens.tab.openedTask.value!!))
+    }
+
+    /** The shell still has the former one in hand. */
+    @Test
+    fun `the shell takes only the card that waits now`() = notificationScreens { screens ->
+        screens.tab.openTask("WEB", "WEB-1")
+        val former = screens.tab.openedTask.value!!
+        screens.tab.openTask("WEB", "WEB-2")
+        assertFalse(screens.tab.takeOpenedTask(former))
+        assertTrue(screens.tab.takeOpenedTask(screens.tab.openedTask.value!!))
+    }
+
+    // The screen still shows "other" while the switch to "team" waits for it.
+
+    private fun MyWorkWorld.tapTaskOnSlowScreen(screens: NotificationScreens) {
+        scope.launch { workspaces.switchTo("other") }
+        now()
+        workspaceDao.hide("team")
+        screens.tap(4)
+        assertEquals("team", current.slug.value)
+    }
+
+    @Test
+    fun `a switch is taken back when another tap ends the wait for it`() = notificationScreens { screens ->
+        tapTaskOnSlowScreen(screens)
+        fail("look", httpError(500))
+        screens.tap(1)
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        assertEquals("other", current.slug.value)
+        workspaceDao.hide(null)
+        later(60_000)
+        assertEquals("other", current.slug.value)
+        assertTrue(screens.opened.isEmpty())
+    }
+
+    @Test
+    fun `a switch is taken back when the screens go, and in its turn`() = notificationScreens { screens ->
+        tapTaskOnSlowScreen(screens)
+        val turn = CompletableDeferred<Unit>()
+        scope.launch { tokens.signIns.bound { write { turn.await() } } }
+        now()
+        screens.model.viewModelScope.cancel()
+        now()
+        turn.complete(Unit)
+        now()
+        assertEquals("other", current.slug.value)
+    }
+
+    @Test
+    fun `a choice of the meantime outlives the end of the wait`() = notificationScreens { screens ->
+        tapTaskOnSlowScreen(screens)
+        workspaces.switchTo("team")
+        screens.model.viewModelScope.cancel()
+        now()
+        assertEquals("team", current.slug.value)
+    }
+
+    @Test
+    fun `a sign-out during the wait leaves the next person alone`() = notificationScreens { screens ->
+        tapTaskOnSlowScreen(screens)
+        signOut()
+        workspaces.onSignOut()
+        now()
+        signIn("next")
+        later(60_000)
+        assertNull("not the workspace of the last person", current.slug.value)
+        assertNull(screens.model.opening.value)
     }
 
     /** The two models see the switch one after the other: the older wish hears of it last. */

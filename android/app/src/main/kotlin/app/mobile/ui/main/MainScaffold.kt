@@ -114,7 +114,7 @@ fun MainScaffold(
     workspaceSlug: String? = null,
     tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, shell: TasksShell) -> Unit)? = null,
     openedTask: TaskRoute? = null,
-    onOpenedTaskHandled: () -> Unit = {},
+    takeOpenedTask: (TaskRoute) -> Boolean = { true },
     onLeave: () -> Unit = {},
     onPlace: (channelId: String?, isWish: Boolean) -> Unit = { _, _ -> },
     onOpen: () -> Unit = {},
@@ -173,11 +173,11 @@ fun MainScaffold(
     }
     LaunchedEffect(openedTask) {
         val route = openedTask ?: return@LaunchedEffect
+        if (!takeOpenedTask(route)) return@LaunchedEffect
         destination = Destination.TASKS
         // The way back leads to the list of its project.
         tasksSection = TasksSection.PROJECTS
         tasksBackStack.openTask(route.projectKey, route.taskKey)
-        onOpenedTaskHandled()
     }
     val suiteType: NavigationSuiteType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
     val floats = suiteType in BOTTOM_BARS

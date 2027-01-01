@@ -341,6 +341,43 @@ class NotificationCenterTest {
         assertEquals(listOf(9, 8, 7), ids())
     }
 
+    /** The reader pressed for it: the pause does not hold it back once the older page is out of the way. */
+    @Test
+    fun `a press that waited for an older page is not lost with it`() = myWorkWorld {
+        many(9, perPage = 3)
+        look()
+        fail("notifications", httpError(429))
+        look()
+        disconnect()
+        connect()
+        held += "notifications older"
+        center.loadOlder()
+        now()
+        center.open()
+        val before = count("notifications")
+        later(NotificationCenter.CONFIRM_MS - 1)
+        assertEquals(before, count("notifications"))
+        later(1)
+        assertEquals(before + 1, count("notifications"))
+        assertEquals(listOf(9, 8, 7), ids())
+        release("notifications older")
+        assertEquals(listOf(9, 8, 7), ids())
+    }
+
+    @Test
+    fun `a press that waited is not read for anybody after a sign-out`() = myWorkWorld {
+        many(9, perPage = 3)
+        look()
+        held += "notifications older"
+        center.loadOlder()
+        now()
+        center.open()
+        val before = count("notifications")
+        signOut()
+        later(HOUR)
+        assertEquals(before, count("notifications"))
+    }
+
     @Test
     fun `an answer to a question of before the connect is dropped`() = myWorkWorld {
         held += "notifications"

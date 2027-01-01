@@ -173,12 +173,12 @@ class TasksViewModel @Inject constructor(
 
     private val openedTaskState = MutableStateFlow<TaskRoute?>(null)
 
-    /** Where [openedTask] was asked for, and what to do once the shell shows it. */
-    private class Opened(val stay: Stay?, val onScreen: () -> Unit)
+    /** Where [openedTask] was asked for, whether it still is, and what to do once the shell shows it. */
+    private class Opened(val stay: Stay?, val isWanted: () -> Boolean, val onScreen: () -> Unit)
 
     private var opened: Opened? = null
 
-    /** A task to open, once: the shell opens it, then calls [consumeOpenedTask]. */
+    /** A task to open, once: the shell opens it if [takeOpenedTask] says so. */
     val openedTask: StateFlow<TaskRoute?> = openedTaskState.asStateFlow()
 
     private val newTaskState = MutableStateFlow<NewTaskState?>(null)
@@ -347,12 +347,12 @@ class TasksViewModel @Inject constructor(
     fun openTask(projectKey: String, taskKey: String) = openTask(projectKey, taskKey) {}
 
     /** [onScreen]: the shell shows it. Never called when something comes before that. */
-    private fun openTask(projectKey: String, taskKey: String, onScreen: () -> Unit) {
+    private fun openTask(projectKey: String, taskKey: String, isWanted: () -> Boolean = { true }, onScreen: () -> Unit) {
         giveUpOpening()
         val project = projectKey.uppercase()
         // The list under the card is the task's own project, also when the route came from outside the tab.
         place.value?.let { pick(it, project) }
-        opened = Opened(place.value, onScreen)
+        opened = Opened(place.value, isWanted, onScreen)
         openedTaskState.value = TaskRoute.of(project, taskKey)
     }
 
@@ -360,17 +360,20 @@ class TasksViewModel @Inject constructor(
     suspend fun openTask(slug: String, route: TaskRoute, isWanted: () -> Boolean): Boolean {
         withTimeoutOrNull(PLACE_TIMEOUT_MS) { place.first { it?.slug == slug } } ?: return false
         if (!isWanted()) return false
-        openTask(route.projectKey, route.taskKey)
+        openTask(route.projectKey, route.taskKey, isWanted) {}
         return true
     }
 
     /** The back stack on screen is that of the workspace [slug]: a task of another one waits for its own. */
     fun isOpenedIn(slug: String?): Boolean = opened?.stay.let { it == null || it.slug == slug }
 
-    fun consumeOpenedTask() {
-        val shown = opened
+    /** The shell opens [route] now if this is true. Much may have come after it was asked for. */
+    fun takeOpenedTask(route: TaskRoute): Boolean {
+        val taken = opened?.takeIf { openedTaskState.value == route } ?: return false
         dropOpenedTask()
-        if (shown?.stay?.isOnScreen == true) shown.onScreen()
+        if (!taken.isWanted()) return false
+        if (taken.stay?.isOnScreen == true) taken.onScreen()
+        return true
     }
 
     private fun dropOpenedTask() {
@@ -546,7 +549,7 @@ class TasksViewModel @Inject constructor(
                     onScreen()
                     forgetMade(pressed, made)
                 }
-                if (pressed.key.source == null) openTask(route.projectKey, route.taskKey, seen) else tellOfMadeTask(pressed.stay, route, seen)
+                if (pressed.key.source == null) openTask(route.projectKey, route.taskKey, onScreen = seen) else tellOfMadeTask(pressed.stay, route, seen)
             }
             if (!isDone || sheet !== pressed) return@launch
             closeSheet()

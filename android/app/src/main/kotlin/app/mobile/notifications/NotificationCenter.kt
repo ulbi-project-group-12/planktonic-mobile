@@ -225,7 +225,12 @@ class NotificationCenter @Inject constructor(
             doubt?.cancel()
             doubt = scope.launch {
                 delay(CONFIRM_MS)
-                change { if (doubt === coroutineContext.job) drop() }
+                change {
+                    if (doubt !== coroutineContext.job) return@change
+                    drop()
+                    // What waited for an older page that went with them.
+                    readOn()
+                }
             }
         }
         wantList()

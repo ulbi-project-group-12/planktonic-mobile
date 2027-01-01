@@ -186,7 +186,7 @@ fun SessionRoot(
                         )
                     },
                     openedTask = openedTask?.takeIf { tasksViewModel.isOpenedIn(workspaces.current?.slug) },
-                    onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
+                    takeOpenedTask = tasksViewModel::takeOpenedTask,
                     onLeave = {
                         tasksViewModel.leaveMessages()
                         forwardViewModel.leave()
