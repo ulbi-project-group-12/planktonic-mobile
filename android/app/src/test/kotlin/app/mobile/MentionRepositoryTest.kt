@@ -413,4 +413,68 @@ class MentionRepositoryTest {
         assertEquals("the server lists it again, and its messages were not read yet", listOf(3, 2), numbers())
         assertTrue(list!!.hidesClosed)
     }
+
+    @Test
+    fun `a returned project brings its mentions back`() = myWorkWorld {
+        appear()
+        joined -= "WEB"
+        hearProject("WEB", isAdded = false)
+        readChats()
+        assertEquals(listOf(3, 2), numbers())
+        joined += "WEB"
+        hearProject("WEB", isAdded = true)
+        readChats()
+        assertEquals(listOf(3, 2, 1), numbers())
+    }
+
+    @Test
+    fun `a project without tasks of the reader brings its mentions back too`() = myWorkWorld {
+        tasksOf.removeAll { it.project.key == "WEB" }
+        appear()
+        joined -= "WEB"
+        readChats()
+        assertEquals(listOf(3, 2), numbers())
+        joined += "WEB"
+        readChats()
+        assertEquals(listOf(3, 2, 1), numbers())
+    }
+
+    @Test
+    fun `lists that change nothing do not read the mentions`() = myWorkWorld {
+        appear()
+        val before = count("mentions")
+        repeat(5) { readChats() }
+        assertEquals(before, count("mentions"))
+    }
+
+    @Test
+    fun `a workspace that opens during a limit offers to try again`() = myWorkWorld {
+        appear()
+        fail("mentions", httpError(429))
+        mentioned.openList("team")
+        now()
+        isMember = false
+        scope.launchCatching { conversations.members("team") }
+        now()
+        isMember = true
+        readChats()
+        assertFalse(list!!.isClosed)
+        assertNull(numbers())
+        assertTrue("it says so", list!!.failed)
+        assertFalse(list!!.loading)
+        later(20_000)
+        assertEquals(listOf(3, 2, 1), numbers())
+        assertFalse(list!!.failed)
+    }
+
+    @Test
+    fun `a project that is new in the list brings its mentions`() = myWorkWorld(connected = false) {
+        joined -= "WEB"
+        readChats()
+        appear()
+        assertEquals(listOf(3, 2), numbers())
+        joined += "WEB"
+        readChats()
+        assertEquals(listOf(3, 2, 1), numbers())
+    }
 }

@@ -1,5 +1,11 @@
 package app.mobile
 
+import java.util.UUID
+import app.mobile.tasks.base
+import app.mobile.tasks.TaskFieldValue
+import app.mobile.tasks.TaskField
+import app.mobile.tasks.Place
+import app.mobile.tasks.NewTaskContent
 import app.mobile.tasks.TaskFailure
 import app.mobile.tasks.TaskRoute
 import java.net.UnknownHostException
@@ -378,5 +384,112 @@ class MyTasksTest {
         assertEquals(listOf("CORE-1", "WEB-2"), keys())
         releaseFirst("mine")
         assertEquals(listOf("CORE-1", "WEB-2"), keys())
+    }
+
+    /** The card of WEB is asked for, my tasks are asked for after it and answered first, and then the card is refused. */
+    private suspend fun MyWorkWorld.refuseLate(isStillIn: Boolean, before: () -> Unit = {}) {
+        appear()
+        held += "card WEB-1"
+        joined -= "WEB"
+        tasks.readCard("team", TaskRoute("WEB", "WEB-1"))
+        now()
+        joined += "WEB"
+        tasks.readMine("team")
+        now()
+        if (!isStillIn) joined -= "WEB"
+        held += listOf("mine", "mentions")
+        before()
+        release("card WEB-1")
+    }
+
+    @Test
+    fun `a refusal older than the last answer takes the rows until a later answer`() = myWorkWorld {
+        refuseLate(isStillIn = false)
+        assertEquals(listOf("CORE-1"), keys())
+        assertEquals(listOf(3, 2), numbers())
+        release("mine")
+        release("mentions")
+        later(600_000)
+        assertEquals(listOf("CORE-1"), keys())
+        assertEquals(listOf(3, 2), numbers())
+    }
+
+    @Test
+    fun `after such a refusal a project that is still the reader's comes back by itself`() = myWorkWorld {
+        refuseLate(isStillIn = true)
+        assertEquals(listOf("CORE-1"), keys())
+        assertEquals(listOf(3, 2), numbers())
+        val asked = count("mine") + count("mentions")
+        release("mine")
+        release("mentions")
+        later(600_000)
+        assertEquals(all, keys())
+        assertEquals(listOf(3, 2, 1), numbers())
+        assertTrue("${count("mine") + count("mentions") - asked} more reads", count("mine") + count("mentions") - asked <= 2)
+    }
+
+    @Test
+    fun `after such a refusal a failed read says that rows are missing`() = myWorkWorld {
+        refuseLate(isStillIn = true) { fail("mine", httpError(503)) }
+        release("mine")
+        assertEquals(listOf("CORE-1"), keys())
+        assertEquals(TaskFailure.UNAVAILABLE, mine!!.failure)
+    }
+
+    @Test
+    fun `the code of the workspace on a list, a card or the choices closes it at once`() {
+        for (name in listOf("card", "list", "choices")) myWorkWorld {
+            appear()
+            held += listOf("mine", "mentions", "projects", "members", "directs")
+            isMember = false
+            when (name) {
+                "card" -> tasks.readCard("team", TaskRoute("WEB", "WEB-1"))
+                "list" -> tasks.readList("team", "WEB")
+                else -> tasks.readChoices("team", "WEB")
+            }
+            now()
+            assertTrue(name, tasks.current(signIn, "team").isRefused)
+            assertNull(name, keys())
+            assertNull(name, numbers())
+            assertTrue(name, list!!.isClosed)
+        }
+    }
+
+    @Test
+    fun `a card that is refused with the workspace is not asked for again by itself`() = myWorkWorld {
+        appear()
+        isMember = false
+        tasks.show("team", TaskRoute("WEB", "WEB-1"))
+        tasks.readCard("team", TaskRoute("WEB", "WEB-1"))
+        later(1_000)
+        assertEquals(1, count("card WEB-1"))
+        isMember = true
+        readChats()
+        later(1_000)
+        assertEquals("once the workspace is open", 2, count("card WEB-1"))
+        assertEquals(all, keys())
+    }
+
+    @Test
+    fun `the code of the workspace on a new task or a save closes it at once, and typed text stays`() {
+        for (name in listOf("create", "save")) myWorkWorld {
+            val route = TaskRoute("WEB", "WEB-1")
+            appear()
+            tasks.readCard("team", route)
+            now()
+            held += listOf("mine", "mentions", "projects", "members", "directs")
+            isMember = false
+            val mine = tasks.unsaved(Place(signIn, "team"))!!
+            if (name == "create") {
+                scope.launchCatching { tasks.create(signIn, "team", NewTaskContent("WEB", "t", ""), UUID.randomUUID()) }
+            } else {
+                assertTrue(mine.save(route, TaskFieldValue.Title("typed"), tasks.current(signIn, "team").item(route)!!.base(TaskField.TITLE)))
+            }
+            now()
+            assertEquals(1, asked.count { it.name.startsWith(name) })
+            assertTrue(name, tasks.current(signIn, "team").isRefused)
+            assertNull(name, numbers())
+            if (name == "save") assertEquals(TaskFieldValue.Title("typed"), mine.drafts["WEB-1"]?.get(TaskField.TITLE)?.value)
+        }
     }
 }

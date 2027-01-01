@@ -117,6 +117,9 @@ class MentionRepository @Inject constructor(
         /** The projects of the channels, as the lists named them last: a channel that is lost is in none. */
         val projects = mutableMapOf<String, String>()
 
+        /** [TaskRepository.returnsOf] that is dealt with here. */
+        var returns = 0L
+
         /** Closed channels that lost rows here: the list is read once they are open again. */
         val cut = mutableSetOf<String>()
 
@@ -159,7 +162,7 @@ class MentionRepository @Inject constructor(
 
     init {
         scope.launch {
-            combine(ledger.changes, plaques.changes, closed.workspaces, tasks?.losses ?: flowOf(0L), signIns.changes) { _, _, _, _, _ -> }.collect { change {} }
+            combine(ledger.changes, plaques.changes, closed.workspaces, tasks?.accessChanges ?: flowOf(0L), signIns.changes) { _, _, _, _, _ -> }.collect { change {} }
         }
         scope.launch { messages.answers.collect { if (it.deleted) it.id?.let(::noteDeleted) } }
         scope.launch { slugs.collectLatest { if (it != null) followProjects(it) } }
@@ -225,6 +228,12 @@ class MentionRepository @Inject constructor(
             list.cut += shut
             // Closed by a project or a list: it may have been the reader's again by then.
             if (others.isNotEmpty()) wantList()
+        }
+        // Nothing else tells that there are mentions of its channels again.
+        val returns = tasks?.returnsOf(list.slug) ?: 0
+        if (returns > list.returns) {
+            list.returns = returns
+            wantList()
         }
         val back = list.cut.filterNot(ledger::isRefused)
         if (back.isNotEmpty()) {
@@ -293,7 +302,7 @@ class MentionRepository @Inject constructor(
     private fun enter(slug: String?) {
         if (slug == listing?.slug) return
         listing?.reading = null
-        listing = slug?.let(::Listing)
+        listing = slug?.let(::Listing)?.also { it.returns = tasks?.returnsOf(it.slug) ?: 0 }
         slugs.value = slug
     }
 
@@ -481,7 +490,8 @@ class MentionRepository @Inject constructor(
                 mentions = if (this.rows == null || isClosed) null else open.map { it.mention },
                 // During a pause nothing is on its way: the reader can ask themselves.
                 loading = reading?.isOlder == false || ((isWanted || isAsked) && pauses.isEmpty()),
-                failed = failed,
+                // Also when nothing was read yet and the read has to wait for a pause.
+                failed = failed || (this.rows == null && reading == null && isWanted && pauses.isNotEmpty()),
                 hasOlder = cursor != null,
                 loadingOlder = reading?.isOlder == true || isOlderWanted,
                 olderFailed = olderFailed,

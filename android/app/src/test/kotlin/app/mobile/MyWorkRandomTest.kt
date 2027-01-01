@@ -20,9 +20,10 @@ class MyWorkRandomTest {
         var isClosed = false
 
         fun refuse(at: Long, now: Long) {
+            // It counts from when it was heard, also when the reader was let in by something asked later.
+            heard = now
             if (!always && !isClosed && at <= admitted) return
             isClosed = true
-            heard = now
         }
 
         fun admit(at: Long) {
@@ -69,8 +70,7 @@ class MyWorkRandomTest {
             fun ofProject(key: String) = if ("\"code\"" in code && "auth." !in code) model.projects.getValue(key).refuse(at, now) else if (error == null) model.projects.getValue(key).admit(at) else Unit
             when {
                 owners.any { (from, _) -> from > at } -> Unit
-                // To a request in a project it is a word about the project: the list of projects, which is read then, tells of the workspace.
-                "workspace.not_found" in code && !name.startsWith("tasks ") && !name.startsWith("card ") -> model.workspace.refuse(at, now)
+                "workspace.not_found" in code -> model.workspace.refuse(at, now)
                 "channel.not_found" in code -> model.channels[name.substringAfter(' ')] = now
                 name == "projects" && error == null && at >= model.listedAt -> {
                     model.listedAt = at
@@ -80,6 +80,8 @@ class MyWorkRandomTest {
                     for ((key, gate) in model.projects) if (key in joined) gate.admit(at) else gate.refuse(at, now)
                 }
                 name.startsWith("tasks ") -> ofProject(name.substringAfter(' '))
+                // They let nobody in.
+                name.startsWith("choices ") -> if (error != null) ofProject(name.substringAfter(' '))
                 name.startsWith("card ") -> ofProject(name.substringAfter(' ').substringBefore('-'))
                 name == "mine" && error == null -> {
                     @Suppress("UNCHECKED_CAST")
@@ -158,7 +160,7 @@ class MyWorkRandomTest {
                 13 -> mentioned.openList(here).also { isShown = true }
                 14, 15 -> mentioned.loadOlder()
                 16 -> tasks.readCard(here.takeIf { it == "team" } ?: return@repeat, TaskRoute("WEB", "WEB-1"))
-                17 -> tasks.readList(here.takeIf { it == "team" } ?: return@repeat, "CORE")
+                17 -> if (random.nextInt(3) == 0) tasks.readChoices(here.takeIf { it == "team" } ?: return@repeat, "WEB") else tasks.readList(here.takeIf { it == "team" } ?: return@repeat, "CORE")
                 18 -> scope.launchCatching { conversations.refresh("team") }
                 19 -> scope.launchCatching { conversations.members("team") }
                 20 -> scope.launchCatching { messages.refreshLatest("${idOf(projectOf.keys.random(random))}") }

@@ -146,6 +146,10 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
     val tasksApi = FakeTasksApi().apply {
         mine = { slug -> if (slug != "team") emptyList() else answer("mine") { enter(); tasksOf.filter { it.project.key in joined }.toList() } }
         list = { _, key -> answer("tasks $key") { enter(key); listOf(task(project = key)) } }
+        columns = { key -> answer("choices $key") { enter(key); listOf(column("To do")) } }
+        people = { key -> answer("choices $key") { enter(key); listOf(person("Ada")) } }
+        create = { _, key, request -> answer("create $key") { enter(key); task(project = key, number = 9, title = request.title) } }
+        update = { _, taskKey, _ -> answer("save $taskKey") { enter(taskKey.substringBefore('-')); task(project = taskKey.substringBefore('-'), version = 2) } }
         byKey = { _, key, taskKey -> answer("card $taskKey") { enter(key); if (tasksOf.none { it.key == taskKey }) throw httpError(404, """{"code":"task.not_found"}"""); task(project = key, number = taskKey.substringAfter('-').toInt()) } }
     }
     private val mentionsApi = object : MentionsApi {

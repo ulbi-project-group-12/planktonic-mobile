@@ -348,10 +348,13 @@ class TaskRepository @Inject constructor(
     /** Reads the reader's tasks of all projects, because they ask for them. */
     fun readMine(slug: String): Job? = signIns.current?.let { store(it, slug).readMine() }
 
-    private val lossesState = MutableStateFlow(0L)
+    private val accessState = MutableStateFlow(0L)
 
-    /** Grows with every refusal of a project, whoever heard it, and with every list of the projects. */
-    val losses: StateFlow<Long> = lossesState.asStateFlow()
+    /** Grows when [lostAt] or [returnsOf] may say something else, whoever heard it. */
+    val accessChanges: StateFlow<Long> = accessState.asStateFlow()
+
+    /** How often a project that was lost, or that an earlier list lacked, let the reader in again: what was read before then may miss something of it. */
+    fun returnsOf(slug: String): Long = access(slug)?.let { kept -> synchronized(kept.lock) { kept.returns } } ?: 0
 
     /**
      * What was asked for up to this moment, by [asking], says nothing of the project any more. With null, of a project nobody can name: any that was
@@ -408,14 +411,19 @@ class TaskRepository @Inject constructor(
      * The server refused the workspace to a request that went out at [askedAt], whatever it was for (UL-1095). The one place
      * where such a word goes: whoever hears it calls this in a write, see [hearingWorkspace].
      */
-    suspend fun closeWorkspace(slug: String, askedAt: Long) {
-        if (workspaceRefused(slug, askedAt)) onWorkspaceRefused(slug)
+    suspend fun closeWorkspace(slug: String, askedAt: Long) = closeWorkspace(slug, askedAt, null)
+
+    /** [by]: the read of the tasks that was refused, which is not asked again by itself. */
+    private suspend fun closeWorkspace(slug: String, askedAt: Long, by: TaskRead?) {
+        if (workspaceRefused(slug, askedAt, by)) onWorkspaceRefused(slug)
     }
 
     /** The part of the tasks. It closes whenever it was asked for (UL-1100). False without a sign-in. */
-    fun workspaceRefused(slug: String, askedAt: Long): Boolean {
+    fun workspaceRefused(slug: String, askedAt: Long): Boolean = workspaceRefused(slug, askedAt, null)
+
+    private fun workspaceRefused(slug: String, askedAt: Long, by: TaskRead?): Boolean {
         val kept = access(slug) ?: return false
-        synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt) }
+        synchronized(kept.lock) { kept.workspaceRefusedLocked(askedAt, by) }
         return true
     }
 
@@ -476,7 +484,8 @@ class TaskRepository @Inject constructor(
                 }
             }
         } catch (error: HttpException) {
-            projectLossOf(error)?.let { write { projectRefused(slug, content.projectKey, it, askedAt) } }
+            if (error.namesNoWorkspace()) write { closeWorkspace(slug, askedAt) }
+            else projectLossOf(error)?.let { write { projectRefused(slug, content.projectKey, it, askedAt) } }
             throw error
         }
         val item = TaskItem(answer)
@@ -489,11 +498,11 @@ class TaskRepository @Inject constructor(
         places.getOrPut(Place(signIn, slug)) { newStore(Place(signIn, slug)) }
     }
 
-    private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope, unsavedLocked(place), plaques, { askedAt -> closeWorkspace(place.slug, askedAt) }) { reloads.trySend(Unit) }
+    private fun newStore(place: Place) = WorkspaceTaskStore(place, tasksApi, signIns, scope, unsavedLocked(place), plaques, { askedAt, by -> closeWorkspace(place.slug, askedAt, by) }) { reloads.trySend(Unit) }
 
     /** Its requests are never repeated by the network stack: "never left" has to mean it. */
     private fun unsavedLocked(place: Place) = unsaved.getOrPut(place) {
-        UnsavedTasks(place, singleShotApi, signIns, scope, plaques, onLoss = { lossesState.update { it + 1 } }) { kept ->
+        UnsavedTasks(place, singleShotApi, signIns, scope, plaques, onAccess = { accessState.update { it + 1 } }, closeWorkspace = { closeWorkspace(place.slug, it) }) { kept ->
             texts.update { if (kept.isEmpty()) it - place else it + (place to kept) }
         }
     }
@@ -518,7 +527,7 @@ class WorkspaceTaskStore internal constructor(
     private val scope: CoroutineScope,
     private val unsaved: UnsavedTasks,
     private val plaques: TaskPlaques,
-    private val closeWorkspace: suspend (askedAt: Long) -> Unit,
+    private val closeWorkspace: suspend (askedAt: Long, by: TaskRead) -> Unit,
     private val projectsReload: () -> Unit,
 ) {
     /** Shared with what is not saved, and so with the other stores of this workspace. */
@@ -699,10 +708,10 @@ class WorkspaceTaskStore internal constructor(
         if (!retired) mutableState.value = mutableState.value.run { copy(mine = change(mine ?: MyTasks())) }
     }
 
-    /** By itself, so not without end. Whoever waits for it is told when it does not go out. */
+    /** By itself, so not without end. The reader is told when it does not go out: rows may be missing. */
     private fun rereadMineLocked() {
         if (!isMineShown) return
-        if (mayReadLocked(MINE)) startMineLocked() else mineLocked { if (it.items == null && !it.loading) it.copy(failure = TaskFailure.UNAVAILABLE) else it }
+        if (mayReadLocked(MINE)) startMineLocked() else mineLocked { if (it.loading) it else it.copy(failure = TaskFailure.UNAVAILABLE) }
     }
 
     /** The rows that [isLost] names go. Whether nothing is left, the next read says. */
@@ -746,7 +755,7 @@ class WorkspaceTaskStore internal constructor(
                             askedIn[TaskRead.MineRead] = ANSWERED
                             if (!isRefusal && isSameLocked(WORKSPACE, epoch)) mineLocked { it.copy(failure = TaskFailure.of(error)) }
                         }
-                        if (isRefusal) closeWorkspace(askedAt)
+                        if (isRefusal) closeWorkspace(askedAt, TaskRead.MineRead)
                     }
                 }
             } catch (_: SignInChangedException) {
@@ -788,13 +797,12 @@ class WorkspaceTaskStore internal constructor(
             else -> open
         }
         val asks = reads.isNotEmpty() && mayReadLocked(projectKey)
-        // Which of the two is so, a new read says.
-        if (heard == TaskAccess.Heard.OUTDATED && mutableState.value.mine?.items.orEmpty().any { it.projectKey == projectKey }) rereadMineLocked()
+        // Also when nothing closes: which of the two is so, a new read says, and until then its tasks do not show here.
+        cutMineLocked { it.projectKey == projectKey }
         if (heard != TaskAccess.Heard.OUTDATED) {
             if (by != null) refusedReads += projectKey
             if (isAgain && (by is TaskRead.ColumnsRead || by is TaskRead.PeopleRead)) refusedChoices += by
             dropLocked(projectKey, access.block(projectKey).takeIf { isSaid || !asks })
-            cutMineLocked { it.projectKey == projectKey }
         }
         if (asks) reads.forEach(::start)
         if (loss == TaskFailure.PROJECT_GONE && heard != TaskAccess.Heard.OUTDATED) {
@@ -802,8 +810,9 @@ class WorkspaceTaskStore internal constructor(
         }
     }
 
-    internal fun workspaceHeardLocked(heard: TaskAccess.Heard) {
-        val open = openProjectsLocked().flatMap(::openReadsLocked)
+    /** [by]: the read that was refused. It would only be refused again; the lists of the chats tell of the return, and then it is read. */
+    internal fun workspaceHeardLocked(heard: TaskAccess.Heard, by: TaskRead? = null) {
+        val open = openProjectsLocked().flatMap(::openReadsLocked) - setOfNotNull(by)
         val reads = if (heard == TaskAccess.Heard.STILL_CLOSED) open.filter { it in reading } else open
         val value = mutableState.value
         mutableState.value = value.copy(
@@ -1050,6 +1059,7 @@ class WorkspaceTaskStore internal constructor(
         val projectKey = read.projectKey
         val (epoch, askedAt) = leave(read)
         var loss: TaskFailure? = null
+        var isWorkspaceGone = false
         try {
             val change: (TaskChoices<T>) -> TaskChoices<T> = try {
                 val items = signIns.bound(place.signIn) { tasksApi { ask(place.slug) } };
@@ -1060,7 +1070,8 @@ class WorkspaceTaskStore internal constructor(
                 throw over
             } catch (error: Exception) {
                 val failure = TaskFailure.of(error)
-                loss = projectLossOf(error);
+                isWorkspaceGone = error.namesNoWorkspace()
+                loss = projectLossOf(error).takeUnless { isWorkspaceGone };
                 { TaskChoices(if (failure.isLoss) null else it.items, failure) }
             }
             signIns.bound(place.signIn) {
@@ -1071,6 +1082,7 @@ class WorkspaceTaskStore internal constructor(
                         askedIn[read] = ANSWERED
                         loss?.let { unsaved.projectRefusedLocked(projectKey, it, askedAt, by = read) }
                     }
+                    if (isWorkspaceGone) closeWorkspace(askedAt, read)
                 }
             }
         } catch (_: SignInChangedException) {
@@ -1119,10 +1131,13 @@ class WorkspaceTaskStore internal constructor(
             try {
                 signIns.bound(place.signIn) {
                     write {
+                        val isWorkspaceGone = error.namesNoWorkspace()
                         synchronized(lock) {
                             val loss = projectLossOf(error)
                             askedIn[read] = ANSWERED
-                            if (loss != null) {
+                            if (isWorkspaceGone) {
+                                // Below.
+                            } else if (loss != null) {
                                 // Also when the answer is not used any more: the reader is out all the same.
                                 unsaved.projectRefusedLocked(projectKey, loss, askedAt, by = read)
                             } else if (isSameLocked(projectKey, epoch) && mutableState.value.lists[projectKey]?.failure?.isLoss != true) {
@@ -1134,6 +1149,7 @@ class WorkspaceTaskStore internal constructor(
                                 )
                             }
                         }
+                        if (isWorkspaceGone) closeWorkspace(askedAt, read)
                     }
                 }
             } catch (_: SignInChangedException) {
@@ -1192,6 +1208,7 @@ class WorkspaceTaskStore internal constructor(
             try {
                 signIns.bound(place.signIn) {
                     write {
+                        val isWorkspaceGone = error.namesNoWorkspace()
                         synchronized(lock) {
                             val failure = TaskFailure.of(error)
                             if (failure.isLoss) cardRefusals[route.taskKey] = ask
@@ -1201,7 +1218,7 @@ class WorkspaceTaskStore internal constructor(
                             if (loss != null) {
                                 val value = mutableState.value
                                 if (route.taskKey !in value.cards && !retired) mutableState.value = value.copy(cards = value.cards + (route.taskKey to TaskCardState()))
-                                unsaved.projectRefusedLocked(route.projectKey, loss, askedAt, by = read)
+                                if (!isWorkspaceGone) unsaved.projectRefusedLocked(route.projectKey, loss, askedAt, by = read)
                             } else if (isSameLocked(route.projectKey, epoch)) {
                                 val value = mutableState.value
                                 when {
@@ -1216,6 +1233,7 @@ class WorkspaceTaskStore internal constructor(
                                 }
                             }
                         }
+                        if (isWorkspaceGone) closeWorkspace(askedAt, read)
                     }
                 }
             } catch (_: SignInChangedException) {

@@ -116,7 +116,8 @@ class UnsavedTasks internal constructor(
     private val signIns: SignIns,
     private val scope: CoroutineScope,
     private val plaques: TaskPlaques,
-    private val onLoss: () -> Unit,
+    private val onAccess: () -> Unit,
+    private val closeWorkspace: suspend (askedAt: Long) -> Unit,
     private val onTexts: (List<UnsavedText>) -> Unit,
 ) {
     internal val lock = Any()
@@ -192,11 +193,11 @@ class UnsavedTasks internal constructor(
     // What was refused, by whatever request, under [lock]
 
     /** See [TaskRepository.workspaceRefused]. */
-    internal fun workspaceRefusedLocked(askedAt: Long): TaskAccess.Heard {
+    internal fun workspaceRefusedLocked(askedAt: Long, by: TaskRead? = null): TaskAccess.Heard {
         val heard = access.refuseWorkspace(askedAt)
         plaques.loseAll(place.slug)
         refuseLocked { true }
-        store?.workspaceHeardLocked(heard)
+        store?.workspaceHeardLocked(heard, by)
         return heard
     }
 
@@ -219,8 +220,10 @@ class UnsavedTasks internal constructor(
         if (heard != TaskAccess.Heard.OUTDATED) {
             if (!plaquesKnow) plaques.lose(place.slug, projectKey)
             refuseLocked(kept) { it.startsWith("$projectKey-") }
-            onLoss()
         }
+        inside -= projectKey
+        outside += projectKey
+        onAccess()
         store?.projectHeardLocked(projectKey, heard, loss, by, isSaid, listsFollow)
         return heard
     }
@@ -237,6 +240,7 @@ class UnsavedTasks internal constructor(
         val isBack = access.admit(projectKey, askedAt)
         if (isWorkspaceBack) plaques.regain(place.slug)
         if (isWorkspaceBack || isBack) store?.openedLocked(if (isWorkspaceBack) null else setOf(projectKey))
+        enterLocked(setOf(projectKey))
     }
 
     /** "My work" (UL-661), asked for at [askedAt], has tasks of these projects: the server names only those the reader is in. */
@@ -245,6 +249,25 @@ class UnsavedTasks internal constructor(
         val opened = projectKeys.filterTo(mutableSetOf()) { access.admit(it, askedAt) }
         if (isWorkspaceBack) plaques.regain(place.slug)
         if (isWorkspaceBack || opened.isNotEmpty()) store?.openedLocked(if (isWorkspaceBack) null else opened, by = TaskRead.MineRead)
+        enterLocked(projectKeys)
+    }
+
+    /** The projects that an answer let the reader into since they were last lost, and those that were lost and have not let them in since. */
+    private val inside = mutableSetOf<String>()
+    private val outside = mutableSetOf<String>()
+
+    /** See [TaskRepository.returnsOf]. */
+    internal var returns = 0L
+        private set
+
+    /** An answer let the reader into [projectKeys]. With [isNews] a project that nobody knew of counts as one that came back. */
+    private fun enterLocked(projectKeys: Set<String>, isNews: Boolean = false) {
+        val entered = projectKeys.filter { it !in inside && access.block(it) == null }
+        inside += entered
+        if (entered.none { isNews || it in outside }) return
+        outside -= entered.toSet()
+        returns += 1
+        onAccess()
     }
 
     /** The projects the reader is in, by the last list of them, which was heard at [listHeardAt]. */
@@ -266,6 +289,7 @@ class UnsavedTasks internal constructor(
         listedAt = askedAt
         // One that is back: what was asked for before it was missed says nothing of it all the same.
         for (projectKey in joined - joinedOfList) missedAt[projectKey] = listHeardAt
+        val isFirst = listHeardAt == 0L
         joinedOfList = joined
         listHeardAt = plaques.asking()
         val isWorkspaceBack = access.admitWorkspace(askedAt)
@@ -278,7 +302,8 @@ class UnsavedTasks internal constructor(
         }
         val opened = joined.filterTo(mutableSetOf()) { access.admit(it, askedAt) }
         store?.openedLocked(if (isWorkspaceBack) null else opened, listed = joined)
-        onLoss()
+        enterLocked(joined, isNews = !isFirst)
+        onAccess()
     }
 
     /** A draft that is there already began with this text, or is newer. */
@@ -417,7 +442,12 @@ class UnsavedTasks internal constructor(
                         Result.failure(error)
                     }
                 }
-                isRepeat = signIns.bound(place.signIn) { write { synchronized(lock) { takeLocked(route, field, save, answer, askedAt) } } }
+                isRepeat = signIns.bound(place.signIn) { write {
+                        // First: the body of the answer can be read once.
+                        val isWorkspaceGone = answer.exceptionOrNull()?.namesNoWorkspace() == true
+                        synchronized(lock) { takeLocked(route, field, save, answer, askedAt) }.also { if (isWorkspaceGone) closeWorkspace(askedAt) }
+                    }
+                }
             } while (isRepeat)
         } catch (_: SignInChangedException) {
         }
