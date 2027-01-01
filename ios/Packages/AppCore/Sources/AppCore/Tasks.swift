@@ -344,7 +344,7 @@ public final class TaskStore {
         projects: Set<String>, joined: Set<String>, channels: Set<String>, lost: Set<String>, askedAt: Int, answeredAt: Int
     ) {
         dropSources(of: lost)
-        let before = listing.joined
+        let (before, isFirst) = (listing.joined, listing.askedAt == 0)
         listing = (joined, askedAt)
         // Those asked for here are a part of the round that asked for them, or it could go on without end.
         if ownLists == 0 { begin() }
@@ -353,10 +353,12 @@ public final class TaskStore {
             askAnew(project, reason: projects.contains(project) ? .forbidden : .projectGone, byLists: true)
         }
         let back = unsaved.closed.filter { joined.contains($0.key) && $0.value.heardAt < askedAt }.keys
+        // Of the first lists nothing is new.
+        let bringsProjects = !back.isEmpty || !isFirst && !joined.isSubset(of: before)
         for project in back { _ = unsaved.open(project) }
         // Also what is empty because its read failed for a reason of its own.
         if !letIn(askedAt: askedAt) { for project in joined where unsaved.closed[project] == nil { readMissing(of: project) } }
-        myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
+        myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt, bringsProjects: bringsProjects)
     }
 
     /// The server refused the workspace to a request asked for at [askedAt]: to the lists, or to any other read of it.
@@ -432,7 +434,7 @@ public final class TaskStore {
         guard isLive else { return }
         if isOutdated(projectKey, askedAt: askedAt) {
             if unsaved.closed[projectKey] == nil { read(projectKey) }
-            return
+            return doubt(projectKey)
         }
         askAnew(projectKey, reason: failure, askedAt: askedAt)
         rechecked.insert(projectKey)
@@ -448,13 +450,42 @@ public final class TaskStore {
     /// asked for. It still says that the reader is out of the project, unless something asked later let them in. The
     /// project can be open all the same, when only the task was lost.
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
-        guard isLive, failure.isLoss, failure != .taskGone, !isOutdated(projectKey, askedAt: askedAt) else { return }
-        guard block(of: projectKey) != nil else { return projectRefused(projectKey, failure, askedAt: askedAt) }
+        guard isLive, failure.isLoss, failure != .taskGone else { return }
+        guard isOutdated(projectKey, askedAt: askedAt) || block(of: projectKey) != nil else {
+            return projectRefused(projectKey, failure, askedAt: askedAt)
+        }
+        doubt(projectKey)
+        guard !isOutdated(projectKey, askedAt: askedAt) else { return }
         guard unsaved.shut(projectKey, reason: failure, askedAt: askedAt) else { return }
         // A read that is out was asked before this was heard: it does not take it back. The card asks for the pickers anew.
         epochs[projectKey, default: 0] += 1
         columns[projectKey] = refusedAgain(columns[projectKey], projectKey)
         people[projectKey] = refusedAgain(people[projectKey], projectKey)
+    }
+
+    /// A refusal of the project was heard that does not close it here, as something asked later let the reader in, or is
+    /// closed already. Of two answers nobody knows which one the server gave last: "My work", which may be all there is of
+    /// the project, shows its rows again from a later answer only (UL-1111). The caller has started the project's reads.
+    private func doubt(_ projectKey: String) {
+        myWork.projectLost(projectKey, rereads: false)
+        readMyWork(after: projectKey)
+    }
+
+    /// True when the server refused the whole workspace to a request about a part of it: that closes all of it, also if
+    /// the request was of an earlier visit.
+    func isOfWorkspace(_ error: any Error, askedAt: Int) -> Bool {
+        guard ChannelDirectory.namesWorkspace(error) else { return false }
+        directory?.workspaceRefused(to: ticket, askedAt: askedAt)
+        return true
+    }
+
+    /// The same of a read of this store. Of a workspace that is known to be refused it has told what it can, and ends: each
+    /// such word has the other reads asked again, and they would go round.
+    private func isOfWorkspace(_ error: any Error, askedAt: Int, by read: Read) -> Bool {
+        let wasRefused = isRefused
+        guard isOfWorkspace(error, askedAt: askedAt) else { return false }
+        if wasRefused { wanted.remove(read) }
+        return true
     }
 
     /// Whether the reader was let into the project by an answer to a question asked after [askedAt].
@@ -467,6 +498,7 @@ public final class TaskStore {
         readAt[projectKey] = max(readAt[projectKey, default: 0], askedAt)
         let wasClosed = unsaved.open(projectKey)
         if !letIn(askedAt: askedAt), wasClosed { readMissing(of: projectKey) }
+        if wasClosed { myWork.refreshIfOpened() }
     }
 
     /// The reader lost these channels (lowercased ids), by an event or by leaving them.
@@ -733,12 +765,12 @@ public final class TaskStore {
         case .list(let projectKey): await performList(projectKey)
         case .card(let route): await performCard(route)
         case .columns(let projectKey):
-            await performChoices(projectKey, \.columns) {
+            await performChoices(projectKey, \.columns, by: read) {
                 try await $0.boardColumnList(path: .init(slug: $1, key: projectKey)).ok.body.json
                     .map { TaskColumn(id: $0.id, name: $0.name, category: $0.category) }
             }
         case .people(let projectKey):
-            await performChoices(projectKey, \.people) {
+            await performChoices(projectKey, \.people, by: read) {
                 try await $0.taskListAssignees(path: .init(slug: $1, key: projectKey)).ok.body.json
                     .map { TaskPerson(id: $0.id, name: $0.name) }
             }
@@ -781,6 +813,7 @@ public final class TaskStore {
             listReadAt[projectKey] = askedAt
             letIn(to: projectKey, askedAt: askedAt)
         } catch {
+            if isOfWorkspace(error, askedAt: askedAt, by: .list(projectKey)) { return }
             guard isSame(projectKey, epoch) else {
                 refusedLate(projectKey, TaskFailure(error), askedAt: askedAt)
                 return askAgain(projectKey)
@@ -788,7 +821,10 @@ public final class TaskStore {
             let failure = TaskFailure(error)
             if failure.isLoss {
                 // The card was read later than this was asked.
-                if isOutdated(projectKey, askedAt: askedAt) { wanted.insert(.list(projectKey)) } else {
+                if isOutdated(projectKey, askedAt: askedAt) {
+                    wanted.insert(.list(projectKey))
+                    doubt(projectKey)
+                } else {
                     drop(projectKey, failure: failure, askedAt: askedAt)
                 }
             } else if lists[projectKey]?.failure?.isLoss != true {
@@ -852,6 +888,7 @@ public final class TaskStore {
             letIn(to: route.projectKey, askedAt: askedAt)
             if isShown(route) { readMissingChoices(route.projectKey) }
         } catch {
+            if isOfWorkspace(error, askedAt: askedAt, by: .card(route)) { return }
             guard isSame(route.projectKey, epoch) else {
                 let failure = TaskFailure(error)
                 refusedLate(route.projectKey, failure, askedAt: askedAt)
@@ -866,6 +903,7 @@ public final class TaskStore {
             switch TaskFailure(error) {
             case let failure where failure.isLoss && failure != .taskGone && isOutdated(route.projectKey, askedAt: askedAt):
                 wanted.insert(.card(route))
+                doubt(route.projectKey)
             case let failure where failure.isLoss:
                 let hadRows = lists[route.projectKey]?.items != nil
                 takeAway(route, failure, askedAt: askedAt)
@@ -925,7 +963,7 @@ public final class TaskStore {
     }
 
     private func performChoices<Value>(
-        _ projectKey: String, _ choices: ReferenceWritableKeyPath<TaskStore, [String: TaskChoices<Value>]>,
+        _ projectKey: String, _ choices: ReferenceWritableKeyPath<TaskStore, [String: TaskChoices<Value>]>, by read: Read,
         ask: (Client, String) async throws -> [Value]
     ) async {
         guard isLive else { return }
@@ -937,6 +975,11 @@ public final class TaskStore {
             self[keyPath: choices][projectKey] = TaskChoices(items: items)
             letIn(to: projectKey, askedAt: askedAt)
         } catch {
+            if isOfWorkspace(error, askedAt: askedAt, by: read) {
+                // Let in later: what there is of the picker stays, and the next read of a card asks for it again.
+                if !isRefused { self[keyPath: choices][projectKey]?.failure = .unavailable }
+                return
+            }
             guard isSame(projectKey, epoch) else { return refusedLate(projectKey, TaskFailure(error), askedAt: askedAt) }
             let failure = TaskFailure(error)
             if failure.isLoss { self[keyPath: choices][projectKey]?.items = nil }
@@ -1318,7 +1361,11 @@ public final class NewTask: Identifiable {
                 creation.draft = nil
             }
             attempt.failed(outcome, sending, isShown: isShown(in: navigation), now: clock.now)
-            guard store.isLive else { return false }
+            guard store.isLive else {
+                // The reader is elsewhere, or back: who shows the workspace now hears of the loss all the same.
+                if case .refused = outcome { _ = hearLoss(error, of: projectKey, askedAt: askedAt) }
+                return false
+            }
             switch outcome {
             case .keyUsed: break
             // The task may be there. Nobody waits for it.
@@ -1343,13 +1390,26 @@ public final class NewTask: Identifiable {
             failure = block == nil ? loss(of: projectKey) ?? .refused : nil
         } else if error.apiError?.code == "task.source_message_forbidden" {
             failure = .sourceGone
-        } else if let status = error.apiError?.status {
-            let loss: TaskFailure? = status == 404 ? .projectGone : status == 403 && !error.isOfAccount ? .forbidden : nil
-            failure = loss == nil ? .refused : loss == .forbidden ? .forbidden : .projectGone
-            if let loss { store.projectRefused(projectKey, loss, askedAt: askedAt) }
+        } else if error.apiError != nil {
+            switch hearLoss(error, of: projectKey, askedAt: askedAt) {
+            case nil: failure = .refused
+            case .forbidden?: failure = .forbidden
+            default: failure = .projectGone
+            }
         } else {
             failure = .offline
         }
+    }
+
+    /// What the refusal of a new task says of its project, told to the store that shows the workspace. Nil: nothing, or
+    /// it is of the whole workspace, and `block` says that one.
+    private func hearLoss(_ error: any Error, of projectKey: String, askedAt: Int) -> TaskFailure? {
+        guard !store.isOfWorkspace(error, askedAt: askedAt), let api = error.apiError,
+            api.code != "task.source_message_forbidden"
+        else { return nil }
+        let loss: TaskFailure? = api.status == 404 ? .projectGone : api.status == 403 && !error.isOfAccount ? .forbidden : nil
+        if let loss { store.unsaved.store?.projectRefused(projectKey, loss, askedAt: askedAt) }
+        return loss
     }
 
     /// The button of a notice that a task exists already. True when it opened: the sheet has nothing left to do.

@@ -52,6 +52,10 @@ private func refusal(_ status: Int) -> (Int, String) {
     (status, #"{"statusCode":\#(status),"code":"workspace.not_found","message":"No"}"#)
 }
 
+private func projectRefusal(_ status: Int) -> (Int, String) {
+    (status, #"{"statusCode":\#(status),"code":"\#(status == 403 ? "task.read_forbidden" : "project.not_found")","message":"No"}"#)
+}
+
 private actor WorkServer {
     var tasks = (200, json(taskJSON("API", 1), taskJSON("WEB", 1), taskJSON("WEB", 2)))
     var mentions = (200, pageJSON([mentionJSON(1)]))
@@ -68,7 +72,7 @@ private actor WorkServer {
     /// Of any path, without its query.
     var others: [String: (Int, String)] = [:]
     /// Of the task list of the project WEB.
-    var webTasks = refusal(404)
+    var webTasks = projectRefusal(404)
     private var held: [String: (arrived: Flag, release: Flag)] = [:]
 
     func update(_ change: @Sendable (isolated WorkServer) -> Void) { change(self) }
@@ -791,7 +795,9 @@ struct MyWorkTests {
         await gate.release.raise()
         await held.value
         #expect(await until { !store.isReading && store.shownMentions?.count == 1 })
-        #expect(await world.reads(mentionsPath) == before + 1)
+        // Once for the loss, and once for the lists that have the project all the same.
+        #expect(await until { !store.isReading && world.directory.tasks?.block(of: "WEB") == nil })
+        #expect((1...2).contains(await world.reads(mentionsPath) - before))
     }
 
     /// A read is out when the project is lost, and fails: one more is asked for what the loss has cut. None when that read
@@ -1319,7 +1325,7 @@ struct MyWorkTests {
         await world.server.update { $0.mentions = (200, pageJSON([mentionJSON(1, channelID: other)])) }
         let store = try await world.opened()
         let tasks = try #require(world.directory.tasks)
-        let refused = refusal(status)
+        let refused = projectRefusal(status)
         await world.server.update {
             $0.projects = ["API"]
             $0.tasks = (200, json(taskJSON("API", 1)))
@@ -1396,6 +1402,7 @@ private actor ChaosServer {
         let isEarly: Bool
         let early: (Int, String)
         let number: Int
+        let round: Int
         var end: CheckedContinuation<(Int, String), Never>
     }
 
@@ -1410,6 +1417,8 @@ private actor ChaosServer {
     var failing = 0
     var failsLists = false
     var visit = 0
+    /// Grows with each thing the test does. Requests of one round come in any order, whichever was asked first.
+    var round = 0
     var isFree = false
     private(set) var asked = 0
     private var held: [Held] = []
@@ -1447,30 +1456,54 @@ private actor ChaosServer {
         case "\(base)/projects/WEB/channels" where web:
             return (200, "[\(channels.sorted().map { channelJSON($0) }.joined(separator: ","))]")
         case _ where isAdmin && path.hasPrefix("\(base)/projects/") && path.hasSuffix("/channels"): return (200, "[]")
-        case "\(base)/projects/WEB/tasks": return web ? (200, "[]") : refusal(isAdmin ? 403 : 404)
+        case _ where path.hasPrefix("\(base)/projects/") && !path.hasSuffix("/channels"):
+            guard projects.contains(path.contains("/projects/WEB/") ? "WEB" : "API") else { return projectRefusal(isAdmin ? 403 : 404) }
+            // A new task is refused for its text, which says nothing of the project.
+            if path.hasSuffix(" POST") { return (400, #"{"statusCode":400,"code":"task.invalid","message":"No"}"#) }
+            return path.hasSuffix("-1") ? (404, #"{"statusCode":404,"code":"task.not_found","message":"No"}"#) : (200, "[]")
         case "\(base)/direct-messages": return (200, directJSON)
         case "\(base)/group-conversations": return (200, groupJSON)
-        default: return refusal(404)
+        default: return projectRefusal(404)
         }
     }
 
-    func answer(_ path: String) async -> (Int, String) {
+    func answer(_ path: String, isWrite: Bool) async -> (Int, String) {
+        let path = isWrite ? path + " POST" : path
         asked += 1
+        stopAtCap(asked)
         let number = asked
         let early = says(path, number)
         if isFree { return early }
         return await withCheckedContinuation {
-            held.append(Held(path: path, visit: visit, isEarly: number % 3 != 0, early: early, number: number, end: $0))
+            held.append(Held(path: path, visit: visit, isEarly: number % 3 != 0, early: early, number: number, round: round, end: $0))
         }
     }
 
-    /// Of the answer that went; [number] is that of its request.
-    func release(_ pick: Int, _ path: String?) -> (path: String, status: Int, visit: Int, number: Int)? {
+    struct Gone {
+        let path: String
+        let answer: (Int, String)
+        let visit: Int
+        let number: Int
+        let round: Int
+
+        var status: Int { answer.0 }
+        var isOfWorkspace: Bool { answer.1.contains("workspace.not_found") }
+        /// The project that was refused, by a request of its own.
+        var refusedProject: String? {
+            guard answer.1.contains("project.not_found") || answer.1.contains("task.read_forbidden"), !path.hasSuffix("/channels")
+            else { return nil }
+            return path.contains("/projects/WEB/") ? "WEB" : "API"
+        }
+    }
+
+    /// The answer that went, and its request.
+    func release(_ pick: Int, _ path: String?) -> Gone? {
         guard !held.isEmpty else { return nil }
         let one = held.remove(at: held.firstIndex { $0.path == path } ?? pick % held.count)
         let answer = one.isEarly || one.early.0 == 503 ? one.early : says(one.path, one.number)
         one.end.resume(returning: answer)
-        return (one.path, answer.0, one.visit, one.number)
+        round += 1
+        return Gone(path: one.path, answer: answer, visit: one.visit, number: one.number, round: one.round)
     }
 }
 
@@ -1485,6 +1518,7 @@ private final class WorkChaos {
     private let directory: ChannelDirectory
     private let realtime: RealtimeStore
     private let clock = ManualClock()
+    private let navigation = AppNavigation()
     private var store: MyWorkStore?
     private var retired: [MyWorkStore] = []
     private var visit = 0
@@ -1495,13 +1529,15 @@ private final class WorkChaos {
     private var seenLists = 0
     /// The newest request that was refused the workspace, and the newest one that nobody waits for any more.
     private var refusedNumber = 0
+    /// The rounds of them.
+    private var refusedRound = -1
     private var givenUpNumber = 0
 
     init(seed: UInt64) {
         self.seed = seed
         random = ChaosRandom(state: seed)
         let server = server
-        let session: SessionClient = client(ScriptedTransport { path, _, _ in await server.answer(path) }, tokens)
+        let session: SessionClient = client(ScriptedTransport { path, _, body in await server.answer(path, isWrite: !body.isEmpty) }, tokens)
         directory = ChannelDirectory(client: session, clock: ManualClock())
         realtime = RealtimeStore(
             apiBaseURL: configuration.apiBaseURL, directory: directory, currentUserID: { me }, token: { nil },
@@ -1545,7 +1581,7 @@ private final class WorkChaos {
         guard let store else { return [] }
         func isOld(_ number: Int, _ keys: String...) -> Bool { (keys + [""]).contains { number <= heard[$0] ?? 0 } }
         var found: [String] = []
-        for task in store.tasks ?? [] where isOld(Int(task.title)!, task.projectKey) { found.append("\(task.key) of \(task.title)") }
+        for task in store.tasks ?? [] where isOld(Int(task.title)!, task.projectKey, "tasks of \(task.projectKey)") { found.append("\(task.key) of \(task.title)") }
         for mention in store.shownMentions ?? [] {
             let number = Int(mention.excerpt.prefix { $0 != "/" })!
             let project = mention.channelID == third ? "API" : mention.channelID == direct ? "" : "WEB"
@@ -1574,30 +1610,32 @@ private final class WorkChaos {
         log.append("\(gone.path.replacingOccurrences(of: base, with: "")) \(gone.status)")
         await quiet()
         guard gone.visit == visit, let store else { return }
-        if gone.status == 404, !gone.path.contains("/projects/") {
-            note([""], before)
-            refusedNumber = max(refusedNumber, gone.number)
+        if gone.isOfWorkspace {
+            // Of a channel list it is heard once the other ones of its load have ended.
+            if !gone.path.hasSuffix("/channels") { note([""], before) }
+            (refusedNumber, refusedRound) = (max(refusedNumber, gone.number), max(refusedRound, gone.round))
         }
+        // However old its question is (UL-1111).
+        if let project = gone.refusedProject { note([project], before) }
         // A read of "My work" was let in, and all refusals are of older questions: nobody is left with "not found".
-        if gone.status == 200, gone.number > max(refusedNumber, givenUpNumber),
+        if gone.status == 200, gone.number > givenUpNumber, gone.round > refusedRound,
             [tasksPath, mentionsPath].contains(gone.path) || gone.path == olderPath && isOlderPage
         {
             #expect(!store.isRefused || store.isReading, text)
-        }
-        if gone.path.hasSuffix("/WEB/tasks"), [403, 404].contains(gone.status), directory.tasks?.lists["WEB"]?.failure?.isLoss == true {
-            note(["WEB"], before)
         }
         guard directory.listsAnswered(after: seenLists), store === directory.tasks?.myWork else { return }
         while directory.listsAnswered(after: seenLists) { seenLists += 1 }
         // The channels of a project can be not found after the project list has named it.
         let keys = directory.listedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
         let ids = directory.listedChannels.values.joined().map(\.id)
-        note(["API", "WEB"].filter { !keys.contains($0) } + [channel, other, third].filter { !ids.contains($0) }, before)
+        // For a mention its channel counts: the reader can be back in the project by the time its channels are read.
+        note(["API", "WEB"].filter { !keys.contains($0) }.map { "tasks of \($0)" } + [channel, other, third].filter { !ids.contains($0) }, before)
     }
 
     private func step() async {
         let number = await server.asked
-        switch pick(36) {
+        await server.update { $0.round += 1 }
+        switch pick(46) {
         case 0:
             let one = [channel, other][pick(2)]
             log.append("- \(one.suffix(2))")
@@ -1687,6 +1725,23 @@ private final class WorkChaos {
             tokens.save(SessionTokens(accessToken: "b\(visit)", refreshToken: "s\(visit)"))
             directory.reset()
             load()
+        case 22, 23, 24, 25, 26:
+            // Nothing of the project is opened by these.
+            let key = ["API", "WEB"][pick(2)]
+            let act = ["columns", "assignees", "card", "new task"][pick(4)]
+            log.append("\(act) of \(key)")
+            guard let tasks = directory.tasks else { break }
+            switch act {
+            case "columns": tasks.readColumns(key)
+            case "assignees": tasks.readPeople(key)
+            case "card": tasks.readCard(TaskRoute(projectKey: key, taskKey: "\(key)-1"))
+            default:
+                // Its time does not run out: a request that is given up is taken back, and has no answer.
+                let form = NewTask(store: tasks, projectKey: key, clock: ManualClock())
+                form.title = "New"
+                let navigation = navigation
+                Task { await form.submit(opening: navigation) }
+            }
         default: return await release()
         }
         await quiet()
@@ -1702,6 +1757,7 @@ private final class WorkChaos {
             log.append("admin")
             await server.update { $0.isAdmin = true }
         }
+        navigation.shows(workspace: "team")
         load()
         await quiet()
         adopt()
@@ -1767,8 +1823,10 @@ private struct ChaosRandom: RandomNumberGenerator {
 
 @MainActor
 struct MyWorkOrderTests {
-    /// 40 orders. A longer run: more parts.
+    /// More with `MYWORK_SEEDS=2000 swift test --filter MyWorkOrder`.
+    nonisolated static let seeds = ProcessInfo.processInfo.environment["MYWORK_SEEDS"].flatMap(UInt64.init) ?? 40
+
     @Test(arguments: 0..<8) func noOrderShowsWhatIsKnownToBeLost(part: UInt64) async {
-        for seed in 0..<5 { await WorkChaos(seed: part * 5 + UInt64(seed)).run() }
+        for seed in stride(from: part, to: Self.seeds, by: 8) { await WorkChaos(seed: seed).run() }
     }
 }

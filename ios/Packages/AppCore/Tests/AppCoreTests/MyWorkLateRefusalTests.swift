@@ -1,0 +1,556 @@
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import Testing
+
+@testable import AppCore
+
+private let me = "00000000-0000-4000-8000-000000000001"
+private let base = "/api/workspaces/team"
+private let projectPath = "\(base)/projects/WEB"
+private let listPath = "\(projectPath)/tasks"
+private let cardPath = "\(projectPath)/tasks/WEB-1"
+private let columnsPath = "\(projectPath)/columns"
+private let peoplePath = "\(projectPath)/assignees"
+private let channelsPath = "\(projectPath)/channels"
+private let minePath = "\(base)/my-tasks"
+private let mentionsPath = "\(base)/my-mentions"
+private let web = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
+private let webChannel = "0190f5c4-0000-7000-8000-0000000000c1"
+private let apiChannel = "0190f5c4-0000-7000-8000-0000000000c2"
+private let direct = "0190f5c4-0000-7000-8000-0000000000d1"
+private let offline = 598
+private let column = #"{"id":"0190f5c4-0000-7000-b000-000000000001","name":"To do","category":"TODO"}"#
+
+private func uuid(_ number: Int) -> String { "0190f5c4-0000-7000-a000-\(String(format: "%012d", number))" }
+
+private func refusal(_ status: Int, _ code: String) -> (Int, String) {
+    (status, #"{"statusCode":\#(status),"code":"\#(code)","message":"No"}"#)
+}
+private func ofProject(_ status: Int) -> (Int, String) {
+    refusal(status, status == 403 ? "task.read_forbidden" : "project.not_found")
+}
+private let ofWorkspace = refusal(404, "workspace.not_found")
+
+/// Two projects and a direct message: the reader has a task and a mention in each. Answers by what is true when the
+/// question comes in, and keeps the next answer of each path in `holds` until the test lets it go.
+private actor LateServer {
+    private struct Held {
+        let path: String
+        var answer: (Int, String)
+        let end: CheckedContinuation<(Int, String), Never>
+    }
+
+    /// Whether the reader is in the project WEB, and in the workspace.
+    var isIn = true
+    var isMember = true
+    /// Instead of what is true, by path. A write is "POST" (a task), "PATCH" or "CHANNEL".
+    var instead: [String: (Int, String)] = [:]
+    var holds: Set<String> = []
+    private var held: [Held] = []
+    private(set) var asked: [String] = []
+
+    func update(_ change: @Sendable (isolated LateServer) -> Void) { change(self) }
+    func count(_ path: String) -> Int { asked.count { $0 == path } }
+    func isHeld(_ path: String) -> Bool { held.contains { $0.path == path } }
+
+    private var task: String {
+        #"{"id":"\#(uuid(1))","key":"WEB-1","number":1,"title":"Fix it","description":"","status":"TODO","column":\#(column),"author":{"id":"\#(me)","name":"Ada"},"assignee":null,"version":1,"createdAt":"2026-12-10T10:00:00.000Z","priority":"LOW","dueAt":null,"blockedReason":null}"#
+    }
+    private func mine(_ project: String, _ id: Int) -> String {
+        #"{"id":"\#(uuid(id))","key":"\#(project)-1","number":1,"title":"Fix it","status":"TODO","column":\#(column),"priority":"MEDIUM","dueAt":null,"project":{"key":"\#(project)","name":"\#(project)"}}"#
+    }
+    private func mention(_ id: Int, _ channelID: String, _ type: String = "PUBLIC") -> String {
+        #"{"id":"\#(uuid(500 + id))","kind":"USER","createdAt":"2026-12-10T10:00:00.000Z","message":{"id":"\#(uuid(700 + id))","channelId":"\#(channelID)","seq":"7","threadRootId":null,"excerpt":"hi","author":{"id":"\#(me)","name":"Grace"}},"channel":{"id":"\#(channelID)","name":"general","type":"\#(type)"}}"#
+    }
+    private func channels(_ id: String) -> String {
+        #"[{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
+    }
+    private func project(_ key: String, _ id: Int) -> String {
+        #"{"id":"\#(uuid(id))","name":"\#(key)","key":"\#(key)","description":"","canCreateChannel":true}"#
+    }
+    private func list(_ rows: [String]) -> String { "[\(rows.joined(separator: ","))]" }
+
+    private func truth(_ path: String) -> (Int, String) {
+        if !path.hasPrefix(base), path.hasPrefix("/") {
+            return (200, path.hasSuffix("my-mentions") ? #"{"items":[],"nextCursor":null}"# : "[]")
+        }
+        guard isMember else { return ofWorkspace }
+        let isOfWeb = path.hasPrefix(projectPath) || !path.hasPrefix("/")
+        if isOfWeb, !isIn { return ofProject(404) }
+        switch path {
+        case "\(base)/projects": return (200, list((isIn ? [project("WEB", 801)] : []) + [project("API", 800)]))
+        case channelsPath: return (200, channels(webChannel))
+        case "\(base)/projects/API/channels": return (200, channels(apiChannel))
+        case "\(base)/direct-messages":
+            return (200, #"[{"channelId":"\#(direct)","peer":{"userId":"\#(uuid(1))","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+        case minePath: return (200, list([mine("API", 2)] + (isIn ? [mine("WEB", 1)] : [])))
+        case mentionsPath:
+            let rows = (isIn ? [mention(1, webChannel)] : []) + [mention(2, apiChannel), mention(3, direct, "DM")]
+            return (200, #"{"items":\#(list(rows)),"nextCursor":null}"#)
+        case listPath: return (200, list([task]))
+        case cardPath, "PATCH": return (200, task)
+        case columnsPath: return (200, list([column]))
+        case peoplePath: return (200, #"[{"id":"\#(me)","name":"Ada"}]"#)
+        default: return (200, "[]")
+        }
+    }
+
+    func answer(_ path: String, _ body: String) async -> (Int, String) {
+        let writes = [cardPath: "PATCH", listPath: "POST", channelsPath: "CHANNEL"]
+        let path = body.isEmpty ? String(path.prefix { $0 != "?" }) : writes[path] ?? path
+        asked.append(path)
+        stopAtCap(asked.count, limit: 400)
+        let answer = instead[path] ?? truth(path)
+        guard holds.remove(path) != nil else { return answer }
+        return await withCheckedContinuation { held.append(Held(path: path, answer: answer, end: $0)) }
+    }
+
+    /// Lets the held answer of [path] go, or says [answer] instead.
+    func release(_ path: String, as answer: (Int, String)? = nil) {
+        guard let index = held.firstIndex(where: { $0.path == path }) else {
+            Issue.record("\(path) is not held")
+            return
+        }
+        let one = held.remove(at: index)
+        one.end.resume(returning: answer ?? one.answer)
+    }
+}
+
+private struct LateTransport: ClientTransport {
+    let base: ScriptedTransport
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        let (response, answer) = try await base.send(request, body: body, baseURL: baseURL, operationID: operationID)
+        if response.status.code == offline { throw URLError(.notConnectedToInternet) }
+        return (response, answer)
+    }
+}
+
+/// What a project can be refused to.
+private enum Act: CaseIterable, Sendable {
+    case card, list, columns, people, creation, save, channel
+
+    var path: String {
+        switch self {
+        case .card: cardPath
+        case .list: listPath
+        case .columns: columnsPath
+        case .people: peoplePath
+        case .creation: "POST"
+        case .save: "PATCH"
+        case .channel: "CHANNEL"
+        }
+    }
+}
+
+private enum Open: CaseIterable, Sendable { case nothing, list, card }
+
+@MainActor
+private final class LateWorld {
+    let server = LateServer()
+    let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+    let directory: ChannelDirectory
+    let realtime: RealtimeStore
+    let navigation = AppNavigation()
+    let clock = ManualClock()
+    private(set) var form: NewTask?
+    private(set) var sheet: NewChannel?
+
+    init() {
+        let server = server
+        let transport = ScriptedTransport { path, _, body in await server.answer(path, body) }
+        directory = ChannelDirectory(client: client(LateTransport(base: transport), tokens), clock: ManualClock())
+        realtime = RealtimeStore(
+            apiBaseURL: configuration.apiBaseURL, directory: directory, currentUserID: { me }, token: { nil },
+            refreshToken: {})
+        navigation.shows(workspace: "team")
+    }
+
+    var tasks: TaskStore { directory.tasks! }
+    var mine: MyWorkStore { tasks.myWork }
+    var keys: [String]? { mine.tasks?.map(\.key) }
+    var mentions: [String]? { mine.mentions?.map(\.channelID) }
+    var showsAll: Bool { keys == ["API-1", "WEB-1"] && mentions == [webChannel, apiChannel, direct] }
+    /// The other project and the direct message stay.
+    var showsNoWeb: Bool { keys == ["API-1"] && mentions == [apiChannel, direct] }
+
+    func opened(_ open: Open = .nothing) async {
+        #expect(await directory.load(workspace: "team"))
+        await mine.refresh().value
+        #expect(showsAll)
+        switch open {
+        case .nothing: break
+        case .list: await tasks.readList("WEB").value
+        case .card:
+            tasks.show(web, in: UUID(), window: UUID())
+            await tasks.readCard(web).value
+        }
+        #expect(await settled())
+    }
+
+    func settled() async -> Bool { await until { !self.tasks.isReading && !self.mine.isReading } }
+
+    /// Starts [act], and its answer waits.
+    func press(_ act: Act) async throws -> Task<Void, Never> {
+        if act == .save, tasks.item(web) == nil { await tasks.readCard(web).value }
+        await server.update { $0.holds.insert(act.path) }
+        let run: Task<Void, Never>
+        switch act {
+        case .card: run = tasks.readCard(web)
+        case .list: run = tasks.readList("WEB")
+        case .columns: run = tasks.readColumns("WEB")
+        case .people: run = tasks.readPeople("WEB")
+        case .creation:
+            let form = NewTask(store: tasks, projectKey: "WEB", clock: clock)
+            form.title = "New one"
+            self.form = form
+            run = Task { _ = await form.submit(opening: navigation) }
+        case .save:
+            let seen = try #require(tasks.item(web))
+            run = try #require(tasks.save(.title("Typed"), of: web, seen: seen))
+        case .channel:
+            let sheet = try #require(NewChannel(directory: directory, projectKey: "WEB", navigation: navigation, clock: clock))
+            sheet.name = "plans"
+            self.sheet = sheet
+            run = Task { await sheet.submit() }
+        }
+        #expect(await until { await self.server.isHeld(act.path) })
+        return run
+    }
+
+    /// Later questions let the reader into the project, and "My work" has read after them.
+    func letIn() async {
+        #expect(await directory.load(workspace: "team"))
+        await mine.refresh().value
+        #expect(showsAll)
+    }
+
+    /// The next answers of both halves wait.
+    func holdMine() async { await server.update { $0.holds.formUnion([minePath, mentionsPath]) } }
+    func releaseMine() async {
+        for path in [minePath, mentionsPath] {
+            #expect(await until { await self.server.isHeld(path) })
+            await server.release(path)
+        }
+    }
+
+    func reads() async -> [Int] { [await server.count(minePath), await server.count(mentionsPath)] }
+
+    func membership(_ name: String) async {
+        await realtime.handle(
+            SocketEvent(payload: #"["project:\#(name)",{"workspaceSlug":"team","projectKey":"WEB"}]"#)!)
+    }
+
+    /// What the person wrote is there.
+    func keepsText(of act: Act) -> Bool {
+        switch act {
+        case .creation: form?.title == "New one"
+        case .save: tasks.edit(of: .title, web)?.value == .title("Typed") || tasks.draft(of: .title, web)?.text == "Typed"
+        case .channel: sheet?.name == "plans"
+        default: true
+        }
+    }
+}
+
+/// A refusal of a project that was asked for before the reader was let in (UL-1111): nobody knows which of the two
+/// answers is the newer one, so "My work" shows nothing of the project until it has asked again.
+@MainActor
+struct MyWorkLateRefusalTests {
+    @Test(arguments: Act.allCases, Open.allCases)
+    private func aLateRefusalTakesTheRowsUntilALaterRead(act: Act, open: Open) async throws {
+        for status in [403, 404] {
+            let world = LateWorld()
+            await world.opened(open)
+            let run = try await world.press(act)
+            await world.letIn()
+            let before = await world.reads()
+            await world.holdMine()
+            await world.server.release(act.path, as: ofProject(status))
+            #expect(await until { world.showsNoWeb }, "\(status)")
+            // "Projects" goes by the newer answer.
+            #expect(world.tasks.block(of: "WEB") == nil)
+            await world.releaseMine()
+            #expect(await until { world.showsAll }, "\(status)")
+            await run.value
+            #expect(await world.settled())
+            #expect(await world.reads() == before.map { $0 + 1 }, "\(status)")
+            #expect(world.showsAll && world.keepsText(of: act))
+        }
+    }
+
+    @Test(arguments: Act.allCases, [Open.nothing, .list])
+    private func aLateRefusalOfAProjectThatIsGoneIsTheLastWord(act: Act, open: Open) async throws {
+        let world = LateWorld()
+        await world.opened(open)
+        let run = try await world.press(act)
+        await world.letIn()
+        await world.server.update { $0.isIn = false }
+        let before = await world.server.asked.count
+        await world.server.release(act.path, as: ofProject(404))
+        await run.value
+        #expect(await until { world.showsNoWeb })
+        #expect(await world.settled())
+        #expect(world.showsNoWeb && world.mine.tasksFailure == nil && world.mine.mentionsFailure == nil)
+        // What was open is closed by its own read.
+        #expect(open == .nothing || world.tasks.block(of: "WEB") != nil)
+        #expect(await world.server.asked.count <= before + 24)
+    }
+
+    @Test(arguments: [Act.columns, .creation, .list, .card], [503, 429, offline])
+    private func aFailedReadAfterALateRefusalShowsNothingAndEnds(act: Act, failure: Int) async throws {
+        let world = LateWorld()
+        await world.opened()
+        let run = try await world.press(act)
+        await world.letIn()
+        let before = await world.reads()
+        await world.server.update { server in
+            for path in [minePath, mentionsPath, listPath, cardPath] { server.instead[path] = (failure, "{}") }
+        }
+        await world.server.release(act.path, as: ofProject(403))
+        await run.value
+        #expect(await until { world.mine.tasksFailure != nil && world.mine.mentionsFailure != nil })
+        #expect(await world.settled())
+        #expect(world.showsNoWeb && world.mine.mentionsNote == nil)
+        #expect(await world.reads() == before.map { $0 + 1 })
+        // Also when the connection is back, and the server not yet.
+        world.directory.noteReconnected()
+        #expect(await world.settled())
+        #expect(world.showsNoWeb)
+        await world.server.update { $0.instead = [:] }
+        world.directory.noteReconnected()
+        #expect(await until { world.showsAll && world.mine.tasksFailure == nil && world.mine.mentionsFailure == nil })
+        #expect(await world.settled())
+        #expect(await world.reads() == before.map { $0 + 3 })
+    }
+
+    @Test(arguments: [true, false]) func anAnswerAskedBeforeALateRefusalBringsNoRow(answers: Bool) async throws {
+        let world = LateWorld()
+        await world.opened()
+        _ = try await world.press(.columns)
+        await world.letIn()
+        await world.holdMine()
+        world.mine.refresh()
+        for path in [minePath, mentionsPath] { #expect(await until { await world.server.isHeld(path) }) }
+        let before = await world.reads()
+        await world.server.release(columnsPath, as: ofProject(403))
+        #expect(await until { world.showsNoWeb })
+        await world.server.update { $0.holds = [minePath, mentionsPath] }
+        for path in [minePath, mentionsPath] { await world.server.release(path, as: answers ? nil : (503, "{}")) }
+        #expect(await until { await world.reads() == before.map { $0 + 1 } })
+        #expect(world.showsNoWeb)
+        await world.releaseMine()
+        #expect(await until { world.showsAll })
+    }
+
+    @Test func manyLateRefusalsAskNoMoreThanOnceEach() async throws {
+        let world = LateWorld()
+        await world.opened(.card)
+        let acts = [Act.list, .card, .columns, .people, .creation]
+        var runs: [Task<Void, Never>] = []
+        for act in acts { runs.append(try await world.press(act)) }
+        await world.letIn()
+        let (before, all) = (await world.reads(), await world.server.asked.count)
+        for act in acts { await world.server.release(act.path, as: ofProject(403)) }
+        for run in runs { await run.value }
+        #expect(await until { world.showsAll && !world.mine.isReading && !world.tasks.isReading })
+        #expect(await zip(world.reads(), before).allSatisfy { $0 <= $1 + acts.count })
+        #expect(await world.server.asked.count <= all + 24)
+    }
+
+    @Test func aLateRefusalAsksNothingOfASectionNeverOpened() async throws {
+        let world = LateWorld()
+        #expect(await world.directory.load(workspace: "team"))
+        let run = try await world.press(.columns)
+        #expect(await world.directory.load(workspace: "team"))
+        await world.server.release(columnsPath, as: ofProject(403))
+        await run.value
+        #expect(await world.settled())
+        #expect(await world.reads() == [0, 0])
+    }
+
+    /// The card was asked for before all, and is refused when the project was closed since, or closed and let in again.
+    @Test(arguments: [true, false]) func aRefusalOlderThanTheClosureTakesTheRowsToo(isBack: Bool) async throws {
+        let world = LateWorld()
+        await world.opened()
+        let run = try await world.press(.card)
+        await world.server.update { server in
+            server.instead[listPath] = (503, "{}")
+            server.instead[columnsPath] = ofProject(403)
+        }
+        await world.tasks.readColumns("WEB").value
+        #expect(world.showsNoWeb && world.tasks.block(of: "WEB") == .forbidden)
+        // "My work" would be read after the card. The reader does not wait.
+        await world.mine.refresh().value
+        if isBack { #expect(await world.directory.load(workspace: "team")) }
+        #expect(await until { world.showsAll && !world.mine.isReading })
+        #expect(world.tasks.block(of: "WEB") == (isBack ? nil : .forbidden))
+        await world.holdMine()
+        await world.server.release(cardPath, as: ofProject(403))
+        #expect(await until { world.showsNoWeb })
+        await world.releaseMine()
+        #expect(await until { world.showsAll })
+        await run.value
+    }
+
+    // MARK: what is no refusal of the project
+
+    @Test(arguments: Act.allCases)
+    private func anAnswerThatIsNoRefusalTakesNothing(act: Act) async throws {
+        for answer in [
+            (403, "<html>"), (404, "<html>"), refusal(403, "auth.email_not_verified"), refusal(403, "platform.blocked"),
+            refusal(403, "impersonation.read_only"), (503, "{}"), (429, "{}"), (offline, ""),
+        ] {
+            let world = LateWorld()
+            await world.opened()
+            let run = try await world.press(act)
+            await world.letIn()
+            let before = await world.reads()
+            await world.server.release(act.path, as: answer)
+            await run.value
+            #expect(await world.settled())
+            #expect(world.showsAll && world.keepsText(of: act), "\(answer)")
+            #expect(await world.reads() == before, "\(answer)")
+            #expect(!world.directory.isRefused)
+        }
+    }
+
+    /// Nothing else tells: all other reads fail.
+    @Test(arguments: Act.allCases, Open.allCases)
+    private func theCodeOfTheWorkspaceClosesItWhoeverHearsIt(act: Act, open: Open) async throws {
+        for isLate in [false, true] {
+            let world = LateWorld()
+            await world.opened(open)
+            let run = try await world.press(act)
+            if isLate { await world.letIn() }
+            await world.server.update { server in
+                for path in [minePath, mentionsPath, listPath, cardPath, columnsPath, peoplePath, "\(base)/projects"] {
+                    server.instead[path] = (503, "{}")
+                }
+            }
+            await world.server.release(act.path, as: ofWorkspace)
+            #expect(await until { world.directory.isRefused }, "late \(isLate)")
+            await run.value
+            #expect(await world.settled())
+            #expect(world.keys == nil && world.mentions == nil && world.mine.isRefused, "late \(isLate)")
+            #expect(world.tasks.isRefused == !isLate && world.keepsText(of: act), "late \(isLate)")
+            await world.server.update { $0.instead = [:] }
+            #expect(await world.directory.load(workspace: "team"))
+            #expect(await until { world.showsAll })
+            #expect(await world.settled())
+            #expect(!world.tasks.isRefused && !world.directory.isRefused && world.keepsText(of: act))
+            #expect(open != .list || world.tasks.rows("WEB")?.count == 1)
+            #expect(open != .card || world.tasks.item(web) != nil)
+        }
+    }
+
+    /// Every request says it, with everything open.
+    @Test(arguments: Act.allCases) private func aWorkspaceRefusedForGoodEnds(act: Act) async throws {
+        let world = LateWorld()
+        await world.opened(.card)
+        world.tasks.open(web)
+        await world.tasks.readList("WEB").value
+        #expect(await world.settled())
+        let run = try await world.press(act)
+        await world.server.update { $0.isMember = false }
+        let before = await world.server.asked.count
+        await world.server.release(act.path, as: ofWorkspace)
+        await run.value
+        #expect(await world.settled())
+        #expect(world.tasks.isRefused && world.tasks.rows("WEB") == nil && world.tasks.item(web) == nil)
+        #expect(await world.server.asked.count <= before + 30)
+        // The same again, now that it is known.
+        let after = await world.server.asked.count
+        world.tasks.open(web)
+        world.tasks.readList("WEB")
+        #expect(await world.settled())
+        #expect(await world.server.asked.count <= after + 20)
+        await world.server.update { $0.isMember = true }
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { world.showsAll && world.tasks.rows("WEB")?.count == 1 && world.tasks.item(web) != nil })
+        #expect(world.keepsText(of: act))
+    }
+
+    // MARK: another account, another visit
+
+    @Test(arguments: Act.allCases) private func aRefusalForAnotherAccountTakesNothing(act: Act) async throws {
+        for answer in [ofProject(403), ofProject(404), ofWorkspace] {
+            let world = LateWorld()
+            await world.opened()
+            let run = try await world.press(act)
+            world.directory.reset()
+            world.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
+            await world.opened()
+            let before = await world.reads()
+            await world.server.release(act.path, as: answer)
+            await run.value
+            #expect(await world.settled())
+            #expect(world.showsAll && !world.directory.isRefused && world.tasks.block(of: "WEB") == nil)
+            #expect(await world.reads() == before)
+        }
+    }
+
+    /// To another workspace, and back before the answer comes, or not.
+    @Test(arguments: [Act.creation, .save, .channel], [true, false])
+    private func aRefusalOfAnEarlierVisitIsHeardByThisOne(act: Act, isBack: Bool) async throws {
+        for status in [403, 404] {
+            let world = LateWorld()
+            await world.opened()
+            let run = try await world.press(act)
+            #expect(await world.directory.load(workspace: "other"))
+            await world.mine.refresh().value
+            guard isBack else {
+                await world.server.release(act.path, as: ofProject(status))
+                await run.value
+                #expect(await world.settled())
+                #expect(world.keys == [] && world.mentions == [] && world.mine.tasksFailure == nil)
+                #expect(await world.server.count("/api/workspaces/other/my-tasks") == 1)
+                continue
+            }
+            await world.opened()
+            await world.holdMine()
+            await world.server.release(act.path, as: ofProject(status))
+            #expect(await until { world.showsNoWeb }, "\(status)")
+            await world.releaseMine()
+            #expect(await until { world.showsAll }, "\(status)")
+            await run.value
+        }
+    }
+
+    // MARK: a project that comes back while the section is open
+
+    enum Return: CaseIterable, Sendable { case event, lists, listsAfterARefusal, ownRead }
+
+    @Test(arguments: Return.allCases) func aReturnedProjectBringsBothHalves(how: Return) async throws {
+        let world = LateWorld()
+        await world.opened()
+        await world.server.update { $0.isIn = false }
+        switch how {
+        // The lists before have it still.
+        case .listsAfterARefusal, .ownRead: await world.tasks.readList("WEB").value
+        default: #expect(await world.directory.load(workspace: "team"))
+        }
+        #expect(await until { world.showsNoWeb })
+        #expect(await world.settled())
+        await world.server.update { $0.isIn = true }
+        let before = await world.reads()
+        switch how {
+        case .event: await world.membership("added")
+        case .lists, .listsAfterARefusal: #expect(await world.directory.load(workspace: "team"))
+        case .ownRead: await world.tasks.readList("WEB").value
+        }
+        #expect(await until { world.showsAll })
+        #expect(await world.settled())
+        #expect(await zip(world.reads(), before).allSatisfy { $0 <= $1 + 2 })
+    }
+
+    @Test func listsWithoutNewsReadNothing() async throws {
+        let world = LateWorld()
+        await world.opened()
+        let before = await world.reads()
+        for _ in 0..<2 { #expect(await world.directory.load(workspace: "team")) }
+        #expect(await world.settled())
+        #expect(await world.reads() == before)
+    }
+}

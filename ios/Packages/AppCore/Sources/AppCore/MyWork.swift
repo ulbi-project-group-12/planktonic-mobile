@@ -318,7 +318,8 @@ public final class MyWorkStore {
 
     /// The directory's lists, asked for at [askedAt], have come, the last of them at [answeredAt]: these are all the
     /// projects the reader is in and all the channels there are. Rows of others go, unless they were asked for later.
-    func listed(projects: Set<String>, channels: Set<String>, askedAt: Int, answeredAt: Int) {
+    /// [bringsProjects]: the reader is in one again, or in a new one, and no event may have told.
+    func listed(projects: Set<String>, channels: Set<String>, askedAt: Int, answeredAt: Int, bringsProjects: Bool = false) {
         let projects = Set(projects.map { $0.uppercased() })
         let channels = Set(channels.map { $0.lowercased() })
         // What the lists before lacked was lost then, also if it is back by now.
@@ -328,7 +329,12 @@ public final class MyWorkStore {
         }
         listing = (projects, channels, answeredAt)
         listedAskedAt = askedAt
-        guard isRefused, askedAt > refusalAskedAt else { return takeLost() }
+        guard isRefused, askedAt > refusalAskedAt else {
+            let refreshes = bringsProjects && opened && !isRefused
+            takeLost(rereads: !refreshes)
+            if refreshes { refresh() }
+            return
+        }
         // The reader is in the workspace, after all. A read here that fails now has failed for a reason of its own.
         isRefused = false
         if opened { refresh() }

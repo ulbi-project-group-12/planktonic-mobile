@@ -277,10 +277,18 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   (`canCreateChannel`: an admin of the workspace sees the others too) and which channels there are: rows of others go, unless they were asked for after the lists came, and are
   read again. A mention of a channel that is closed is not shown. A lost project takes the mentions that are not known
   to be of another one (they do not name their project). A read holds its half for 30 seconds, with all its pages; a refusal
-  that comes later still counts. A half that failed has its own "Try again". Mentions are
-  not live, as on the web: they are read on each appearance, pull and reconnect, with as many pages as were loaded. Only
+  that comes later still counts. A half that failed has its own "Try again"; a refresh that failed says so in the place of
+  the title of its half, so no row moves. Mentions are
+  not live, as on the web: they are read on each appearance, pull and reconnect, and when the reader is in a project again
+  (the event, lists or a read of the project that say so), with as many pages as were loaded. Only
   a deleted message leaves at once, and an edited one that is on screen has them read again. A reply opens
   its thread (not scrolled to the reply), a channel message its channel around it. Review requests: UL-1002.
+- **A late refusal of a project** (UL-1111): one that was asked for before an answer that let the reader in. In "Projects"
+  it closes nothing and what is open is read again (below). In "My work" the tasks of the project, and the mentions that
+  may be of it, go as soon as any refusal of it is heard, however old, and whether or not something of it is open
+  (`TaskStore.doubt`): of two answers nobody knows which one the server gave last. One read of each half follows, after the
+  project's own reads, and only an answer asked after the refusal brings the rows back. If that read fails the half says
+  so, the rows stay away, and the next one is that of a reconnect, an event or the reader.
 - **One way to a task:** `AppNavigation.open(task:)`. Plaques, mentions and links are to call it. A link from
   outside the app does not open a task yet (UL-992).
 - **`TaskStore`** (AppCore) belongs to one sign-in and workspace and keeps everything in memory: tasks are
@@ -294,7 +302,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   through. The workspace, refused to any call that says so: lists, cards, pickers and the tasks under messages go, and the
   section says "Workspace not found". One project: lists that lack it, that show a workspace admin outside it
   (`canCreateChannel`) or whose channel list is a 404, and a refusal of its pickers, a save, a new task or a new channel,
-  since who may read tasks may do all of these. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
+  since who may read tasks may do all of these. `workspace.not_found` to any of these is of the whole workspace and closes it
+  at once (`TaskStore.isOfWorkspace`); a read that hears it of a workspace already refused is not asked again by itself. The refusal of a message a task is made from takes nothing, nor does a 403 of the account (`auth.`, `platform.`,
   `impersonation.`; for the whole workspace too, `ChannelDirectory.isRefusal`), being offline, a timeout or a 5xx.
   Everything has the moment its question was **asked**: after a refusal only an answer to a later question shows
   anything, and a refusal older than what is on screen only has it read again. An event is no answer: the task it brings
