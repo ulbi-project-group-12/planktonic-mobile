@@ -337,6 +337,22 @@ class LostTextsTest {
         assertEquals(emptyList<String>(), lost.map { it.text })
     }
 
+    /** Emptied after the save, the field is no word about it. What was never saved is not told, blank or not. */
+    @Test
+    fun aSavedTextIsToldAlsoWhenTheFieldIsEmpty() {
+        for (isSaved in listOf(true, false)) feedTest {
+            world.api.changeFailure = { IOException("reset") }
+            model.startEdit(model.items.value!!.first { it.canEdit })
+            if (isSaved) assertTrue(model.saveEdit(ComposerText("first")))
+            settle()
+            model.setEditText(ComposerText(""))
+            drop()
+            removed()
+            world.later(20_000)
+            assertEquals("saved: $isSaved", if (isSaved) listOf("first") else emptyList(), lost.map { it.text })
+        }
+    }
+
     /** The first request is out when the channel goes, and the server's clear no comes after that. */
     @Test
     fun aRefusalAfterTheLossSaysThatItWasNotSent() {

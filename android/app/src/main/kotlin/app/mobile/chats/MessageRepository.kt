@@ -1466,6 +1466,7 @@ class MessageRepository @Inject constructor(
                 val back = current != null && current != ended && signIns.user.value == author
                 withContext(NonCancellable) {
                     if (back) dao.upsertSent(unsent.copy(signInId = current), draft) else dao.upsertKeptSent(KeptMessageEntity(unsent.copy(keptAt = now)), draft)
+                    draft?.let(drafts::noteSent)
                 }
                 return SendResult.Queued
             }
@@ -1475,6 +1476,7 @@ class MessageRepository @Inject constructor(
                 neverSent += message.clientMsgId
                 lostTexts.press(message.clientMsgId)
                 dao.upsertSent(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT), draft)
+                draft?.let(drafts::noteSent)
                 reactions.noteStored(channelId)
                 try {
                     scheduler.schedule(channelId)

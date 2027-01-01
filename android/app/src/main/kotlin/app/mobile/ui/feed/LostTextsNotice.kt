@@ -14,7 +14,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -38,8 +38,12 @@ internal fun LostTextsNotice(texts: List<LostText>, onClose: (keys: List<String>
     /** Null: nothing was copied since the last of [texts] came. */
     var isCopied by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val keys = texts.map { it.key }
-    val known = remember { mutableSetOf<String>() }
-    if (known.addAll(keys)) isCopied = null
+    // One that comes back after it has left is another loss: an edit may be saved and lost again.
+    val shown = rememberSaveable(saver = listSaver({ it.toList() }, { it.toMutableSet() })) { mutableSetOf<String>() }
+    val now = texts.map { "${it.key}:${it.text.hashCode()}" }
+    if (!shown.containsAll(now)) isCopied = null
+    shown.retainAll(now.toSet())
+    shown.addAll(now)
     if (texts.isEmpty() && isCopied != true) return
     val (unclear, unsent) = texts.partition { it.mayBeSent }
     val messages = unsent.count { !it.isEdit }

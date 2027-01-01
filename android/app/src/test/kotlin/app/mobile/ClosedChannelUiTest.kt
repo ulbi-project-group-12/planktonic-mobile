@@ -258,6 +258,45 @@ class ClosedChannelUiTest {
         assertEquals(listOf("a", "b"), done)
     }
 
+    /** Of an edit that is saved and lost again the key is the same, and the text is not copied. */
+    @Test
+    fun theWordAboutACopyIsNotOfALaterEdit() {
+        lostFeed(lost("a", isEdit = true))
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        ui = ui.copy(lost = listOf(lost("a", text = "another text", isEdit = true)))
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        compose.onNodeWithText("Copy my text").performClick()
+        assertEquals("another text", clipboard())
+        compose.waitForIdle()
+        // The same text again is another loss too.
+        ui = ui.copy(lost = listOf(lost("a", text = "another text", isEdit = true)))
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+    }
+
+    /** It is lost again before the list is drawn without it. */
+    @Test
+    fun theWordAboutACopyIsNotOfATextThatCameAtOnce() {
+        var texts by mutableStateOf(listOf(lost("a", isEdit = true)))
+        compose.setContent { AppTheme { app.mobile.ui.feed.LostTextsNotice(texts, { texts = listOf(lost("a", text = "another text", isEdit = true)) }) } }
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+        compose.onNodeWithText("Copy my text").assertIsDisplayed()
+    }
+
+    @Test
+    fun theWordAboutACopySurvivesARotation() {
+        val tester = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        var texts by mutableStateOf(listOf(lost("a"), lost("d", text = "", hasFiles = true)))
+        tester.setContent { AppTheme { app.mobile.ui.feed.LostTextsNotice(texts, { keys -> texts = texts.filterNot { it.key in keys } }) } }
+        compose.onNodeWithText("Copy my text").performClick()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        tester.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Text copied.").assertIsDisplayed()
+        texts = texts + lost("b")
+        compose.onNodeWithText("Text copied.").assertDoesNotExist()
+    }
+
     /** Some devices refuse the clipboard by policy. */
     @Test
     @Config(shadows = [RefusingClipboard::class])

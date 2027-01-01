@@ -593,6 +593,8 @@ class ThreadComposer internal constructor(
 
     override fun noteNotSaved(edit: MessageEdit, save: LostText.Save) = messages.lostTexts.refuse(LostTexts.editKey(edit.authorId, edit.clientMsgId), save)
 
+    override fun noteHeard(copy: MessageEntity) = messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body, copy.version)
+
     override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
         answer = null
         val (result, copy) = change(edit.id, edit.seq, ReplyChange.Edit(body, edit.version)) { threads.update(channelId, rootId, edit.id, body, edit.version) }

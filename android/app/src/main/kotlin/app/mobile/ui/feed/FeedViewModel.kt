@@ -808,8 +808,12 @@ class FeedViewModel @Inject constructor(
     /** The token of the edit that was told as lost: once, also when the user has closed that. */
     private var toldEdit = 0
 
-    /** The token of the edit that the list of lost texts has. */
-    private var listedEdit = 0
+    /** The edit [token] that the list of lost texts has, or had until the user closed or copied it there; [text]: what its field had when it came there. */
+    private class ListedEdit(val token: Int, val save: LostText.Save?, val text: String) {
+        var isClosed = false
+    }
+
+    private var listedEdit: ListedEdit? = null
 
     init {
         // From before the drafts were in Room: only dropped.
@@ -819,18 +823,25 @@ class FeedViewModel @Inject constructor(
             combine(closure, editor.state, messages.lostTexts.all, ::Triple).collect { (closure, edit, all) ->
                 if (edit == null || !edit.channelId.equals(channel.value, ignoreCase = true)) return@collect
                 val key = LostTexts.editKey(edit.authorId, edit.clientMsgId)
-                // Also before the loss is known here: the list may be from the disk, and the user closes it then.
-                if (all.any { it.key == key }) listedEdit = edit.token
-                if (closure == ChannelClosure.LOST) {
-                    tellLost(edit)
-                    if (listedEdit == edit.token && messages.lostTexts.all.value.none { it.key == key }) {
-                        // The user has closed or copied it: the saved state must not bring it back (UL-1103).
-                        editor.close()
-                    }
-                } else if (closure == ChannelClosure.OPEN && edit.token == toldEdit) {
+                if (closure == ChannelClosure.OPEN && edit.token == toldEdit) {
                     toldEdit = 0
-                    listedEdit = 0
+                    listedEdit = null
                     messages.lostTexts.withdraw(key)
+                    return@collect
+                }
+                if (closure == ChannelClosure.LOST) tellLost(edit)
+                // Also before the loss is known here: the list may be from the disk, and the user closes it then.
+                val listed = listedEdit?.takeIf { it.token == edit.token }
+                val entry = all.firstOrNull { it.key == key }
+                if (entry != null) {
+                    if (listed == null || listed.isClosed || listed.save != entry.save) listedEdit = ListedEdit(edit.token, entry.save, edit.text)
+                } else if (listed != null && messages.lostTexts.all.value.none { it.key == key }) {
+                    // The user has closed or copied it: the saved state must not bring it back (UL-1103). What was typed since stays.
+                    if (!listed.isClosed) {
+                        listed.isClosed = true
+                        listed.save?.let(editor::forgetSave)
+                    }
+                    if (closure == ChannelClosure.LOST && edit.text == listed.text) editor.close()
                 }
             }
         }
@@ -2713,6 +2724,8 @@ class FeedViewModel @Inject constructor(
         override fun noteSave(edit: MessageEdit, save: LostText.Save?) = messages.noteSave(edit.authorId, edit.clientMsgId, save)
 
         override fun noteNotSaved(edit: MessageEdit, save: LostText.Save) = messages.lostTexts.refuse(LostTexts.editKey(edit.authorId, edit.clientMsgId), save)
+
+        override fun noteHeard(copy: MessageEntity) = messages.lostTexts.hear(copy.authorId, copy.clientMsgId, copy.body, copy.version)
 
         override suspend fun update(edit: MessageEdit, body: String): ChangeResult {
             val inWindow = windowEntity(edit.key) ?: return messages.edit(edit.authorId, edit.clientMsgId, body, edit.message)

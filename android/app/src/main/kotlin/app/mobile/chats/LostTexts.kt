@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,6 +39,7 @@ data class LostText(
     val lostAt: Long = 0,
 ) {
     /** What Save was pressed on: [text] as it was typed, [body] as the server would have it, over [version], the one the user has seen. */
+    @Serializable
     data class Save(val text: String, val body: String, val version: Int) {
         /** A page from before the save may have the same text. */
         fun isIn(body: String, version: Int) = this.body == body && version > this.version
@@ -104,6 +106,9 @@ class LostTexts @Inject constructor() {
     /** The sign-in whose texts were read from the disk. */
     private var readFor: Int? = null
 
+    /** The server's copies heard before that, text and version, by the name of an edit of them: an edit on the disk may be among them. */
+    private val early = LinkedHashMap<String, Set<Pair<String, Int>>>()
+
     private val state = MutableStateFlow<List<LostText>>(emptyList())
     val all: StateFlow<List<LostText>> = state.asStateFlow()
 
@@ -158,18 +163,17 @@ class LostTexts @Inject constructor() {
     private fun judge(text: LostText, now: Long): LostText? {
         val press = pressed[text.key]
         val known = texts.firstOrNull { it.key == text.key }
+        val told = press?.save?.let { text.copy(text = it.text, mayBeSent = !press.isRefused, save = it) } ?: text
         fun LostText.isSame() = channelId.equals(text.channelId, ignoreCase = true) && rootId == text.rootId && this.text == text.text
         return when {
-            text.text.isBlank() && !text.hasFiles -> null
+            // Of an edit that counts what was saved: the field may be empty by now.
+            told.text.isBlank() && !told.hasFiles -> null
             if (text.isEdit) press == null else press == null && text.key in over -> null
             // What was told before stays told.
             known == null && leaveOf(text)?.isDone == true -> null
             // A field that still shows what was told of it has it as a new draft.
             text.isDraft && known == null && texts.any { it.isSame() } -> null
-            else -> {
-                val saved = press?.save?.let { text.copy(text = it.text, mayBeSent = !press.isRefused, save = it) } ?: text
-                saved.copy(lostAt = known?.lostAt ?: text.lostAt.takeIf { it > 0 } ?: maxOf(now, (texts.lastOrNull()?.lostAt ?: 0) + 1))
-            }
+            else -> told.copy(lostAt = known?.lostAt ?: text.lostAt.takeIf { it > 0 } ?: maxOf(now, (texts.lastOrNull()?.lostAt ?: 0) + 1))
         }
     }
 
@@ -204,6 +208,10 @@ class LostTexts @Inject constructor() {
         finish(listOf(clientMsgId))
         val edit = editKey(authorId, clientMsgId)
         if (pressed[edit]?.save?.isIn(body, version) == true) pressed -= edit
+        if (readFor == null) {
+            early[edit] = early.remove(edit).orEmpty() + (body to version)
+            if (early.size > OVER_KEPT) early -= early.keys.first()
+        }
         fun LostText.isHeard() = key == clientMsgId || key == edit && save?.isIn(body, version) == true
         if (texts.any { it.isHeard() }) change { texts = texts.filterNot { it.isHeard() } }
     }
@@ -271,7 +279,9 @@ class LostTexts @Inject constructor() {
         val known = texts.mapTo(mutableSetOf()) { it.key }
         var last = rows.lastOrNull()?.lostAt ?: 0
         val since = texts.map { text -> text.copy(lostAt = maxOf(text.lostAt, last + 1)).also { last = it.lostAt } }
-        texts = rows.filter { it.key !in known && it.key !in over }.map { it.toLostText(signIn) } + since
+        fun LostText.isHeard() = early[key].orEmpty().any { (body, version) -> save?.isIn(body, version) == true }
+        texts = rows.filter { it.key !in known && it.key !in over }.map { it.toLostText(signIn) }.filterNot { it.isHeard() } + since
+        early.clear()
     }
 
     /** Those told until [time] are too old. */
@@ -286,6 +296,7 @@ class LostTexts @Inject constructor() {
         pressed.clear()
         writings.clear()
         over.clear()
+        early.clear()
         leaves.clear()
     }
 

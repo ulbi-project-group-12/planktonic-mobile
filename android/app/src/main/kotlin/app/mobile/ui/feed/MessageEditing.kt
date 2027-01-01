@@ -85,6 +85,8 @@ data class MessageEdit(
     val saving: Boolean = false,
     /** The texts of saves that are out, or that ended without a clear answer, the last one last: the server may have one. */
     val sent: List<String> = emptyList(),
+    /** What Save was pressed on last, until the server has it, for [LostTexts]. */
+    val pressed: LostText.Save? = null,
     val problem: EditProblem? = null,
     /** When a rate limit ends, on the wall clock. */
     val retryAt: Long? = null,

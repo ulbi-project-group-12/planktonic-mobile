@@ -16,6 +16,7 @@ import app.mobile.chats.LostTexts
 import app.mobile.chats.MentionPick
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.SendResult
 import app.mobile.chats.ThreadRemovals
 import app.mobile.chats.ThreadRepository
 import app.mobile.data.Clock
@@ -824,6 +825,171 @@ class LostTextsStoreTest {
         }
     }
 
+    /** The field had more than the disk, or the disk nothing yet: told is what Send was pressed on. */
+    @Test
+    fun aWaitingSendIsToldAsItWasPressed() {
+        for (isOnDisk in listOf(true, false)) for (isClaimed in listOf(true, false)) for (isNamed in listOf(true, false)) stored {
+            val first = next()
+            val field = first.drafts.field(channel)
+            if (isOnDisk) {
+                field.set(ComposerText("old"))
+                later()
+            }
+            field.set(ComposerText("new"))
+            field.take()
+            if (isClaimed) first.drafts.claim(channel)
+            if (isNamed) {
+                first.messages.leaveChannel(channel, closesChat = { false }) { names, delete ->
+                    delete(names)
+                    true
+                }
+            } else {
+                first.messages.removeChannels(listOf(channel))
+            }
+            assertEquals("on disk: $isOnDisk, claimed: $isClaimed, named: $isNamed", listOf("new"), next().texts)
+        }
+    }
+
+    /** The queue has it, and the field has not heard of that yet. */
+    @Test
+    fun aSendThatIsStoredIsToldOnce() = stored {
+        val first = next()
+        val field = first.drafts.field(channel)
+        field.set(ComposerText("new"))
+        field.take()
+        val draft = first.drafts.claim(channel)!!
+        first.messages.send(channel, "new", draft = draft)
+        first.messages.removeChannels(listOf(channel))
+        assertEquals("in that very step", listOf("new"), onDisk())
+        first.removed()
+        first.drafts.settle(draft, stored = true)
+        later()
+        assertEquals(listOf("new"), first.texts)
+        assertEquals(listOf("new"), next().texts)
+    }
+
+    /** A page of the start has the saved text, before the list was read. */
+    @Test
+    fun anEditHeardBeforeTheReadIsNotTold() {
+        for ((heard, version) in listOf("new words" to 2, "new words" to 1, "other words" to 2)) stored {
+            next().run {
+                val composer = composers.open(channel, root)!!
+                composer.editor.start(channel, own("m"), 1)
+                composer.editor.save(ComposerText("new words"))
+                removed()
+            }
+            later()
+            processes.last().end()
+            val second = Process(this)
+            second.messages.lostTexts.hear("$ME", "m", heard, version)
+            later()
+            val isTold = if (heard == "new words" && version == 2) emptyList() else listOf("new words")
+            assertEquals("$heard, $version", isTold, second.texts)
+            assertEquals("$heard, $version: the disk", isTold, onDisk())
+        }
+    }
+
+    /** What Save was pressed on, and not what the field had when the process ended. */
+    @Test
+    fun aRestartKeepsWhatWasSaved() {
+        for (isRefused in listOf(true, false)) for (since in listOf("typed since", "")) for (isHeard in listOf(false, true)) stored {
+            if (isRefused && isHeard) return@stored
+            val saved = SavedStateHandle()
+            if (api.server.size == 4) api.server += serverMessage(5, author = ME, body = "mine")
+            val first = next()
+            first.messages.refreshLatest(channel)
+            val feed = first.feed(saved)
+            later()
+            api.changeFailure = { if (isRefused) httpError(400) else IOException("reset") }
+            val mine = api.server.last()
+            feed.startEdit(own("${mine.clientMsgId}").copy(id = "${mine.id}", seq = 5))
+            assertTrue(feed.saveEdit(ComposerText("saved")))
+            later()
+            feed.setEditText(ComposerText(since))
+            later()
+            val state = SavedStateHandle(saved.keys().associateWith { saved.get<Any>(it) })
+            feed.viewModelScope.cancel()
+            processes.last().end()
+            val second = Process(this)
+            if (isHeard) second.messages.entityFromWire(api.server.last().copy(body = "saved", version = 2)).let { dao.upsert(listOf(it)) }
+            val again = second.feed(state)
+            later()
+            api.listFailure = ::noChannel
+            api.accessAnswer = { noChannel() }
+            second.messages.noteRefused(channel, ChannelAsk.Press)
+            second.removed()
+            second.access.noteMissing(listOf(channel))
+            later()
+            again.viewModelScope.cancel()
+            api.listFailure = null
+            api.accessAnswer = { null }
+            val told = if (isHeard) emptyList() else listOf("saved" to !isRefused)
+            assertEquals("refused: $isRefused, since: '$since', heard: $isHeard", told, second.told.map { it.text to it.mayBeSent })
+        }
+    }
+
+    private suspend fun Process.noteLost(feed: FeedViewModel) {
+        api.listFailure = ::noChannel
+        api.accessAnswer = { noChannel() }
+        messages.noteRefused(channel, ChannelAsk.Press)
+        removed()
+        access.noteMissing(listOf(channel))
+        test.later()
+        assertEquals(ChannelClosure.LOST, feed.closure.value)
+    }
+
+    /**
+     * Back in the channel, the old edit is in the editor and the list has its text. Closed there, it is not told again, and what is
+     * typed since stays in the editor. When Save is pressed on that, it is told, and closed in its turn.
+     */
+    @Test
+    fun whatIsTypedAfterTheWordIsClosedStays() {
+        for (since in listOf(null, "typed since", "new words", "saved since")) for (isRestarted in listOf(false, true)) stored {
+            val isSaved = since == "new words" || since == "saved since"
+            val case = "since: $since, restarted: $isRestarted"
+            fun SavedStateHandle.copy() = SavedStateHandle(keys().associateWith { get<Any>(it) })
+            api.listFailure = null
+            api.accessAnswer = { null }
+            api.changeFailure = { IOException("reset") }
+            var state = SavedStateHandle()
+            var process = next()
+            process.messages.refreshLatest(channel)
+            var feed = process.feed(state)
+            later()
+            feed.startEdit(own("own"))
+            assertTrue(feed.saveEdit(ComposerText("new words")))
+            later()
+            process.messages.tellLost(listOf(feed.editing.value!!.lost(tokens.signIns.current!!, null)))
+            later()
+            suspend fun restart() {
+                state = state.copy()
+                feed.viewModelScope.cancel()
+                process = next()
+                feed = process.feed(state)
+                later()
+            }
+            restart()
+            assertEquals(case, listOf("new words"), process.texts)
+            feed.closeLost(process.told.map { it.key })
+            later()
+            since?.let { if (isSaved) assertTrue(feed.saveEdit(ComposerText(it))) else feed.setEditText(ComposerText(it)) }
+            later()
+            if (isRestarted) restart()
+            process.noteLost(feed)
+            assertEquals(case, if (isSaved) listOf(since) else emptyList(), process.texts + onDisk().filter { it !in process.texts })
+            // After a restart nobody knows any more that it was closed: then the editor has it still, and it is not told.
+            if (!isSaved && (since != null || !isRestarted)) assertEquals(case, since, feed.editing.value?.text)
+            if (isSaved) {
+                feed.closeLost(process.told.map { it.key })
+                later()
+                assertEquals(case, null, feed.editing.value)
+                restart()
+                assertEquals(case, emptyList<String>(), process.texts + onDisk())
+            }
+            feed.viewModelScope.cancel()
+        }
+    }
+
     /** Nothing says that it is the same. */
     @Test
     fun otherFilesCloseNoWord() {
@@ -1000,6 +1166,7 @@ class LostTextsStoreTest {
         val roots = mapOf(channel to root, other to "${idOf("message:2")}")
         var count = 0
         var process = next()
+        api.changeFailure = { IOException("reset") }
 
         fun new(id: String) = "text ${++count}".also {
             alive += it
@@ -1007,7 +1174,7 @@ class LostTextsStoreTest {
         }
         repeat(30) {
             val id = listOf(channel, other).random(random)
-            val step = random.nextInt(14)
+            val step = random.nextInt(18)
             log += "$step"
             when (step) {
                 0, 1 -> process.queue(new(id), to = id)
@@ -1071,6 +1238,52 @@ class LostTextsStoreTest {
                     signIn("$ME")
                     later()
                     process.messages.onSignedIn("$ME")
+                }
+                // Send is pressed, and a removal may have the lock before it, or come before the field hears of it.
+                14, 15 -> {
+                    val field = process.drafts.field(id)
+                    alive -= field.draft.text
+                    if (random.nextBoolean()) {
+                        field.set(ComposerText("older"))
+                        later()
+                    }
+                    val text = new(id)
+                    field.set(ComposerText(text))
+                    val pressed = process.messages.press(id)
+                    field.take()
+                    val draft = process.drafts.claim(id)!!
+                    val isLost = random.nextBoolean()
+                    if (isLost) process.messages.removeChannels(listOf(id))
+                    if (isLost && random.nextBoolean()) {
+                        process = next()
+                    } else {
+                        val isQueued = process.messages.send(id, text, pressed = pressed, draft = draft) == SendResult.Queued
+                        assertEquals("seed $seed, $log", !isLost, isQueued)
+                        if (random.nextBoolean()) process.messages.removeChannels(listOf(id))
+                        process.drafts.settle(draft, stored = isQueued)
+                    }
+                }
+                // Saved without an answer, then the field is changed, emptied or left, and the channel goes.
+                16 -> {
+                    val text = new(id)
+                    process.composers.open(id, roots.getValue(id))!!.editor.run {
+                        start(id, own("edit $text"), 1)
+                        save(ComposerText(text))
+                        if (random.nextBoolean()) later(10)
+                        listOf("", "$text and more", null).random(random)?.let { setText(ComposerText(it)) }
+                    }
+                    process.removed(id)
+                }
+                // The server has one, and says so before or after the list is read.
+                17 -> process.told.filter { it.isEdit }.randomOrNull(random)?.let {
+                    later()
+                    if (random.nextBoolean()) {
+                        process.end()
+                        process = Process(this)
+                    }
+                    process.messages.lostTexts.hear("$ME", it.key.substringAfterLast(':'), it.text, it.save!!.version + 1)
+                    alive -= it.text
+                    done += it.text
                 }
                 13 -> if (random.nextInt(4) == 0) {
                     process.signOut()

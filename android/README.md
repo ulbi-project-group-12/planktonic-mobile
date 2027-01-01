@@ -499,6 +499,8 @@ Versions without a path in their filter leave its links to the browser.
     with no screen open is told at the next look. An entry goes in with the deletion of what it was, in one transaction, and has its key: a process
     that ends at any point neither loses nor doubles it. The row has the text, the ids of the channel and the thread, when it was lost and whether it may
     have been sent. But for what the user typed it has no name of a channel, a person or a file. An edit in the channel's own field is in no table: it is stored when its feed tells it.
+    A text whose Send still waits for the removal is told as it was pressed, whatever the disk has of it. An open edit keeps in its saved copy what Save
+    was pressed on last (`MessageEdit.pressed`), so after a restart too that is told and not what was typed after it.
     - An entry goes when its text is copied (the notice then only says so), closed, or sent again in the same place, or when the server turns out to have
       it; from the disk at once, and a refused write is repeated as those of the drafts are (`ui/feed/Drafts.kt`). A copy that the device refused keeps it.
       When the channel comes back the list stays, and nothing of it is sent by itself.
