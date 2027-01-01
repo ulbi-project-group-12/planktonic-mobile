@@ -2,6 +2,7 @@ package app.mobile.ui.tasks
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -120,19 +122,24 @@ internal fun MyWorkList(tasks: WorkspaceTasks, mentions: MentionListState?, now:
                 item(key = "refused") { FailureMessage(TaskFailure.WORKSPACE_GONE, actions.onRefresh) }
                 return@LazyColumn
             }
-            item(key = "tasks") { SectionTitle(R.string.my_work_tasks) }
+            item(key = "tasks") {
+                SectionTitle(R.string.my_work_tasks, R.string.my_work_tasks_refresh_failed, hasFailed = mine.items != null && mine.failure != null, actions.onRetryTasks, isEnabled = !mine.loading)
+            }
             myTasks(mine, tasks, now, selected, onOpenTask, actions)
-            item(key = "mentions") { SectionTitle(R.string.my_work_mentions) }
+            item(key = "mentions") {
+                SectionTitle(
+                    R.string.my_work_mentions, R.string.my_work_mentions_refresh_failed, hasFailed = mentions?.mentions != null && mentions.hasFailed, actions.onRetryMentions,
+                    isEnabled = mentions?.loading == false,
+                )
+            }
             myMentions(mentions, actions)
         }
     }
 }
 
 private fun LazyListScope.myTasks(mine: MyTasks, tasks: WorkspaceTasks, now: OffsetDateTime, selected: TaskRoute?, onOpen: (TaskRoute) -> Unit, actions: MyWorkActions) {
-    if (mine.failure != null) {
-        item(key = "tasks-failed") {
-            Problem(if (mine.items == null) R.string.my_work_tasks_failed else R.string.my_work_tasks_refresh_failed, actions.onRetryTasks, isEnabled = !mine.loading)
-        }
+    if (mine.items == null && mine.failure != null) {
+        item(key = "tasks-failed") { Problem(R.string.my_work_tasks_failed, actions.onRetryTasks, isEnabled = !mine.loading) }
     }
     when {
         mine.items == null -> if (mine.failure == null) item(key = "tasks-loading") { CenteredMessage(stringResource(R.string.my_work_tasks_loading), progress = true) }
@@ -154,23 +161,20 @@ private fun LazyListScope.myTasks(mine: MyTasks, tasks: WorkspaceTasks, now: Off
     }
 }
 
+/** The chats can be closed while the tasks are open again: only a list of them opens these. */
+private val MentionListState.hasFailed: Boolean get() = failed || (isClosed && !loading)
+
 private fun LazyListScope.myMentions(state: MentionListState?, actions: MyWorkActions) {
     val mentions = state?.mentions
-    // The chats can be closed while the tasks are open again: only a list of them opens these.
-    val hasFailed = state?.failed == true || (state?.isClosed == true && !state.loading)
-    if (hasFailed) {
-        item(key = "mentions-failed") {
-            Problem(if (mentions == null) R.string.my_work_mentions_failed else R.string.my_work_mentions_refresh_failed, actions.onRetryMentions, isEnabled = !state.loading)
-        }
-    }
     if (mentions == null) {
-        if (!hasFailed) item(key = "mentions-loading") { CenteredMessage(stringResource(R.string.my_work_mentions_loading), progress = true) }
+        if (state?.hasFailed == true) item(key = "mentions-failed") { Problem(R.string.my_work_mentions_failed, actions.onRetryMentions, isEnabled = !state.loading) }
+        else item(key = "mentions-loading") { CenteredMessage(stringResource(R.string.my_work_mentions_loading), progress = true) }
         return
     }
     if (mentions.isEmpty() && !state.hasOlder) {
         // Rows can have gone a moment ago: the read that is out says what is left.
         item(key = "mentions-empty") {
-            if (state.loading && !hasFailed) {
+            if (state.loading && !state.hasFailed) {
                 CenteredMessage(stringResource(R.string.my_work_mentions_loading), progress = true)
             } else {
                 CenteredMessage(stringResource(if (state.hidesClosed) R.string.my_work_mentions_closed else R.string.my_work_mentions_empty))
@@ -197,19 +201,29 @@ private fun LazyListScope.myMentions(state: MentionListState?, actions: MyWorkAc
     }
 }
 
+/**
+ * The title of a half. A refresh that failed says so in its place, which has the room for both from the start: a read that nobody asked for moves no
+ * row under the reader's finger.
+ */
 @Composable
-private fun SectionTitle(text: Int) {
-    Text(
-        stringResource(text),
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() },
-    )
+private fun SectionTitle(title: Int, failure: Int, hasFailed: Boolean, onRetry: () -> Unit, isEnabled: Boolean) {
+    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterStart) {
+        Text(
+            stringResource(title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp).shownIf(!hasFailed).then(if (hasFailed) Modifier else Modifier.semantics { heading() }),
+        )
+        Problem(failure, onRetry, isEnabled && hasFailed, Modifier.shownIf(hasFailed))
+    }
 }
 
+/** It takes its room all the same, and is neither seen nor read aloud. */
+private fun Modifier.shownIf(isShown: Boolean): Modifier = if (isShown) this else alpha(0f).clearAndSetSemantics {}
+
 @Composable
-private fun Problem(text: Int, onRetry: () -> Unit, isEnabled: Boolean) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun Problem(text: Int, onRetry: () -> Unit, isEnabled: Boolean, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             stringResource(text),
             style = MaterialTheme.typography.bodyMedium,

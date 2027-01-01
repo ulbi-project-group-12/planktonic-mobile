@@ -163,6 +163,35 @@ class MyWorkScreenTest {
     }
 
     @Test
+    fun `a failed refresh moves nothing`() {
+        screen()
+        fun tops() = listOf("WEB-12", "CORE-3", "could you look at the build").map { compose.onNode(hasContentDescription(it, substring = true)).fetchSemanticsNode().positionInRoot }
+        val before = tops()
+        compose.onNodeWithText("Couldn’t refresh your tasks").assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        tasks = WorkspaceTasks(mine = MyTasks(items = rows, failure = TaskFailure.OFFLINE))
+        list = full().copy(failed = true)
+        compose.waitForIdle()
+        image("refresh-failed")
+        compose.onNodeWithText("Couldn’t refresh your tasks").assertIsDisplayed()
+        compose.onNodeWithText("Couldn’t refresh your mentions").assertIsDisplayed()
+        assertEquals(before, tops())
+        compose.onAllNodesWithText("Try again")[0].performClick()
+        assertEquals(listOf("tasks"), pressed)
+    }
+
+    @Test
+    @Config(fontScale = 2f)
+    fun `a failed refresh moves nothing with large text`() {
+        screen()
+        val before = compose.onNode(hasContentDescription("WEB-12", substring = true)).fetchSemanticsNode().positionInRoot
+        tasks = WorkspaceTasks(mine = MyTasks(items = rows, failure = TaskFailure.OFFLINE))
+        compose.waitForIdle()
+        image("refresh-failed-200")
+        assertEquals(before, compose.onNode(hasContentDescription("WEB-12", substring = true)).fetchSemanticsNode().positionInRoot)
+    }
+
+    @Test
     fun `an empty half says why`() {
         tasks = WorkspaceTasks(mine = MyTasks(items = emptyList()))
         list = full(emptyList()).copy(hasOlder = false)

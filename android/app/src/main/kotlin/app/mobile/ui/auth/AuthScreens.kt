@@ -88,6 +88,7 @@ import app.mobile.ui.tasks.MyWorkActions
 import app.mobile.ui.tasks.NewTaskHost
 import app.mobile.ui.tasks.TaskCardRoute
 import app.mobile.ui.tasks.TasksListDetail
+import app.mobile.ui.tasks.TasksSection
 import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.ui.push.NotificationPrompt
 import app.mobile.ui.workspace.WorkspaceGate
@@ -163,7 +164,7 @@ fun SessionRoot(
                             onRefresh = tasksViewModel::refresh,
                             onNewTask = tasksViewModel::startNewTask,
                             card = { route, showBack, onBack ->
-                                TaskCardRoute(route, tasksViewModel, showBack, onBack, { shell.open(OpenRequest(it)) })
+                                TaskCardRoute(route, tasksViewModel, showBack, onBack, { shell.open(OpenRequest(it)) }, isOverProject = shell.section == TasksSection.PROJECTS)
                             },
                             section = shell.section,
                             onSection = shell.onSection,

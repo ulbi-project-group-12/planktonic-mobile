@@ -370,12 +370,15 @@ class TasksViewModel @Inject constructor(
     /** At a switch the place follows the workspace a moment later. */
     private val Stay.isOnScreen: Boolean get() = place.value == this && this@TasksViewModel.slug.value == slug && signIns.current == signIn
 
-    /** A card appeared on screen, or went away: realtime reads the shown one. */
-    fun showCard(route: TaskRoute?) {
+    private var hadCard = false
+
+    /** A card appeared on screen, or went away: realtime reads the shown one. [isOverProject]: the list beside or under it is that of "Projects". */
+    fun showCard(route: TaskRoute?, isOverProject: Boolean = true) {
         val current = place.value ?: return
         // The first card of the process may be a restored one: the picker's choice is not saved, and the list beside
         // or under the card is that of its project. In a later place an old card can be on screen for a moment.
-        if (route != null && current.turn == 1 && current.slug !in pickedProjects) pick(current, route.projectKey)
+        if (route != null && isOverProject && !hadCard && current.turn == 1 && current.slug !in pickedProjects) pick(current, route.projectKey)
+        if (route != null) hadCard = true
         tasks.show(current.slug, route)
         if (route != null) {
             tasks.readCard(current.slug, route)

@@ -256,8 +256,10 @@ Versions without a path in their filter leave its links to the browser.
     changed them (task and project events, a save, an edited message of a row). No event tells of a new mention.
   - A row shows only if its answer was asked for after the last loss of its workspace, project and channel was heard. A lost row is thrown away, one read follows,
     and only a later answer brings it back. A list of projects that lacks one counts against every answer that was on its way then (`TaskRepository.lostAt`), also when the project was
-    not known here. A mention does not name its project: that of its channel counts, as the lists named it, and for a channel that no list has had any lost project does.
+    not known here. So does a refusal that was asked for before the last good answer: it closes nothing, as nobody knows which the server gave last, but the project's tasks and mentions go here until a later answer. A mention does not name its project: that of its channel counts, as the lists named it, and for a channel that no list has had any lost project does.
   - `/tasks/mine` has only tasks of projects the reader is in, so an answer asked after a refusal opens those projects and the workspace again. Reads that nobody asked for are at most four in a row, then the screen offers "Try again".
+    A project that is back has the mentions read again too (`TaskRepository.returnsOf`). `workspace.not_found` closes the workspace at once, whichever request about its tasks hears it.
+  - A refresh that failed stands in the place of the half's title, which has the room for it from the start, so no row moves under a finger.
   - Mentions in a channel that is closed here do not show. If there are no others the screen says so, and not that nobody mentioned the reader.
 - **Tasks from messages** (UL-643): "Create task" in a message's menu (and as a TalkBack action) opens the New task sheet
   with the message's first line as the title and all of it as the description (`tasks/TaskSourceText.kt`, the web's

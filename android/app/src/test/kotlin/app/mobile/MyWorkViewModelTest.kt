@@ -2,6 +2,7 @@ package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TasksViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -120,5 +121,19 @@ class MyWorkViewModelTest {
         assertFalse(model.ui.value.tasks.isRefused)
         assertEquals(3, model.ui.value.tasks.mine?.items?.size)
         assertEquals(3, model.mentions.value?.mentions?.size)
+    }
+
+    /** With "Projects" under it the first card may be a restored one, and brings its project. */
+    @Test
+    fun `a task opened from my work picks no project`() = tab { model ->
+        readChats()
+        assertEquals("CORE", model.ui.value.selectedProject)
+        model.showCard(TaskRoute("WEB", "WEB-1"), isOverProject = false)
+        now()
+        assertEquals("CORE", model.ui.value.selectedProject)
+        // The section changed under the open card, and the activity was made anew.
+        model.showCard(TaskRoute("WEB", "WEB-1"), isOverProject = true)
+        now()
+        assertEquals("CORE", model.ui.value.selectedProject)
     }
 }
