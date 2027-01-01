@@ -289,7 +289,8 @@ public final class LostTexts {
             guard toldAtTheEnd.contains(key), onRefusedLate(key) else { return }
             return storage?.refuseLost(key, of: accountID) ?? ()
         }
-        if stored == nil {
+        // A newer try has taken back the word of an older one (`noteAsked`): its own answer replaces it.
+        if stored == nil || asked.contains(key) {
             refused.insert(key)
             onAsked(key, true)
         }
