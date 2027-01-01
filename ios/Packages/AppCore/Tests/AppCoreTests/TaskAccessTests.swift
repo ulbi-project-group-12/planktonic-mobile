@@ -1564,7 +1564,8 @@ private final class AccessChaos {
         let isOwn = Self.own.contains(one.path)
         let isOfTask = one.answer.1.contains("task.not_found")
         let isRefusal = (status == 403 || status == 404) && !isOfTask
-        let isOfWorkspace = one.path == savedPath || one.path == minePath
+        // The word counts, whoever hears it: a save too (UL-1111).
+        let isOfWorkspace = one.path == savedPath || one.path == minePath || one.answer.1.contains("workspace.not_found")
         let proof = isOfWorkspace ? workspaceProof : projectProof
         // In one step with the proof, the order of the two is the app's to tell.
         let mayClose = isRefusal && one.step > proof

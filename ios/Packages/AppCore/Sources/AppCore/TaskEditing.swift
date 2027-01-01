@@ -343,7 +343,13 @@ extension TaskStore {
                 case .conflict: return end(edit, of: route, .conflict, showing: theirs, asked: asked)
                 }
             }
-            let loss = problem.map(TaskFailure.init)
+            let isOfWorkspace = problem.map { self.isOfWorkspace($0, askedAt: askedAt) } == true
+            if isOfWorkspace {
+                // That has taken the edits of all tasks away, this one too.
+                guard let taken = self.edit(of: field, route), taken.id == id else { return }
+                edit = taken
+            }
+            let loss = isOfWorkspace ? nil : problem.map(TaskFailure.init)
             // The reader was let into the project later than this was asked: the read after it tells.
             let isOutdated = loss?.isLoss == true && store?.isOutdated(route.projectKey, askedAt: askedAt) == true
             // The server has no such task for the person: nothing of it shows until it is read again.

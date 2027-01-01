@@ -70,16 +70,15 @@ struct MyWorkView: View {
     @ViewBuilder private var tasksSections: some View {
         if let groups = store.groups {
             Section {
-                if store.tasksFailure != nil {
-                    failureRow("Couldn\u{2019}t refresh your tasks") { store.readTasks() }
-                }
                 if groups.isEmpty, store.tasksAreCut {
                     if store.tasksFailure == nil { loading("Loading your tasks") }
                 } else if groups.isEmpty {
                     Text("No open tasks assigned to you in this workspace yet.").foregroundStyle(.secondary)
                 }
             } header: {
-                header("Tasks")
+                header("Tasks", failure: "Couldn\u{2019}t refresh your tasks", isFailed: store.tasksFailure != nil) {
+                    store.readTasks()
+                }
             }
             ForEach(groups) { group in
                 Section {
@@ -139,9 +138,6 @@ struct MyWorkView: View {
     private var mentionsSection: some View {
         Section {
             if let mentions = store.shownMentions {
-                if store.mentionsFailure != nil {
-                    failureRow("Couldn\u{2019}t refresh your mentions") { store.readMentions() }
-                }
                 switch store.mentionsNote {
                 case .nobody:
                     Text("Nobody has mentioned you in this workspace yet.").foregroundStyle(.secondary)
@@ -173,7 +169,10 @@ struct MyWorkView: View {
                 loading("Loading your mentions")
             }
         } header: {
-            header("Mentions")
+            header(
+                "Mentions", failure: "Couldn\u{2019}t refresh your mentions",
+                isFailed: store.mentions != nil && store.mentionsFailure != nil
+            ) { store.readMentions() }
         }
     }
 
@@ -221,6 +220,35 @@ struct MyWorkView: View {
 
     private func header(_ title: LocalizedStringKey) -> some View {
         Text(title).font(.headline).textCase(nil).accessibilityAddTraits(.isHeader)
+    }
+
+    /// A refresh that failed is said in the place of the title. Both are always laid out and neither wraps, so nothing below
+    /// moves under a finger when one takes the place of the other, and the title stands over no gap. Where the text has no
+    /// room for one line its sign stands for it, and VoiceOver reads the text.
+    private func header(
+        _ title: LocalizedStringKey, failure: LocalizedStringKey, isFailed: Bool, retry: @escaping () -> Void
+    ) -> some View {
+        ZStack(alignment: .leading) {
+            header(title).lineLimit(1).minimumScaleFactor(0.6).opacity(isFailed ? 0 : 1).accessibilityHidden(isFailed)
+            HStack(spacing: 12) {
+                ViewThatFits(in: .horizontal) {
+                    Text(failure).lineLimit(1)
+                    Image(systemName: "exclamationmark.triangle").accessibilityLabel(Text(failure))
+                }
+                .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button(action: retry) {
+                    Text("Try again").lineLimit(1).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+            }
+            .font(.callout)
+            .textCase(nil)
+            .opacity(isFailed ? 1 : 0)
+            .disabled(!isFailed)
+            .accessibilityHidden(!isFailed)
+        }
     }
 
     private func loading(_ label: LocalizedStringKey) -> some View {

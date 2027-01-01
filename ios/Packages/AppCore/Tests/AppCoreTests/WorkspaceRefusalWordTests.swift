@@ -369,6 +369,51 @@ struct WorkspaceRefusalWordTests {
         #expect(sheet.openFound() && navigation.channelID == made)
     }
 
+    /// The lists that let the reader in again name the channel before its answer comes: it opens.
+    @Test func aChannelThatTheListsNameBeforeItsAnswerOpens() async throws {
+        let (device, app, _) = await world()
+        let made = "0190f5c4-0000-7000-8000-00000000cafe"
+        let navigation = AppNavigation()
+        let sheet = try #require(NewChannel(
+            directory: app.directory, projectKey: "BE", navigation: navigation, clock: device.clock))
+        sheet.name = "plans"
+        let post = "POST /api/workspaces/team/projects/BE/channels"
+        await device.server.stub(post, 201, #"{"id":"\#(made)","name":"plans","description":"","type":"PUBLIC"}"#)
+        let gate = await device.server.gate("projects/BE/channels")
+        let press = Task { await sheet.submit() }
+        await gate.arrived.untilRaised()
+        app.hearRefusal()
+        await device.server.stub(
+            "GET /api/workspaces/team/projects/BE/channels", 200,
+            #"[{"id":"\#(made)","name":"plans","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#,
+            always: true)
+        await app.directory.load(workspace: "team")
+        await gate.release.raise()
+        await press.value
+        #expect(navigation.channelID == made && sheet.isDone && !sheet.isSending)
+        #expect(app.directory.chatProjects.flatMap(\.channels).count { $0.id == made } == 1)
+    }
+
+    /// The workspace on screen was refused since, and the channel is of another one: made is made.
+    @Test func aRefusalElsewhereLeavesNoDoubtOfAChannel() async throws {
+        let (device, app, _) = await world()
+        let navigation = AppNavigation()
+        let sheet = try #require(NewChannel(
+            directory: app.directory, projectKey: "BE", navigation: navigation, clock: device.clock))
+        sheet.name = "plans"
+        let post = "POST /api/workspaces/team/projects/BE/channels"
+        await device.server.stub(
+            post, 201, #"{"id":"0190f5c4-0000-7000-8000-00000000cafe","name":"plans","description":"","type":"PUBLIC"}"#)
+        let gate = await device.server.gate("projects/BE/channels")
+        let press = Task { await sheet.submit() }
+        await gate.arrived.untilRaised()
+        await app.directory.load(workspace: "side")
+        app.directory.workspaceRefused(to: try #require(app.directory.requestTicket()), askedAt: SavedOrder.next())
+        await gate.release.raise()
+        await press.value
+        #expect(navigation.channelID == nil && sheet.isDone && !sheet.mayExist)
+    }
+
     /// The names went with the refusal, and the one read after it met trouble: whatever reads next asks once more.
     @Test(arguments: ["lists", "visit", "latest"]) func namesThatARefusalTookAreAskedForAfterTrouble(next: String) async throws {
         let device = Device()
