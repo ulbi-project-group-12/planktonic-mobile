@@ -1,0 +1,723 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+private let web = NotificationPlaces.channels["team/WEB"]!
+private let ops = NotificationPlaces.channels["side/OPS"]!
+private let list = "/api/notifications"
+private let number = NotificationServer.number
+private let slow = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":60000}"#)
+
+/// What is unread (UL-1004): the number on the bell, marking one and all, and the events. The rows are those of
+/// `NotificationWorld.everything`.
+@MainActor
+struct NotificationReadTests {
+    /// The list is open, the socket is up, and the number is there.
+    private func world(_ about: [StoredNotification.About] = NotificationWorld.everything, pageSize: Int = 20) async -> NotificationWorld {
+        let world = NotificationWorld()
+        await world.open(about, pageSize: pageSize)
+        world.server.events = [:]
+        world.connect()
+        #expect(await until { world.isStill && world.directory.unreadNotifications == about.count })
+        await world.pass()
+        return world
+    }
+
+    private func unread(_ world: NotificationWorld) -> [Int] { world.rows.indices.filter { world.rows[$0].isUnread } }
+    private func asks(_ world: NotificationWorld) -> Int { world.server.count(number) }
+
+    // MARK: the number
+
+    /// From the sign-in on, with the list closed.
+    @Test func theBellHasItsNumberBeforeTheListIsOpened() async {
+        let world = NotificationWorld()
+        world.store([.review, .review])
+        world.directory.followNotifications()
+        #expect(world.directory.unreadNotifications == nil)
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 2)
+        // Another window of the app.
+        world.directory.followNotifications()
+        await world.pass()
+        #expect(asks(world) == 1 && world.server.count(list) == 0)
+        world.connect()
+        #expect(await until { self.asks(world) == 2 })
+        world.server.events = [:]
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 3 && world.server.count(list) == 0)
+    }
+
+    @Test func aBurstIsOneRequest() async {
+        let world = await world()
+        let before = asks(world)
+        for _ in 0..<5 { world.store([.review]) }
+        world.server.markRead(world.server.items["a"]!.last!.id)
+        world.deliver()
+        #expect(world.directory.unreadNotifications == 10)
+        await world.pass(.milliseconds(299))
+        #expect(asks(world) == before)
+        await world.pass(.milliseconds(1))
+        #expect(world.directory.unreadNotifications == 14 && asks(world) == before + 1)
+    }
+
+    /// The answer may be from before the change.
+    @Test func whatComesDuringARequestBringsOneMoreAfterIt() async {
+        let world = await world()
+        let before = asks(world)
+        world.server.holds = { $0 == number }
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        #expect(world.server.isHeld(number))
+        world.server.markRead(world.rows[3].id)
+        world.server.markRead(world.rows[4].id)
+        world.deliver()
+        await world.pass(.seconds(1))
+        #expect(asks(world) == before + 1)
+        world.server.holds = { _ in false }
+        world.server.release(number)
+        #expect(await until { world.directory.unreadNotifications == 11 })
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 9 && asks(world) == before + 2)
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before + 2)
+    }
+
+    /// It may hang on the connection that is gone. It really ends, so there are never two.
+    @Test func aConnectEndsTheRequestThatIsOut() async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) })
+        world.server.markAllRead()
+        world.connect()
+        #expect(await until { world.server.ended == 1 && world.server.held.count == 1 })
+        #expect(world.directory.unreadNotifications == 10)
+        world.server.holds = { _ in false }
+        world.server.release(number)
+        #expect(await until { world.directory.unreadNotifications == 0 })
+        let before = asks(world)
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before)
+    }
+
+    @Test func aFailureKeepsTheNumberAndIsRepeatedLessAndLess() async {
+        let world = await world()
+        world.server.instead[number] = (503, "{}")
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        var before = asks(world)
+        for pause in [10, 20, 40, 80, 160, 300, 300] {
+            await world.pass(.seconds(pause - 1))
+            // An event does not hurry it.
+            world.hear(#"["notification:read",{"id":"\#(NotificationPlaces.uuid(5))","readAt":"2026-12-21T10:00:00.000Z"}]"#)
+            await world.pass(.milliseconds(900))
+            #expect(asks(world) == before, "\(pause)")
+            await world.pass(.milliseconds(100))
+            #expect(asks(world) == before + 1, "\(pause)")
+            before += 1
+        }
+        #expect(world.directory.unreadNotifications == 10)
+        // A connect asks at once, and the pauses begin anew.
+        world.connect()
+        #expect(await until { self.asks(world) == before + 1 })
+        world.server.instead = [:]
+        await world.pass(.seconds(10))
+        #expect(world.directory.unreadNotifications == 11 && asks(world) == before + 2)
+    }
+
+    @Test func theReaderDoesNotWaitForARepeat() async {
+        let world = await world()
+        world.server.instead[number] = (503, "{}")
+        world.connect()
+        await world.pass(.zero)
+        await world.pass(.seconds(10))
+        world.server.instead = [:]
+        world.server.markRead(world.rows[1].id)
+        world.center.markRead(world.rows[0].id)
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 8)
+    }
+
+    /// What the reader does during a request that fails does not wait for the repeat of that one.
+    @Test func aPressDuringARequestThatFailsIsAskedForAtOnce() async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) })
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.server.isRead(world.server.items["a"]!.last!, "a") })
+        await quiet(rounds: 12)
+        world.server.holds = { _ in false }
+        world.server.release(number, as: (503, "{}"))
+        #expect(await until { world.directory.unreadNotifications == 9 })
+    }
+
+    @Test func withoutAnAnswerTheRequestEnds() async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) && world.clock.waiting >= 1 })
+        await world.pass(NotificationCount.limit)
+        #expect(world.server.ended == 1)
+        await world.pass(.seconds(10))
+        #expect(world.server.held.count == 1)
+    }
+
+    /// In the background too.
+    @Test func withoutAConnectionNothingAsksByItself() async {
+        let world = await world()
+        world.server.instead[number] = (503, "{}")
+        world.connect()
+        await world.pass(.zero)
+        world.disconnect()
+        world.server.instead = [:]
+        let before = asks(world)
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before)
+        // The reader still does.
+        world.center.refresh()
+        await world.pass()
+        #expect(asks(world) == before + 1)
+        // And once: that one fails.
+        world.server.instead[number] = (NotificationServer.offline, "")
+        world.center.refresh()
+        await world.pass()
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before + 2)
+        world.server.instead = [:]
+        world.server.markAllRead()
+        world.connect()
+        #expect(await until { world.directory.unreadNotifications == 0 })
+    }
+
+    /// An event waits its 300 ms when the connection goes.
+    @Test func whatAnEventWantedWaitsForTheConnect() async {
+        let world = await world()
+        let before = asks(world)
+        world.store([.review])
+        world.deliver()
+        world.disconnect()
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before)
+    }
+
+    @Test func aPauseOfTheServerHoldsTheNumberBackWhoeverHeardIt() async {
+        for cause in [list, number, NotificationServer.read, NotificationServer.readAll] {
+            let world = await world()
+            world.server.instead[cause] = slow
+            switch cause {
+            case list: world.center.refresh()
+            case number: world.connect()
+            case NotificationServer.read: world.center.markRead(world.rows[0].id)
+            default: world.center.readAll()
+            }
+            await world.pass()
+            let before = asks(world)
+            world.server.instead = [:]
+            world.server.markRead(world.rows[2].id)
+            world.deliver()
+            await world.pass(.seconds(58))
+            #expect(asks(world) == before, "\(cause)")
+            // A press still goes out.
+            world.center.markRead(world.rows[1].id)
+            #expect(await until { world.server.count(NotificationServer.read + world.rows[1].id) == 1 })
+            await world.pass(.seconds(3))
+            #expect(world.directory.unreadNotifications == 8 && asks(world) == before + 1, "\(cause)")
+        }
+    }
+
+    @Test func thePauseOfTheNumberHoldsTheListBack() async {
+        let world = await world()
+        world.server.instead[number] = slow
+        world.connect()
+        #expect(await until { world.isStill })
+        await world.pass(.zero)
+        let before = world.server.count(list)
+        world.directory.noteRefused(ops, askedAt: 0)
+        await world.pass(.seconds(59))
+        #expect(world.server.count(list) == before)
+        await world.pass(.seconds(1))
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    /// A press before the connection went is long over by the end of the pause.
+    @Test func theEndOfAPauseAsksNothingWithoutAConnection() async {
+        let world = await world()
+        world.server.instead[number] = slow
+        world.connect()
+        await world.pass(.zero)
+        world.server.instead = [:]
+        world.center.markRead(world.rows[0].id)
+        await world.pass()
+        world.disconnect()
+        let before = asks(world)
+        await world.pass(.seconds(60))
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before)
+        world.connect()
+        #expect(await until { world.directory.unreadNotifications == 9 })
+    }
+
+    @Test func aServerThatAnswersAgainIsAskedAtOnce() async {
+        let world = await world()
+        world.server.instead[number] = (503, "{}")
+        world.connect()
+        await world.pass(.zero)
+        world.server.instead = [:]
+        world.server.markAllRead()
+        world.directory.catchUpCompleted()
+        #expect(await until { world.directory.unreadNotifications == 0 })
+        let before = asks(world)
+        world.directory.catchUpCompleted()
+        await world.pass()
+        #expect(asks(world) == before)
+    }
+
+    /// The server and the site count what the reader has lost too.
+    @Test func aLostPlaceChangesNoNumber() async {
+        let world = await world()
+        world.server.lost["a"] = [ops]
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(await until { world.isStill && world.hidden == [6] })
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 10 && world.rows[6].isUnread)
+        world.center.markRead(world.rows[6].id)
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 9 && !world.rows[6].isUnread && world.hidden == [6])
+    }
+
+    // MARK: new rows
+
+    @Test func aNewRowTakesItsPlaceWithoutARequest() async {
+        let world = await world()
+        let before = world.server.count(list)
+        world.store([.mention(channel: web), .assigned(slug: "team", project: "WEB")])
+        let events = world.server.events["a"]!
+        // The older one last, and one of them twice.
+        for event in [events[1], events[0], events[1]] { world.hear(event) }
+        #expect(world.rows.map(\.id) == world.server.items["a"]!.reversed().map(\.id))
+        #expect(world.rows[0].target != nil && world.rows[0].isUnread)
+        await world.pass()
+        #expect(world.server.count(list) == before)
+    }
+
+    /// It would stand alone under a gap; its page brings it.
+    @Test func aRowOlderThanThePagesHereIsNotShown() async {
+        let world = await world(pageSize: 4)
+        let old = world.server.items["a"]![0]
+        world.hear(world.server.new(old, "a"))
+        #expect(world.rows.count == 4 && world.center.hasOlder)
+        world.center.showOlder()
+        #expect(await world.settle())
+        world.center.showOlder()
+        #expect(await world.settle())
+        #expect(world.rows.count == 10 && !world.center.hasOlder)
+        // With all pages here it is one of them.
+        let first = StoredNotification(number: 1, about: .review)
+        world.server.items["a"]!.insert(first, at: 0)
+        world.hear(world.server.new(first, "a"))
+        #expect(world.rows.last?.id == first.id)
+    }
+
+    /// The answer was made before it.
+    @Test(arguments: [true, false]) func aNewRowOutlivesTheReadThatIsOut(isOlder: Bool) async {
+        let world = await world(pageSize: 4)
+        world.server.holds = { $0.hasPrefix(list) }
+        if isOlder { world.center.showOlder() } else { world.center.refresh() }
+        #expect(await until { world.server.isHeld(list) })
+        world.server.events = [:]
+        world.store([.mention(channel: web)])
+        world.deliver()
+        #expect(world.rows.count == 5)
+        // Read meanwhile on another device.
+        world.server.markRead(world.server.items["a"]!.last!.id)
+        world.deliver()
+        world.server.release()
+        #expect(await world.settle())
+        #expect(world.rows.map(\.id) == world.server.items["a"]!.reversed().map(\.id).prefix(isOlder ? 9 : 5).map(\.self))
+        #expect(!unread(world).contains(0) && world.rows[0].target != nil)
+        // The next answer has it itself.
+        world.server.items["a"]!.removeLast()
+        world.server.holds = { _ in false }
+        await world.center.refreshed()
+        #expect(world.rows.first?.id == world.server.items["a"]!.last!.id)
+    }
+
+    /// The event was written before the channel was lost and is heard after it.
+    @Test func aLateEventNamesNoLostPlace() async {
+        let world = await world()
+        world.store([.mention(channel: ops)])
+        world.server.holds = { $0.hasPrefix(list) }
+        world.server.lost["a"] = [ops]
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(await until { world.server.isHeld(list) })
+        world.deliver()
+        #expect(world.hidden == [0, 7, 10] && world.rows[0].target == nil)
+        world.server.holds = { _ in false }
+        world.server.release()
+        #expect(await until { world.isStill && world.hidden == [0, 7] })
+    }
+
+    /// The same after the read that the loss had led to has failed: one more.
+    @Test func aLateEventOfALostPlaceHasTheListRead() async {
+        let world = await world()
+        world.server.instead[list] = (503, "{}")
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(await until { world.center.failed && world.isStill })
+        world.server.instead = [:]
+        world.store([.mention(channel: ops)])
+        world.deliver()
+        #expect(world.hidden == [0, 7, 10])
+        #expect(await until { world.isStill && world.hidden.isEmpty })
+    }
+
+    /// Only a read says whether the old rows still hold.
+    @Test func anEventEndsNoDoubt() async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(list) }
+        world.connect()
+        #expect(await until { world.server.isHeld(list) })
+        world.server.events = [:]
+        world.store([.review])
+        world.deliver()
+        #expect(world.rows.count == 11)
+        await world.pass(.seconds(2))
+        #expect(world.center.rows == nil)
+        world.server.release()
+        #expect(await until { world.rows.count == 11 })
+    }
+
+    @Test func anEventThatCannotBeReadHasBothRead() async {
+        for event in [#"["notification:new",{"notification":{"id":7}}]"#, #"["notification:read",{"some":1}]"#, #"["notification:read",{"all":true}]"#] {
+            let world = await world()
+            let before = (world.server.count(list), asks(world))
+            world.hear(event)
+            #expect(await until { world.server.count(list) == before.0 + 1 && world.isStill })
+            await world.pass()
+            #expect(asks(world) == before.1 + 1)
+            // With the list closed and empty nothing but the number is asked for.
+            world.center.disappear(in: world.window)
+            world.connect()
+            world.hear(event)
+            await world.pass()
+            #expect(world.server.count(list) == before.0 + 1)
+        }
+    }
+
+    // MARK: one
+
+    @Test func aTapMarksAtOnceAndOnce() async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(NotificationServer.read) || $0.contains("aroundMessageId") }
+        let id = world.rows[0].id
+        world.opening.open(world.rows[0])
+        #expect(unread(world) == Array(1..<10) && world.opening.openingID == id)
+        world.opening.open(world.rows[0])
+        world.center.markRead(id)
+        #expect(await until { world.server.held.count == 2 })
+        #expect(world.server.asked.count { $0 == "PATCH \(NotificationServer.read)\(id)" } == 1)
+        // Nothing is taken off the number here.
+        #expect(world.directory.unreadNotifications == 10)
+        world.server.holds = { _ in false }
+        while world.server.isHolding { world.server.release() }
+        #expect(await until { world.opening.opened == 1 })
+        world.deliver()
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 9 && unread(world) == Array(1..<10))
+    }
+
+    /// Whatever becomes of the opening, and also when there is nothing to open.
+    @Test func aTapThatOpensNothingMarksToo() async {
+        let world = await world()
+        world.server.instead["aroundMessageId"] = (503, "{}")
+        await world.tap(0)
+        #expect(world.opening.failure != nil)
+        await world.tap(4)
+        await world.tap(9)
+        await world.pass()
+        #expect(unread(world) == [1, 2, 3, 5, 6, 7, 8] && world.directory.unreadNotifications == 7)
+        #expect(world.opening.opened == 0 && !world.center.readFailed)
+    }
+
+    @Test(arguments: [503, 429, 403, NotificationServer.offline]) func whatTheServerDidNotTakeIsUnreadAgain(status: Int) async {
+        let world = await world()
+        world.server.instead[NotificationServer.read] = status == 403 ? NotificationServer.refusal(403, "auth.email_unverified") : (status, "{}")
+        world.center.markRead(world.rows[2].id)
+        world.center.markRead(world.rows[3].id)
+        #expect(unread(world).count == 8)
+        #expect(await until { world.center.readFailed && self.unread(world).count == 10 })
+        let before = world.server.count(NotificationServer.read)
+        await world.pass(.seconds(900))
+        #expect(world.server.count(NotificationServer.read) == before)
+        world.server.instead = [:]
+        world.center.retryRead()
+        #expect(!world.center.readFailed)
+        await world.pass()
+        #expect(unread(world) == [0, 1, 4, 5, 6, 7, 8, 9] && world.directory.unreadNotifications == 8)
+    }
+
+    /// The server has done it, and only its event tells.
+    @Test func aLostAnswerIsSettledByTheEvent() async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(NotificationServer.read) }
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.server.isHolding })
+        world.server.release(as: (503, "{}"))
+        #expect(await until { world.center.readFailed })
+        world.deliver()
+        #expect(!world.center.readFailed && unread(world) == Array(1..<10))
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 9)
+    }
+
+    @Test func aPressWithoutAnAnswerEnds() async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(NotificationServer.read) || $0 == NotificationServer.readAll }
+        world.center.markRead(world.rows[0].id)
+        world.center.readAll()
+        #expect(await until { world.server.held.count == 2 })
+        await world.pass(NotificationCenterStore.pageLimit)
+        #expect(world.center.readFailed && !world.center.isReadingAll && unread(world).count == 10)
+    }
+
+    @Test func aRowThatIsNotThereAnyMoreIsNoFailure() async {
+        let world = await world()
+        let id = world.rows[0].id
+        world.server.items["a"]!.removeLast()
+        world.center.markRead(id)
+        #expect(await until { world.isStill && world.rows.count == 9 })
+        #expect(!world.center.readFailed)
+    }
+
+    /// A list, or the event of the row itself, from before it was read.
+    @Test(arguments: [true, false]) func anOlderAnswerDoesNotTakeAReadingBack(isHere: Bool) async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(list) }
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        let (first, late) = (world.rows[0].id, world.server.new(world.server.items["a"]!.last!, "a"))
+        world.server.holds = { _ in false }
+        if isHere { world.center.markRead(first) } else { world.server.markRead(first) }
+        #expect(await until { world.server.isRead(world.server.items["a"]!.last!, "a") })
+        world.deliver()
+        await quiet(rounds: 12)
+        world.server.release(list)
+        #expect(await world.settle())
+        #expect(unread(world) == Array(1..<10))
+        world.hear(late)
+        #expect(unread(world) == Array(1..<10))
+    }
+
+    @Test func aReadingThatOvertakesItsRowCounts() async {
+        let world = await world()
+        world.store([.review])
+        world.server.markRead(world.server.items["a"]!.last!.id)
+        let events = world.server.events["a"]!
+        world.hear(events[1].replacingOccurrences(of: "0190f5c4", with: "0190F5C4"))
+        world.hear(events[0])
+        #expect(world.rows.count == 11 && !world.rows[0].isUnread)
+    }
+
+    // MARK: all
+
+    /// Its answer and its event say the same moment: one read of the list for both. What comes meanwhile stays unread.
+    @Test func allAreReadByTheMomentOfTheServer() async {
+        let world = await world()
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        world.center.readAll()
+        #expect(world.center.isReadingAll && unread(world).count == 10)
+        #expect(await until { world.server.isHolding })
+        // Two, so that one is of another minute.
+        world.store([.review, .review])
+        world.deliver()
+        #expect(unread(world) == [0, 1] || unread(world).count == 12)
+        let before = world.server.count(list)
+        world.server.holds = { $0.hasPrefix(list) }
+        world.server.release(NotificationServer.readAll)
+        #expect(await until { !world.center.isReadingAll && world.server.isHeld(list) })
+        #expect(unread(world).contains(0) && unread(world).allSatisfy { $0 < 2 })
+        world.server.holds = { _ in false }
+        world.server.release(list)
+        #expect(await world.settle())
+        await world.pass()
+        #expect(unread(world) == [0, 1] && world.directory.unreadNotifications == 2)
+        #expect(world.server.count(list) == before + 1 && world.server.count(NotificationServer.readAll) == 1)
+    }
+
+    /// Committed late: of before the moment, and still unread. The list tells, and the moment told again takes nothing back.
+    @Test func theSameMomentToldAgainChangesNothing() async {
+        let world = await world([.review, .review, .review])
+        world.server.markAllRead()
+        let event = world.server.events["a"]!.last!
+        world.deliver()
+        #expect(unread(world).isEmpty)
+        #expect(await world.settle())
+        // 104 is of a minute of its own, 103 is not.
+        world.server.items["a"]!.removeLast()
+        world.store([.review])
+        let late = StoredNotification(number: 50, about: .review)
+        world.server.items["a"]!.insert(late, at: 0)
+        await world.center.refreshed()
+        #expect(world.rows.last?.id == late.id && world.rows.last?.isUnread == true)
+        let before = world.server.count(list)
+        world.hear(event)
+        await world.pass()
+        #expect(world.rows.last?.isUnread == true && world.server.count(list) == before)
+        #expect(world.directory.unreadNotifications == 1)
+    }
+
+    /// Two "Read all" that cross: the older one changes no row, and the list is read once.
+    @Test func anOlderMomentAfterANewerOneHasTheListRead() async {
+        let world = await world()
+        world.server.markAllRead()
+        world.store([.review, .review])
+        world.server.markAllRead()
+        let events = world.server.events["a"]!
+        for event in events where !event.contains("upTo") { world.hear(event) }
+        let moments = events.filter { $0.contains("upTo") }
+        world.hear(moments[1])
+        #expect(await world.settle())
+        #expect(unread(world).isEmpty)
+        let before = world.server.count(list)
+        world.hear(moments[0])
+        #expect(await until { world.server.count(list) == before + 1 && world.isStill })
+        // The newer one is still the last.
+        world.hear(moments[1])
+        #expect(await until { world.isStill })
+        #expect(world.server.count(list) == before + 1)
+    }
+
+    @Test(arguments: [true, false]) func aListOnItsWayIsCorrected(isOlder: Bool) async {
+        let world = await world(pageSize: 4)
+        world.server.holds = { $0.hasPrefix(list) }
+        if isOlder { world.center.showOlder() } else { world.center.refresh() }
+        #expect(await until { world.server.isHeld(list) })
+        world.server.markAllRead()
+        world.deliver()
+        world.server.release()
+        // The next one is out, as the answer may lack what was committed late.
+        #expect(await until { world.server.isHeld(list) && world.rows.count == (isOlder ? 8 : 4) })
+        #expect(unread(world).isEmpty)
+        world.server.holds = { _ in false }
+        world.server.release()
+        #expect(await world.settle())
+        #expect(unread(world).isEmpty)
+    }
+
+    @Test func allOfThemAlsoWhatIsFurtherDown() async {
+        let world = await world(pageSize: 4)
+        for row in world.rows { world.server.markRead(row.id) }
+        world.deliver()
+        await world.pass()
+        #expect(unread(world).isEmpty && world.center.hasUnread)
+        world.center.readAll()
+        #expect(await until { !world.center.isReadingAll && world.isStill })
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 0 && !world.center.hasUnread)
+        world.center.readAll()
+        #expect(!world.center.isReadingAll && world.server.count(NotificationServer.readAll) == 1)
+    }
+
+    /// Rows that the number does not know of yet.
+    @Test func anUnreadRowIsEnoughToReadAll() async {
+        let world = await world([])
+        #expect(!world.center.hasUnread)
+        world.store([.review])
+        world.deliver()
+        #expect(world.center.hasUnread)
+    }
+
+    @Test func aFailedReadAllIsToldUntilAllIsRead() async {
+        let world = await world()
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed && !world.center.isReadingAll })
+        #expect(unread(world).count == 10)
+        world.center.retryRead()
+        #expect(!world.center.readFailed && world.center.isReadingAll)
+        #expect(await until { world.center.readFailed })
+        // On another device. What comes later is no part of that failure.
+        world.server.markAllRead()
+        world.deliver()
+        await world.pass()
+        #expect(!world.center.readFailed)
+        world.store([.review, .review])
+        world.deliver()
+        await world.pass()
+        #expect(!world.center.readFailed && unread(world).contains(0))
+    }
+
+    /// "Read all" takes over what a tap could not do.
+    @Test func aFailedRowEndsWithReadAll() async {
+        let world = await world()
+        world.server.instead[NotificationServer.read] = (503, "{}")
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.center.readFailed })
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        #expect(!world.center.readFailed)
+    }
+
+    // MARK: the sign-in
+
+    @Test func theNextPersonHasNothingOfTheLast() async {
+        let world = await world()
+        world.server.instead[list] = slow
+        world.center.refresh()
+        #expect(await until { world.center.failed })
+        world.server.instead = [:]
+        world.server.holds = { _ in true }
+        world.center.markRead(world.rows[0].id)
+        world.center.readAll()
+        #expect(await until { world.server.held.count == 2 })
+        let (old, before) = (world.center!, asks(world))
+        world.server.events = [:]
+        world.store([.review], for: "b")
+        world.signIn("b")
+        #expect(world.directory.unreadNotifications == nil && old.unreadCount == nil && !old.hasUnread && !old.isReadingAll)
+        world.server.holds = { _ in false }
+        world.show()
+        // No pause of the last person, and none of their answers.
+        #expect(await until { world.rows.count == 1 && world.isStill })
+        while world.server.isHolding { world.server.release(as: slow) }
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 1 && asks(world) == before + 1)
+        #expect(!old.readFailed && !old.isReadingAll && !world.center.readFailed && unread(world) == [0])
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before + 1)
+    }
+
+    @Test(arguments: [true, false]) func aRequestForTheNumberEndsWithTheSignIn(isRepeat: Bool) async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        if isRepeat { world.server.instead[number] = (503, "{}") }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) })
+        if isRepeat {
+            world.server.release()
+            await quiet(rounds: 12)
+        }
+        let old = world.center!
+        world.directory.reset()
+        world.tokens.save(nil)
+        let before = asks(world)
+        #expect(await until { world.server.ended == (isRepeat ? 0 : 1) })
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before && old.unreadCount == nil)
+        old.heardNew(nil)
+        old.heardRead(NotificationPlaces.uuid(1))
+        old.heardReadAll(upTo: .now)
+        old.heardUnknownRead()
+        old.openCount()
+        old.markRead(NotificationPlaces.uuid(1))
+        old.readAll()
+        await world.pass(.seconds(900))
+        #expect(asks(world) == before && old.rows == nil)
+    }
+}

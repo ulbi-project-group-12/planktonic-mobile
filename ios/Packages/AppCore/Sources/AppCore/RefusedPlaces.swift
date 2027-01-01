@@ -47,8 +47,8 @@ struct RefusedPlacesMiddleware: ClientMiddleware {
         } catch {
             if let signIn, let refusal = error.apiError, let listener = places.listener {
                 let lost = Self.lost(by: refusal, at: request.path ?? "", unnamed: RefusedPlaces.unnamed)
-                // Before whoever asked goes on.
-                if !lost.isEmpty { await listener(signIn, lost) }
+                // Before whoever asked goes on. What is asked for because of it is about other things than this request.
+                if !lost.isEmpty { await RefusedPlaces.$unnamed.withValue([]) { await listener(signIn, lost) } }
             }
             throw error
         }

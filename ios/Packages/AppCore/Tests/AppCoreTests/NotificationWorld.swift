@@ -54,6 +54,7 @@ struct StoredNotification: Equatable {
 @MainActor
 final class NotificationServer {
     struct Held {
+        let id: Int
         let path: String
         var answer: (Int, String)
         let end: CheckedContinuation<(Int, String), Never>
@@ -65,6 +66,17 @@ final class NotificationServer {
     /// What an account cannot see: "team", "team/WEB" or a channel id; "repo" for the repository.
     var lost: [String: Set<String>] = [:]
     var deleted: Set<String> = []
+    /// Of each account, the ids that were read and when.
+    private(set) var readAt: [String: [String: String]] = [:]
+    /// The events of each account, in the order of the server. Whoever plays the socket delivers them.
+    var events: [String: [String]] = [:]
+    /// What `unread-count` has answered to each account.
+    private(set) var counts: [String: [Int]] = [:]
+    /// Requests for the number that the app has ended.
+    private(set) var ended = 0
+    private var readAlls = 0
+    /// Of the last "Read all" of each account.
+    private(set) var upTo: [String: String] = [:]
     /// Instead of what is true, by a part of the path.
     var instead: [String: (Int, String)] = [:]
     var holds: (String) -> Bool = { _ in false }
@@ -140,15 +152,56 @@ final class NotificationServer {
             pull = #"{"id":"\#(item.taskID)","number":7,"title":"Pull \#(stamp)","repository":"acme/shop","url":"https://example.com/7"}"#
         }
         if !sees { (entityID, payload, message, task, pull) = (item.about == .review ? entityID : "", "{}", "null", "null", "null") }
-        // Two in a row are of the same moment.
-        let minute = String(format: "%02d", item.number / 2 % 60)
-        return #"{"id":"\#(item.id)","type":"\#(type)","entityType":"\#(entity)","entityId":"\#(entityID)","payload":\#(payload),"groupKey":null,"createdAt":"2026-12-20T10:\#(minute):00.000Z","readAt":null,"actor":\#(sees ? actor : "null"),"message":\#(message),"task":\#(task),"pullRequest":\#(pull)}"#
+        let readAt = readAt[account]?[item.id].map { "\"\($0)\"" } ?? "null"
+        return #"{"id":"\#(item.id)","type":"\#(type)","entityType":"\#(entity)","entityId":"\#(entityID)","payload":\#(payload),"groupKey":null,"createdAt":"\#(createdAt(item)).000Z","readAt":\#(readAt),"actor":\#(sees ? actor : "null"),"message":\#(message),"task":\#(task),"pullRequest":\#(pull)}"#
+    }
+
+    /// Two in a row are of the same moment.
+    func createdAt(_ item: StoredNotification) -> String {
+        String(format: "2026-12-20T%02d:%02d:00", 10 + item.number / 120, item.number / 2 % 60)
+    }
+
+    func isRead(_ item: StoredNotification, _ account: String) -> Bool { readAt[account]?[item.id] != nil }
+    func unread(_ account: String) -> Int { (items[account] ?? []).count { !isRead($0, account) } }
+
+    /// On another device, or for the request of this one.
+    @discardableResult
+    func markRead(_ id: String, _ account: String = "a") -> (Int, String) {
+        guard items[account]?.contains(where: { $0.id == id }) == true else { return Self.refusal(404, "notification.not_found") }
+        let known = readAt[account]?[id]
+        let at = known ?? "2026-12-21T10:00:00.000Z"
+        readAt[account, default: [:]][id] = at
+        if known == nil { events[account, default: []].append(#"["notification:read",{"id":"\#(id)","readAt":"\#(at)"}]"#) }
+        return (200, #"{"id":"\#(id)","readAt":"\#(at)"}"#)
+    }
+
+    /// Its moment is a little after the newest one: what comes next may be of the same minute, as if it had been committed late.
+    @discardableResult
+    func markAllRead(_ account: String = "a") -> (Int, String) {
+        readAlls += 1
+        let upTo = (items[account]?.last).map(createdAt) ?? "2026-12-20T10:00:00"
+        let at = "\(upTo).\(String(format: "%03d", readAlls))Z"
+        self.upTo[account] = at
+        let unread = (items[account] ?? []).filter { !isRead($0, account) }
+        for item in unread { readAt[account, default: [:]][item.id] = at }
+        if !unread.isEmpty { events[account, default: []].append(#"["notification:read",{"all":true,"upTo":"\#(at)"}]"#) }
+        return (200, #"{"readCount":\#(unread.count),"upTo":"\#(at)"}"#)
+    }
+
+    func new(_ item: StoredNotification, _ account: String) -> String {
+        #"["notification:new",{"notification":\#(wire(item, account, stamp: SavedOrder.next()))}]"#
     }
 
     private func truth(_ path: String, _ account: String) -> (Int, String) {
         let lost = lost[account] ?? []
         let parts = path.prefix { $0 != "?" }.split(separator: "/").map(String.init)
         let query = path.drop { $0 != "?" }
+        if path == Self.number {
+            counts[account, default: []].append(unread(account))
+            return (200, #"{"unreadCount":\#(unread(account))}"#)
+        }
+        if path == Self.readAll { return markAllRead(account) }
+        if path.hasPrefix(Self.read) { return markRead(parts[2], account) }
         if path.hasPrefix("/api/notifications") {
             let cursor = query.components(separatedBy: "cursor=").dropFirst().first
             let older = (items[account] ?? []).reversed().filter { cursor == nil || $0.id < cursor! }
@@ -196,12 +249,38 @@ final class NotificationServer {
         }
     }
 
+    // The requests beside the list have names of their own here: what begins with "/api/notifications" is the list.
+    nonisolated static let (number, readAll, read) = ("/api/unread-count", "/api/read-all", "/api/read-one/")
+
+    private static func name(_ path: String) -> String {
+        let parts = path.split(separator: "/")
+        guard path.hasPrefix("/api/notifications/") else { return path }
+        return parts.last == "unread-count" ? number : parts.last == "read-all" ? readAll : "\(read)\(parts[2])"
+    }
+
+    /// The app gives up on a request for the number that is out.
+    private func end(_ id: Int) {
+        guard let index = held.firstIndex(where: { $0.id == id }) else { return }
+        ended += 1
+        held.remove(at: index).end.resume(returning: (Self.offline, ""))
+    }
+
+    private func hold(_ path: String, _ answer: (Int, String)) async -> (Int, String) {
+        let id = SavedOrder.next()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { held.append(Held(id: id, path: path, answer: answer, end: $0)) }
+        } onCancel: {
+            if path == Self.number { Task { @MainActor in self.end(id) } }
+        }
+    }
+
     func answer(_ method: String, _ path: String, _ account: String) async -> (Int, String) {
+        let path = Self.name(path)
         asked.append("\(method) \(path)")
         stopAtCap(asked.count, limit: 20_000)
         let answer = instead.first { path.contains($0.key) }?.value ?? truth(path, account)
         let askedAt = SavedOrder.next()
-        let sent = holds(path) ? await withCheckedContinuation { held.append(Held(path: path, answer: answer, end: $0)) } : answer
+        let sent = holds(path) ? await hold(path, answer) : answer
         if [403, 404].contains(sent.0) { noteRefusal(sent.1, path, account, askedAt) }
         return sent
     }
@@ -264,7 +343,9 @@ final class NotificationWorld {
 
     func store(_ about: [StoredNotification.About], for account: String = "a") {
         for one in about.reversed() {
-            server.items[account, default: []].append(.init(number: (server.items[account]?.last?.number ?? 100) + 1, about: one))
+            let item = StoredNotification(number: (server.items[account]?.last?.number ?? 100) + 1, about: one)
+            server.items[account, default: []].append(item)
+            server.events[account, default: []].append(server.new(item, account))
         }
     }
 
@@ -314,6 +395,21 @@ final class NotificationWorld {
     }
 
     func event(_ json: String) async { await realtime.handle(SocketEvent(payload: json)!) }
+
+    /// Over the socket, which must be up.
+    func hear(_ json: String) { realtime.arrived(SocketEvent(payload: json)!) }
+
+    /// The socket brings all that the server has sent to the account since.
+    func deliver(_ account: String = "a") {
+        for event in server.events.removeValue(forKey: account) ?? [] { hear(event) }
+    }
+
+    /// Time goes by, and what it starts goes out.
+    func pass(_ time: Duration = NotificationCount.gather) async {
+        await quiet(rounds: 12)
+        clock.advance(by: time)
+        await quiet(rounds: 12)
+    }
 
     /// Opens the row at [index] and waits for what comes of it.
     func tap(_ index: Int) async {

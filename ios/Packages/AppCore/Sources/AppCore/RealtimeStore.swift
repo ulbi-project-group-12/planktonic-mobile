@@ -635,7 +635,7 @@ public final class RealtimeStore {
     }
 
     /// Who types, at once: `handle` waits for a catch-up, which can take longer than the line lives. In the order of
-    /// the server, so the message that ends the line is heard here too.
+    /// the server, so the message that ends the line is heard here too. The notifications are of no catch-up either.
     func arrived(_ event: SocketEvent) {
         // Of a connection that has ended.
         guard liveConnection != nil else { return }
@@ -646,6 +646,7 @@ public final class RealtimeStore {
         case "message:new":
             guard let message = try? event.argument(AuthorEvent.self).message else { return }
             directory.openFeed(message.channelId)?.typing.wrote(message.authorId)
+        case "notification:new", "notification:read": directory.notificationHeard(event)
         default: break
         }
     }
@@ -759,7 +760,7 @@ public final class RealtimeStore {
             guard changed.workspaceSlug == directory.workspaceSlug else { return directory.noteMayBeBack() }
             await reloadLists()
         // Shown as it came: `arrived`.
-        case "typing": break
+        case "typing", "notification:new", "notification:read": break
         case "presence:changed":
             guard let changed = try? event.argument(PresenceChangedEvent.self) else { return }
             // A status of a newer server does not say "online".

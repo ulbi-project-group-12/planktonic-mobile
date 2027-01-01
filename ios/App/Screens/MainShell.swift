@@ -131,7 +131,10 @@ struct MainShell: View {
             InviteSheet(workspaces: workspaces, invite: invite).coversFeed(navigation)
         }
         // An invitation to a private channel (UL-620). One of an earlier sign-in is not shown.
-        .onAppear { workspaces.claimChannelInvite() }
+        .onAppear {
+            workspaces.claimChannelInvite()
+            directory.followNotifications()
+        }
         .sheet(item: channelInvite) { invite in
             ChannelInviteSheet(
                 model: ChannelInvitation(invite: invite, workspaces: workspaces, directory: directory),
@@ -465,12 +468,7 @@ private struct ChannelListColumn: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    navigation.showsNotifications = true
-                } label: {
-                    Label("Notifications", systemImage: "bell")
-                }
-                .accessibilityHint("Shows the notifications from all your workspaces")
+                NotificationBell(unread: directory.unreadNotifications) { navigation.showsNotifications = true }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

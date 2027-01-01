@@ -809,11 +809,14 @@ struct NotificationCenterTests {
         #expect(world.center.failed)
     }
 
-    /// Only reads go out: a row is unread as the server says, until UL-1004.
+    /// Only a tap marks.
     @Test func lookingMarksNothing() async {
         let world = NotificationWorld()
-        await world.open()
-        await world.tap(0)
-        #expect(world.opening.opened == 1 && world.server.asked.allSatisfy { $0.hasPrefix("GET ") })
+        await world.open(pageSize: 4)
+        world.center.showOlder()
+        #expect(await world.settle())
+        await world.center.refreshed()
+        world.center.disappear(in: world.window)
+        #expect(world.server.asked.allSatisfy { $0.hasPrefix("GET ") } && world.rows.allSatisfy(\.isUnread))
     }
 }

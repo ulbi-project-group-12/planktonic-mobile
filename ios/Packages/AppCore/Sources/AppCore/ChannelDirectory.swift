@@ -131,7 +131,7 @@ public final class ChannelDirectory {
     private var unsavedTasks: [String: UnsavedTasks] = [:]
 
     /// The notification centre (UL-670) is of the sign-in, not of a workspace.
-    @ObservationIgnored private var keptNotifications: NotificationCenterStore?
+    private var keptNotifications: NotificationCenterStore?
     /// The same as `disconnected`, but it ends with the connect itself.
     @ObservationIgnored private var isOffline = false
 
@@ -1585,6 +1585,27 @@ public final class ChannelDirectory {
                 channels: listedIDs, answeredAt: SavedOrder.next())
         }
         return notifications
+    }
+
+    /// For the bell, from the sign-in on.
+    public func followNotifications() { notificationCenter()?.openCount() }
+
+    /// What the bell shows; nil until the server has said it.
+    public var unreadNotifications: Int? { notifications?.unreadCount }
+
+    /// `notification:new` and `notification:read`. What cannot be read still tells that something has changed.
+    func notificationHeard(_ event: SocketEvent) {
+        guard let notifications else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { try ServerDateTranscoder().decode($0.singleValueContainer().decode(String.self)) }
+        if event.name == "notification:new" {
+            let new = try? event.argument(NotificationNewEvent.self, decoder: decoder)
+            return notifications.heardNew(new.map { NotificationRow($0.notification) })
+        }
+        let read = try? event.argument(NotificationReadEvent.self, decoder: decoder)
+        if let id = read?.id { return notifications.heardRead(id) }
+        if read?.all == true, let upTo = read?.upTo { return notifications.heardReadAll(upTo: upTo) }
+        notifications.heardUnknownRead()
     }
 
     /// Closed on screen. Of another workspace only the moments count: nothing would open it here before a visit.
