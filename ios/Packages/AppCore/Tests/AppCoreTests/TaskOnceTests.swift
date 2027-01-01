@@ -512,6 +512,48 @@ struct TaskOnceTests {
         #expect(await world.made.count == 1)
     }
 
+    /// Another form was told "no such project" while the request was out (UL-1118): the task is not shown, the sheet says that
+    /// it may exist, and the next press finds it.
+    @Test(arguments: [false, true]) func aProjectRefusedToAnotherFormKeepsTheKey(isChanged: Bool) async throws {
+        let world = await OnceWorld()
+        await world.server.holdPosts()
+        let (form, other) = (world.form("Fix"), try await world.messageForm())
+        let press = Task { await world.press(form) }
+        #expect(await until { await world.keys.count == 1 })
+        let otherPress = Task { await world.press(other) }
+        #expect(await until { await world.keys.count == 2 })
+        if isChanged { form.title = "Changed" }
+        await world.server.release(post: 1, as: .refused(404))
+        #expect(await otherPress.value == false && other.failure == .projectGone)
+        await world.server.release(post: 0, as: .answered)
+        #expect(await press.value == false)
+        #expect(form.notice == (isChanged ? .earlierMayExist : .mayHaveBeenCreated))
+        #expect(world.navigation.tasksPath.isEmpty && world.store.item(first) == nil)
+        await world.server.releasePosts()
+        #expect(await world.pressLater(form) == !isChanged)
+        #expect(isChanged ? form.notice == .earlierExists("WEB-1") : world.navigation.tasksPath == [first])
+        let keys = await world.keys
+        #expect(keys.count == 3 && keys[2] == keys[0])
+        #expect(await world.made == ["WEB-1"])
+    }
+
+    /// The list was asked for after the refused request, and let the reader in: the refusal is the older news.
+    @Test func anOldRefusalHidesNoNewTask() async throws {
+        let world = await OnceWorld()
+        await world.server.holdPosts()
+        let (form, other) = (world.form("Fix"), try await world.messageForm())
+        let otherPress = Task { await world.press(other) }
+        #expect(await until { await world.keys.count == 1 })
+        let press = Task { await world.press(form) }
+        #expect(await until { await world.keys.count == 2 })
+        await world.store.readList("WEB").value
+        await world.server.release(post: 0, as: .refused(404))
+        #expect(await otherPress.value == false)
+        await world.server.release(post: 1, as: .answered)
+        #expect(await press.value)
+        #expect(world.navigation.tasksPath == [first])
+    }
+
     /// The task itself was refused while the repeat was out: the answer is the older news.
     @Test func aTaskLostDuringTheRepeatDoesNotShow() async throws {
         let world = await OnceWorld()
@@ -1339,13 +1381,27 @@ struct TaskOnceTests {
         let form: NewTask
         let task: Task<Bool, Never>
         let step: Int
+        /// The questions that can let the reader into its project, asked before it went out.
+        let reads: Int
+        /// While it was out, another request was refused with "no such project".
+        var loss = Loss.none
     }
+
+    private enum Loss {
+        case none
+        /// Or something asked after the refused request had let the reader in, and the refusal was old news.
+        case possible
+        case certain
+    }
+
+    /// `TASK_ONCE_SEEDS=10000 swift test --filter anyOrderMakesNoTask` runs more.
+    nonisolated static let seeds = ProcessInfo.processInfo.environment["TASK_ONCE_SEEDS"].flatMap(Int.init) ?? 80
 
     /// Two windows with the form of the list or of the message, two workspaces, sign-ins, texts and projects changed
     /// at any time, lost, late and refused answers in any order. A press sends at most one request; the key changes
     /// only when nothing under it is in doubt; no task exists that the reader was not told of, unless the key that
     /// finds it is kept.
-    @Test(arguments: 0..<80)
+    @Test(arguments: 0..<seeds)
     func anyOrderMakesNoTaskBehindTheReadersBack(seed: Int) async throws {
         var random = SeededRandom(mixing: UInt64(seed))
         func chance(_ one: Int) -> Bool { Int.random(in: 0..<one, using: &random) == 0 }
@@ -1394,9 +1450,16 @@ struct TaskOnceTests {
             #expect(form.isFromMessage ? messageWords.contains(form.title) : form.title.isEmpty, "seed \(seed)")
             return form
         }
+        func isInDoubt(_ form: NewTask) -> Bool { [.mayHaveBeenCreated, .earlierMayExist].contains(form.notice) }
         /// The reader is told of the task made of [post]: its text need not come back.
         func settle(_ post: KeyedServer.Post, in place: String) {
             if next[place]?.title == post.title, next[place]?.project == post.project { next[place]?.isCertain = false }
+        }
+        /// Those that can let the reader into [project].
+        func reads(of project: String) async -> Int {
+            await world.server.reads.count {
+                $0.hasSuffix("/workspaces/\(slug)/projects") || $0.hasSuffix("/workspaces/\(slug)/projects/\(project)/tasks")
+            }
         }
         func answer(_ out: Out) async {
             outs.removeAll { $0.index == out.index }
@@ -1427,6 +1490,9 @@ struct TaskOnceTests {
                         let shown: [NewTask.Notice] = isHidden ? [.earlierHidden] : [.earlierExists(before.key), .sameExists(before.key)]
                         #expect(shown.contains { $0 == out.form.notice }, "seed \(seed)")
                     }
+                } else if isLive, out.loss == .certain || out.loss == .possible && isInDoubt(out.form) {
+                    // Nothing of a lost project is shown: the reader hears that the task may exist, and the key is kept.
+                    state.isInDoubt = true
                 } else if isLive {
                     let key = await world.server.tasks.first { $0.post.author == post.author && $0.post.key == post.key }!.key
                     told.insert(key)
@@ -1439,11 +1505,20 @@ struct TaskOnceTests {
                 } else {
                     state.isInDoubt = true
                 }
-            case .refused, .neverLeft: if !isLive { untold.insert(post.key!) }
+            case .refused, .neverLeft:
+                if !isLive { untold.insert(post.key!) }
+                // The project is closed until a later read has it again. What is out to it was asked before.
+                if fate == .refused(404), out.place.hasPrefix("\(signIn)/\(slug)/") {
+                    let isOld = await reads(of: post.project) > out.reads
+                    for index in outs.indices where outs[index].place.hasPrefix("\(signIn)/\(slug)/") {
+                        guard await world.server.posts[outs[index].index].project == post.project else { continue }
+                        if outs[index].loss != .certain { outs[index].loss = isOld ? .possible : .certain }
+                    }
+                }
             case .answerLost, .late, .unreadable: state.isInDoubt = true
             }
             #expect(isDone == hasEnded, "seed \(seed)")
-            if isLive, state.isInDoubt { #expect(out.form.notice == .mayHaveBeenCreated || out.form.notice == .earlierMayExist, "seed \(seed)") }
+            if isLive, state.isInDoubt { #expect(isInDoubt(out.form), "seed \(seed)") }
             expected[out.place] = state
         }
 
@@ -1464,6 +1539,7 @@ struct TaskOnceTests {
                 world.clock.advance(by: .seconds(1))
                 let state = expected[place(form)] ?? Expected()
                 let count = await world.keys.count
+                let before = await reads(of: form.projectKey ?? "")
                 let presses = [Task { await world.press(form) }, Task { await world.press(form) }]
                 if state.isSending {
                     for press in presses { #expect(await press.value == false) }
@@ -1479,7 +1555,8 @@ struct TaskOnceTests {
                 if let old = state.key { untold.remove(old) }
                 texts[ObjectIdentifier(form)] = Text(title: form.title, project: form.projectKey!, key: key)
                 expected[place(form)] = Expected(key: key, isInDoubt: state.isInDoubt, isSending: true)
-                outs.append(Out(index: count, place: place(form), form: form, task: presses[0], step: step))
+                outs.append(
+                    Out(index: count, place: place(form), form: form, task: presses[0], step: step, reads: before))
             case 13..<18:
                 if let out = outs.randomElement(using: &random) { await answer(out) }
             case 18: await world.server.deliverLate()
@@ -1538,6 +1615,7 @@ struct TaskOnceTests {
             #expect(!last.title.isEmpty && last.notice != nil)
             let count = await world.keys.count
             await world.pressLater(last)
+            try #require(await world.keys.count > count, "seed \(seed): the press sent nothing")
             #expect(await world.keys[count] == state.key)
         }
     }

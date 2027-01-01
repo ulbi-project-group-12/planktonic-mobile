@@ -369,6 +369,8 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   not available.
 - The form can be typed in while the POST is out. What was typed since is not in the task: the sheet stays with it
   and names the task. A task whose project was lost meanwhile is not shown, and the sheet says that it may exist.
+  That is so too when only another form's request was refused with 404, unless a list asked for after that request
+  had let the reader in (UL-1118): the key is kept, and the next press finds the task.
 - The next form of the same list or message starts with one text (`TaskCreation.draft`): the text of a form that
   went before the reader could learn what became of it, or, after "Open", the text on the sheet, since it is in no
   task. It is told by the key it was sent under, so a form whose text was settled long ago cannot put it over a later
