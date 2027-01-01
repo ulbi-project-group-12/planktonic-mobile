@@ -152,18 +152,17 @@ class WorkspaceRefusalTest {
         assertEquals("team", process.closed.closings.value["${team[1]}"]?.workspace)
     }
 
-    /** The same of a conversation that was just made there. */
+    /** A conversation that was just made there is not even listed: only a list that is asked for later names it (UL-1110). */
     @Test
-    fun whatWasMadeBeforeTheRefusalIsClosedToo() = world {
+    fun whatWasMadeBeforeTheRefusalIsNotListed() = world {
         disconnect()
         val asked = process.conversations.asking()
         memberOf -= "team"
         people("team")
         later(1)
         val made = "${idOf("made")}"
-        assertTrue(process.conversations.addCreated("team", made, app.mobile.data.local.ConversationKind.GROUP, "Made", asked = asked))
-        assertTrue(made in process.closed)
-        assertEquals("team", process.closed.closings.value.getValue(made).workspace)
+        assertFalse(process.conversations.addCreated("team", made, app.mobile.data.local.ConversationKind.GROUP, "Made", asked = asked))
+        assertFalse(process.conversations.isListed("team", made))
     }
 
     /** Asked for before a list that was let in, and heard after it. Nobody knows which of the two the server gave last. The next list waits for what is returned. */

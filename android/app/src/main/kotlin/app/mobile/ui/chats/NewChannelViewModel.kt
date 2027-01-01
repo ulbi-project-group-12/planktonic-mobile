@@ -164,7 +164,7 @@ class NewChannelViewModel @Inject constructor(
     private var rest: Job? = null
 
     /** What a 201 said. */
-    private class Made(val signIn: Int, val key: NewChannelKey, val id: String)
+    private class Made(val signIn: Int, val key: NewChannelKey, val id: String, /** Null when a list named it. */ val sent: ConversationRepository.Asked? = null)
 
     private var told: Made? = null
     private var telling: Job? = null
@@ -254,8 +254,10 @@ class NewChannelViewModel @Inject constructor(
         }
     }
 
-    private suspend fun answered(pressed: Sheet, attempt: ChannelDoubt, result: CreateChannelResult, wish: Int, sent: ConversationRepository.Asked) {
+    private suspend fun answered(pressed: Sheet, attempt: ChannelDoubt, answer: CreateChannelResult, wish: Int, sent: ConversationRepository.Asked) {
         val key = pressed.key
+        // Refused since the press, also when that is over: the answer is as good as lost, and the sheet names the channel once a list does (UL-1110).
+        val result = if (answer is CreateChannelResult.Created && !conversations.mayBring(key.slug, answer.channelId, sent)) CreateChannelResult.Unknown else answer
         // First, so that the sheet is not open for another press in between.
         if (result == CreateChannelResult.Forbidden || result == CreateChannelResult.Gone) {
             signIns.boundOr(Unit, pressed.signIn) {
@@ -268,7 +270,7 @@ class NewChannelViewModel @Inject constructor(
         pressed.submitting = false
         pressed.form = pressed.form.copy(sending = null)
         if (result is CreateChannelResult.Created) {
-            created(pressed, result, wish, sent)
+            created(pressed, attempt, result, wish, sent)
             return
         }
         pressed.failure = when (result) {
@@ -299,13 +301,13 @@ class NewChannelViewModel @Inject constructor(
         if (result == CreateChannelResult.Unknown || (result == CreateChannelResult.NameTaken && pressed.form.doubt != null)) reload(key.slug)
     }
 
-    private suspend fun created(pressed: Sheet, answer: CreateChannelResult.Created, wish: Int, sent: ConversationRepository.Asked) {
+    private suspend fun created(pressed: Sheet, attempt: ChannelDoubt, answer: CreateChannelResult.Created, wish: Int, sent: ConversationRepository.Asked) {
         val key = pressed.key
         val isShown = sheet === pressed
         val projectName = pressed.project?.name
         if (isShown) close()
         drafts.remove(key)
-        val made = Made(pressed.signIn, key, answer.channelId)
+        val made = Made(pressed.signIn, key, answer.channelId, sent)
         signIns.boundOr(Unit, pressed.signIn) {
             val isThere = try {
                 conversations.addCreated(
@@ -320,6 +322,11 @@ class NewChannelViewModel @Inject constructor(
             }
             write {
                 when {
+                    // Refused while it was stored: the next sheet of the project has the text.
+                    !conversations.mayBring(key.slug, made.id, sent) -> {
+                        pressed.form = pressed.form.copy(doubt = attempt)
+                        show(pressed)
+                    }
                     !isThere -> Unit
                     isShown -> openings.offer(openingOf(made, wish) { tell(made) })
                     else -> tell(made)
@@ -336,9 +343,9 @@ class NewChannelViewModel @Inject constructor(
             if (!isOpen) viewModelScope.launch { onLost() }
         }
 
-    /** Neither the channel nor its project was lost since. */
+    /** Neither the channel nor its project was lost since, nor the workspace refused. */
     private fun Made.mayShow(): Boolean =
-        !conversations.isLost(id) && !closedChannels.isRefusedWorkspace(key.slug) && projects.currentForChannels(signIn, key.slug)?.none { it.key == key.projectKey } != true
+        !conversations.isLost(id) && !closedChannels.isRefusedWorkspace(key.slug) && (sent == null || conversations.mayBring(key.slug, id, sent)) && projects.currentForChannels(signIn, key.slug)?.none { it.key == key.projectKey } != true
 
     private fun tell(made: Made) {
         if (made.signIn != signIns.current || made.key.slug != slug.value || !made.mayShow()) return

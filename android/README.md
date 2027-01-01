@@ -259,7 +259,7 @@ Versions without a path in their filter leave its links to the browser.
     not known here. So does a refusal that was asked for before the last good answer: it closes nothing, as nobody knows which the server gave last, but the project's tasks and mentions go here until a later answer. A mention does not name its project: that of its channel counts, as the lists named it, and for a channel that no list has had any lost project does.
   - `/tasks/mine` has only tasks of projects the reader is in, so an answer asked after a refusal opens those projects and the workspace again. Reads that nobody asked for are at most four in a row, then the screen offers "Try again".
     A project that is back has the mentions read again too (`TaskRepository.returnsOf`). `workspace.not_found` closes the workspace at once, whichever request about its tasks hears it.
-  - A refresh that failed stands in the place of the half's title, which has the room for it from the start, so no row moves under a finger.
+  - A refresh that failed stands in the place of the half's title, which has the room for it from the start, so no row moves under a finger. It is then the half's heading for TalkBack (UL-1110).
   - Mentions in a channel that is closed here do not show. If there are no others the screen says so, and not that nobody mentioned the reader.
 - **Tasks from messages** (UL-643): "Create task" in a message's menu (and as a TalkBack action) opens the New task sheet
   with the message's first line as the title and all of it as the description (`tasks/TaskSourceText.kt`, the web's
@@ -297,6 +297,10 @@ Versions without a path in their filter leave its links to the browser.
   was waiting to be sent stays "not sent". An upload the api refused (403, 404) offers Retry, so that
   the file can go after a restore. A list read that shows the channel restored undoes all of it.
   `channel:removed` deletes the row, and the name with it.
+  - What "New message" or "New channel" made before the last refusal of the workspace is neither listed nor opened by its answer, also when the workspace is
+    open again or the shell was about to take it (UL-1110, `ConversationRepository.mayBring`): only a list asked for after the refusal names it, and the answer
+    opens it only if that list has come already. Otherwise the answer counts as lost: the sheet stays with who was ticked or what was typed, the next press for a
+    group finds the one that was made, and "New channel" names the channel once a list does.
 - **New channel** (UL-619): each project has a section in the chats, also without channels, from the in-memory
   `ProjectRepository`; with its list known, a channel of a project that is not in it is not shown. A project with
   `canCreateChannel` has "+" in its header. The sheet (`ui/chats/NewChannelViewModel.kt`) sends one POST per press
@@ -464,7 +468,7 @@ Versions without a path in their filter leave its links to the browser.
     not at a connect either, and nothing of them is deleted. A channel that no list has had is of the workspace it was opened in; one that nobody can place closes as one refused by itself, once for
     each closing of the workspace, and `LostChannels` asks about it. Its "not found" deletes nothing while any workspace is refused. An answer to what "New message" or "Saved" asked before the
     last refusal changes nothing there (`ClosedChannels.isOutdated`), and one read follows once the workspace is open. An open "New message"
-    drops its people at the refusal and names nobody until a read succeeds; one that fails is tried again with the next list or "Try again". The `@` list is dropped too, and the authors' names are read once on the return. The last attempt of a worker gives up nothing of a refused workspace: it ends,
+    drops its people at the refusal and names nobody until a read succeeds; one that fails is tried again with the next list or "Try again". The `@` list is dropped too, and the authors' names are read once on the return; a read of them that failed, also at the start, is tried once more with each later list of the workspace (UL-1110). The last attempt of a worker gives up nothing of a refused workspace: it ends,
     the text or reply waits without one, and the opening sends it or asks for a worker again. While Room cannot say which channels there are, `MessageRepository.isHeld` looks before each send. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
     reader in and another request refuses them each time, each next list after three such times in a connection waits, from a minute to 10. A refused workspace that the server's list of all
     workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again, the open one included: that list is read at a start or sign-in, after "Try again" where the workspaces could not be loaded, for a push of a workspace that is not known here, and after an accepted invitation; not at a connect.
