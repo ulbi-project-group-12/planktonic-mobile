@@ -8,16 +8,22 @@ import app.mobile.chats.ChannelMembers
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.realtime.ConnectionState
+import app.mobile.realtime.FrameSocketFactory
 import app.mobile.realtime.ListTrust
+import app.mobile.realtime.RealtimeClient
+import app.mobile.realtime.RealtimeHandler
 import app.mobile.realtime.UnconfirmedRows
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.chats.ChannelMembersViewModel
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlin.random.Random
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -83,6 +89,19 @@ fun reconnectWorld(test: suspend MyWorkWorld.(ReconnectWorld) -> Unit) = notific
         lists.end()
         now()
     }
+}
+
+/** The real client of the connection over sockets that the test answers for. */
+private class RealConnection(scope: CoroutineScope, handler: RealtimeHandler) {
+    val sockets = mutableListOf<FakeFrameSocket>()
+    val client = RealtimeClient("wss://app.example.com", FrameSocketFactory { FakeFrameSocket().also { sockets += it } }, FakeRealtimeAuth(), handler, Random(1))
+    private val running = scope.launch { client.run() }
+
+    fun accept() = sockets.last().accept()
+
+    fun lose() = sockets.last().frames.close()
+
+    fun end() = running.cancel()
 }
 
 /** What the lists show after a connect (UL-1122): what was missed is unknown, a lost access too. */
@@ -309,6 +328,135 @@ class ReconnectListsTest {
         }
     }
 
+    /** The time runs from the server's yes, whatever the catch-up waits for, and a list does not wait for the catch-up with its own read. */
+    @Test
+    fun `a catch-up that hangs does not keep the rows`() {
+        for (hanging in listOf("projects", "directs", "channels CORE")) for (isAnswered in listOf(true, false)) reconnectWorld { lists ->
+            val name = "$hanging, answered: $isAnswered"
+            disconnect()
+            hidden += "general"
+            joined -= "WEB"
+            held += hanging
+            if (!isAnswered) held += lists.reads.values
+            val connection = RealConnection(scope, sync)
+            now()
+            connection.accept()
+            now()
+            assertEquals(name, ConnectionState.SYNCING, connection.client.state.value)
+            later(LIMIT - 1)
+            if (!isAnswered) assertEquals(name, lists.lists.keys, lists.shown())
+            if (isAnswered) assertEquals(name, listOf(listOf("CORE-1"), listOf("bob 3", "backend 2")), listOf(keys(), list!!.mentions!!.map { it.excerpt }))
+            later(1)
+            lists.lists.forEach { (list, rows) -> assertTrue("$name: $list has ${rows()}", rows().orEmpty().none { "general" in it || "WEB" in it }) }
+            if (!isAnswered) assertEquals(name, emptySet<String>(), lists.shown())
+            connection.end()
+        }
+    }
+
+    @Test
+    fun `a catch-up that hangs does not keep saved and pinned messages`() {
+        suspend fun check(api: FakeWorkspaceApi, scope: CoroutineScope, handler: RealtimeHandler, later: (Long) -> Unit, bodies: () -> List<String>?, answer: () -> Unit) {
+            val gate = CompletableDeferred<Unit>()
+            api.projects = { gate.await(); emptyList() }
+            val connection = RealConnection(scope, handler)
+            later(1)
+            connection.accept()
+            later(0)
+            later(LIMIT - 1)
+            assertEquals(ConnectionState.SYNCING, connection.client.state.value)
+            assertEquals(listOf("m1"), bodies())
+            later(1)
+            assertNull(bodies())
+            answer()
+            later(1)
+            assertEquals("the catch-up is not waited for", listOf("m1"), bodies())
+            assertEquals(ConnectionState.SYNCING, connection.client.state.value)
+            connection.end()
+        }
+        savedWorld {
+            set(1, on = true)
+            openList()
+            disconnect()
+            server.holds = true
+            check(workspaceApi, scope, sync, ::later, { bodies() }, ::answerAll)
+        }
+        pinWorld({ server.set(1, on = true) }) {
+            disconnect()
+            server.holds = true
+            check(workspaceApi, scope, sync, ::later, { bodies() }) {
+                server.holds = false
+                server.asked.indices.forEach(::answer)
+            }
+        }
+    }
+
+    @Test
+    fun `a connection that is lost during its catch-up gives no new time`() = reconnectWorld { lists ->
+        disconnect()
+        held += lists.reads.values
+        val connection = RealConnection(scope, sync)
+        now()
+        connection.accept()
+        later(100)
+        connection.lose()
+        now()
+        // The client's own pause before the next try.
+        later(1_600)
+        assertEquals(2, connection.sockets.size)
+        connection.accept()
+        later(LIMIT - 1_701)
+        assertEquals(lists.lists.keys, lists.shown())
+        later(1)
+        assertEquals(emptySet<String>(), lists.shown())
+        connection.end()
+    }
+
+    /** Not even for Room, which the catch-up asks first. */
+    @Test
+    fun `the time runs before the catch-up has done anything`() = reconnectWorld { lists ->
+        disconnect()
+        held += lists.reads.values
+        sync.onState(ConnectionState.SYNCING)
+        later(LIMIT - 1)
+        assertEquals(lists.lists.keys, lists.shown())
+        later(1)
+        assertEquals(emptySet<String>(), lists.shown())
+    }
+
+    /** Without a screen that would read it on its own. */
+    @Test
+    fun `a workspace that opens during the connect is read`() = myWorkWorld {
+        var reads = 0
+        val mine = tasksApi.mine
+        tasksApi.mine = { slug -> if (slug == "other") reads++; mine(slug) }
+        tasks.showMine("other", true)
+        now()
+        disconnect()
+        val connects = conversations.connects.value.count
+        val asked = reads
+        sync.onState(ConnectionState.SYNCING)
+        current.set("other")
+        runCatching { sync.onConnected() }
+        sync.onState(ConnectionState.CONNECTED)
+        now()
+        assertEquals("one connect", connects + 1, conversations.connects.value.count)
+        assertEquals(asked + 1, reads)
+        assertEquals(ListTrust.SHOWN, conversations.observeList("other").first().trust)
+    }
+
+    @Test
+    fun `a connect before Room has said which workspace is open counts too`() = reconnectWorld { _ ->
+        disconnect()
+        val rows = workspaceDao.rows.value
+        workspaceDao.rows.value = emptyList()
+        now()
+        val connects = conversations.connects.value.count
+        sync.onState(ConnectionState.SYNCING)
+        workspaceDao.rows.value = rows
+        runCatching { sync.onConnected() }
+        assertEquals(connects + 1, conversations.connects.value.count)
+    }
+
     @Test
     fun `connects one after another share the time of the first`() = reconnectWorld { lists ->
         held += lists.reads.values
@@ -458,20 +606,17 @@ class ReconnectListsTest {
         val log = mutableListOf<String>()
         val time = { test.testScheduler.currentTime }
 
-        /** What is lost, and by when it has to be gone: from the lists that are read while the connection is made up for, and from the others. */
-        val lost = mutableMapOf<String, Array<Long?>>()
-        val early = setOf("my tasks", "tasks of a project", "projects", "channels", "members")
-        fun due(index: Int) = lost.values.forEach { if (it[index] == null) it[index] = time() + LIMIT }
+        /** What is lost, and by when it has to be gone: the connect counts, and not what its catch-up waits for. */
+        val lost = mutableMapOf<String, Long?>()
         var connecting: Job? = null
         var isUp = true
         fun goLive() {
             isUp = true
             connecting = scope.launch {
                 sync.onState(ConnectionState.SYNCING)
-                due(0)
+                lost.keys.toList().forEach { name -> if (lost[name] == null) lost[name] = time() + LIMIT }
                 runCatching { sync.onConnected() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 sync.onState(ConnectionState.CONNECTED)
-                due(1)
             }
             now()
         }
@@ -485,28 +630,30 @@ class ReconnectListsTest {
                 val told = rows()
                 if (told == null) drops++ else fills++
                 for ((name, by) in lost) {
-                    val at = by[if (list in early) 0 else 1] ?: continue
+                    val at = by ?: continue
                     if (time() >= at && told.orEmpty().any { name in it }) throw AssertionError("seed $seed: $list shows $told at ${time()}, $name is lost and had to go by $at\n${log.takeLast(60).joinToString("\n")}")
                 }
             }
         }
+        // No list's own read: a catch-up that waits for one of these holds up none of them.
+        val catchUp = listOf("channels WEB", "channels CORE", "page general", "page backend", "page bob")
         pause = { delay(random.nextLong(0, 90)) }
         repeat(random.nextInt(20, 50)) {
             val step = random.nextInt(18)
-            log += "${time()} step $step up=$isUp lost=${lost.mapValues { it.value.toList() }} trouble=${trouble != null} held=$held"
+            log += "${time()} step $step up=$isUp lost=$lost trouble=${trouble != null} held=$held"
             when (step) {
                 0, 1, 2 -> if (isUp) goOff() else goLive()
                 3, 4 -> if (!isUp) {
                     val name = listOf("general", "backend").random(random)
                     if (name !in lost) {
                         hidden += name
-                        lost[name] = arrayOfNulls(2)
+                        lost[name] = null
                     }
                 }
                 5 -> lost.keys.randomOrNull(random)?.let { lost -= it; hidden -= it }
                 6, 7 -> trouble = kinds.values.random(random).takeIf { trouble == null }
                 8, 9 -> fail(lists.reads.values.random(random), kinds.values.random(random)())
-                10 -> held += lists.reads.values.random(random)
+                10 -> held += (lists.reads.values + catchUp).random(random)
                 11, 12 -> held.randomOrNull(random)?.let(::release)
                 13 -> { tasks.readMine("team"); mentioned.openList("team"); lists.screens.model.reload(); readChats(); lists.members.load() }
                 14 -> if (isUp) { hearTask("CORE-1"); comes(10 + it, "bob") }

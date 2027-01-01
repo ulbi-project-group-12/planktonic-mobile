@@ -413,7 +413,7 @@ class SavedRepository @Inject constructor(
         listing = slug?.let(::Listing)
     }
 
-    /** The catch-up of a connect is over. */
+    /** A connect, before its catch-up. */
     fun connected(): Unit = change {
         isLive = true
         recoveredAt = 0

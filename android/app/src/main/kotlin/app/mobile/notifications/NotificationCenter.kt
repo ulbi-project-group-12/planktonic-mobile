@@ -486,7 +486,7 @@ class NotificationCenter @Inject constructor(
 
     // The connection, from its one owner.
 
-    /** The catch-up of a connect is over. An answer to what was asked for before it says nothing. */
+    /** A connect, before its catch-up. An answer to what was asked for before it says nothing. */
     fun connected(): Unit = change {
         isLive = true
         recoveredAt = 0

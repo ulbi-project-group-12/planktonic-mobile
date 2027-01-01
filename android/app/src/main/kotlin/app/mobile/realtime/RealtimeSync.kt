@@ -148,6 +148,14 @@ class RealtimeSync @Inject constructor(
     @Volatile
     private var currentUserId: String? = null
 
+    /** The workspace on screen, as Room said last. */
+    @Volatile
+    private var shownSlug: String? = null
+
+    /** Of which workspace [beginConnect] was told for this connection, null before it. */
+    @Volatile
+    private var begunWith: String? = null
+
     /** Whether the connection is up and its catch-up over; it never is in the background or without a network. */
     private val connected = MutableStateFlow(false)
 
@@ -204,6 +212,7 @@ class RealtimeSync @Inject constructor(
         scope.launch {
             keepCollecting {
                 workspaces.current.collectLatest { workspace ->
+                    shownSlug = workspace?.slug
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
                     saved?.openWorkspace(workspace?.slug)
@@ -425,14 +434,26 @@ class RealtimeSync @Inject constructor(
         if (state != ConnectionState.CONNECTED) missed.value = null
         // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
-        if (state == ConnectionState.CONNECTED) pins?.connected() else pins?.disconnected()
-        if (state == ConnectionState.CONNECTED) saved?.connected() else saved?.disconnected()
-        if (state == ConnectionState.CONNECTED) mentions?.connected() else mentions?.disconnected()
-        if (state == ConnectionState.CONNECTED) notifications?.connected() else notifications?.disconnected()
-        // For them the connect is [onConnected], which reads them.
-        if (state != ConnectionState.CONNECTED && state != ConnectionState.SYNCING) {
-            conversations.disconnected()
-            tasks?.disconnected()
+        when (state) {
+            // The connect itself: the time of the rows of before runs from here, whatever the catch-up waits for (UL-1122). None of these reads needs it.
+            ConnectionState.SYNCING -> {
+                pins?.connected()
+                saved?.connected()
+                mentions?.connected()
+                notifications?.connected()
+                // Without one Room has not said yet which it is, and [onConnected] asks.
+                shownSlug?.let(::beginConnect)
+            }
+            ConnectionState.CONNECTED -> Unit
+            else -> {
+                begunWith = null
+                pins?.disconnected()
+                saved?.disconnected()
+                mentions?.disconnected()
+                notifications?.disconnected()
+                conversations.disconnected()
+                tasks?.disconnected()
+            }
         }
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
@@ -472,12 +493,13 @@ class RealtimeSync @Inject constructor(
         val slug = try {
             currentSlug()
         } catch (error: Exception) {
-            if (error !is CancellationException) beginConnect(null)
+            if (error !is CancellationException && begunWith == null) beginConnect(null)
             // Room could not say which list it is: the reload asks again, with a pause.
             askForList()
             throw error
         }
-        beginConnect(slug)
+        // Another workspace may have been opened since: its chats wait for the read below.
+        if (begunWith == null) beginConnect(slug) else if (slug != null && slug != begunWith) tasks?.refresh(slug)
         if (slug == null) return null
         coverRequests(listRequests.value)
         readList(slug)
@@ -486,6 +508,7 @@ class RealtimeSync @Inject constructor(
 
     /** What the lists of the workspace [shown] and of the others have is from before this connect (UL-1122). The tasks are read beside the chats, which may take longer than the rows may wait. */
     private fun beginConnect(shown: String?) {
+        begunWith = shown
         conversations.connected(scope, shown)
         tasks?.connected()
         if (shown != null) tasks?.refresh(shown)

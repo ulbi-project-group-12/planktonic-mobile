@@ -248,7 +248,7 @@ class PinRepository @Inject constructor(
     /** The workspace on screen. */
     fun openWorkspace(slug: String?): Unit = synchronized(lock) { this.slug = slug }
 
-    /** The catch-up of a connect is over. Events were missed before it, so an answer asked for earlier may lack them. */
+    /** A connect, before its catch-up. Events were missed before it, so an answer asked for earlier may lack them. */
     fun connected(): Unit = synchronized(lock) {
         isLive = true
         recoveredAt = 0

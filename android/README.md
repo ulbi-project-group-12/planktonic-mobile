@@ -709,11 +709,12 @@ Versions without a path in their filter leave its links to the browser.
   backoff and jitter, and a refused token is refreshed through the REST refresher. The state
   (connecting, catching up, reconnecting, offline) shows above the chat list and the feed.
 - **Lists after a connect** (UL-1122, `realtime/UnconfirmedRows.kt`, the one rule, that of the web's `unconfirmed-data.ts`): what was missed without a connection is unknown, a lost access too, and the read that would tell may fail.
-  So the rows of before stay two seconds at most, for a healthy connection to swap the new ones in unseen; they go at once when that read fails or the list is not on screen; connects one after another share the time of the first. Only a whole read
+  So the rows of before stay two seconds at most, for a healthy connection to swap the new ones in unseen; they go at once when that read fails or the list is not on screen; connects one after another share the time of the first. The time runs from
+  the connect itself (`SYNCING`, in `RealtimeSync.onState`), whatever the catch-up waits for, so a slow server may show the loading state for a moment. Only a whole read
   that was asked for after the last connect brings rows back: no event, no older page, no late answer. Without a connection they stay until a read fails. What the server refuses goes by its own, stricter rules. In place of the rows comes the list's
   own failure with "Try again", told to TalkBack once. Nothing is asked more often than before, and nothing is marked as read.
-  - Saved and pinned messages, mentions and the notification centre count from the end of the catch-up, as they are read then. Each keeps an `UnconfirmedRows` under its own lock. Off screen pins are `null`, as before their first read.
-  - My tasks and each project's tasks (`WorkspaceTaskStore.connected`) count from the beginning of the catch-up, and are read beside the chats from there on. A card that is open keeps its task, and what is typed in it is not in the list. The choices of an open
+  - Saved and pinned messages, mentions and the notification centre are read at the connect, beside the catch-up: none of these reads needs what it brings, and a loss or a return that it tells is heard by its moment. Each keeps an `UnconfirmedRows` under its own lock. Off screen pins are `null`, as before their first read.
+  - My tasks and each project's tasks (`WorkspaceTaskStore.connected`) are read at the connect too. A card that is open keeps its task, and what is typed in it is not in the list. The choices of an open
     form (columns, people) are not a list.
   - The chats and the projects are read in numbered requests and stay stored: `UnconfirmedLists` only says whether a workspace's list shows (`ListTrust`). An open conversation keeps its name and its place from the hidden rows, and "New channel" its project. The chats of another
     workspace do not show after a connect before they were read. Without a connection a failed read hides neither, since the stored chats are for that (UL-516).
