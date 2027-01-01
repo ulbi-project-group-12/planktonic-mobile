@@ -1266,6 +1266,7 @@ public final class ChannelDirectory {
 
     /// For tests.
     var wantsReload: Bool { wantedReload != nil }
+    var isReadingLists: Bool { loadsInFlight > 0 }
 
     /// Asks for one list reload and returns at once. It belongs to this workspace and session, and
     /// never overtakes a load in flight: that answer is for somebody who is waiting.
