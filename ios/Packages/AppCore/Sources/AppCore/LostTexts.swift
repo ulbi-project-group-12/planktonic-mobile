@@ -98,6 +98,8 @@ public final class LostTexts {
     @ObservationIgnored private var over: [(LostText) -> Bool] = []
     /// Refused for good by an answer to an earlier sign-in, for the texts read later.
     @ObservationIgnored private var refused: Set<String> = []
+    /// Sent again while those could not be read: the server may have them, whatever is stored of the older try.
+    @ObservationIgnored private var asked: Set<String> = []
     /// What this sign-in told when it ended. Nobody can have sent one of these again.
     @ObservationIgnored private var toldAtTheEnd: Set<String> = []
     @ObservationIgnored private(set) var retired = false
@@ -107,19 +109,21 @@ public final class LostTexts {
     @ObservationIgnored var onRead: @MainActor () -> Void = {}
     /// The server has these, and this sign-in is over: see `hear`.
     @ObservationIgnored var onHeardLate: @MainActor (Set<String>) -> Void = { _ in }
-    /// The server has refused this, and this sign-in is over: see `refuse`.
-    @ObservationIgnored var onRefusedLate: @MainActor (String) -> Void = { _ in }
+    /// The server has refused this, and this sign-in is over: see `refuse`. False: a later sign-in has sent it again.
+    @ObservationIgnored var onRefusedLate: @MainActor (String) -> Bool = { _ in true }
+    /// See `noteAsked`; then true once the server has refused it.
+    @ObservationIgnored var onAsked: @MainActor (_ key: String, _ isRefused: Bool) -> Void = { _, _ in }
     private let storage: (any OutboxStorage)?
     private let signIn: String
     private let accountID: String
 
     /// [carried]: what an ended sign-in of the same person could not store. [heard]: what the server turned out to have since.
-    /// [refused]: what it turned out not to have.
+    /// [refused]: what it turned out not to have. [asked]: what was sent again since.
     init(
         storage: (any OutboxStorage)?, signIn: String, accountID: String, carried: [LostText] = [], heard: Set<String> = [],
-        refused: Set<String> = []
+        refused: Set<String> = [], asked: Set<String> = []
     ) {
-        self.refused = refused
+        (self.refused, self.asked) = (refused, asked)
         (self.storage, self.signIn, self.accountID) = (storage, signIn, accountID.lowercased())
         if !heard.isEmpty { over = [{ heard.contains($0.key) }] }
         texts = carried.filter { !heard.contains($0.key) }.map(own)
@@ -130,7 +134,7 @@ public final class LostTexts {
     private func own(_ text: LostText) -> LostText {
         var text = text
         text.signIn = signIn
-        if refused.contains(text.key) { text.mayBeSent = false }
+        if refused.contains(text.key) { text.mayBeSent = false } else if asked.contains(text.key) { text.mayBeSent = true }
         // The clock may have been set back.
         text.lostAt = min(text.lostAt, .now)
         return text
@@ -282,13 +286,23 @@ public final class LostTexts {
     /// `hear`, but only of what was told by then: anything else the next sign-in may have sent again.
     func refuse(_ key: String) {
         guard !retired else {
-            guard toldAtTheEnd.contains(key) else { return }
-            storage?.refuseLost(key, of: accountID)
-            return onRefusedLate(key)
+            guard toldAtTheEnd.contains(key), onRefusedLate(key) else { return }
+            return storage?.refuseLost(key, of: accountID) ?? ()
         }
-        if stored == nil { refused.insert(key) }
+        if stored == nil {
+            refused.insert(key)
+            onAsked(key, true)
+        }
         guard texts.contains(where: { $0.key == key && $0.mayBeSent }) else { return }
         change { for index in texts.indices where texts[index].key == key { texts[index].mayBeSent = false } }
+    }
+
+    /// A request with it goes out. While the texts cannot be read, one of them may still wait in its record, and be sent again.
+    func noteAsked(_ key: String) {
+        guard stored == nil, !retired else { return }
+        refused.remove(key)
+        asked.insert(key)
+        onAsked(key, false)
     }
 
     /// The person has sent the same text there again. Without a text nobody knows that it is the same.

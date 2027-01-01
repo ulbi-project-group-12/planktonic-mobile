@@ -370,9 +370,9 @@ struct StoredOutboxTests {
         await device.settle()
         #expect(await device.server.bodies() == ["good"])
         // The three, the newer one and the marks.
-        #expect(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()).count == 5)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: device.directory.path(percentEncoded: false)).count == 5)
         await device.app.signOut()
-        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()))
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: device.directory.path(percentEncoded: false)))
             == ["\(newer).json", "revoked.marks"])
     }
 

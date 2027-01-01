@@ -613,7 +613,7 @@ struct OutboxRetryTests {
         try files.save(record(String(repeating: "long ", count: 200)))
         try files.save(record("short"))
         #expect(files.load() == [record("short")])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path()) == ["\(id).json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) == ["\(id).json"])
     }
 }
 

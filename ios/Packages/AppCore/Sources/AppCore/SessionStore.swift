@@ -192,6 +192,8 @@ public final class SessionStore {
     private(set) var heardLost: [String: Set<String>] = [:]
     /// The same of what it turned out not to have.
     private var refusedLost: [String: Set<String>] = [:]
+    /// What was sent while the lost texts could not be read, and by which sign-in last.
+    private var askedLost: [String: [String: String]] = [:]
     /// Where attachment downloads go; wiped with every sign-in and sign-out.
     private let attachmentsRoot: URL
     /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
@@ -615,14 +617,26 @@ public final class SessionStore {
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
                 draftStorage: draftStorage, lost: lostTexts.removeValue(forKey: user.id.lowercased()) ?? [],
-                heardLost: heardLost[user.id.lowercased()] ?? [], refusedLost: refusedLost[user.id.lowercased()] ?? [], clock: clock)
+                heardLost: heardLost[user.id.lowercased()] ?? [], refusedLost: refusedLost[user.id.lowercased()] ?? [],
+                askedLost: Set((askedLost[user.id.lowercased()] ?? [:]).keys), clock: clock)
             outbox?.lost.onHeardLate = { [weak self, id = user.id.lowercased()] keys in
                 self?.heardLost[id, default: []].formUnion(keys)
                 self?.currentLost(of: id)?.hear(keys)
             }
-            outbox?.lost.onRefusedLate = { [weak self, id = user.id.lowercased()] key in
-                self?.refusedLost[id, default: []].insert(key)
-                self?.currentLost(of: id)?.refuse(key)
+            outbox?.lost.onRefusedLate = { [weak self, id = user.id.lowercased(), signIn = outbox?.signIn] key in
+                // A later sign-in sent it again: this answer is not about that.
+                guard let self, askedLost[id]?[key].map({ $0 == signIn }) ?? true else { return false }
+                refusedLost[id, default: []].insert(key)
+                currentLost(of: id)?.refuse(key)
+                return true
+            }
+            outbox?.lost.onAsked = { [weak self, id = user.id.lowercased(), signIn = outbox?.signIn] key, isRefused in
+                guard !isRefused else {
+                    self?.refusedLost[id, default: []].insert(key)
+                    return
+                }
+                self?.refusedLost[id]?.remove(key)
+                self?.askedLost[id, default: [:]][key] = signIn
             }
             outbox?.onStoredLate = { [weak self] in self?.outbox?.confirmLate($0, in: $1) }
             // "Sign out" was pressed before the profile came: nothing is sent or shown any more.

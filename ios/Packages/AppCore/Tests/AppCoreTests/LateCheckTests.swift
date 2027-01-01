@@ -382,7 +382,7 @@ struct LateCheckTests {
         await device.server.leave(.neverArrived)
         await device.server.failDetail(true)
         await (try leave(device)).leave(closing: AppNavigation())
-        let notes = device.directory.appending(path: "leaves.notes").path()
+        let notes = device.directory.appending(path: "leaves.notes").path(percentEncoded: false)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: notes)
         device.startFaults.hide = true
         await device.restart(online: false)

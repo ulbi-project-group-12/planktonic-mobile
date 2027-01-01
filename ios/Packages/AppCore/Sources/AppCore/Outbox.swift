@@ -151,7 +151,7 @@ public final class Outbox {
     public init(
         client: Client, accountID: String, signIn: String = "", storage: (any OutboxStorage)? = nil,
         draftStorage: (any DraftStorage)? = nil, lost carried: [LostText] = [], heardLost: Set<String> = [],
-        refusedLost: Set<String> = [], clock: any PauseClock = SystemPauseClock()
+        refusedLost: Set<String> = [], askedLost: Set<String> = [], clock: any PauseClock = SystemPauseClock()
     ) {
         self.client = client
         self.accountID = accountID
@@ -162,7 +162,9 @@ public final class Outbox {
         if let storage { (records, complete, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         if !complete { seen = Set(records.map(\.clientMsgId)) }
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
-        lost = LostTexts(storage: storage, signIn: signIn, accountID: accountID, carried: carried, heard: heardLost, refused: refusedLost)
+        lost = LostTexts(
+            storage: storage, signIn: signIn, accountID: accountID, carried: carried, heard: heardLost, refused: refusedLost,
+            asked: askedLost)
         let all = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
         // The app ended between the two steps of a loss: what is told waits no more.
         let told = lost.keys
@@ -681,7 +683,10 @@ public final class Outbox {
     func notePress(_ clientMsgId: String) { pressedAt[clientMsgId] = SavedOrder.next() }
 
     /// A request with it goes out.
-    func noteAsked(_ clientMsgId: String) { asked.insert(clientMsgId) }
+    func noteAsked(_ clientMsgId: String) {
+        asked.insert(clientMsgId)
+        lost.noteAsked(clientMsgId)
+    }
 
     /// That one failed. The channel may have been lost meanwhile.
     func noteFailed(_ clientMsgId: String, _ error: any Error) {

@@ -150,7 +150,7 @@ struct LostChannelsTests {
             #expect(feed.uploads.items.count == (out ? 0 : 1))
         }
         if out {
-            let copies = try? FileManager.default.contentsOfDirectory(atPath: device.uploadsRoot.path())
+            let copies = try? FileManager.default.contentsOfDirectory(atPath: device.uploadsRoot.path(percentEncoded: false))
             #expect(copies?.isEmpty ?? true)
         }
         #expect(await device.server.leaves == 1)
@@ -709,7 +709,7 @@ struct LostChannelsTests {
     // MARK: what survives a restart (review of #93)
 
     private func lock(_ name: String, _ locked: Bool = true, on device: Device) throws {
-        let path = device.directory.appending(path: name).path()
+        let path = device.directory.appending(path: name).path(percentEncoded: false)
         try FileManager.default.setAttributes([.posixPermissions: locked ? 0 : 0o600], ofItemAtPath: path)
     }
 
@@ -774,7 +774,7 @@ struct LostChannelsTests {
         await idle(device)
         #expect(await until { self.notes(device) == (out ? [] : [self.group]) })
         if out {
-            #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: waiting + ".json").path()))
+            #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: waiting + ".json").path(percentEncoded: false)))
         } else {
             #expect(try device.app.storage.files.loadLeaveNotes()?.channels[group] == [waiting])
             try lock(waiting + ".json", false, on: device)
@@ -819,7 +819,7 @@ struct LostChannelsTests {
         #expect(await until { await device.server.rows.map(\.key) == [elsewhere] })
         #expect(await device.server.posts.count == posts + 1)
         await load(device)
-        #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: "leaves.notes").path()))
+        #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: "leaves.notes").path(percentEncoded: false)))
         // From here on a message goes out after a restart as ever.
         let new = try #require(device.app.feed(general).enqueue("new"))
         await device.restart()

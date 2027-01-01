@@ -860,9 +860,10 @@ final class Device {
     let server = OutboxServer()
     let clock = ManualClock()
     let keychain = DeviceTokens.Keychain()
-    nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
-    nonisolated let draftsDirectory = FileManager.default.temporaryDirectory.appending(path: "drafts-\(UUID().uuidString)")
-    nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
+    /// With a space, as "Application Support" on a device.
+    nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox \(UUID().uuidString)")
+    nonisolated let draftsDirectory = FileManager.default.temporaryDirectory.appending(path: "drafts \(UUID().uuidString)")
+    nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads \(UUID().uuidString)")
     let uploadNetwork = FakeUploadNetwork()
     /// Of the storage of the next runs, from its first access.
     var chaos: DeviceStorage.Chaos?

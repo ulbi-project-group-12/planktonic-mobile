@@ -649,11 +649,18 @@ struct LostTextsTests {
         #expect(device.told.isEmpty && stored(device).isEmpty)
     }
 
-    enum LateNo: CaseIterable { case stored, carried, unreadable, fromAnother, appEnded }
+    enum LateNo: CaseIterable { case stored, carried, unreadable, fromAnother, appEnded, neverRead, neverReadAndBack }
 
     /// A clear no after the session's end: the only request was refused, so "was not sent" is sure. It is a word to that person only.
     @Test(arguments: LateNo.allCases, [false, true]) func aLateNoReachesWhatIsGivenBack(how: LateNo, edited: Bool) async throws {
         let device = await started()
+        if how == .neverRead || how == .neverReadAndBack {
+            // Nor can the sign-in that sends it.
+            device.startFaults.hideLost = true
+            await device.restart()
+            device.startFaults = .init()
+            await device.app.directory.load(workspace: "team")
+        }
         let feed = device.app.feed()
         let gate: (arrived: Flag, release: Flag)
         if edited {
@@ -676,6 +683,7 @@ struct LostTextsTests {
         #expect(try lost(device).shown.map(\.mayBeSent) == [true])
         await device.app.forceOut()
         if how == .fromAnother { await device.app.signIn("grace") }
+        if how == .neverReadAndBack { await device.app.signIn("ada") }
         if how == .unreadable {
             device.app.storage.faults.withLock { $0.hideLost = true }
             await device.app.signIn("ada")
@@ -689,10 +697,27 @@ struct LostTextsTests {
         device.app.storage.faults.withLock { ($0.lost, $0.hideLost) = (false, false) }
         // Only the device still knows.
         if how == .appEnded { await device.restart() }
-        if how == .unreadable { device.app.session.outbox?.saveDrafts() } else { await device.app.signIn("ada") }
+        if how == .unreadable || how == .neverReadAndBack { device.app.session.outbox?.saveDrafts() } else { await device.app.signIn("ada") }
         #expect(device.told == ["text"])
         #expect(try lost(device).shown.map(\.mayBeSent) == [false])
         await device.restart()
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+    }
+
+    /// Refused before the loss, in a sign-in that could not read the texts: still sure for the next one, whoever can read them by then.
+    @Test(arguments: [false, true]) func aNoWhileTheTextsCannotBeReadIsPassedOn(readable: Bool) async throws {
+        let device = await started()
+        device.startFaults.hideLost = true
+        await device.restart()
+        device.startFaults = .init()
+        await device.app.directory.load(workspace: "team")
+        try await write("text", on: device)
+        await remove(on: device)
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+        await device.app.forceOut()
+        device.app.storage.faults.withLock { $0.hideLost = !readable }
+        await device.app.signIn("ada")
+        #expect(device.told == ["text"])
         #expect(try lost(device).shown.map(\.mayBeSent) == [false])
     }
 
@@ -716,20 +741,85 @@ struct LostTextsTests {
     /// The next sign-in tried it again, without a clear answer, before the loss: the no to the older try says nothing of that one.
     @Test func aLateNoSaysNothingOfANewerTry() async throws {
         let device = await started()
-        await device.server.fail([.refused, .answerLost], in: general)
+        await device.server.fail([.refused], in: general)
         let gate = await device.server.gate("/api/channels/\(general)/messages$")
         let id = try #require(device.app.feed().send("text").id)
         await gate.arrived.untilRaised()
         await device.app.forceOut()
         await device.app.signIn("ada")
         await device.app.directory.load(workspace: "team")
-        // The newer one takes the first fault, as the older is still held.
         #expect(device.app.session.outbox?.prepareRetry(id, in: general) == true)
         device.app.session.outbox?.noteFailed(id, URLError(.networkConnectionLost))
         await remove(on: device)
         #expect(try lost(device).shown.map(\.mayBeSent) == [true])
         await gate.release.raise()
         try await Task.sleep(for: .milliseconds(50))
+        #expect(try lost(device).shown.map(\.mayBeSent) == [true])
+    }
+
+    /// The device kept the record of a told text and cannot read the texts at the next sign-in, so the person sends it again. The no
+    /// to the older try says nothing of the newer one, which had no clear answer, whichever comes first.
+    @Test(arguments: [false, true], [false, true]) func aLateNoDoesNotSettleANewerTry(noFirst: Bool, again: Bool) async throws {
+        let device = await started()
+        await device.server.fail([.refused], in: general)
+        let gate = await device.server.gate("/api/channels/\(general)/messages$")
+        let id = try #require(device.app.feed().send("text").id)
+        await gate.arrived.untilRaised()
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.notes) = (true, true, true) }
+        await remove(on: device)
+        #expect(stored(device) == ["text"])
+        await device.app.forceOut()
+        device.app.storage.faults.withLock { $0 = .init() }
+        device.app.storage.faults.withLock { $0.hideLost = true }
+        await device.server.open(general)
+        await device.app.signIn("ada")
+        await device.app.directory.load(workspace: "team")
+        #expect(device.app.unsent().map(\.clientMsgId) == [id])
+        func no() async throws {
+            await gate.release.raise()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if noFirst { try await no() }
+        await device.server.fail([.unavailable], in: general)
+        #expect(device.app.session.outbox?.prepareRetry(id, in: general) == true)
+        device.app.session.outbox?.startSending(in: general)
+        #expect(await until { device.app.unsent().map(\.delivery) == [.failed] })
+        if !noFirst { try await no() }
+        if again {
+            // It is read only by the sign-in after that.
+            await device.app.forceOut()
+            device.app.storage.faults.withLock { $0.hideLost = false }
+            await device.app.signIn("ada")
+        } else {
+            device.app.storage.faults.withLock { $0.hideLost = false }
+            device.app.session.outbox?.saveDrafts()
+        }
+        #expect(try lost(device).shown.map(\.text) == ["text"])
+        #expect(try lost(device).shown.map(\.mayBeSent) == [true])
+        #expect(await device.server.bodies().isEmpty)
+    }
+
+    /// The same, and it was told as surely not sent: that is over with the newer try.
+    @Test(arguments: [false, true]) func aNewerTryOfARefusedTextIsNotSure(again: Bool) async throws {
+        let device = await started()
+        let id = try await write("text", on: device)
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.notes) = (true, true, true) }
+        await remove(on: device)
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+        await device.app.forceOut()
+        device.app.storage.faults.withLock { $0 = .init() }
+        device.app.storage.faults.withLock { $0.hideLost = true }
+        await device.server.open(general)
+        await device.app.signIn("ada")
+        await device.app.directory.load(workspace: "team")
+        await device.server.fail([.unavailable], in: general)
+        #expect(device.app.session.outbox?.prepareRetry(id, in: general) == true)
+        device.app.session.outbox?.startSending(in: general)
+        #expect(await until { device.app.unsent().map(\.delivery) == [.failed] })
+        if again { await device.app.forceOut() }
+        device.app.storage.faults.withLock { $0.hideLost = false }
+        if again { await device.app.signIn("ada") } else { device.app.session.outbox?.saveDrafts() }
+        #expect(device.told == ["text"])
         #expect(try lost(device).shown.map(\.mayBeSent) == [true])
     }
 
@@ -893,6 +983,46 @@ struct LostTextsTests {
         #expect(device.told == ["kept"] && stored(device) == ["kept"])
     }
 
+    /// As above, but the device takes the record as failed: the text stays on it until it can be stored as told.
+    @Test func aRecordNotReadAtTheStartKeepsItsText() async throws {
+        let device = await started()
+        await device.server.fail([.offline], in: group)
+        _ = try #require(device.app.feed(group).send("kept").id)
+        #expect(await until { device.app.unsent(group).map(\.delivery) == [.failed] })
+        device.app.session.outbox?.leaveBegan(group)
+        device.startFaults.hide = true
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
+        device.startFaults = .init()
+        device.app.storage.faults.withLock { ($0.hide, $0.lost) = (false, true) }
+        await remove(group, on: device)
+        #expect(device.told == ["kept"])
+        #expect(device.files.map(\.body) == ["kept"] && device.files.allSatisfy { $0.failed && $0.retryAt == nil })
+        await device.restart()
+        await remove(group, on: device)
+        #expect(device.told == ["kept"] && stored(device) == ["kept"])
+    }
+
+    /// "Sending" since the last run, and the disk takes nothing in this one.
+    @Test func aRecordSendingSinceTheLastRunIsNotSent() async throws {
+        let device = await started()
+        let first = await device.server.gate("/api/channels/\(general)/messages$")
+        _ = try #require(device.app.feed().send("gone").id)
+        await first.arrived.untilRaised()
+        let second = await device.server.gate("/api/channels/\(general)/messages$")
+        (device.startFaults.save, device.startFaults.revoke) = (true, true)
+        (device.startFaults.notes, device.startFaults.lost) = (true, true)
+        await device.restart()
+        device.startFaults = .init()
+        await second.arrived.untilRaised()
+        #expect(device.files.map(\.failed) == [false])
+        await remove(on: device)
+        #expect(device.told == ["gone"])
+        try await nothingGoesAfterTheReturn(to: general, on: device)
+        await first.release.raise()
+        await second.release.raise()
+    }
+
     private func fillDisk(_ device: Device) {
         device.app.storage.faults.withLock { ($0.save, $0.revoke, $0.notes, $0.lost) = (true, true, true, true) }
     }
@@ -936,11 +1066,47 @@ struct LostTextsTests {
         #expect(try lost(device).shown.map(\.mayBeSent) == [true])
     }
 
+    /// A device has them in "Application Support".
+    @Test func theProofIsFoundInAFolderWithASpace() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = OutboxFiles(directory: root.appending(path: "Application Support").appending(path: "outbox"))
+        var record = StoredMessage(
+            clientMsgId: ClientMessageID.make(), channelId: general, authorId: World.ada, signIn: "k", body: "text",
+            createdAt: .now, failed: true)
+        record.isUnsent = true
+        try files.save(record)
+        #expect(files.load().map(\.isUnsent) == [true])
+        try files.tidy()
+        #expect(files.load().map(\.isUnsent) == [true])
+    }
+
+    /// Refused in an earlier run: still sure, as the device has the proof. Also over a session that the server ended.
+    @Test(arguments: [false, true], [false, true]) func aRefusalOfAnEarlierRunIsSure(reply: Bool, ended: Bool) async throws {
+        let device = await started()
+        if reply {
+            await device.server.failReplies([.refused])
+            _ = device.app.reply("text")
+            #expect(await until { device.app.everything(general).map(\.message.delivery) == [.failed] })
+        } else {
+            try await write("text", on: device)
+        }
+        if ended {
+            await device.app.forceOut()
+            await device.app.signIn("ada")
+        } else {
+            await device.restart()
+        }
+        await remove(on: device)
+        #expect(device.told == ["text"])
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+    }
+
     /// The same on the real files, whose record cannot be replaced.
     @Test func theProofGoesBeforeTheRecordIsReplaced() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let id = ClientMessageID.make()
-        let path = directory.appending(path: "\(id).json").path()
+        let path = directory.appending(path: "\(id).json").path(percentEncoded: false)
         defer {
             try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path)
             try? FileManager.default.removeItem(at: directory)
@@ -962,7 +1128,7 @@ struct LostTextsTests {
         record.isUnsent = true
         try files.save(record)
         try files.delete(id)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path()).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)).isEmpty)
     }
 
     // MARK: a leave

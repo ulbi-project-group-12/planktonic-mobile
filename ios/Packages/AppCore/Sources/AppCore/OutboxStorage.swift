@@ -427,6 +427,9 @@ struct PrivateFolder: Sendable {
         return try JSONDecoder().decode(type, from: data)
     }
 
+    /// Decoded: the folder is in "Application Support".
+    static func has(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) }
+
     /// Succeeds also when it is not there.
     func remove(_ url: URL) throws {
         do {
@@ -481,9 +484,7 @@ public struct OutboxFiles: OutboxStorage {
         for file in files {
             switch Self.content(of: file) {
             case .record(var record):
-                if record.isUnsent == true, !FileManager.default.fileExists(atPath: proof(record.clientMsgId).path()) {
-                    record.isUnsent = nil
-                }
+                if record.isUnsent == true, !PrivateFolder.has(proof(record.clientMsgId)) { record.isUnsent = nil }
                 records.append(record)
             case .unknown: complete = false
             case .damaged: break
@@ -584,7 +585,7 @@ public struct OutboxFiles: OutboxStorage {
             }
             // It stays with its record.
             if file.pathExtension == Self.proofExtension,
-                FileManager.default.fileExists(atPath: self.file(file.deletingPathExtension().lastPathComponent).path())
+                PrivateFolder.has(self.file(file.deletingPathExtension().lastPathComponent))
             { continue }
             guard case .damaged = Self.content(of: file) else {
                 left = true
