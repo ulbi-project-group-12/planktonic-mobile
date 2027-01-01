@@ -98,7 +98,7 @@ internal class UnconfirmedLists {
 
     fun failed(slug: String, request: Long): Unit = synchronized(lock) {
         val now = doubt.value
-        if (request <= now.since || (now.answered[slug] ?: 0) > now.since) return
+        if (request <= now.since) return
         if (slug == now.waiting) rows.settle()
         doubt.value = now.copy(waiting = now.waiting.takeUnless { it == slug }, failed = now.failed + slug)
     }

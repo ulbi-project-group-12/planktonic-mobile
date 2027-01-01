@@ -102,7 +102,7 @@ class ReconnectListsTest {
                 later(60_000)
                 assertEquals("without a connection they stay", lists.lists.keys, lists.shown())
                 connect()
-                later(LIMIT)
+                later(1)
                 lists.lists.forEach { (list, rows) -> kept[list] = rows() }
                 // Each says so, and can be asked again.
                 assertTrue(mine!!.failure != null && !mine!!.loading)
@@ -120,7 +120,7 @@ class ReconnectListsTest {
                 server.readable -= CHANNEL
                 repeat(9) { server.failures += failure() }
                 connect()
-                later(LIMIT)
+                later(1)
                 kept["saved"] = bodies()
                 assertTrue(list!!.failed && !list!!.loading)
             }
@@ -129,13 +129,163 @@ class ReconnectListsTest {
                 disconnect()
                 server.failure = failure
                 connect()
-                later(LIMIT)
+                later(1)
                 kept["pinned"] = bodies()
                 assertTrue(state!!.failed && !state!!.loading)
             }
             kept.filterValues { !it.isNullOrEmpty() }.forEach { (list, rows) -> table += "$list after $name: $rows" }
         }
         assertEquals("", table.sorted().joinToString("\n"))
+    }
+
+    @Test
+    fun `saved and pinned messages that were read again stay`() {
+        savedWorld {
+            set(1, on = true)
+            openList()
+            disconnect()
+            connect()
+            later(3 * LIMIT)
+            assertEquals(listOf("m1"), bodies())
+            // A read that takes too long, and its answer.
+            disconnect()
+            server.holds = true
+            connect()
+            later(LIMIT - 1)
+            assertEquals(listOf("m1"), bodies())
+            later(1)
+            assertNull(bodies())
+            server.holds = false
+            answerAll()
+            assertEquals(listOf("m1"), bodies())
+        }
+        pinWorld({ server.set(1, on = true) }) {
+            disconnect()
+            connect()
+            later(3 * LIMIT)
+            assertEquals(listOf("m1"), bodies())
+            disconnect()
+            server.holds = true
+            connect()
+            later(LIMIT - 1)
+            assertEquals(listOf("m1"), bodies())
+            later(1)
+            assertNull(bodies())
+            server.holds = false
+            server.asked.indices.forEach(::answer)
+            now()
+            assertEquals(listOf("m1"), bodies())
+        }
+    }
+
+    /** The connect reads only what is on screen; an answer that it made worthless has one after it all the same. */
+    @Test
+    fun `a list that was left during its read is read again`() = myWorkWorld {
+        appear()
+        held += "mine"
+        tasks.readMine("team")
+        now()
+        leave()
+        disconnect()
+        connect()
+        assertNull("nobody looks", keys())
+        val asked = count("mine")
+        release("mine")
+        later(1)
+        assertEquals(asked + 1, count("mine"))
+        assertTrue(!keys().isNullOrEmpty() && !mine!!.loading)
+    }
+
+    @Test
+    fun `a read of before the connect that fails late takes nothing`() = reconnectWorld { lists ->
+        held += listOf("tasks WEB", "mine")
+        fail("tasks WEB", httpError(500))
+        fail("mine", httpError(500))
+        tasks.readList("team", "WEB")
+        tasks.readMine("team")
+        now()
+        disconnect()
+        connect()
+        releaseFirst("tasks WEB")
+        releaseFirst("mine")
+        later(LIMIT - 1)
+        assertEquals(lists.lists.keys, lists.shown())
+        release("tasks WEB")
+        release("mine")
+        later(2 * LIMIT)
+        assertEquals(lists.lists.keys, lists.shown())
+    }
+
+    @Test
+    fun `tasks that were first read without a connection go with a failed read too`() = myWorkWorld {
+        disconnect()
+        signOut()
+        signIn("next")
+        appear()
+        assertTrue(!keys().isNullOrEmpty())
+        fail("mine", httpError(500))
+        tasks.readMine("team")
+        now()
+        assertNull(keys())
+    }
+
+    /** During a pause of the server only what the reader asks for goes out. */
+    @Test
+    fun `an older page does not stand alone`() {
+        myWorkWorld {
+            pageSize = 2
+            appear()
+            fail("mentions", httpError(429))
+            mentioned.openList("team")
+            now()
+            disconnect()
+            connect()
+            assertEquals(listOf(3, 2), numbers())
+            held += "mentions older"
+            mentioned.loadOlder()
+            later(LIMIT)
+            assertEquals(1, count("mentions older"))
+            assertNull(numbers())
+            release("mentions older")
+            assertNull(numbers())
+            later(60_000)
+            assertEquals(listOf(3, 2), numbers())
+        }
+        savedWorld {
+            server.pageSize = 2
+            (1L..3L).forEach { set(it, on = true) }
+            openList()
+            server.failures += httpError(429, """{"retryAfterMs":20000}""")
+            openList()
+            disconnect()
+            connect()
+            assertEquals(listOf("m3", "m2"), bodies())
+            hold()
+            saved.loadOlder()
+            later(LIMIT)
+            assertEquals("list older", server.names().last())
+            assertNull(bodies())
+            answerAll()
+            assertNull(bodies())
+            later(60_000)
+            assertEquals(listOf("m3", "m2"), bodies())
+        }
+    }
+
+    @Test
+    fun `the next account does not wait for the connect of the last one`() = reconnectWorld { _ ->
+        held += "projects"
+        val connecting = scope.launch { connect() }
+        now()
+        val trust = mutableListOf<ListTrust>()
+        val watching = scope.launch { conversations.observeList("other").collect { trust += it.trust } }
+        now()
+        assertEquals(listOf(ListTrust.AWAITED), trust)
+        connecting.cancel()
+        signOut()
+        signIn("other")
+        assertEquals(ListTrust.SHOWN, trust.last())
+        watching.cancel()
     }
 
     @Test
@@ -259,9 +409,10 @@ class ReconnectListsTest {
     fun `an open conversation and an open task stay, and keep their names`() = reconnectWorld { lists ->
         val route = TaskRoute.of("WEB", "WEB-1")
         val general = "${idOf("general")}"
+        // It is known by its row alone.
+        fail("card WEB-1", httpError(500))
         lists.screens.tab.showCard(route)
         later(1)
-        fail("card WEB-1", httpError(500))
         disconnect()
         trouble = { httpError(500) }
         connect()

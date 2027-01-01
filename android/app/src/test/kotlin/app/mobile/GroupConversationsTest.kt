@@ -2163,9 +2163,21 @@ class GroupConversationsTest {
         viewModel.reload(groupId)
         runCurrent()
         assertEquals(listOf("Ada") to false, people())
-        // Nobody looks: nothing is asked, and the next look asks.
+        // A good answer ends the time.
+        connect()
+        runCurrent()
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(listOf("Ada") to false, people())
+        // Nobody looks: nothing is asked, what is on its way is worth nothing, and the next look asks.
+        answer = CompletableDeferred()
+        channelsApi.byId = { answer.await(); ChannelGetById200Response(null, false, "", it, "", null, "GROUP", groupParticipants = listOf(peer("Eve"))) }
+        viewModel.reload(groupId)
+        runCurrent()
         viewModel.stopWatchingUnsent()
         connect()
+        answer.complete(Unit)
+        groupAnswers()
         runCurrent()
         assertEquals(null to false, people())
         viewModel.watchUnsent(groupId)

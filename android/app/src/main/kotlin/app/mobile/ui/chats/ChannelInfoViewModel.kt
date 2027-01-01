@@ -100,6 +100,7 @@ class ChannelInfoViewModel @Inject constructor(
                 val state = mutableState.value
                 if (state.channelId.isEmpty() || state.left) return@collect
                 val isShown = unsentJob?.isActive == true
+                // What is asked from before it says nothing.
                 loadJob?.cancel()
                 if (unconfirmed.connected(viewModelScope, hasRows = state.participants != null, isShown)) mutableState.update { it.copy(participants = null) }
                 isOutdated = true
@@ -198,7 +199,6 @@ class ChannelInfoViewModel @Inject constructor(
         isOutdated = false
         mutableState.update { it.copy(loadFailed = false, closed = false) }
         loadJob = viewModelScope.launch {
-            val connect = conversations.connects.value.count
             try {
                 val shown = workspaces.current.filterNotNull().first().slug
                 val slug = mutableState.value.slug ?: shown
@@ -219,14 +219,11 @@ class ChannelInfoViewModel @Inject constructor(
                     return@launch
                 }
                 val participants = membership.participants(slug, channelId)
-                // From before a connect, which reads them again.
-                if (conversations.connects.value.count != connect) return@launch
                 unconfirmed.settle()
                 mutableState.update { it.copy(participants = participants.takeUnless { _ -> channelId in closedChannels }) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (conversations.connects.value.count != connect) return@launch
                 val isUnconfirmed = unconfirmed.failed(conversations.connects.value.isLive)
                 mutableState.update { it.copy(participants = it.participants.takeUnless { isUnconfirmed }, loadFailed = true) }
             }
