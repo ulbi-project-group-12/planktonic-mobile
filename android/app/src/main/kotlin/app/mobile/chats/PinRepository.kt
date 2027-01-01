@@ -515,6 +515,7 @@ class PinRepository @Inject constructor(
         val failed = if (write.on) PinNotice.Kind.PIN_FAILED else PinNotice.Kind.UNPIN_FAILED
         val isUnclear = answer == null || answer.isUnclear
         if (answer?.isChannelRefusal == true) messages.noteRefused(write.channelId, ChannelAsk.Press, signIn)
+        if (status == 404 && code == "message.not_found") messages.noteMissing(write.messageId, signIn)
         synchronized(lock) {
             checkChannel()
             hold(answer, signIn)

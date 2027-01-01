@@ -387,6 +387,28 @@ class RefusalHeardTest {
         }
     }
 
+    /** UL-1122. What names the message elsewhere, such as a notification, goes by this. */
+    @Test
+    fun whoeverHearsThatAMessageIsGoneTellsIt() {
+        val own: World.() -> String = { "${api.server.first { it.authorId == ME }.id}" }
+        val about = mapOf<String, World.() -> String>(
+            "thread" to { root }, "pin" to { "${idOf("message:2")}" }, "save" to { "${idOf("message:3")}" }, "reaction" to { "${idOf("message:2")}" }, "edit" to own, "delete" to own,
+        )
+        for (asker in askers.filter { it.name in about }) world {
+            val id = about.getValue(asker.name)()
+            for (failure in listOf(httpError(403, """{"code":"message.not_found"}"""), bareError(404), httpError(404, """{"code":"pin.forbidden"}"""))) {
+                fails[asker.kind] = { failure }
+                begin { asker.run(this) }
+                assertEquals("${asker.name}: $failure", 0, messages.plaques.missingAt(id))
+            }
+            fails[asker.kind] = { httpError(404, """{"code":"message.not_found"}""") }
+            val before = messages.plaques.asking()
+            begin { asker.run(this) }
+            assertTrue(asker.name, messages.plaques.missingAt(id) > before)
+            assertTrue("asked for since", messages.plaques.asking() > messages.plaques.missingAt(id))
+        }
+    }
+
     // Whatever overlaps.
 
     /** Asked before, answered after a page that was asked for later and let in. */

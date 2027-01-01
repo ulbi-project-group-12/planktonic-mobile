@@ -306,6 +306,7 @@ class ForwardTest {
         start()
         refuse(404, "message.not_found")
         press(DESIGN)
+        assertTrue("told for what names it elsewhere", process.messages.plaques.missingAt("${idOf("message:1")}") > 0)
         process.end()
         process = process.reborn()
         process.arrive()

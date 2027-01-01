@@ -453,6 +453,8 @@ class ThreadComposer internal constructor(
     private suspend fun noteRefusal(refusal: UploadApiException?, place: Any, ofReply: Boolean, isRead: Boolean) {
         if (refusal == null) return
         val isOfChannel = if (isRead) refusal.isChannelRefusal else refusal.status == 404 && refusal.code == CHANNEL_NOT_FOUND
+        // A reply tells of itself alone.
+        if (!ofReply && refusal.status == 404 && refusal.code == "message.not_found") messages.noteMissing(rootId, signIn)
         // The thread goes with it.
         if (isOfChannel) return messages.noteRefused(channelId, ChannelAsk.Press, signIn)
         if (place != place()) return

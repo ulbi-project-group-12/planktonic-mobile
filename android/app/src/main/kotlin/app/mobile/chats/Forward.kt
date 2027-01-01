@@ -154,6 +154,7 @@ class Forwards @Inject constructor(
                 throw ended
             } catch (error: HttpException) {
                 val refusal = UploadApiException.of(error)
+                if (refusal.status == 404 && refusal.code == ForwardAnswer.NOT_FOUND) messages.noteMissing(messageId, signIn)
                 if (refusal.isUnclear || refusal.status !in 400..499) ForwardAnswer.Lost else ForwardAnswer.Refused(refusal.status, refusal.code, refusal.retryAfterMs)
             } catch (error: Exception) {
                 if (error.neverLeft()) ForwardAnswer.Offline else ForwardAnswer.Lost
@@ -164,15 +165,15 @@ class Forwards @Inject constructor(
     suspend fun noteTargetGone(signIn: Int, target: String) = messages.noteRefused(target, ChannelAsk.Press, signIn)
 
     /** The server's word on a message of a channel that is listed here: a refusal closes the channel, as that of any read does. */
-    suspend fun read(signIn: Int, channelId: String, messageId: String): FoundMessage = found(signIn) { messages.readById(channelId, messageId) }
+    suspend fun read(signIn: Int, channelId: String, messageId: String): FoundMessage = found(signIn, messageId) { messages.readById(channelId, messageId) }
 
     /** Where the original is, and whether the reader may see it. The refusal of a channel of which nothing is here is no news. */
-    suspend fun find(signIn: Int, original: ForwardedOriginal): FoundMessage = found(signIn) {
+    suspend fun find(signIn: Int, original: ForwardedOriginal): FoundMessage = found(signIn, original.messageId) {
         val isListed = conversations.listedChannels().any { it.equals(original.channelId, ignoreCase = true) }
         messages.readById(original.channelId, original.messageId, isListed)
     }
 
-    private suspend fun found(signIn: Int, read: suspend () -> MessageEntity?): FoundMessage = signIns.boundOr(FoundMessage.SignInEnded, signIn) {
+    private suspend fun found(signIn: Int, messageId: String, read: suspend () -> MessageEntity?): FoundMessage = signIns.boundOr(FoundMessage.SignInEnded, signIn) {
         try {
             read()?.let(FoundMessage::Here) ?: FoundMessage.Missing
         } catch (cancelled: CancellationException) {
@@ -181,7 +182,7 @@ class Forwards @Inject constructor(
             throw ended
         } catch (error: HttpException) {
             when {
-                error.code() == 404 && error.peekCode() == ForwardAnswer.NOT_FOUND -> FoundMessage.Gone
+                error.code() == 404 && error.peekCode() == ForwardAnswer.NOT_FOUND -> FoundMessage.Gone.also { messages.noteMissing(messageId, signIn) }
                 error.isChannelRefusal() -> FoundMessage.Refused
                 else -> FoundMessage.Unclear
             }

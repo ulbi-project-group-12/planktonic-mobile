@@ -47,6 +47,10 @@ class ProjectRepository @Inject constructor() : SignOutHook {
     /** See [UnconfirmedLists.connected]. */
     fun connected(scope: CoroutineScope, shown: String?, asked: Long) = unconfirmed.connected(scope, shown, asked)
 
+    fun opened(slug: String) = unconfirmed.opened(slug)
+
+    fun disconnected() = unconfirmed.disconnected()
+
     /** Null until a list of this sign-in and workspace was read, and again while that one is hidden since a connect. */
     fun observe(signIn: Int, slug: String): Flow<List<Project>?> {
         val state = state(signIn, slug)
@@ -62,7 +66,8 @@ class ProjectRepository @Inject constructor() : SignOutHook {
     fun observeForChannels(signIn: Int, slug: String): Flow<List<Project>?> = state(signIn, slug).map { it.forChannels }.distinctUntilChanged()
 
     /** Whether the newest read of this workspace's project list failed, whatever became of the chats read with it. */
-    fun observeFailure(signIn: Int, slug: String): Flow<Boolean> = failureState(signIn, slug).map { it }
+    fun observeFailure(signIn: Int, slug: String): Flow<Boolean> =
+        combine(failureState(signIn, slug), unconfirmed.of(slug)) { failed, trust -> failed || trust == ListTrust.FAILED }.distinctUntilChanged()
 
     /** The current rows once, null until a list was read. */
     fun current(signIn: Int, slug: String): List<Project>? = state(signIn, slug).value.rows

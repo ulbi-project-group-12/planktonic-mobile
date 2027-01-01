@@ -204,7 +204,7 @@ class ConversationRepository @Inject constructor(
     private val connectsState = MutableStateFlow(Connects())
     val connects: StateFlow<Connects> = connectsState.asStateFlow()
 
-    /** A connect, before its reads, with the workspace [shown] on screen. What was asked for before says nothing (UL-1122). */
+    /** A connect, before its reads, with the workspace [shown] on screen, or null until [opened] tells it. What was asked for before says nothing (UL-1122). */
     fun connected(scope: CoroutineScope, shown: String?) {
         val asked = listRequests
         unconfirmed.connected(scope, shown, asked)
@@ -212,7 +212,16 @@ class ConversationRepository @Inject constructor(
         connectsState.update { Connects(it.count + 1) }
     }
 
-    fun disconnected() = connectsState.update { it.copy(isLive = false) }
+    fun opened(slug: String) {
+        unconfirmed.opened(slug)
+        projects?.opened(slug)
+    }
+
+    fun disconnected() {
+        unconfirmed.disconnected()
+        projects?.disconnected()
+        connectsState.update { it.copy(isLive = false) }
+    }
 
     /** [rows] is all that is stored: whoever lists them asks [trust] first, and an open conversation is named all the same. */
     data class StoredList(val rows: List<Conversation>, val trust: ListTrust)

@@ -152,9 +152,11 @@ class RealtimeSync @Inject constructor(
     @Volatile
     private var shownSlug: String? = null
 
-    /** Of which workspace [beginConnect] was told for this connection, null before it. */
-    @Volatile
-    private var begunWith: String? = null
+    /** The connection has begun with the workspace [slug] on screen, null while nobody knows which. */
+    private class Begun(val slug: String?)
+
+    /** That of this connection, see [beginConnect]. */
+    private val begun = MutableStateFlow<Begun?>(null)
 
     /** Whether the connection is up and its catch-up over; it never is in the background or without a network. */
     private val connected = MutableStateFlow(false)
@@ -213,6 +215,8 @@ class RealtimeSync @Inject constructor(
             keepCollecting {
                 workspaces.current.collectLatest { workspace ->
                     shownSlug = workspace?.slug
+                    // The catch-up may be past its list by now.
+                    if (workspace != null && noteOpened(workspace.slug)) askForList()
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
                     saved?.openWorkspace(workspace?.slug)
@@ -441,12 +445,11 @@ class RealtimeSync @Inject constructor(
                 saved?.connected()
                 mentions?.connected()
                 notifications?.connected()
-                // Without one Room has not said yet which it is, and [onConnected] asks.
-                shownSlug?.let(::beginConnect)
+                beginConnect(shownSlug)
             }
             ConnectionState.CONNECTED -> Unit
             else -> {
-                begunWith = null
+                begun.value = null
                 pins?.disconnected()
                 saved?.disconnected()
                 mentions?.disconnected()
@@ -493,13 +496,14 @@ class RealtimeSync @Inject constructor(
         val slug = try {
             currentSlug()
         } catch (error: Exception) {
-            if (error !is CancellationException && begunWith == null) beginConnect(null)
+            if (error !is CancellationException && begun.value == null) beginConnect(null)
             // Room could not say which list it is: the reload asks again, with a pause.
             askForList()
             throw error
         }
         // Another workspace may have been opened since: its chats wait for the read below.
-        if (begunWith == null) beginConnect(slug) else if (slug != null && slug != begunWith) tasks?.refresh(slug)
+        val now = begun.value
+        if (now == null) beginConnect(slug) else if (slug != null && slug != now.slug) tasks?.refresh(slug)
         if (slug == null) return null
         coverRequests(listRequests.value)
         readList(slug)
@@ -508,10 +512,20 @@ class RealtimeSync @Inject constructor(
 
     /** What the lists of the workspace [shown] and of the others have is from before this connect (UL-1122). The tasks are read beside the chats, which may take longer than the rows may wait. */
     private fun beginConnect(shown: String?) {
-        begunWith = shown
+        begun.value = Begun(shown)
         conversations.connected(scope, shown)
         tasks?.connected()
-        if (shown != null) tasks?.refresh(shown)
+        // It may have become known while this began.
+        if (shown != null) tasks?.refresh(shown) else shownSlug?.let(::noteOpened)
+    }
+
+    /** Nobody knew at the connect that [slug] is on screen, which is said once: its rows have what is left of the time since then. */
+    private fun noteOpened(slug: String): Boolean {
+        val now = begun.value
+        if (now == null || now.slug != null || !begun.compareAndSet(now, Begun(slug))) return false
+        conversations.opened(slug)
+        tasks?.refresh(slug)
+        return true
     }
 
     /** An event belongs to the account of its connection, and may still be in hand when that changes. */

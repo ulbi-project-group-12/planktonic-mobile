@@ -92,7 +92,7 @@ class ChannelInfoViewModel @Inject constructor(
 
     /** A connect came while nobody looked: the screen reads on its return. */
     private var isOutdated = false
-    private val unconfirmed = UnconfirmedRows { isDue -> if (isDue()) mutableState.update { it.copy(participants = null, loadFailed = it.loadFailed || loadJob?.isActive != true) } }
+    private val unconfirmed = UnconfirmedRows { isDue -> if (isDue()) mutableState.update { it.copy(participants = null) } }
 
     init {
         viewModelScope.launch {

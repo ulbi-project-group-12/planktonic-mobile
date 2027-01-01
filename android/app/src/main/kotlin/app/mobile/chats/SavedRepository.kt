@@ -573,6 +573,7 @@ class SavedRepository @Inject constructor(
                 val failure = attempt(signIn) { savedApi { if (wish) savedMessageSave(channel, message) else savedMessageRemove(channel, message) } }
                 val answer = failure?.let(::answerOf)
                 if (answer?.isChannelRefusal == true) messages.noteRefused(write.channelId, ChannelAsk.Press, signIn)
+                if (answer?.status == 404 && answer.code == MESSAGE_GONE) messages.noteMissing(write.messageId, signIn)
                 val goesOn = land(signIn) {
                     hold(answer)
                     // Else the reader was removed from the channel.

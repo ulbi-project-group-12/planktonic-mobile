@@ -104,6 +104,9 @@ class ChannelMembersViewModel @Inject constructor(
     /** After a 429, for the reads that nobody pressed for. */
     private var rest: Job? = null
 
+    /** A connect made an answer worthless, or came, during [rest]: the lists are read at its end. */
+    private var isOwed = false
+
     /** A change without an answer, until a read tells what became of it. */
     private var doubt: MemberTarget? = null
 
@@ -117,7 +120,7 @@ class ChannelMembersViewModel @Inject constructor(
                 // What a change reads at its end is asked again in [ask].
                 readJob?.cancel()
                 if (unconfirmed.connected(viewModelScope, hasRows = mutableState.value.let { it.roster != null || it.invitations != null }, isShown = watchJob != null)) dropPeople()
-                if (watchJob != null && rest?.isActive != true) read(isAsked = false)
+                if (rest?.isActive == true) isOwed = true else if (watchJob != null) read(isAsked = false)
             }
         }
     }
@@ -205,6 +208,7 @@ class ChannelMembersViewModel @Inject constructor(
             return null
         }
         readJob?.cancel()
+        isOwed = false
         return viewModelScope.launch { ask(isAsked) }.also { readJob = it }
     }
 
@@ -335,13 +339,21 @@ class ChannelMembersViewModel @Inject constructor(
         val connect = conversations.connects.value.count
         val read = members.read(slug, channelId)
         if (channelId in closedChannels) return read
-        // Refused and open again meanwhile: the answer is of before, and nothing else reads while a change is out.
-        if (closedChannels.lastRefusal(channelId) != refusal) return ask(isAsked)
-        // The same after a connect.
-        if (conversations.connects.value.count != connect) return ask(isAsked)
         rest?.cancel()
         val waitMs = (read as? MembersRead.Failed)?.waitMs ?: (read as? MembersRead.Loaded)?.waitMs
-        rest = waitMs?.let { viewModelScope.launch { delay(it) } }
+        rest = waitMs?.let {
+            viewModelScope.launch {
+                delay(it)
+                if (isOwed && watchJob != null) read(isAsked = false)
+            }
+        }
+        // Refused and open again meanwhile, or a connect came: the answer is of before, and nothing else reads while a change is out.
+        isOwed = closedChannels.lastRefusal(channelId) != refusal || conversations.connects.value.count != connect
+        if (isOwed) {
+            if (waitMs == null) return ask(isAsked)
+            mutableState.update { it.copy(failed = true) }
+            return MembersRead.Failed(waitMs)
+        }
         when (read) {
             is MembersRead.Loaded -> {
                 if (read.invitations == null && unconfirmed.failed(conversations.connects.value.isLive)) mutableState.update { it.copy(invitations = null) }

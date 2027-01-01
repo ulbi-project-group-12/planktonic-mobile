@@ -116,8 +116,8 @@ class NotificationCenter @Inject constructor(
         }
     }
 
-    /** What only an opened notification has heard: when, by the id of the row. Refusals come from the places that hear them all, see [isLost]. */
-    private val losses = mutableMapOf<String, Long>()
+    /** When an opened notification found its message deleted, by message id. A thread outlives the message that began it. */
+    private val deletions = mutableMapOf<String, Long>()
 
     /** Closed channels and workspaces that rows were lost with: the list is read once they are open again. */
     private val cutChannels = mutableSetOf<String>()
@@ -199,15 +199,23 @@ class NotificationCenter @Inject constructor(
 
     /**
      * Whoever asked: a refused workspace is told to `TaskRepository.closeWorkspace`, a project to `TaskRepository.projectRefused`, and a channel, also one of
-     * which nothing is on this device, to [MessageRepository.noteRefused].
+     * which nothing is on this device, to [MessageRepository.noteRefused]. A task or a message that is gone alone is told to [TaskPlaques], and takes every row
+     * that names it.
      */
     private fun isLost(row: Row): Boolean {
-        if (row.askedAt <= (losses[row.shown.id] ?: 0)) return true
         val place = row.shown.place ?: return false
+        if (row.shown.taskKey?.let { row.askedAt <= plaques.lostAt(place.slug, it) } == true) return true
+        val target = row.shown.target as? NotificationTarget.Message
+        // A mention in a thread goes with the message that began it.
+        if (listOfNotNull(row.shown.messageId, target?.messageId).any { row.askedAt <= plaques.missingAt(it) }) return true
+        if (target?.isThread == false && row.askedAt <= (deletions[target.messageId] ?: 0)) return true
         if (closed.isOutdated(place.slug, row.ledgerAt)) return true
         if (place.channelId != null && row.askedAt <= plaques.refusedAt(place.channelId)) return true
         return place.isOfProject && row.askedAt <= tasks.lostAt(place.slug, place.projectKey)
     }
+
+    /** The message that a row leads to is there and deleted. */
+    fun noteDeleted(messageId: String): Unit = change { deletions[messageId] = plaques.asking() }
 
     private fun isShut(place: NotificationPlace) = closed.isRefusedWorkspace(place.slug) || (place.channelId != null && place.channelId in closed)
 
@@ -227,9 +235,6 @@ class NotificationCenter @Inject constructor(
         returned.forEach { returns[it] = tasks.returnsOf(it) }
         if (isBack || returned.isNotEmpty()) wantList()
     }
-
-    /** Opening [row] has shown that what it is about is not there any more. */
-    fun lose(row: NotificationRow): Unit = change { losses[row.id] = plaques.asking() }
 
     private fun drop() {
         unconfirmed.settle()
@@ -665,7 +670,7 @@ class NotificationCenter @Inject constructor(
         isWanted = false
         isAsked = false
         failed = false
-        losses.clear()
+        deletions.clear()
         pauses.forEach(Job::cancel)
         pauses.clear()
         limited = 0

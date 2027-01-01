@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.chats.peekCode
 import app.mobile.chats.ChannelClosure
 import app.mobile.chats.ChannelAsk
 import app.mobile.auth.SessionApi
@@ -214,9 +215,11 @@ class ThreadComposerTest {
     fun aRefusedThreadShowsNothingUntilARead() {
         for (error in listOf(httpError(403), httpError(403, """{"code":"channel.forbidden"}"""), noMessage(), noChannel())) threadWorld {
             val model = shown()
+            val isOfMessage = error.code() == 404 && error.peekCode() == "message.not_found"
             api.failure = ::noChannel
             fail(error)
             send(model, "mine")
+            assertEquals("told for what names it elsewhere", isOfMessage, base.messages.plaques.missingAt(rootId) > 0)
             assertEquals(ChannelClosure.REFUSED, model.ui.value.closure)
             assertEquals(listOf(null, 0, 0), listOf(model.ui.value.root, model.lines().size, model.ui.value.replyCount))
             assertEquals("what was written waits", listOf("mine"), composers.open(base.channel, rootId)!!.written.value.unsent.map { it.body })
@@ -1156,6 +1159,7 @@ class ThreadComposerTest {
         edit(model, "old", "new")
         assertEquals(EditProblem.UNAVAILABLE, model.ui.value.editing?.problem)
         assertNotNull(model.ui.value.root)
+        assertEquals("nor that of the thread", 0, base.messages.plaques.missingAt(rootId))
     }
 
     @Test

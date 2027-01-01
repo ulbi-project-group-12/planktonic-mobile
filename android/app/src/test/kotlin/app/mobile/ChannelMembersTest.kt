@@ -164,6 +164,83 @@ class ChannelMembersTest {
         assertNull("nobody looks", names)
     }
 
+    /** The server's time holds also for a read whose answer a connect has made worthless. */
+    @Test
+    fun aServerThatWantsToRestIsNotAskedAgainByAConnect() = runTest {
+        start()
+        val gate = CompletableDeferred<Unit>()
+        var asked = 0
+        api.revoke = { throw IOException() }
+        api.roster = { asked++; gate.await(); throw httpError(429, """{"retryAfterMs":30000}""") }
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        conversations.connected(backgroundScope, "team")
+        people -= "Alan"
+        gate.complete(Unit)
+        api.roster = { asked++; answer() }
+        runCurrent()
+        assertEquals(1, asked)
+        assertEquals("the press is over", listOf(null, true), listOf(state.busy, state.failed))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertNull("nobody has confirmed them", names)
+        // The next connect asks no sooner.
+        conversations.connected(backgroundScope, "team")
+        advanceTimeBy(27_999)
+        runCurrent()
+        assertEquals(1, asked)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(2, listOf("Ada"), false), listOf(asked, names, state.failed))
+        viewModel.stop()
+    }
+
+    /** The people are good, the invitations were refused for a time: a connect then asks nothing, and says so when the people go. */
+    @Test
+    fun peopleThatAreHiddenDuringTheRestSayThatTheyFailed() = runTest {
+        start()
+        api.invites = { throw httpError(429, """{"retryAfterMs":30000}""") }
+        viewModel.load()
+        runCurrent()
+        assertEquals(listOf(listOf("Ada", "Alan"), false), listOf(names, state.failed))
+        var asked = 0
+        api.roster = { asked++; answer() }
+        conversations.connected(backgroundScope, "team")
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf(0, null, true), listOf(asked, names, state.failed))
+        advanceTimeBy(28_000)
+        runCurrent()
+        assertEquals(listOf(1, listOf("Ada", "Alan"), false), listOf(asked, names, state.failed))
+        viewModel.stop()
+    }
+
+    /** A press goes at once, and what it asks for is not asked again when the server's time is over. Nor is anything for a screen that is left. */
+    @Test
+    fun aPressDuringTheRestReadsOnceForAll() {
+        for (isLeft in listOf(false, true)) runTest {
+            start()
+            var asked = 0
+            api.roster = { asked++; throw httpError(429, """{"retryAfterMs":30000}""") }
+            viewModel.load()
+            runCurrent()
+            conversations.connected(backgroundScope, "team")
+            runCurrent()
+            assertEquals(1, asked)
+            if (isLeft) viewModel.stop()
+            val gate = CompletableDeferred<Unit>()
+            api.roster = { asked++; gate.await(); answer() }
+            if (!isLeft) viewModel.load()
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertEquals(if (isLeft) 1 else 2, asked)
+            gate.complete(Unit)
+            runCurrent()
+            if (!isLeft) assertEquals(listOf("Ada", "Alan"), names)
+            viewModel.stop()
+        }
+    }
+
     /** The read that a change ends with is no answer either when a connect came since it was asked for. */
     @Test
     fun anAnswerAboutAChangeFromBeforeAConnectIsAskedForAgain() = runTest {

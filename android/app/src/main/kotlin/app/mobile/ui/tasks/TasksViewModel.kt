@@ -166,6 +166,9 @@ class TasksViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, TasksUiState())
 
+    /** [isHidden]: the projects are not known, or hidden since a connect, which reads the tasks itself: the choice from before goes on (UL-1122). */
+    private data class Chosen(val stay: Stay, val project: String?, val isHidden: Boolean)
+
     private fun selectedIn(current: Shown): String? {
         val rows = current.rows ?: return null
         return pickedProjects[current.place?.slug]?.takeIf { key -> rows.any { it.key == key } } ?: rows.firstOrNull()?.key
@@ -244,8 +247,8 @@ class TasksViewModel @Inject constructor(
         viewModelScope.launch { shown.collect { sheet?.let(::keepPick) } }
         // Read the project of the picker whenever the place or the effective choice changes.
         viewModelScope.launch {
-            combine(shown, pickChanges) { current, _ -> current.place?.let { it to selectedIn(current) } }
-                .distinctUntilChanged()
+            combine(shown, pickChanges) { current, _ -> current.place?.let { Chosen(it, selectedIn(current), isHidden = current.rows == null && !current.tasks.isRefused) } }
+                .distinctUntilChanged { old, new -> old == new || (new?.isHidden == true && new.stay == old?.stay) }
                 .collect { wanted ->
                     val (current, project) = wanted ?: return@collect
                     if (project != null) tasks.readList(current.slug, project)

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -300,6 +301,10 @@ fun ChannelListPane(
                             if (chats.isHidden) TextButton(onClick = chats.onRefresh, enabled = !chats.refreshing) { Text(stringResource(R.string.action_retry)) }
                         }
                     }
+                }
+                // Not the indicator of a pull, which would take no other pull.
+                if (chats.isHidden && !chats.syncFailed && !chats.refreshing) {
+                    item(key = "awaited") { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
                 }
                 // Nothing is known of a hidden list, and below such an item its failure would come above the screen.
                 if (chats.sections.isEmpty() && !chats.isHidden) {

@@ -65,6 +65,9 @@ class TaskPlaques @Inject constructor() {
     private val known = mutableMapOf<Scope, Known>()
     private val losses = mutableMapOf<Scope, Long>()
 
+    /** When the server last said that it has no such message, by message id. An answer that was asked for later knows better. */
+    private val missing = mutableMapOf<String, Long>()
+
     /** When each workspace was refused last, with all its projects (UL-1095). */
     private val placeLosses = mutableMapOf<String, Long>()
 
@@ -196,6 +199,18 @@ class TaskPlaques @Inject constructor() {
      * up to then says nothing of it.
      */
     fun refusedAt(channelId: String): Long = synchronized(lock) { channelId.lowercase().let { maxOf(refusals[it] ?: 0, unlisted[it] ?: 0) } }
+
+    /** The same of a task alone. */
+    fun lostAt(slug: String, taskKey: String): Long = synchronized(lock) { losses[Scope(slug, taskKey.uppercase())] ?: 0 }
+
+    /** The same of one message. */
+    fun missingAt(messageId: String): Long = synchronized(lock) { missing[messageId.lowercase()] ?: 0 }
+
+    /** The server has no such message for the reader (404 `message.not_found`), whoever asked. */
+    fun noteMissing(messageId: String) = change {
+        missing[messageId.lowercase()] = ++moment
+        emptySet()
+    }
 
     /** The channel, of which nothing is here, was refused at the moment [heardAt]. */
     fun noteUnlisted(channelId: String, heardAt: Long) = change {
@@ -418,7 +433,7 @@ class TaskPlaques @Inject constructor() {
     /** The session is over. */
     fun clear() = change {
         floor = ++moment
-        for (all in listOf(slugs, known, losses, placeLosses, proofs, listings, regains, pages, added, refusals, readAt, unlisted)) all.clear()
+        for (all in listOf(slugs, known, losses, missing, placeLosses, proofs, listings, regains, pages, added, refusals, readAt, unlisted)) all.clear()
         asked.clear()
         deleted.clear()
         emptySet()

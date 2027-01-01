@@ -66,22 +66,38 @@ internal class UnconfirmedRows(private val onLimit: (isDue: () -> Boolean) -> Un
  * any other nothing shows before it was read again. Without a connection a failed read hides nothing that was not in doubt: the stored chats are for that (UL-516).
  */
 internal class UnconfirmedLists {
-    /** What was asked for up to the number [since] says nothing; [waiting] has its time still. */
-    private data class Doubt(val since: Long = -1, val waiting: String? = null, val answered: Map<String, Long> = emptyMap(), val failed: Set<String> = emptySet()) {
-        fun hides(slug: String) = (answered[slug] ?: 0) <= since && slug != waiting
+    /**
+     * What was asked for up to the number [since] says nothing; [waiting] has its time still. While nobody knows which workspace is on screen, any that showed
+     * [before] has it. Without a connection nobody reads what is hidden: it has failed.
+     */
+    private data class Doubt(
+        val since: Long = -1, val waiting: String? = null, val answered: Map<String, Long> = emptyMap(), val failed: Set<String> = emptySet(), val before: Doubt? = null,
+        val isLive: Boolean = true,
+    ) {
+        fun hides(slug: String): Boolean = (answered[slug] ?: 0) <= since && slug != waiting && (slug in failed || before?.hides(slug) != false)
     }
 
     private val lock = Any()
     private val doubt = MutableStateFlow(Doubt())
-    private val rows = UnconfirmedRows { isDue -> synchronized(lock) { if (isDue()) doubt.update { it.copy(waiting = null) } } }
+    private val rows = UnconfirmedRows { isDue -> synchronized(lock) { if (isDue()) doubt.update { it.copy(waiting = null, before = null) } } }
 
-    /** [shown] is the workspace on screen, [asked] the number of the last read before the connect. */
+    /** [shown] is the workspace on screen, null until [opened] tells it; [asked] is the number of the last read before the connect. */
     fun connected(scope: CoroutineScope, shown: String?, asked: Long): Unit = synchronized(lock) {
         val now = doubt.value
-        if (now.waiting != shown) rows.settle()
+        // The time of a connect whose workspace is not known goes on for any.
+        if (shown != null && now.before == null && now.waiting != shown) rows.settle()
         val waiting = shown?.takeUnless(now::hides)
-        rows.connected(scope, hasRows = waiting != null, isShown = true)
-        doubt.value = Doubt(asked, waiting, now.answered)
+        rows.connected(scope, hasRows = shown == null || waiting != null, isShown = true)
+        doubt.value = Doubt(asked, waiting, now.answered, before = now.takeIf { shown == null })
+    }
+
+    /** The reads of the connect ended with it. */
+    fun disconnected(): Unit = synchronized(lock) { doubt.update { it.copy(isLive = false) } }
+
+    /** The workspace on screen was not known at the connect: [slug] has what is left of its time, and the others have none. */
+    fun opened(slug: String): Unit = synchronized(lock) {
+        val now = doubt.value
+        if (now.before != null) doubt.value = now.copy(waiting = slug.takeUnless(now::hides), before = null)
     }
 
     /** The answer to the read number [request] is what the list shows from now on. */
@@ -108,7 +124,7 @@ internal class UnconfirmedLists {
 
     fun now(slug: String): ListTrust = trust(doubt.value, slug)
 
-    private fun trust(now: Doubt, slug: String) = if (!now.hides(slug)) ListTrust.SHOWN else if (slug in now.failed) ListTrust.FAILED else ListTrust.AWAITED
+    private fun trust(now: Doubt, slug: String) = if (!now.hides(slug)) ListTrust.SHOWN else if (slug in now.failed || !now.isLive) ListTrust.FAILED else ListTrust.AWAITED
 
     fun clear(): Unit = synchronized(lock) {
         rows.settle()

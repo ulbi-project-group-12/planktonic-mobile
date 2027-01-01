@@ -32,19 +32,16 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
     }
     return ChatsHost(
         chats = ChatsUi(
-            sections = list?.sections.orEmpty(),
-            archived = list?.archived.orEmpty(),
-            refreshing = refreshing || list == null || list?.trust == ListTrust.AWAITED,
-            syncFailed = syncFailed || list?.trust == ListTrust.FAILED,
-            isHidden = list?.trust?.let { it != ListTrust.SHOWN } == true,
-            isRefused = list?.isRefused == true,
+            sections = emptyList(),
+            refreshing = refreshing,
+            syncFailed = syncFailed,
             onRefresh = viewModel::refresh,
             connection = connection,
             onNewChannel = { channels?.start(it) },
             lost = lost.orEmpty(),
             closed = closed,
             onCloseLost = viewModel::closeLost,
-        ),
+        ).showing(list),
         opened = opened,
         takeOpened = viewModel::take,
         onPlace = viewModel::show,
@@ -55,6 +52,16 @@ fun rememberChatsHost(viewModel: ChatsViewModel, channels: NewChannelViewModel? 
         onDepartedClosed = viewModel::consumeDeparted,
     )
 }
+
+/** [list] on screen, null until it is stored: of a hidden one (UL-1122) whether it is still awaited, or could not be read. */
+internal fun ChatsUi.showing(list: ChatsList?): ChatsUi = copy(
+    sections = list?.sections.orEmpty(),
+    archived = list?.archived.orEmpty(),
+    refreshing = refreshing || list == null,
+    syncFailed = syncFailed || list?.trust == ListTrust.FAILED,
+    isHidden = list?.trust?.let { it != ListTrust.SHOWN } == true,
+    isRefused = list?.isRefused == true,
+)
 
 /** What [rememberChatsHost] gives the shell. */
 data class ChatsHost(

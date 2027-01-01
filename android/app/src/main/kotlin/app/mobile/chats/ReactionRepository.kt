@@ -132,6 +132,7 @@ class ReactionRepository @Inject constructor(
         val code = refusal?.code.orEmpty()
         return when {
             status == 404 && code == "message.not_found" -> {
+                messages.noteMissing(toggle.messageId, toggle.signIn)
                 val isNews = !toggle.deleted
                 ReactionNotice.Kind.MESSAGE_GONE.takeIf { ledger.fail(toggle, unclear = true) && isNews }
             }

@@ -70,6 +70,16 @@ class ReconnectWorld(val world: MyWorkWorld, val screens: NotificationScreens) {
 
     fun shown() = lists.filterValues { !it().isNullOrEmpty() }.keys
 
+    /** Those that say that they could not be read. */
+    private val failed: Map<String, () -> Boolean> = mapOf(
+        "my tasks" to { world.mine?.failure != null }, "mentions" to { world.list!!.failed }, "notifications" to { world.center.list.value.failed },
+        "tasks of a project" to { world.tasks.current(world.signIn, "team").lists["WEB"]?.failure != null }, "projects" to { screens.tab.ui.value.projectsFailed },
+        "channels" to { screens.chats.list.value?.trust == ListTrust.FAILED }, "members" to { members.state.value.failed },
+    )
+
+    /** Without rows and without a word on that. */
+    fun silent() = lists.keys - shown() - failed.filterValues { it() }.keys
+
     fun end() = members.viewModelScope.cancel()
 }
 
@@ -197,6 +207,184 @@ class ReconnectListsTest {
         }
     }
 
+    /** The reads of the catch-up end with the connection, and nobody else tells that they failed. */
+    @Test
+    fun `a connection that is lost during its catch-up leaves no list loading`() {
+        for (name in listOf("projects", "directs", "channels CORE")) reconnectWorld { lists ->
+            held += lists.reads.values + name
+            disconnect()
+            val connection = RealConnection(scope, sync)
+            now()
+            connection.accept()
+            later(LIMIT)
+            assertEquals(ListTrust.AWAITED, lists.screens.chats.list.value!!.trust)
+            connection.lose()
+            connection.end()
+            disconnect()
+            assertEquals(ListTrust.FAILED, lists.screens.chats.list.value!!.trust)
+            assertEquals(true to emptyList<Any>(), lists.screens.tab.ui.value.let { it.projectsFailed to it.projects })
+            // The others have reads of their own, which outlive it.
+            trouble = { IOException("no route") }
+            held.toList().forEach { fail(it, IOException("no route")); release(it) }
+            later(1)
+            assertEquals(name, emptySet<String>(), lists.silent())
+            trouble = null
+            failures.clear()
+            val asked = count("directs")
+            lists.screens.chats.refresh()
+            later(1)
+            assertEquals("a pull asks", asked + 1, count("directs"))
+            assertTrue(setOf("channels", "projects").all { it in lists.shown() })
+        }
+    }
+
+    /** It may never come. */
+    @Test
+    fun `tasks do not wait for a read of before the connect`() = reconnectWorld { lists ->
+        held += listOf("mine", "tasks WEB")
+        tasks.readMine("team")
+        tasks.readList("team", "WEB")
+        now()
+        disconnect()
+        held.clear()
+        connect()
+        later(LIMIT)
+        assertEquals(lists.lists.keys, lists.shown())
+    }
+
+    /** The connect comes as the answer of before it is being taken in: too late to stop that read, and it says nothing all the same. */
+    @Test
+    fun `an answer that meets the connect neither confirms tasks nor takes them`() {
+        for (name in listOf("mine", "tasks WEB")) for (isFailed in listOf(false, true)) reconnectWorld { _ ->
+            val rows = { if (name == "mine") keys() else tasks.current(signIn, "team").lists.getValue("WEB").items?.map { it.key } }
+            tasks.disconnected()
+            if (isFailed) fail(name, httpError(500))
+            onAnswer = { answered, _, _ ->
+                if (answered == name) {
+                    onAnswer = { _, _, _ -> }
+                    held += name
+                    tasks.connected()
+                }
+            }
+            if (name == "mine") tasks.readMine("team") else tasks.readList("team", "WEB")
+            later(LIMIT - 1)
+            assertTrue("$name failed $isFailed", !rows().isNullOrEmpty())
+            later(1)
+            assertNull("$name failed $isFailed", rows())
+            release(name)
+            assertTrue("$name failed $isFailed", !rows().isNullOrEmpty())
+        }
+    }
+
+    /** Its projects are hidden meanwhile: the choice is the same after it. */
+    @Test
+    fun `a slow connect reads the tasks of the chosen project once`() = reconnectWorld { lists ->
+        val tab = lists.screens.tab
+        tab.pickProject("WEB")
+        later(1)
+        held += "projects"
+        disconnect()
+        val asked = count("tasks WEB")
+        connectAside()
+        later(LIMIT)
+        assertNull(tab.ui.value.projects)
+        release("projects")
+        later(1)
+        assertEquals("WEB", tab.ui.value.selectedProject)
+        assertEquals(asked + 1, count("tasks WEB"))
+        // "Try again" in place of the projects brings the tasks too.
+        trouble = { httpError(500) }
+        disconnect()
+        connect()
+        later(1)
+        trouble = null
+        tab.refresh()
+        later(1)
+        assertNotNull(tasks.current(signIn, "team").lists.getValue("WEB").items)
+    }
+
+    /** The catch-up waits for something, and the test goes on. */
+    private fun MyWorkWorld.connectAside() {
+        scope.launch {
+            sync.onState(ConnectionState.SYNCING)
+            runCatching { sync.onConnected() }
+            sync.onState(ConnectionState.CONNECTED)
+        }
+        now()
+    }
+
+    /** Wanted again while it is out, and refused. A press goes out at once all the same. */
+    @Test
+    fun `tasks that the server wants to rest are not read again before its time`() {
+        for (isPressed in listOf(false, true)) reconnectWorld { _ ->
+            held += listOf("mine", "tasks WEB")
+            for (name in held) fail(name, httpError(429, """{"retryAfterMs":30000}"""))
+            tasks.readMine("team")
+            tasks.readList("team", "WEB")
+            now()
+            val asked = listOf(count("mine"), count("tasks WEB"))
+            hearTask("WEB-1")
+            tasks.readMine("team")
+            release("mine")
+            release("tasks WEB")
+            later(1)
+            fun more() = listOf(count("mine"), count("tasks WEB")).zip(asked, Int::minus)
+            assertEquals(listOf(0, 0), more())
+            assertTrue("it can be asked for", mine!!.failure != null && !mine!!.loading)
+            if (isPressed) {
+                tasks.readMine("team")
+                tasks.readList("team", "WEB")
+                now()
+                assertEquals(listOf(1, 1), more())
+                assertTrue(!keys().isNullOrEmpty())
+            }
+            later(30_000 - 2)
+            assertEquals(if (isPressed) listOf(1, 1) else listOf(0, 0), more())
+            later(1)
+            assertEquals(listOf(1, 1), more())
+            assertTrue(!keys().isNullOrEmpty())
+            assertNotNull(tasks.current(signIn, "team").lists.getValue("WEB").items)
+        }
+    }
+
+    /** The time was of the answer before: the next one is as good as any. */
+    @Test
+    fun `a rest that is over holds back no later read`() = reconnectWorld { _ ->
+        fail("mine", httpError(429, """{"retryAfterMs":30000}"""))
+        tasks.readMine("team")
+        now()
+        failures.clear()
+        held += "mine"
+        tasks.readMine("team")
+        now()
+        val asked = count("mine")
+        tasks.readMine("team")
+        release("mine")
+        assertEquals(asked + 1, count("mine"))
+        assertTrue(!keys().isNullOrEmpty())
+    }
+
+    /** What is wanted again while it is out waits too. */
+    @Test
+    fun `a card and the choices of a form wait for the time of the server`() = reconnectWorld { _ ->
+        val route = app.mobile.tasks.TaskRoute.of("WEB", "WEB-1")
+        for ((name, read) in listOf<Pair<String, () -> Unit>>("card WEB-1" to { tasks.readCard("team", route) }, "choices WEB" to { tasks.readChoices("team", "WEB") })) {
+            // The choices are two reads.
+            val asked = if (name == "card WEB-1") 1 else 2
+            held += name
+            repeat(asked) { fail(name, httpError(429, """{"retryAfterMs":30000}""")) }
+            read()
+            now()
+            assertEquals(name, asked, count(name))
+            read()
+            release(name)
+            later(29_999)
+            assertEquals(name, asked, count(name))
+            later(1)
+            assertEquals(name, asked * 2, count(name))
+        }
+    }
+
     /** The connect reads only what is on screen; an answer that it made worthless has one after it all the same. */
     @Test
     fun `a list that was left during its read is read again`() = myWorkWorld {
@@ -206,9 +394,9 @@ class ReconnectListsTest {
         now()
         leave()
         disconnect()
+        val asked = count("mine")
         connect()
         assertNull("nobody looks", keys())
-        val asked = count("mine")
         release("mine")
         later(1)
         assertEquals(asked + 1, count("mine"))
@@ -444,6 +632,49 @@ class ReconnectListsTest {
         assertEquals(ListTrust.SHOWN, conversations.observeList("other").first().trust)
     }
 
+    /** The workspace is not known at the connect, and is found [after] it: the time has run since the connect. */
+    private fun unknownAtFirst(after: Long, check: suspend MyWorkWorld.(trust: suspend () -> ListTrust) -> Unit) = reconnectWorld { lists ->
+        conversations.refresh("other")
+        assertNotNull(projects.observe(signIn, "other").first())
+        disconnect()
+        val rows = workspaceDao.rows.value
+        workspaceDao.rows.value = emptyList()
+        now()
+        held += lists.reads.values
+        val asked = count("tasks WEB")
+        val connection = RealConnection(scope, sync)
+        now()
+        connection.accept()
+        now()
+        later(after)
+        workspaceDao.rows.value = rows
+        now()
+        assertTrue("its tasks are read once it is known", count("tasks WEB") > asked)
+        // The time is for the one on screen alone.
+        assertEquals(ListTrust.AWAITED, conversations.observeList("other").first().trust)
+        assertNull(projects.observe(signIn, "other").first())
+        check { conversations.observeList("team").first().trust }
+        connection.end()
+    }
+
+    @Test
+    fun `the time runs from the connect also while the workspace is not known`() {
+        unknownAtFirst(500) { trust ->
+            assertEquals(ListTrust.SHOWN, trust())
+            later(LIMIT - 501)
+            assertEquals(ListTrust.SHOWN, trust())
+            assertNotNull(tasks.current(signIn, "team").lists.getValue("WEB").items)
+            later(1)
+            assertEquals(ListTrust.AWAITED, trust())
+            assertNull(projects.observe(signIn, "team").first())
+            assertNull(tasks.current(signIn, "team").lists.getValue("WEB").items)
+        }
+        unknownAtFirst(LIMIT + 1) { trust ->
+            assertEquals("it gets no time of its own", ListTrust.AWAITED, trust())
+            assertNull(tasks.current(signIn, "team").lists.getValue("WEB").items)
+        }
+    }
+
     @Test
     fun `a connect before Room has said which workspace is open counts too`() = reconnectWorld { _ ->
         disconnect()
@@ -451,10 +682,29 @@ class ReconnectListsTest {
         workspaceDao.rows.value = emptyList()
         now()
         val connects = conversations.connects.value.count
+        val asked = count("tasks WEB")
         sync.onState(ConnectionState.SYNCING)
         workspaceDao.rows.value = rows
         runCatching { sync.onConnected() }
+        now()
         assertEquals(connects + 1, conversations.connects.value.count)
+        assertEquals("whoever hears first which one it is", asked + 1, count("tasks WEB"))
+    }
+
+    /** A connection that is over has nobody to read for. */
+    @Test
+    fun `a workspace that is known after the connection was lost is not read`() = reconnectWorld { lists ->
+        disconnect()
+        val rows = workspaceDao.rows.value
+        workspaceDao.rows.value = emptyList()
+        now()
+        sync.onState(ConnectionState.SYNCING)
+        disconnect()
+        val asked = count("tasks WEB")
+        workspaceDao.rows.value = rows
+        later(1)
+        assertEquals(asked, count("tasks WEB"))
+        assertTrue("tasks of a project" in lists.shown())
     }
 
     @Test
@@ -626,6 +876,7 @@ class ReconnectListsTest {
             disconnect()
         }
         fun check() {
+            assertTrue("seed $seed: no read is out without a connection\n${log.takeLast(60).joinToString("\n")}", isUp || lists.screens.chats.list.value?.trust != ListTrust.AWAITED)
             for ((list, rows) in lists.lists) {
                 val told = rows()
                 if (told == null) drops++ else fills++
@@ -675,6 +926,8 @@ class ReconnectListsTest {
         lost.clear()
         hidden.clear()
         if (isUp) goOff()
+        later(5_000)
+        assertEquals("seed $seed: what shows nothing says so\n${log.takeLast(60).joinToString("\n")}", emptySet<String>(), lists.silent())
         goLive()
         later(130_000)
         assertEquals("seed $seed\n${log.takeLast(60).joinToString("\n")}", lists.lists.keys, lists.shown())

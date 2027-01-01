@@ -104,6 +104,56 @@ class UnconfirmedRowsTest {
     }
 
     @Test
+    fun `a workspace that is known later has what is left of the time`() = runTest {
+        lists.connected(backgroundScope, null, asked = 1)
+        assertEquals("nobody knows yet which one is on screen", listOf(ListTrust.SHOWN, ListTrust.SHOWN), trust)
+        after(1_500)
+        lists.opened("team")
+        assertEquals(listOf(ListTrust.SHOWN, ListTrust.AWAITED), trust)
+        lists.opened("other")
+        assertEquals("said once", listOf(ListTrust.SHOWN, ListTrust.AWAITED), trust)
+        after(499)
+        assertEquals(ListTrust.SHOWN, trust[0])
+        after(1)
+        assertEquals(ListTrust.AWAITED, trust[0])
+        // What is hidden at a connect stays so, known or not.
+        lists.connected(backgroundScope, null, asked = 2)
+        assertEquals(ListTrust.AWAITED, trust[0])
+        lists.opened("team")
+        assertEquals(ListTrust.AWAITED, trust[0])
+    }
+
+    @Test
+    fun `the time of an unknown workspace goes on over the next connects`() = runTest {
+        for (next in listOf(null, "team")) {
+            lists.clear()
+            lists.connected(backgroundScope, null, asked = 1)
+            after(1_500)
+            lists.connected(backgroundScope, next, asked = 2)
+            after(499)
+            assertEquals(ListTrust.SHOWN, trust[0])
+            after(1)
+            assertEquals("$next", listOf(ListTrust.AWAITED, ListTrust.AWAITED), trust)
+        }
+        // One that the connect before had begun goes on too.
+        lists.clear()
+        lists.connected(backgroundScope, "team", asked = 1)
+        after(1_500)
+        lists.connected(backgroundScope, null, asked = 2)
+        after(500)
+        assertEquals(ListTrust.AWAITED, trust[0])
+    }
+
+    @Test
+    fun `a read that fails before the workspace is known hides its list alone`() = runTest {
+        lists.connected(backgroundScope, null, asked = 1)
+        lists.failed("team", 2)
+        assertEquals(listOf(ListTrust.FAILED, ListTrust.SHOWN), trust)
+        lists.opened("team")
+        assertEquals(ListTrust.FAILED, trust[0])
+    }
+
+    @Test
     fun `a failure in the time of a connect hides the list at once`() = runTest {
         lists.connected(backgroundScope, "team", asked = 1)
         lists.failed("team", 2)

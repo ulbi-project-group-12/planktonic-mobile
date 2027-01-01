@@ -13,6 +13,7 @@ import app.mobile.chats.peekCode
 import app.mobile.data.CreateAttempt
 import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
+import app.mobile.files.UploadApiException
 import app.mobile.realtime.UnconfirmedRows
 import app.mobile.json.Nullable
 import java.io.IOException
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -454,7 +456,7 @@ class TaskRepository @Inject constructor(
 
     /**
      * Whether the reader may open the task, also in a workspace that is not on screen (UL-671). Nothing of the answer is kept; what a refusal says of the
-     * project or the workspace closes them, as that of any read does.
+     * project or the workspace closes them, as that of any read does, and a task that is gone is told to [plaques].
      */
     suspend fun find(signIn: Int, slug: String, route: TaskRoute): TaskSight = signIns.boundOr(TaskSight.UNCLEAR, signIn) {
         val askedAt = asking()
@@ -470,7 +472,10 @@ class TaskRepository @Inject constructor(
             if (loss != null) withContext(NonCancellable) {
                 write { if (error.namesNoWorkspace()) closeWorkspace(slug, askedAt) else projectRefused(slug, route.projectKey, loss, askedAt) }
             }
-            if (loss != null || TaskFailure.of(error) == TaskFailure.TASK_GONE) TaskSight.GONE else TaskSight.UNCLEAR
+            val isGone = TaskFailure.of(error) == TaskFailure.TASK_GONE
+            // Whatever names it hears that.
+            if (isGone) withContext(NonCancellable) { write { plaques.lose(slug, route.taskKey) } }
+            if (loss != null || isGone) TaskSight.GONE else TaskSight.UNCLEAR
         }
     }
 
@@ -594,6 +599,12 @@ class WorkspaceTaskStore internal constructor(
     private val refusedChoices = mutableSetOf<TaskRead>()
     private val reading = mutableMapOf<TaskRead, Job>()
     private val wanted = mutableSetOf<TaskRead>()
+
+    /** How long the server wants to be left alone by a read that it has just refused (429). */
+    private val waits = mutableMapOf<TaskRead, Long>()
+
+    /** Reads that are wanted once that time is over. One that is pressed for goes out at once in their place. */
+    private val rests = mutableMapOf<TaskRead, Job>()
 
     /** The [epoch] in which the request of each read went out: the answer counts in no other. [ANSWERED] once it was taken in. */
     private val askedIn = mutableMapOf<TaskRead, Int>()
@@ -803,6 +814,7 @@ class WorkspaceTaskStore internal constructor(
                     write {
                         val isRefusal = error is HttpException && error.refusesWorkspace()
                         synchronized(lock) {
+                            noteLimitLocked(TaskRead.MineRead, error)
                             askedIn[TaskRead.MineRead] = ANSWERED
                             if (!isRefusal && isSameLocked(WORKSPACE, epoch)) {
                                 failedLocked(TaskRead.MineRead, askedAt)
@@ -1003,8 +1015,11 @@ class WorkspaceTaskStore internal constructor(
         if (retired) return
         isConnected = true
         connectedAt = plaques.asking()
-        // Their answers are from before it.
-        wanted += reading.keys.filter { it is TaskRead.ListRead || it == TaskRead.MineRead }
+        // Their answers are from before it, and may never come: each begins anew once it has ended.
+        reading.filterKeys { it is TaskRead.ListRead || it == TaskRead.MineRead }.forEach { (read, job) ->
+            wanted += read
+            job.cancel()
+        }
         val value = mutableState.value
         value.lists.forEach { (key, list) ->
             val read = TaskRead.ListRead(key)
@@ -1082,16 +1097,18 @@ class WorkspaceTaskStore internal constructor(
                 wanted += read
                 return it
             }
+            rests.remove(read)?.cancel()
             val launched = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     do {
                         synchronized(lock) {
                             wanted.remove(read)
                             askedIn.remove(read)
+                            waits.remove(read)
                         }
                         perform(read)
                         // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
-                        val isDone = synchronized(lock) { (read !in wanted).also { if (it) endLocked(read) } }
+                        val isDone = synchronized(lock) { (read !in wanted || restLocked(read)).also { if (it) endLocked(read) } }
                     } while (!isDone)
                 } finally {
                     // Only a job that was cancelled is still there.
@@ -1109,6 +1126,22 @@ class WorkspaceTaskStore internal constructor(
         }
         created.start()
         return created
+    }
+
+    /** True: the one that is wanted after [read] waits for the server's time. */
+    private fun restLocked(read: TaskRead): Boolean {
+        val wait = waits.remove(read) ?: return false
+        wanted.remove(read)
+        rests[read] = scope.launch {
+            delay(wait)
+            start(read)
+        }
+        return true
+    }
+
+    private fun noteLimitLocked(read: TaskRead, error: Exception) {
+        val answer = (error as? HttpException)?.takeIf { it.code() == 429 }?.let(UploadApiException::of) ?: return
+        waits[read] = answer.retryAfterMs ?: DEFAULT_REST_MS
     }
 
     private fun endLocked(read: TaskRead) {
@@ -1156,6 +1189,7 @@ class WorkspaceTaskStore internal constructor(
                 throw over
             } catch (error: Exception) {
                 val failure = TaskFailure.of(error)
+                synchronized(lock) { noteLimitLocked(read, error) }
                 isWorkspaceGone = error.namesNoWorkspace()
                 loss = projectLossOf(error).takeUnless { isWorkspaceGone };
                 { TaskChoices(if (failure.isLoss) null else it.items, failure) }
@@ -1221,6 +1255,7 @@ class WorkspaceTaskStore internal constructor(
                         val isWorkspaceGone = error.namesNoWorkspace()
                         synchronized(lock) {
                             val loss = projectLossOf(error)
+                            noteLimitLocked(read, error)
                             askedIn[read] = ANSWERED
                             if (isWorkspaceGone) {
                                 // Below.
@@ -1302,6 +1337,7 @@ class WorkspaceTaskStore internal constructor(
                             if (failure.isLoss) cardRefusals[route.taskKey] = ask
                             cardFailures[route.taskKey] = ask to failure
                             val loss = projectLossOf(error)
+                            noteLimitLocked(read, error)
                             askedIn[read] = ANSWERED
                             if (loss != null) {
                                 val value = mutableState.value
@@ -1404,5 +1440,8 @@ class WorkspaceTaskStore internal constructor(
 
         /** No epoch: whatever opens the project now does not wait for this read. */
         private const val ANSWERED = -1
+
+        /** After a 429 that does not say how long. */
+        private const val DEFAULT_REST_MS = 30_000L
     }
 }

@@ -81,6 +81,20 @@ class MentionRepositoryTest {
         assertEquals(2, count("mentions older"))
     }
 
+    /** UL-1122 */
+    @Test
+    fun `an older page that fails without a connection takes nothing`() = myWorkWorld {
+        pageSize = 3
+        many(5)
+        appear()
+        disconnect()
+        fail("mentions older", httpError(500))
+        mentioned.loadOlder()
+        now()
+        assertTrue(list!!.olderFailed)
+        assertEquals(listOf(5, 4, 3), numbers())
+    }
+
     @Test
     fun `a failed older page keeps the rows`() = myWorkWorld {
         pageSize = 3

@@ -83,6 +83,37 @@ class SavedListTest {
         assertEquals(asked, server.asked.size)
     }
 
+    /** UL-1122: an older page confirms nothing, and its failure is no word on the rows either. */
+    @Test
+    fun anOlderPageThatFailsWithoutAConnectionTakesNothing() = savedWorld {
+        server.pageSize = 2
+        saves(1, 2, 3)
+        openList()
+        disconnect()
+        server.failures += IOException()
+        saved.loadOlder()
+        now()
+        assertTrue(list!!.olderFailed)
+        assertEquals(listOf(3L, 2L), rows())
+    }
+
+    /** UL-1122: nothing is on its way while the server wants to rest. */
+    @Test
+    fun aListThatIsHiddenDuringAPauseSaysThatItFailed() = savedWorld {
+        saves(1)
+        openList()
+        disconnect()
+        server.writes += limited(20_000) to false
+        set(2, on = true)
+        connect()
+        later(1_999)
+        assertEquals(listOf(1L), rows())
+        later(1)
+        assertEquals(listOf(null, true, false), list!!.let { listOf(it.entries, it.failed, it.loading) })
+        later(20_000)
+        assertEquals(listOf(1L), rows())
+    }
+
     @Test
     fun aReconnectReadsTheSamePageSpan() = savedWorld {
         server.pageSize = 2
