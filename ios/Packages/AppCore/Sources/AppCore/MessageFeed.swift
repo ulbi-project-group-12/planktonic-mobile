@@ -2548,6 +2548,8 @@ public final class MessageFeed: ComposerDraft {
     public func replace(_ message: FeedMessage) {
         threads[message.id]?.applyRoot(message)
         updateHeld(message)
+        // Also of a message that is not loaded.
+        if changes.isOwn(message) { unsent.lost.hear([message]) }
         guard messages.contains(where: { $0.id == message.id }) else {
             if let kept = pendingChanges[message.id], kept.version >= message.version { return }
             if pendingChanges.count >= pendingChangesLimit {

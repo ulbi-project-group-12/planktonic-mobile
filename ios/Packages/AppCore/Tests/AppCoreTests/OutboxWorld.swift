@@ -67,6 +67,8 @@ final class DeviceStorage: OutboxStorage {
         /// The lost texts (UL-1105).
         var lost = false
         var hideLost = false
+        /// The next readings that fail, if not all do.
+        var hiddenLostReads = 0
     }
 
     let files: OutboxFiles
@@ -127,7 +129,13 @@ final class DeviceStorage: OutboxStorage {
         try files.saveLeaveNotes(notes)
     }
     func loadLost(of accountID: String) throws -> StoredLostTexts? {
-        guard !faults.withLock({ $0.hideLost }) else { throw Broken() }
+        let fails = faults.withLock { faults in
+            if faults.hideLost { return true }
+            guard faults.hiddenLostReads > 0 else { return false }
+            faults.hiddenLostReads -= 1
+            return true
+        }
+        guard !fails else { throw Broken() }
         return try files.loadLost(of: accountID)
     }
     func saveLost(_ lost: StoredLostTexts) throws {

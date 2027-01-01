@@ -37,9 +37,9 @@ public struct LostText: Codable, Equatable, Identifiable, Sendable {
     public var id: String { key }
     public var isEdit: Bool { edit != nil }
     /// Enough for the few lines that the notice has room for.
-    public var preview: String { String(text.prefix(600)) }
+    public var preview: String { String(text.drop(while: \.isWhitespace).prefix(600)) }
 
-    var hasText: Bool { !text.allSatisfy(\.isWhitespace) }
+    public var hasText: Bool { !text.allSatisfy(\.isWhitespace) }
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     func isSame(as other: String, in place: DraftPlace) -> Bool {
         channelId == place.channelID && rootId == place.rootID
@@ -92,22 +92,28 @@ public final class LostTexts {
     @ObservationIgnored private var leaves: [String: [Int]] = [:]
     /// What the device has, as far as is known; nil: it could not be read, and nothing is written over it.
     @ObservationIgnored private var stored: [LostText]?
-    /// Done with before that was read, and the server's copies heard by then.
-    @ObservationIgnored private var over: Set<String> = []
-    @ObservationIgnored private var heard: [FeedMessage] = []
-    @ObservationIgnored private var retired = false
+    /// What the device had when it was read: none of that waits any more, also if it is not told.
+    @ObservationIgnored private(set) var found: Set<String> = []
+    /// What was done with before that, for the texts found then.
+    @ObservationIgnored private var over: [(LostText) -> Bool] = []
+    @ObservationIgnored private(set) var retired = false
     /// The device has all that it should have.
     @ObservationIgnored var onStored: @MainActor () -> Void = {}
     /// What the device has could be read only now.
     @ObservationIgnored var onRead: @MainActor () -> Void = {}
+    /// The server has these, and this sign-in is over: see `hear`.
+    @ObservationIgnored var onHeardLate: @MainActor (Set<String>) -> Void = { _ in }
     private let storage: (any OutboxStorage)?
     private let signIn: String
     private let accountID: String
 
-    /// [carried]: what an ended sign-in of the same person could not store.
-    init(storage: (any OutboxStorage)?, signIn: String, accountID: String, carried: [LostText] = []) {
+    /// [carried]: what an ended sign-in of the same person could not store. [heard]: what the server turned out to have since.
+    init(
+        storage: (any OutboxStorage)?, signIn: String, accountID: String, carried: [LostText] = [], heard: Set<String> = []
+    ) {
         (self.storage, self.signIn, self.accountID) = (storage, signIn, accountID.lowercased())
-        texts = carried.map(own)
+        if !heard.isEmpty { over = [{ heard.contains($0.key) }] }
+        texts = carried.filter { !heard.contains($0.key) }.map(own)
         read()
         change {}
     }
@@ -126,32 +132,42 @@ public final class LostTexts {
         let found: [LostText]
         do { found = try storage.loadLost(of: accountID)?.texts ?? [] } catch is DecodingError { found = [] } catch { return }
         stored = found
+        self.found = Set(found.map(\.key))
         // The sign-out could not delete them.
         let signedOut = (try? storage.loadRevoked())?.signedOut ?? []
-        let known = Set(texts.map(\.key)).union(over)
+        let known = keys
         texts = found.filter { text in
             !known.contains(text.key) && (text.signIn == signIn || !signedOut.contains(text.signIn))
-                && !heard.contains { text.edit?.isIn($0) == true }
+                && !over.contains { $0(text) }
         }.map(own) + texts
-        (over, heard) = ([], [])
+        over = []
     }
 
     private func change(_ body: () -> Void) {
-        let before = Set(shown.map(\.key))
         body()
+        publish()
+        save()
+    }
+
+    /// The limits, whatever the texts came from, and what is shown of the rest.
+    private func publish() {
+        let before = Set(shown.map(\.key))
         texts.removeAll { -$0.lostAt.timeIntervalSinceNow >= Outbox.keptFor }
-        var length = 0
-        let kept = texts.suffix(Self.maxCount).reversed().prefix { text in
-            if text.fits { length += text.text.utf16.count }
-            return length <= Self.maxLength
+        // What is hidden takes no room from what is told: a 204 may delete it.
+        let kept = [true, false].reduce(into: Set<String>()) { kept, isHeld in
+            var length = 0
+            let newest = texts.filter { (held[$0.key] != nil) == isHeld }.suffix(Self.maxCount).reversed()
+            kept.formUnion(newest.prefix { text in
+                if text.fits { length += text.text.utf16.count }
+                return length <= Self.maxLength
+            }.map(\.key))
         }
-        if kept.count < texts.count { texts = kept.reversed() }
-        let keys = Set(texts.map(\.key))
+        if kept.count < texts.count { texts.removeAll { !kept.contains($0.key) } }
+        let keys = kept
         held = held.filter { keys.contains($0.key) }
         let now = texts.filter { held[$0.key] == nil }
         if now.contains(where: { !before.contains($0.key) }) { copied = nil }
         if now != shown { shown = now }
-        save()
     }
 
     /// Also tries again what the device refused. False: it still does.
@@ -161,7 +177,7 @@ public final class LostTexts {
         if stored == nil {
             read()
             guard stored != nil else { return false }
-            shown = texts.filter { held[$0.key] == nil }
+            publish()
             onRead()
         }
         let now = texts.filter(\.fits)
@@ -189,7 +205,7 @@ public final class LostTexts {
             for item in work {
                 let text = item.text
                 guard text.hasText || text.hasFiles || text.isUnread, leftAt.map({ item.writtenAt >= $0 }) ?? true,
-                    !over.contains(text.key), !texts.contains(where: { $0.key == text.key })
+                    !texts.contains(where: { $0.key == text.key })
                 else { continue }
                 let place = DraftPlace(channelID: text.channelId, rootID: text.rootId)
                 // The same words typed again say nothing new.
@@ -235,17 +251,22 @@ public final class LostTexts {
 
     // MARK: out of the list
 
-    /// The server has these messages and replies.
-    func hear(_ keys: Set<String>) { drop { keys.contains($0.key) } over: { keys } }
+    /// The server has these messages, replies and saves. Also after the end of this sign-in: the device forgets them, and the
+    /// person's next sign-in hears of them.
+    func hear(_ keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        guard !retired else {
+            for key in keys { storage?.dropLost(key, of: accountID) }
+            return onHeardLate(keys)
+        }
+        drop { keys.contains($0.key) }
+    }
 
     /// The server's copies of the person's own messages: they may have the text of an edit.
     func hear(_ copies: [FeedMessage]) {
-        if stored == nil { heard += copies }
-        drop { text in text.edit.map { edit in copies.contains(where: edit.isIn) } == true } over: { [] }
+        guard !copies.isEmpty else { return }
+        drop { text in text.edit.map { edit in copies.contains(where: edit.isIn) } == true }
     }
-
-    /// The same of a save whose answer came after the loss.
-    func hearSave(_ key: String) { hear([key]) }
 
     /// The server said a clear no to this, after the loss, and has it from no earlier try.
     func refuse(_ key: String) {
@@ -256,12 +277,12 @@ public final class LostTexts {
     /// The person has sent the same text there again. Without a text nobody knows that it is the same.
     func noteSentAgain(_ text: String, in place: DraftPlace) {
         guard !text.allSatisfy(\.isWhitespace) else { return }
-        drop { !$0.isEdit && $0.isSame(as: text, in: place) } over: { [] }
+        drop { !$0.isEdit && $0.isSame(as: text, in: place) }
     }
 
-    private func drop(_ isOver: (LostText) -> Bool, over keys: () -> Set<String>) {
+    private func drop(_ isOver: @escaping (LostText) -> Bool) {
         guard !retired else { return }
-        if stored == nil { over.formUnion(keys()) }
+        if stored == nil { over.append(isOver) }
         guard texts.contains(where: isOver) else { return }
         change { texts.removeAll(where: isOver) }
     }

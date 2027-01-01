@@ -204,7 +204,7 @@ struct LostTextsTests {
         feed.changes.beginEdit(try #require(feed.timeline.first?.id))
         let token = try #require(feed.changes.edit?.token)
         feed.setComposerText("new words", editing: token)
-        await device.server.stub("PATCH", status, #"{"statusCode":\#(status),"message":"no"}"#)
+        await device.server.stub("PATCH", status, #"{"statusCode":\#(status),"code":"access.forbidden","message":"no"}"#)
         _ = await feed.changes.save(token: token)
         feed.setComposerText("new words and more", editing: token)
         return feed
@@ -250,6 +250,65 @@ struct LostTextsTests {
         #expect(device.told.isEmpty && stored(device).isEmpty)
     }
 
+    /// Saved as A with no clear answer, as B, and as A again with a clear no: the server may have A.
+    @Test func anUnclearSaveStaysUnclearOverOtherTexts() async throws {
+        let device = await started()
+        await device.server.post("old", by: World.ada)
+        let feed = device.app.feed()
+        await feed.loadLatest()
+        let id = try #require(feed.timeline.first?.id)
+        for (text, status) in [("A", 503), ("B", 429), ("A", 403)] {
+            if feed.changes.edit == nil { feed.changes.beginEdit(id) }
+            let token = try #require(feed.changes.edit?.token)
+            feed.setComposerText(text, editing: token)
+            await device.server.stub("PATCH", status, #"{"statusCode":\#(status),"code":"access.forbidden","message":"no"}"#)
+            _ = await feed.changes.save(token: token)
+            // Another editor of the same message is no proof either.
+            if text == "B" { feed.changes.cancelEdit() }
+        }
+        await remove(on: device)
+        #expect(device.told == ["A"])
+        #expect(try lost(device).shown.map(\.mayBeSent) == [true])
+    }
+
+    /// A save that succeeded since settles the earlier ones.
+    @Test func aLaterSuccessSettlesAnUnclearSave() async throws {
+        let device = await started()
+        await device.server.post("old", by: World.ada)
+        let feed = device.app.feed()
+        await feed.loadLatest()
+        let id = try #require(feed.timeline.first?.id)
+        let old = await device.server.rows[0]
+        let saved = OutboxServer.Row(seq: old.seq, channel: old.channel, author: old.author, key: old.key, body: "B")
+        let copy = OutboxServer.wire(saved).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
+        let no = #"{"statusCode":403,"code":"access.forbidden","message":"no"}"#
+        for (text, status, answer) in [("A", 503, no), ("B", 200, copy), ("A", 403, no)] {
+            if feed.changes.edit == nil { feed.changes.beginEdit(id) }
+            let token = try #require(feed.changes.edit?.token)
+            feed.setComposerText(text, editing: token)
+            await device.server.stub("PATCH", status, answer)
+            _ = await feed.changes.save(token: token)
+        }
+        await remove(on: device)
+        #expect(device.told == ["A"])
+        #expect(try lost(device).shown.map(\.mayBeSent) == [false])
+    }
+
+    /// The server's copy comes live while the feed shows another part of the history, before or after the loss.
+    @Test(arguments: [false, true]) func aCopyOutsideTheLoadedRowsCounts(before: Bool) async throws {
+        let device = await started()
+        let feed = try await edit(device, 503)
+        let id = try #require(feed.timeline.first?.id)
+        // A feed that has not loaded the message.
+        let other = device.app.feed(random)
+        let copy = FeedMessage(
+            id: id, clientMsgId: "key", seq: 1, authorId: World.ada, body: "new words", createdAt: .now, version: 2)
+        if before { feed.changes.noteConfirmed(copy) }
+        await remove(on: device)
+        if !before { other.replace(copy) }
+        #expect(device.told.isEmpty)
+    }
+
     // MARK: out of the list
 
     @Test(arguments: ["close", "copy", "again", "heard"]) func whatIsDoneWithDoesNotComeBack(how: String) async throws {
@@ -278,6 +337,11 @@ struct LostTextsTests {
         await remove(random, on: device)
         await device.restart()
         #expect(device.told.isEmpty)
+    }
+
+    @Test func aTextAfterALongBlankIsShown() {
+        let text = text(String(repeating: " ", count: 600) + "\n  recover me")
+        #expect(text.preview == "recover me" && text.hasText)
     }
 
     @Test func aRefusedCopyKeepsTheText() async throws {
@@ -370,6 +434,59 @@ struct LostTextsTests {
         device.app.storage.faults.withLock { $0.hideLost = false }
         device.app.session.outbox?.retryNotes()
         #expect(device.told == ["second"] && stored(device) == ["second"])
+    }
+
+    /// The file can be read just as the next loss is added to it, and not be written: what is told from memory only is not taken
+    /// for what the file says (review of #170).
+    @Test func aLateReadTakesOnlyWhatTheFileHas() async throws {
+        let device = await started()
+        try await write("first", in: random, on: device)
+        await remove(random, on: device)
+        try await write("message", on: device)
+        type("typed", on: device)
+        device.startFaults.hideLost = true
+        await device.restart()
+        device.app.storage.faults.withLock { ($0.hideLost, $0.hiddenLostReads, $0.lost) = (false, 1, true) }
+        await remove(on: device)
+        #expect(device.told.sorted() == ["first", "message", "typed"])
+        #expect(stored(device) == ["first"])
+        #expect(device.drafts == ["typed"])
+        #expect(device.files.map(\.body) == ["message"] && device.files.map(\.failed) == [true])
+        device.startFaults = .init()
+        await device.restart()
+        #expect(await until { device.told.sorted() == ["first", "message", "typed"] })
+    }
+
+    /// Sent again while the file could not be read.
+    @Test func whatIsSentAgainBeforeTheReadStaysOut() async throws {
+        let device = await started()
+        try await write("again", on: device)
+        try await write("other", on: device)
+        await remove(on: device)
+        await device.server.open(general)
+        device.startFaults.hideLost = true
+        await device.restart()
+        #expect(device.told.isEmpty)
+        _ = device.app.feed().send(" again ")
+        await device.settle()
+        device.app.storage.faults.withLock { $0.hideLost = false }
+        device.app.session.outbox?.retryNotes()
+        #expect(device.told == ["other"] && stored(device) == ["other"])
+    }
+
+    @Test func theLimitsHoldAfterALateRead() throws {
+        let device = Device()
+        let files = device.app.storage.files
+        try files.saveLost(
+            StoredLostTexts(
+                accountId: World.ada, texts: [text("old", ago: Outbox.keptFor + 1)] + (1...50).map { text("\($0)") }))
+        device.app.storage.faults.withLock { $0.hideLost = true }
+        let lost = LostTexts(storage: device.app.storage, signIn: "s", accountID: World.ada)
+        _ = lost.add([LostWork(text: text("new"))])
+        device.app.storage.faults.withLock { $0.hideLost = false }
+        #expect(lost.save())
+        #expect(lost.shown.count == 50 && lost.shown.first?.text == "2" && lost.shown.last?.text == "new")
+        #expect(try files.loadLost(of: World.ada)?.texts == lost.shown)
     }
 
     // MARK: limits
@@ -481,7 +598,170 @@ struct LostTextsTests {
         #expect(device.told.sorted() == ["message", "typed"])
     }
 
+    /// The file of an earlier sign-in can be neither read nor deleted at the sign-out, and read later (review of #170).
+    @Test func aSignOutCoversAnUnreadableFileOfAnEarlierSignIn() async throws {
+        let device = await started()
+        try await write("text", on: device)
+        await remove(on: device)
+        await device.app.forceOut()
+        device.app.storage.faults.withLock { ($0.hideLost, $0.lost) = (true, true) }
+        await device.app.signIn("ada")
+        #expect(device.told.isEmpty)
+        await device.app.signOut()
+        device.app.storage.faults.withLock { $0 = .init() }
+        #expect(stored(device) == ["text"])
+        await device.app.signIn("ada")
+        #expect(device.told.isEmpty && stored(device).isEmpty)
+        await device.restart()
+        #expect(device.told.isEmpty)
+    }
+
+    /// The server's yes comes after the session's end, and the text was told from memory only, or from the file.
+    @Test(arguments: [false, true], [false, true]) func aLateYesReachesWhatIsGivenBack(refused: Bool, edited: Bool) async throws {
+        let device = await started()
+        await device.server.post("old", by: World.ada)
+        let feed = device.app.feed()
+        await feed.loadLatest()
+        let gate: (arrived: Flag, release: Flag)
+        if edited {
+            let message = try #require(feed.timeline.first)
+            feed.changes.beginEdit(message.id)
+            let token = try #require(feed.changes.edit?.token)
+            feed.setComposerText("text", editing: token)
+            var row = await device.server.rows[0]
+            row = OutboxServer.Row(seq: row.seq, channel: row.channel, author: row.author, key: row.key, body: "text")
+            await device.server.stub("PATCH", 200, OutboxServer.wire(row).replacingOccurrences(of: #""version":1"#, with: #""version":2"#))
+            gate = await device.server.gate("/messages/")
+            Task { await feed.changes.save(token: token) }
+        } else {
+            gate = await device.server.gate("/api/channels/\(general)/messages$")
+            _ = try #require(feed.send("text").id)
+        }
+        await gate.arrived.untilRaised()
+        device.app.storage.faults.withLock { $0.lost = refused }
+        await remove(on: device)
+        #expect(device.told == ["text"])
+        await device.app.forceOut()
+        await gate.release.raise()
+        #expect(await until { device.app.session.heardLost[World.ada]?.count == 1 })
+        device.app.storage.faults.withLock { $0.lost = false }
+        await device.app.signIn("ada")
+        #expect(device.told.isEmpty && stored(device).isEmpty)
+    }
+
+    /// The device refuses to forget it at that moment: this run of the app still knows.
+    @Test func aLateYesTheDeviceRefusesCountsToo() async throws {
+        let device = await started()
+        let gate = await device.server.gate("/api/channels/\(general)/messages$")
+        _ = try #require(device.app.feed().send("text").id)
+        await gate.arrived.untilRaised()
+        await remove(on: device)
+        await device.app.forceOut()
+        device.app.storage.faults.withLock { $0.lost = true }
+        await gate.release.raise()
+        #expect(await until { device.app.session.heardLost[World.ada]?.count == 1 })
+        #expect(stored(device) == ["text"])
+        device.app.storage.faults.withLock { $0.lost = false }
+        await device.app.signIn("ada")
+        #expect(device.told.isEmpty && stored(device).isEmpty)
+    }
+
+    /// "Sign out" ends the outbox before the server has answered the logout; the yes to a message may come in between.
+    @Test func aYesDuringTheSignOutIsTaken() async throws {
+        let device = await started()
+        let post = await device.server.gate("/api/channels/\(general)/messages$")
+        let logout = await device.server.gate("/logout")
+        _ = try #require(device.app.feed().send("text").id)
+        await post.arrived.untilRaised()
+        let task = Task { await device.app.signOut() }
+        await logout.arrived.untilRaised()
+        #expect(device.app.session.outbox != nil)
+        await post.release.raise()
+        #expect(await until { device.app.session.heardLost[World.ada]?.count == 1 })
+        await logout.release.raise()
+        await task.value
+        await device.app.signIn("ada")
+        #expect(device.told.isEmpty && stored(device).isEmpty)
+    }
+
+    /// The save of a reply's edit may be out when the session ends and its outbox goes.
+    @Test func anEditOfAReplyStillHasWhomToTell() async throws {
+        let device = await started()
+        let composer = device.app.thread()
+        weak var outbox = device.app.session.outbox
+        await device.app.forceOut()
+        #expect(await until { outbox == nil })
+        #expect(composer.changes.lost != nil)
+    }
+
+    /// "Sign out" before the profile has come: the token says whose texts go.
+    @Test func aSignOutBeforeTheProfileTakesWhatIsInMemory() async throws {
+        let device = await started()
+        try await write("text", on: device)
+        device.app.storage.faults.withLock { $0.lost = true }
+        await remove(on: device)
+        await device.app.forceOut()
+        await device.server.failProfile(true)
+        let claims = Data(#"{"sub":"\#(World.ada)"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        await device.server.give(accessToken: "a.\(claims).s")
+        await device.app.signIn("ada")
+        #expect(device.app.session.outbox == nil)
+        await device.app.signOut()
+        await device.server.failProfile(false)
+        device.app.storage.faults.withLock { $0.lost = false }
+        await device.app.signIn("ada")
+        await device.app.directory.load(workspace: "team")
+        #expect(device.told.isEmpty && device.app.unsent().isEmpty)
+    }
+
+    // MARK: a full disk
+
+    /// Nothing can be written, and files can be deleted; the access is back before the next start. What was told as lost is not sent
+    /// by itself (the gate of #170).
+    @Test(arguments: [false, true], [false, true]) func aFullDiskSendsNothingByItself(reply: Bool, sending: Bool) async throws {
+        let device = await started()
+        var gate: (arrived: Flag, release: Flag)?
+        if sending { gate = await device.server.gate(reply ? "/replies" : "/api/channels/\(general)/messages$") }
+        else if reply { await device.server.failReplies([.offline]) }
+        else { await device.server.fail([.offline], in: general) }
+        if reply { _ = device.app.reply("gone") } else { _ = try #require(device.app.feed().send("gone").id) }
+        if let gate { await gate.arrived.untilRaised() } else {
+            #expect(await until { device.app.everything(general).map(\.message.delivery) == [.failed] })
+        }
+        device.app.storage.faults.withLock { ($0.save, $0.revoke, $0.notes, $0.lost) = (true, true, true, true) }
+        await remove(on: device)
+        #expect(device.told == ["gone"])
+        func posts() async -> Int { await device.server.posts.count + device.server.replyPosts.count }
+        let before = await posts()
+        await device.server.open(general)
+        await device.restart()
+        for _ in 0..<30 {
+            device.clock.advance(by: .seconds(60))
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await posts() == before)
+        await gate?.release.raise()
+    }
+
     // MARK: a leave
+
+    /// What a leave hides takes no room from what is told: its 204 deletes it.
+    @Test func hiddenTextsPushNothingOut() {
+        let lost = LostTexts(storage: nil, signIn: "s", accountID: World.ada)
+        func work(_ text: String, in id: String, at moment: Int) -> LostWork {
+            LostWork(text: LostText(key: text, channelId: id, signIn: "s", text: text), writtenAt: moment)
+        }
+        _ = lost.add((0..<40).map { work("told \($0)", in: general, at: 1) })
+        lost.leaveBegan(group, at: 10)
+        _ = lost.add((0..<20).map { work("held \($0)", in: group, at: 5) })
+        #expect(lost.shown.count == 40)
+        lost.leaveEnded(group, at: 10, isLeft: false)
+        #expect(lost.shown.count == 50 && lost.shown.first?.text == "told 10")
+        lost.leaveBegan(group, at: 20)
+        _ = lost.add((20..<40).map { work("held \($0)", in: group, at: 15) })
+        lost.leaveEnded(group, at: 20, isLeft: true)
+        #expect(lost.shown.count == 50 && lost.shown.first?.text == "told 10")
+    }
 
     /// The leave's own `channel:removed` comes before its answer.
     @Test func aTextWaitsForTheAnswerOfTheLeave() async throws {
@@ -619,6 +899,21 @@ struct LostTextsTests {
         let channels = [general, random, group]
         let people = ["ada": Person(), "grace": Person()]
         var (name, count, log) = (Optional("ada"), 0, [String]())
+        /// The app has heard that the server has these, and edits that it may have.
+        var (confirmed, unclear) = (Set<String>(), Set<String>())
+        /// At the last look.
+        var (toldBefore, sentBefore) = (Set<String>(), Set<String>())
+        /// What is on no disk, as that was full, ends with the app.
+        func excuseFullDisk() {
+            guard device.app.storage.faults.withLock({ $0.save }) else { return }
+            let kept = Set(device.files.map(\.body) + device.drafts + stored(device) + stored(device, of: World.grace))
+            for person in people.values {
+                for text in person.waiting.keys where !kept.contains(text) {
+                    person.waiting[text] = nil
+                    person.open.insert(text)
+                }
+            }
+        }
         func chance(_ percent: Int) -> Bool { Int.random(in: 0..<100, using: &rng) < percent }
 
         for _ in 0..<30 {
@@ -642,21 +937,121 @@ struct LostTextsTests {
             let before = Set(person.waiting.keys)
             count += 1
             let text = "\(current) \(count)"
-            switch Int.random(in: 0..<20, using: &rng) {
+            switch Int.random(in: 0..<26, using: &rng) {
+            case 25 where !isClosed && !dies:
+                // The disk is full when the channel goes, and the text waits for its next try; then the access is back.
+                let isReply = chance(50)
+                log.append("full loss \(text) in \(channel.suffix(2)) \(isReply)")
+                if isReply { await device.server.failReplies([.offline]) } else { await device.server.fail([.offline], in: channel) }
+                if isReply { _ = device.app.reply(text, in: channel) } else { _ = device.app.feed(channel).send(text) }
+                _ = await until { device.app.everything(channel).contains { $0.message.body == text && $0.message.delivery == .failed } }
+                let faults = device.app.storage.faults.withLock { $0 }
+                device.app.storage.faults.withLock { ($0.save, $0.revoke, $0.notes, $0.lost) = (true, true, true, true) }
+                await remove(channel, on: device)
+                if device.told.contains(text) { toldBefore.insert(text) }
+                await device.server.heal()
+                await device.server.open(channel)
+                excuseFullDisk()
+                await device.restart()
+                device.app.storage.faults.withLock { $0 = faults }
+                for _ in 0..<15 {
+                    device.clock.advance(by: .seconds(60))
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+            case 24:
+                let isFull = !device.app.storage.faults.withLock { $0.save }
+                log.append("full \(isFull)")
+                device.app.storage.faults.withLock { ($0.save, $0.revoke, $0.notes, $0.lost) = (isFull, isFull, isFull, isFull) }
+            case 20 where !dies:
+                log.append("late file")
+                device.startFaults.hideLost = true
+                excuseFullDisk()
+                await device.restart()
+                device.startFaults.hideLost = false
+            case 21 where !dies:
+                log.append("file readable")
+                // Maybe only after one more try.
+                let tries = chance(50) ? 1 : 0
+                device.app.storage.faults.withLock { ($0.hideLost, $0.hiddenLostReads) = (false, tries) }
+            case 22 where !isClosed && !dies:
+                // The session ends while the answer is on its way, which says yes.
+                let lostFirst = chance(70)
+                log.append("late yes \(text) in \(channel.suffix(2)) \(lostFirst)")
+                await device.server.hold(only: channel)
+                _ = device.app.feed(channel).send(text)
+                _ = await until { await device.server.isHolding || device.app.session.outbox?.busyChannels.isEmpty != false }
+                if lostFirst { await remove(channel, on: device) }
+                await device.app.forceOut()
+                let isBack = chance(50)
+                if isBack {
+                    await device.app.signIn(current)
+                    await device.app.directory.load(workspace: "team")
+                } else {
+                    name = nil
+                }
+                await device.server.release()
+                _ = await until { device.server.sends.withLock { $0.open.values.allSatisfy { $0 == 0 } } }
+                // The answer is heard a moment after it has come.
+                for _ in 0..<20 { await Task.yield() }
+                try? await Task.sleep(for: .milliseconds(2))
+                person.open.insert(text)
+                // Where the device refused to forget it, only this run of the app knows.
+                if lostFirst, !stored(device, of: current == "ada" ? World.ada : World.grace).contains(text) {
+                    confirmed.insert(text)
+                }
+            case 23 where !isClosed && !dies:
+                // Two texts, saved in turn.
+                let texts = [text, text + "b"]
+                await device.server.post("old", in: channel, by: current == "ada" ? World.ada : World.grace)
+                let feed = device.app.feed(channel)
+                await feed.loadLatest()
+                guard feed.changes.edit == nil, let id = feed.timeline.last(where: { $0.body == "old" })?.id else { break }
+                feed.changes.beginEdit(id)
+                guard let token = feed.changes.edit?.token else { break }
+                var last = ""
+                for _ in 0..<Int.random(in: 1...3, using: &rng) {
+                    let (next, status) = (texts.randomElement(using: &rng)!, [429, 503, 403].randomElement(using: &rng)!)
+                    log.append("save \(next) \(status) in \(channel.suffix(2))")
+                    feed.setComposerText(next, editing: token)
+                    await device.server.stub("PATCH", status, #"{"statusCode":\#(status),"code":"access.forbidden","message":"no"}"#)
+                    _ = await feed.changes.save(token: token)
+                    await device.server.unstub()
+                    if status == 503 { unclear.insert(next) }
+                    last = next
+                }
+                if chance(70), feed.changes.edit?.pressed?.text == last {
+                    await remove(channel, on: device)
+                    log.append("remove \(channel.suffix(2))")
+                    // An edit is in no other file: told from memory only, it goes with the app.
+                    if stored(device, of: current == "ada" ? World.ada : World.grace).contains(last) {
+                        person.waiting[last] = channel
+                    } else {
+                        person.open.insert(last)
+                        try #require(device.told.contains(last))
+                    }
+                } else {
+                    feed.changes.cancelEdit()
+                }
             case 0...4 where !isClosed:
                 log.append("send \(text) in \(channel.suffix(2))")
                 let faults: [OutboxServer.Fault?] = [nil, .refused, .answerLost, .invalid, .unavailable]
                 let fault = faults.randomElement(using: &rng)!
                 if let fault { await device.server.fail([fault], in: channel) }
                 person.waiting[text] = channel
-                _ = device.app.feed(channel).send(text)
+                // On a full disk the text stays in its field, which this test does not have.
+                if device.app.feed(channel).send(text).id == nil { person.waiting[text] = nil }
                 if chance(70) { await rest(device) }
                 if fault != nil { await device.server.heal() }
             case 5...6 where !isClosed:
                 log.append("reply \(text) in \(channel.suffix(2))")
                 if chance(60) { await device.server.failReplies([.refused]) }
                 person.waiting[text] = channel
+                // The person types over what could not go out.
+                let old = device.app.thread(channel).draft
+                if person.waiting.removeValue(forKey: old) != nil { person.open.insert(old) }
                 _ = device.app.reply(text, in: channel)
+                // One that could not go out is a draft.
+                device.app.session.outbox?.saveDrafts()
                 if chance(70) { await rest(device) }
                 await device.server.heal()
             case 7...8 where !isClosed:
@@ -704,7 +1099,7 @@ struct LostTextsTests {
                 guard !dies else { break }
                 log.append("close \(device.told)")
                 // While the device refuses it, a restart would tell them again.
-                let isRefused = device.app.storage.faults.withLock { $0.lost }
+                let isRefused = device.app.storage.faults.withLock { $0.lost || $0.hideLost || $0.hiddenLostReads > 0 }
                 for text in lost.shown.map(\.text) {
                     person.waiting[text] = nil
                     if isRefused { person.open.insert(text) } else { person.done.insert(text) }
@@ -735,9 +1130,11 @@ struct LostTextsTests {
                     person.waiting[text] = nil
                     person.open.insert(text)
                 }
+                excuseFullDisk()
                 await device.restart()
             } else if name != nil, chance(15) {
                 log.append("restart")
+                excuseFullDisk()
                 await device.restart()
             }
             guard name != nil else { continue }
@@ -749,16 +1146,26 @@ struct LostTextsTests {
             var here = Set(told).union(sent)
             for channel in channels {
                 here.formUnion(device.app.everything(channel).map(\.message.body))
-                if let drafts = device.app.session.outbox?.drafts { here.insert(drafts.text(at: DraftPlace(channelID: channel))) }
+                if let drafts = device.app.session.outbox?.drafts {
+                    here.insert(drafts.text(at: DraftPlace(channelID: channel)))
+                    // A reply that could not be sent stays in its field.
+                    for root in World.roots { here.insert(drafts.text(at: DraftPlace(channelID: channel, rootID: root))) }
+                }
             }
             // What a loss could not store is still in its record or draft.
             here.formUnion(device.files.map(\.body) + device.drafts)
+            // Nor is what the app cannot read yet.
+            here.formUnion(stored(device, of: current == "ada" ? World.ada : World.grace))
             let missing = person.waiting.keys.filter { !here.contains($0) }
             let isRight =
                 told.count == Set(told).count && told.allSatisfy { $0.hasPrefix(current) } && person.done.isDisjoint(with: told)
+                && confirmed.isDisjoint(with: told) && texts.allSatisfy { $0.mayBeSent || !unclear.contains($0.text) }
+                // Nothing that is told goes out by itself.
+                && sent.subtracting(sentBefore).isDisjoint(with: toldBefore)
                 && missing.isEmpty && texts.allSatisfy { $0.mayBeSent || !sent.contains($0.text) }
             if !isRight { print("seed \(seed): \(log.joined(separator: "; "))\nTOLD \(told) MISSING \(missing) DONE \(person.done) SENT \(sent)") }
             try #require(isRight)
+            (toldBefore, sentBefore) = (toldBefore.union(told), sent)
         }
     }
 

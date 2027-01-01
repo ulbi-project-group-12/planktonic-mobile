@@ -240,8 +240,11 @@ extension OutboxStorage {
         for lost in own where (try? saveLost(StoredLostTexts(accountId: lost.accountId, texts: []))) == nil {
             left.formUnion(lost.texts.map(\.signIn) + [signIn])
         }
-        left = left.filter(isOver)
-        guard !left.isEmpty, var marks = try? marksToWriteOver(), !left.isSubset(of: marks.signedOut ?? []) else { return }
+        guard !left.isEmpty, var marks = try? marksToWriteOver() else { return }
+        // What cannot be read may be of an earlier sign-in of the person.
+        if let accountID { left.formUnion((marks.signIns ?? [:]).filter { $0.value.caseInsensitiveCompare(accountID).isSame }.keys) }
+        left = left.filter { !$0.isEmpty && isOver($0) }
+        guard !left.isEmpty, !left.isSubset(of: marks.signedOut ?? []) else { return }
         marks.signedOut = left.union(marks.signedOut ?? [])
         try? saveRevoked(marks)
     }

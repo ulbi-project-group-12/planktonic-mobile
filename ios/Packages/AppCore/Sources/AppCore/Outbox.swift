@@ -148,7 +148,7 @@ public final class Outbox {
 
     public init(
         client: Client, accountID: String, signIn: String = "", storage: (any OutboxStorage)? = nil,
-        draftStorage: (any DraftStorage)? = nil, lost carried: [LostText] = [],
+        draftStorage: (any DraftStorage)? = nil, lost carried: [LostText] = [], heardLost: Set<String> = [],
         clock: any PauseClock = SystemPauseClock()
     ) {
         self.client = client
@@ -160,7 +160,7 @@ public final class Outbox {
         if let storage { (records, complete, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         if !complete { seen = Set(records.map(\.clientMsgId)) }
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
-        lost = LostTexts(storage: storage, signIn: signIn, accountID: accountID, carried: carried)
+        lost = LostTexts(storage: storage, signIn: signIn, accountID: accountID, carried: carried, heard: heardLost)
         let all = records.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
         // The app ended between the two steps of a loss: what is told waits no more.
         let told = lost.keys
@@ -676,7 +676,7 @@ public final class Outbox {
         asked.subtract(clientMsgIds)
         unclear.subtract(clientMsgIds)
         for id in clientMsgIds { pressedAt[id] = nil }
-        if retired { for id in clientMsgIds { storage?.dropLost(id, of: accountID) } } else { lost.hear(clientMsgIds) }
+        lost.hear(clientMsgIds)
     }
 
     /// "Sending", it may go out before its record is written again.
@@ -748,10 +748,10 @@ public final class Outbox {
         return work
     }
 
-    /// Read late, the lost texts name what this run took for waiting.
+    /// Read late, the device names what this run took for waiting. Not what is told from memory only.
     private func takeTold() {
-        let told = lost.keys
-        drafts.forget(told: told)
+        let told = lost.found
+        drafts.forget(told: told.subtracting(lost.notStored))
         let ids = Set(entries.map(\.message.clientMsgId)).union(replies.map(\.clientMsgId)).intersection(told)
         entries.removeAll { ids.contains($0.message.clientMsgId) }
         for composer in composers { for id in ids { composer.remove(id) } }
@@ -799,16 +799,19 @@ public final class Outbox {
         entries.removeAll { all.contains($0.message.clientMsgId) }
         let done = erase(lost)
         for var entry in gone where !done.contains(entry.message.clientMsgId) {
+            let goesByItself = entry.message.delivery == .sending || entry.retryAt != nil
             entry.message.delivery = .failed
             entry.retryAt = nil
             // Its run of retries is over: what is written there later starts its own (UL-824).
             entry.attempts = 0
-            try? save(entry)
+            // A full disk takes no "failed", and the record would go out after a restart. It is told from memory.
+            if (try? save(entry)) == nil, goesByItself { try? storage?.delete(entry.message.clientMsgId) }
         }
         for var reply in replies where !done.contains(reply.clientMsgId) {
             // Its own Retry only, as the messages above.
+            let goesByItself = !reply.failed || reply.refused != true
             (reply.failed, reply.refused) = (true, true)
-            try? store(reply)
+            if (try? store(reply)) == nil, goesByItself { try? storage?.delete(reply.clientMsgId) }
         }
         notes.settle(done)
     }

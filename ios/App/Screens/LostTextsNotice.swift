@@ -48,7 +48,7 @@ struct LostTextsNotice: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var typed: [LostText] { texts.filter { !$0.preview.allSatisfy(\.isWhitespace) } }
+    private var typed: [LostText] { texts.filter(\.hasText) }
     private var hasText: Bool { !typed.isEmpty }
 
     @ViewBuilder private var buttons: some View {

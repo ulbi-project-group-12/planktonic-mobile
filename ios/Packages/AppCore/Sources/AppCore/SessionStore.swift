@@ -188,6 +188,8 @@ public final class SessionStore {
     /// Lost texts of ended sign-ins that the device could not store (UL-1105), by person: given back to them, never shown to
     /// another.
     private var lostTexts: [String: [LostText]] = [:]
+    /// Of them and of those on the device, what the server turned out to have after the end of its sign-in, by person.
+    private(set) var heardLost: [String: Set<String>] = [:]
     /// Where attachment downloads go; wiped with every sign-in and sign-out.
     private let attachmentsRoot: URL
     /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
@@ -610,7 +612,14 @@ public final class SessionStore {
             outbox?.retire()
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
-                draftStorage: draftStorage, lost: lostTexts.removeValue(forKey: user.id.lowercased()) ?? [], clock: clock)
+                draftStorage: draftStorage, lost: lostTexts.removeValue(forKey: user.id.lowercased()) ?? [],
+                heardLost: heardLost[user.id.lowercased()] ?? [], clock: clock)
+            outbox?.lost.onHeardLate = { [weak self, id = user.id.lowercased()] keys in
+                self?.heardLost[id, default: []].formUnion(keys)
+                // During a sign-out the ended outbox is still the current one: it would only say so again.
+                guard let outbox = self?.outbox, outbox.accountID.lowercased() == id, !outbox.lost.retired else { return }
+                outbox.lost.hear(keys)
+            }
             outbox?.onStoredLate = { [weak self] in self?.outbox?.confirmLate($0, in: $1) }
             // "Sign out" was pressed before the profile came: nothing is sent or shown any more.
             if signingOut { forgetUnsent() } else { outbox?.resume() }
