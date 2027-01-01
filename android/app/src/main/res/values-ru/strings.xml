@@ -1025,4 +1025,41 @@
     <string name="my_work_task_label">%1$s, %2$s, %3$s, приоритет: %4$s</string>
     <string name="my_work_task_due">срок %1$s</string>
     <string name="my_work_task_overdue">просрочено, срок %1$s</string>
+    <!-- The notification centre (UL-671). -->
+    <string name="notifications_title">Уведомления</string>
+    <string name="notifications_loading">Загрузка уведомлений</string>
+    <string name="notifications_load_failed">Не удалось загрузить уведомления.</string>
+    <string name="notifications_empty">Уведомлений пока нет. Здесь появятся упоминания и ответы в ваших ветках.</string>
+    <string name="notifications_newer">Новые уведомления</string>
+    <string name="notifications_older">Показать более ранние</string>
+    <string name="notifications_older_failed">Не удалось загрузить более ранние уведомления.</string>
+    <string name="notifications_unread">Непрочитано</string>
+    <string name="notifications_open">Открыть</string>
+    <string name="notifications_opening">Открывается</string>
+    <string name="notifications_open_failed">Не удалось открыть уведомление.</string>
+    <string name="notifications_other">Новое уведомление</string>
+    <string name="notifications_someone">Кто-то</string>
+    <string name="notifications_mention_channel">%1$s: упоминание в #%2$s</string>
+    <string name="notifications_mention_direct">%1$s: упоминание в личных сообщениях</string>
+    <string name="notifications_mention_deleted">%1$s: упоминание в сообщении, которое удалено</string>
+    <string name="notifications_mention_hidden">%1$s: упоминание в канале, который вам больше не виден</string>
+    <plurals name="notifications_replies_channel">
+        <item quantity="one">%1$d новый ответ в ветке в #%2$s</item>
+        <item quantity="few">%1$d новых ответа в ветке в #%2$s</item>
+        <item quantity="many">%1$d новых ответов в ветке в #%2$s</item>
+        <item quantity="other">%1$d нового ответа в ветке в #%2$s</item>
+    </plurals>
+    <plurals name="notifications_replies_direct">
+        <item quantity="one">%1$d новый ответ в ветке в личных сообщениях</item>
+        <item quantity="few">%1$d новых ответа в ветке в личных сообщениях</item>
+        <item quantity="many">%1$d новых ответов в ветке в личных сообщениях</item>
+        <item quantity="other">%1$d нового ответа в ветке в личных сообщениях</item>
+    </plurals>
+    <string name="notifications_replies_hidden">Новые ответы в ветке в канале, который вам больше не виден</string>
+    <string name="notifications_task_assigned">%1$s: вам назначена задача %2$s «%3$s»</string>
+    <string name="notifications_task_blocked">%1$s: заблокирована ваша задача %2$s «%3$s»</string>
+    <string name="notifications_task_due">Срок задачи %1$s «%3$s» — %2$s</string>
+    <string name="notifications_task_hidden">Задача, которая вам больше не видна</string>
+    <string name="notifications_standup">Пора заполнить стендап: %1$s, %2$s</string>
+    <string name="notifications_standup_hidden">Стендап проекта, который вам больше не виден</string>
 </resources>

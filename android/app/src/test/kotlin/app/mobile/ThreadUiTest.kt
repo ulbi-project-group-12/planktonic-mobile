@@ -525,7 +525,7 @@ class ThreadUiTest {
                     true
                 },
                 openedTask = taskToOpen,
-                onOpenedTaskHandled = { taskToOpen = null },
+                takeOpenedTask = { true.also { taskToOpen = null } },
                 tasks = { stack, _, shell ->
                     androidx.compose.material3.TextButton(onClick = { shell.open(app.mobile.ui.feed.OpenRequest("$CHANNEL")) }) {
                         androidx.compose.material3.Text("tasks: ${stack.filterIsInstance<TaskKey>().map { it.taskKey }}")

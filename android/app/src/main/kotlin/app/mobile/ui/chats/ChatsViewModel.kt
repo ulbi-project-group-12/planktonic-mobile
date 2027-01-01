@@ -28,6 +28,7 @@ import app.mobile.realtime.Realtime
 import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectRepository
 import app.mobile.workspace.WorkspaceRepository
+import app.mobile.workspace.enter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -317,28 +318,19 @@ class ChatsViewModel @Inject constructor(
             workspaces.slugOf(target.workspaceId)
         } ?: return@boundOr
         // Nor to its workspace: the user asked for something else since, and is there.
-        if (openings.isOvertaken(opening.asked)) return@boundOr
-        val shown = slug.value
-        if (shown != slugOfTarget) {
-            val choice = workspaces.switchTo(slugOfTarget)
+        // Or whoever asked for it has given up, and said so.
+        val isWanted = { opening.isOpen.isActive && !openings.isOvertaken(opening.asked) && (!opening.yields || openings.isNewest(opening.asked)) }
+        if (!isWanted()) return@boundOr
+        if (slug.value != slugOfTarget) {
             // Opened once the screen shows that workspace, so the switch does not drop it; a switch
             // that does not take (the workspace just went) opens nothing.
-            withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: run {
-                // Or it would switch later, when the workspace is listed again.
-                if (shown != null) workspaces.undoSwitch(choice, shown) { openings.isAdopted(slugOfTarget, opening.asked) }
-                return@boundOr
-            }
-            // The user asked for something else while the switch waited its turn.
-            if (openings.isOvertaken(opening.asked)) {
-                if (shown != null) workspaces.undoSwitch(choice, shown) { openings.isAdopted(slugOfTarget, opening.asked) }
-                return@boundOr
-            }
+            if (!workspaces.enter(slugOfTarget, slug, isWanted, over = opening.isOpen) { openings.isAdopted(slugOfTarget, opening.asked) }) return@boundOr
         } else {
             // A conversation that may be newer than the stored list.
             refresh()
         }
         ensureCurrent()
-        val handed = ChannelOpening(target.channelId, signIn, slugOfTarget, opening.asked) { opening.isOpen.complete(it) }
+        val handed = ChannelOpening(target.channelId, signIn, slugOfTarget, opening.asked, opening.yields, isWanted = { opening.isOpen.isActive }, seq = target.seq, threadRootId = target.threadRootId) { opening.isOpen.complete(it) }
         openings.offer(handed)
         try {
             opening.isOpen.await()
@@ -764,7 +756,6 @@ class ChatsViewModel @Inject constructor(
     }
 
     companion object {
-        private const val SWITCH_TIMEOUT_MS = 5_000L
 
         /** Of the names in a notice, in characters. */
         private const val NAMES_MAX = 40

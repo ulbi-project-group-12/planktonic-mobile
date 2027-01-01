@@ -117,7 +117,7 @@ class TasksProcess(
     /** The shell shows the task it was asked to open, and the word of a made one; false when there is none to open. */
     fun shell(viewModel: TasksViewModel = this.viewModel): Boolean {
         viewModel.madeTaskShown()
-        return (viewModel.openedTask.value != null).also { if (it) viewModel.consumeOpenedTask() }
+        return viewModel.openedTask.value?.let(viewModel::takeOpenedTask) == true
     }
 
     /** Nothing of this process runs any more. */
@@ -833,7 +833,8 @@ class NewTaskSheetStatesTest {
         process.viewModel.submitNewTask()
         runCurrent()
         val storing = CompletableDeferred<Unit>()
-        launch { process.tokens.signIns.bound { write { storing.await(); process.tasks.projectRemoved("team", "WEB") } } }
+        // Not in the scope of the test: a check that fails before the release would wait for it for ever.
+        backgroundScope.launch { process.tokens.signIns.bound { write { storing.await(); process.tasks.projectRemoved("team", "WEB") } } }
         runCurrent()
         answer.complete(Unit)
         runCurrent()

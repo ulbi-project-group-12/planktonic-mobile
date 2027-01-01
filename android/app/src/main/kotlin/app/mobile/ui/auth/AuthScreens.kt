@@ -81,6 +81,8 @@ import app.mobile.ui.feed.ThreadRoute
 import app.mobile.ui.feed.ThreadTextsViewModel
 import app.mobile.ui.feed.composerTexts
 import app.mobile.ui.main.MainScaffold
+import app.mobile.ui.notifications.NotificationsRoute
+import app.mobile.ui.notifications.NotificationsViewModel
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.saved.SavedRoute
 import app.mobile.ui.tasks.MadeTaskNotice
@@ -113,6 +115,7 @@ fun SessionRoot(
             val tasksViewModel: TasksViewModel = viewModel()
             val newChannelViewModel: NewChannelViewModel = viewModel()
             val forwardViewModel: ForwardViewModel = viewModel()
+            val notificationsViewModel: NotificationsViewModel = viewModel()
             val host = rememberChatsHost(chatsViewModel, newChannelViewModel)
             val tasksUi by tasksViewModel.ui.collectAsStateWithLifecycle()
             val tasksNow by tasksViewModel.now.collectAsStateWithLifecycle()
@@ -146,6 +149,7 @@ fun SessionRoot(
                     },
                     thread = { channelId, rootId, beside, onClose -> ThreadRoute(channelId, rootId, beside, onClose, forwardViewModel::openOriginal) },
                     pins = { channelId -> PinsRoute(channelId) },
+                    notifications = { onBack -> NotificationsRoute(notificationsViewModel, tasksViewModel::openTask, onBack) },
                     notice = { NotificationPrompt() },
                     channelInfo = { channelId, title, onBack ->
                         ChannelInfoRoute(channelId, title, onBack, typed = composerTexts(channelId))
@@ -181,8 +185,8 @@ fun SessionRoot(
                             ),
                         )
                     },
-                    openedTask = openedTask,
-                    onOpenedTaskHandled = tasksViewModel::consumeOpenedTask,
+                    openedTask = openedTask?.takeIf { tasksViewModel.isOpenedIn(workspaces.current?.slug) },
+                    takeOpenedTask = tasksViewModel::takeOpenedTask,
                     onLeave = {
                         tasksViewModel.leaveMessages()
                         forwardViewModel.leave()

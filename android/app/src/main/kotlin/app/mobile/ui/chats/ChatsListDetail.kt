@@ -132,6 +132,14 @@ data class ChannelInfoKey(val id: String) : NavKey
 @Serializable
 data class ThreadKey(val channelId: String, val rootId: String) : NavKey
 
+/** The notification centre (UL-671), in the place of the list and under the open conversation: back from that leads to it. */
+@Serializable
+data object NotificationsKey : NavKey
+
+private fun NavBackStack<NavKey>.openNotifications() {
+    if (NotificationsKey !in this) add(1, NotificationsKey)
+}
+
 /** Opens [id], replacing the conversation that was open: list → one detail, never a pile of them. */
 fun NavBackStack<NavKey>.openChannel(id: String) {
     closeChannel()
@@ -186,6 +194,7 @@ fun ChatsListDetail(
     /** The pinned messages of a conversation, in its title bar (UL-604). */
     pins: (@Composable (channelId: String) -> Unit)? = null,
     onPick: () -> Unit = {},
+    notifications: (@Composable (onBack: () -> Unit) -> Unit)? = null,
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -202,7 +211,10 @@ fun ChatsListDetail(
                     onPick()
                     backStack.openChannel(id)
                 }
-                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice)
+                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice, onNotifications = notifications?.let { { backStack.openNotifications() } })
+            }
+            entry<NotificationsKey>(metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoChannelSelected() })) { key ->
+                notifications?.invoke { backStack.remove(key) }
             }
             entry<ChannelKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                 ChannelPane(
@@ -241,10 +253,20 @@ fun ChannelListPane(
     onOpen: (String) -> Unit,
     title: @Composable () -> Unit = { Text(stringResource(R.string.nav_chats)) },
     notice: @Composable () -> Unit = {},
+    onNotifications: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         // The title slot holds the workspace switcher (UL-515).
-        TopAppBar(title = title)
+        TopAppBar(
+            title = title,
+            actions = {
+                if (onNotifications != null) {
+                    IconButton(onClick = onNotifications) {
+                        Icon(painterResource(R.drawable.ic_notifications), contentDescription = stringResource(R.string.notifications_title))
+                    }
+                }
+            },
+        )
         ConnectionBanner(chats.connection)
         notice()
         // The closed channel beside the list tells its own.

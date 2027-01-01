@@ -37,6 +37,13 @@ class FakeWorkspaceDao : WorkspaceDao() {
     /** A workspace whose row the screens do not see, while its id is still known. */
     var hidden: String? = null
 
+    /** The screens see the workspace [slug] no more, or all of them with null. */
+    fun hide(slug: String?) {
+        hidden = slug
+        // The same list in another order is a new value.
+        rows.value = rows.value.reversed()
+    }
+
     override fun observeAll(): Flow<List<WorkspaceEntity>> = rows.map { list -> list.filter { it.slug != hidden }.sortedBy { it.position } }
 
     override suspend fun ids(): List<WorkspaceEntity> = rows.value
@@ -51,7 +58,10 @@ class FakeWorkspaceDao : WorkspaceDao() {
         rows.value = bySlug.values.toList()
     }
 
-    override suspend fun slugOf(id: String): String? = rows.value.firstOrNull { it.id == id }?.slug
+    /** Runs before a workspace is looked up by its id. */
+    var onSlugOf: suspend () -> Unit = {}
+
+    override suspend fun slugOf(id: String): String? = onSlugOf().let { rows.value.firstOrNull { it.id == id }?.slug }
 
     override suspend fun idOf(slug: String): String? = rows.value.firstOrNull { it.slug == slug }?.id
 

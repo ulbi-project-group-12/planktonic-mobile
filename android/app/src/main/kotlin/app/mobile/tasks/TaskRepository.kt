@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -219,6 +221,9 @@ data class WorkspaceTasks(
 
 /** What was lost of a project so far, to tell later whether an answer is older than a loss. */
 class TaskLosses internal constructor(internal val epoch: Int, internal val count: Int)
+
+/** What the server says to whoever wants to open a task. */
+enum class TaskSight { OPEN, GONE, UNCLEAR }
 
 /** One workspace in one sign-in. */
 data class Place(val signIn: Int, val slug: String)
@@ -431,6 +436,28 @@ class TaskRepository @Inject constructor(
     fun projectRefused(slug: String, projectKey: String, loss: TaskFailure, askedAt: Long, listsFollow: Boolean = false) {
         val kept = access(slug) ?: return
         synchronized(kept.lock) { kept.projectRefusedLocked(projectKey.uppercase(), loss, askedAt, listsFollow = listsFollow) }
+    }
+
+    /**
+     * Whether the reader may open the task, also in a workspace that is not on screen (UL-671). Nothing of the answer is kept; what a refusal says of the
+     * project or the workspace closes them, as that of any read does.
+     */
+    suspend fun find(signIn: Int, slug: String, route: TaskRoute): TaskSight = signIns.boundOr(TaskSight.UNCLEAR, signIn) {
+        val askedAt = asking()
+        try {
+            tasksApi { taskGetByKey(slug, route.projectKey, route.taskKey) }
+            TaskSight.OPEN
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ended: SignInChangedException) {
+            throw ended
+        } catch (error: Exception) {
+            val loss = projectLossOf(error)
+            if (loss != null) withContext(NonCancellable) {
+                write { if (error.namesNoWorkspace()) closeWorkspace(slug, askedAt) else projectRefused(slug, route.projectKey, loss, askedAt) }
+            }
+            if (loss != null || TaskFailure.of(error) == TaskFailure.TASK_GONE) TaskSight.GONE else TaskSight.UNCLEAR
+        }
     }
 
     /** What is known of a workspace that is not on screen, too. */

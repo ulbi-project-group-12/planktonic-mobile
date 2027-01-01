@@ -124,7 +124,7 @@ class TasksViewModelTest {
         val viewModel = fixture.viewModel
         viewModel.openTask("web", "web-12")
         assertEquals(TaskRoute("WEB", "WEB-12"), viewModel.openedTask.value)
-        viewModel.consumeOpenedTask()
+        assertTrue(viewModel.takeOpenedTask(viewModel.openedTask.value!!))
         assertNull(viewModel.openedTask.value)
 
         fixture.loadProjects("team", listOf("WEB", "CORE"))

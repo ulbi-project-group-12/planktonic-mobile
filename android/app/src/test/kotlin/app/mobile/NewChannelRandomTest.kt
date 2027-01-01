@@ -115,6 +115,8 @@ class NewChannelRandomTest {
         val wishOf = mutableMapOf<String, Int>()
         val removed = mutableSetOf<String>()
         val tapped = mutableListOf<PendingPushOpen.Opening>()
+        // Writes held by a step. A write does not hear of a cancellation: one left held turns a failed check into a test that never ends.
+        val turns = mutableListOf<CompletableDeferred<Unit>>()
         val fakeC = FakeChannelsApi(); val fakeW = FakeWorkspaceApi()
         fakeW.list = { listOf(workspace("team"), workspace("other")) }
         val wApi = object : WorkspaceApi by fakeW {
@@ -311,32 +313,51 @@ class NewChannelRandomTest {
                         stats[4]++
                     }
                     63 -> if (chats.opened.value != null || vm.state.value?.submitting == true) what = "-" else {
-                        // A notification is overtaken while its switch waits, and the user acts in the other workspace before it is taken back.
+                        // A notification is overtaken while its switch waits for its turn, and then there is none. Or while the switch waits for the
+                        // screen, and the user acts in the other workspace before it is taken back.
                         what = "workspace"
                         runCurrent()
                         val here = current.slug.value!!
                         val other = if (here == "team") "other" else "team"
-                        val turns = List(2) { CompletableDeferred<Unit>() }
-                        launch { tokens.signIns.bound { write { turns[0].await() } } }
-                        runCurrent()
+                        val isBefore = rnd.nextBoolean()
+                        suspend fun holdWrites() = CompletableDeferred<Unit>().also { turn ->
+                            turns += turn
+                            launch { tokens.signIns.bound { write { turn.await() } } }
+                            runCurrent()
+                        }
+                        val first = if (isBefore) holdWrites() else null
+                        current.isHeld.value = !isBefore
                         lastWish = step
                         val tap = push.set(PushTarget(workspace(other).id.toString(), UUID(rnd.nextLong(), rnd.nextLong()).toString()))
                         tapped += tap
                         runCurrent()
-                        chats.go()
-                        launch { tokens.signIns.bound { write { turns[1].await() } } }
-                        runCurrent()
-                        assertEquals("seed $seed", here, current.slug.value)
-                        turns[0].complete(Unit)
-                        runCurrent()
-                        assertEquals("seed $seed the switch", other, current.slug.value)
-                        val act = rnd.nextInt(5)
-                        when (act) { 0 -> chats.go(); 1 -> chats.pick(other); 2 -> chats.leave(); 3 -> chats.show(shows, true); 4 -> chats.pick(here) }
-                        turns[1].complete(Unit)
-                        runCurrent()
-                        assertEquals("seed $seed did $act\n${log.takeLast(25)}", if (act < 2) other else here, current.slug.value)
+                        if (first != null) {
+                            assertEquals("seed $seed", here, current.slug.value)
+                            chats.go()
+                            // A switch would be seen: taking it back waits for this one.
+                            val second = holdWrites()
+                            first.complete(Unit)
+                            runCurrent()
+                            assertEquals("seed $seed no switch", here, current.slug.value)
+                            second.complete(Unit)
+                            runCurrent()
+                            assertEquals("seed $seed", here, current.slug.value)
+                            stats[7]++
+                        } else {
+                            val second = holdWrites()
+                            chats.go()
+                            current.isHeld.value = false
+                            runCurrent()
+                            assertEquals("seed $seed the switch", other, current.slug.value)
+                            val act = rnd.nextInt(5)
+                            when (act) { 0 -> chats.go(); 1 -> chats.pick(other); 2 -> chats.leave(); 3 -> chats.show(shows, true); 4 -> chats.pick(here) }
+                            second.complete(Unit)
+                            runCurrent()
+                            assertEquals("seed $seed did $act\n${log.takeLast(25)}", if (act < 2) other else here, current.slug.value)
+                            stats[6]++
+                        }
+                        assertTrue("seed $seed: the tap was answered", tap.isOpen.isCompleted)
                         assertFalse("seed $seed", tap.isOpen.await())
-                        stats[6]++
                     }
                     27 -> { what = "open the told one"; vm.made.value?.let { lastWish = step; wishOf[it.id] = step }; vm.openMade() }
                     22, 28, 29, 30, 31, 32 -> { what = "shell"; shellTakes("seed $seed\n${log.takeLast(25).joinToString("\n")}") }
@@ -379,14 +400,15 @@ class NewChannelRandomTest {
             assertFalse(vm.state.value?.submitting == true)
             stats[0] += posts; stats[1] += log.count { it == "opened" }; stats[3] += log.count { it == "notified" }; stats[2] += if (vm.state.value?.found != null) 1 else 0
         } finally {
+            turns.forEach { it.complete(Unit) }
             vm.viewModelScope.cancel(); chats.viewModelScope.cancel(); job.cancel(); runCurrent(); db.close()
         }
     }
-    private val stats = IntArray(7)
+    private val stats = IntArray(8)
 
     @Test fun random() {
         val from = System.getenv("RANDOM_SEED")?.toInt() ?: 0
         for (seed in from until from + (System.getenv("RANDOM_RUNS")?.toInt() ?: 100)) run(seed)
-        assertTrue("posts, opened, found, notified: ${stats.toList()}", stats[0] > 100 && stats[1] > 15 && stats[3] > 15 && stats[4] > 15 && stats[5] > 15 && stats[6] > 15)
+        assertTrue("posts, opened, found, notified: ${stats.toList()}", stats[0] > 100 && stats[1] > 15 && stats[3] > 15 && stats[4] > 15 && stats[5] > 15 && stats[6] > 15 && stats[7] > 15)
     }
 }

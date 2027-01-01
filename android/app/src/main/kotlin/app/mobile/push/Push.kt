@@ -302,8 +302,8 @@ class PushRegistrar(
     }
 }
 
-/** The conversation a tapped notification is about. */
-data class PushTarget(val workspaceId: String, val channelId: String)
+/** The conversation a tapped notification is about; one of the notification centre (UL-671) also leads to a message or a thread in it. */
+data class PushTarget(val workspaceId: String, val channelId: String, val seq: Long? = null, val threadRootId: String? = null)
 
 /**
  * A message push's `data` (UL-497: `type`, `workspaceId`, `channelId`, `messageId`), which FCM puts in
@@ -335,7 +335,7 @@ object PushExtras {
 @Singleton
 class PendingPushOpen @Inject constructor() : SignOutHook {
     /** [isOpen] ends once: true when the shell shows the conversation, false when it will not. */
-    class Opening(val target: PushTarget, val asked: Int) {
+    class Opening(val target: PushTarget, val asked: Int, val yields: Boolean = false) {
         val isOpen = CompletableDeferred<Boolean>()
     }
 
@@ -345,9 +345,12 @@ class PendingPushOpen @Inject constructor() : SignOutHook {
     /** The hand-over to the shell, and the order in which the user asked for what it is to open. */
     val openings = ChannelOpenings()
 
-    fun set(target: PushTarget): Opening = Opening(target, openings.ask()).also { newer ->
-        state.getAndUpdate { newer }?.isOpen?.complete(false)
-    }
+    fun set(target: PushTarget): Opening = set(Opening(target, openings.ask()))
+
+    /** For the wish [asked], which was looked up first (UL-671): it gives way to any newer one, see [ChannelOpening]. */
+    fun set(target: PushTarget, asked: Int): Opening = set(Opening(target, asked, yields = true))
+
+    private fun set(newer: Opening) = newer.also { state.getAndUpdate { newer }?.isOpen?.complete(false) }
 
     fun take(): Opening? = state.getAndUpdate { null }
 

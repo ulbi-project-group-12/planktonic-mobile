@@ -48,6 +48,7 @@ import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.LocalOnlinePeople
 import app.mobile.ui.chats.OnlinePeople
+import app.mobile.ui.chats.NotificationsKey
 import app.mobile.ui.chats.ThreadKey
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
@@ -113,13 +114,14 @@ fun MainScaffold(
     workspaceSlug: String? = null,
     tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, shell: TasksShell) -> Unit)? = null,
     openedTask: TaskRoute? = null,
-    onOpenedTaskHandled: () -> Unit = {},
+    takeOpenedTask: (TaskRoute) -> Boolean = { true },
     onLeave: () -> Unit = {},
     onPlace: (channelId: String?, isWish: Boolean) -> Unit = { _, _ -> },
     onOpen: () -> Unit = {},
     onPick: () -> Unit = {},
     thread: (@Composable (channelId: String, rootId: String, beside: Boolean, onClose: () -> Unit) -> Unit)? = null,
     pins: (@Composable (channelId: String) -> Unit)? = null,
+    notifications: (@Composable (onBack: () -> Unit) -> Unit)? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -160,7 +162,7 @@ fun MainScaffold(
     LaunchedEffect(openedChannel) {
         val opening = openedChannel ?: return@LaunchedEffect
         if (!takeOpened(opening)) return@LaunchedEffect
-        open(OpenRequest(opening.channelId, opening.seq))
+        open(OpenRequest(opening.channelId, opening.seq, opening.threadRootId))
         ownPlace[0] = place()
     }
     LaunchedEffect(departed) {
@@ -171,11 +173,11 @@ fun MainScaffold(
     }
     LaunchedEffect(openedTask) {
         val route = openedTask ?: return@LaunchedEffect
+        if (!takeOpenedTask(route)) return@LaunchedEffect
         destination = Destination.TASKS
         // The way back leads to the list of its project.
         tasksSection = TasksSection.PROJECTS
         tasksBackStack.openTask(route.projectKey, route.taskKey)
-        onOpenedTaskHandled()
     }
     val suiteType: NavigationSuiteType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
     val floats = suiteType in BOTTOM_BARS
@@ -197,7 +199,8 @@ fun MainScaffold(
         // stands over the list; with one pane it goes, and with a thread, which takes the place of the list.
         primaryActionContentHorizontalAlignment = if (floats && twoPane) Alignment.Start else Alignment.End,
         primaryActionContent = primaryAction@{
-            val isOverComposer = if (twoPane) chatsBackStack.any { it is ThreadKey } else chatsBackStack.size > 1
+            // Nor over the notifications, which take the place of the list too (UL-671).
+            val isOverComposer = if (twoPane) chatsBackStack.any { it is ThreadKey || it is NotificationsKey } else chatsBackStack.size > 1
             if (destination == Destination.CHATS && floats && isOverComposer) return@primaryAction
             // A collapsed rail is narrower than the label: the button shows its icon, which then names it.
             val narrow = suiteType == NavigationSuiteType.NavigationRail ||
@@ -223,9 +226,9 @@ fun MainScaffold(
         CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOpenRequests provides requests, LocalOnlinePeople provides online) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications)
                 } else {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications)
                 }
                 Destination.TASKS -> if (tasks != null) {
                     tasks(tasksBackStack, adaptiveInfo, TasksShell(tasksSection, { tasksSection = it }, openForUser))

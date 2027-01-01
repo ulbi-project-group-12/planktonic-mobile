@@ -1384,6 +1384,33 @@ class WorkspaceRefusalTest {
         assertTrue((process.chats.newMessage.value as NewMessageState.Ready).canSubmit)
     }
 
+    /** A list that was stored while the names were on their way, which then failed, is the one more try: nobody waits for the next (UL-1110). */
+    @Test
+    fun aListDuringAReadOfTheNamesThatFailsBringsTheNextRead() = world {
+        disconnect()
+        memberOf -= "team"
+        list("team")
+        later(1)
+        memberOf += "team"
+        personOf = { "$it somebody new" }
+        answers["team members"] = { httpError(500) }
+        val gate = CompletableDeferred<Unit>()
+        gates["team members"] = gate
+        asked.clear()
+        list("team")
+        later(1)
+        assertEquals("the names are on their way", 1, asked["team members"])
+        list("team")
+        later(1)
+        assertEquals(1, asked["team members"])
+        answers.clear()
+        gates.clear()
+        gate.complete(Unit)
+        later(1)
+        assertEquals(2, asked["team members"])
+        assertTrue("team somebody new" in process.feed.memberNames.value.values)
+    }
+
     /** The feed reads the same people, for the names of who wrote: not while the reads of "New message" are counted. */
     private fun WorkspaceRefusalWorld.readNoNames() = process.feed.viewModelScope.cancel()
 

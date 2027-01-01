@@ -51,6 +51,7 @@ class MyWorkShellTest {
     val compose = createComposeRule()
 
     private var toOpen by mutableStateOf<TaskRoute?>(null)
+    private var takes = true
     private val task = MyTask("1", "WEB-1", "WEB", "Website", "my task", "HIGH", null, TaskColumn("c", "To do", "TODO"))
 
     private fun mention(n: Int, isReply: Boolean) = MyMention("m$n", "message$n", "c1", "general", ConversationKind.CHANNEL, "Ada", "mention $n", false, 7L.takeUnless { isReply }, "root".takeIf { isReply }, 0)
@@ -66,7 +67,7 @@ class MyWorkShellTest {
             conversation = { id, _ -> Text("feed of $id at ${LocalOpenRequests.current?.waiting?.seq}") },
             thread = { id, root, _, onClose -> Column { Text("thread $root of $id"); TextButton(onClose) { Text("close") } } },
             openedTask = toOpen,
-            onOpenedTaskHandled = { toOpen = null },
+            takeOpenedTask = { takes.also { toOpen = null } },
             tasks = { stack, info, shell ->
                 TasksListDetail(
                     stack, TasksUiState(tasks = WorkspaceTasks(mine = MyTasks(items = listOf(task)))), OffsetDateTime.parse("2026-12-30T12:00:00Z"), ConnectionState.CONNECTED, info,
@@ -97,6 +98,21 @@ class MyWorkShellTest {
         tap("Projects")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Projects").assertIsSelected()
+    }
+
+    /** The user asked for something else since (UL-671). */
+    @Test
+    fun `a task that is not wanted any more leads nowhere`() {
+        compose.setContent { Shell() }
+        takes = false
+        toOpen = TaskRoute("WEB", "WEB-1")
+        compose.waitForIdle()
+        compose.onNodeWithText("card of WEB-1").assertDoesNotExist()
+        compose.onNodeWithText("My work").assertDoesNotExist()
+        takes = true
+        toOpen = TaskRoute("WEB", "WEB-1")
+        compose.waitForIdle()
+        compose.onNodeWithText("card of WEB-1").assertIsDisplayed()
     }
 
     @Test
