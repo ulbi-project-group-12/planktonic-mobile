@@ -443,7 +443,7 @@ public final class ChannelDirectory {
                         } catch let error where error.apiError?.status == 404 && !Self.namesWorkspace(error) {
                             // Deleted, or the membership ended, since the project list: skip it. Told at once, as these
                             // lists may not be used: newer ones have come, or another one has failed.
-                            await self.projectNotFound(project.key, ticket)
+                            await self.projectNotFound(project.key, askedAt, ticket)
                             return Self.skipped(index, askedAt, rest.isGivenUp ? askedAt : await self.noteAnswer())
                         } catch let error where Self.isRefusal(error) {
                             // Here, as only the first failure of several lists leaves the group.
@@ -695,10 +695,10 @@ public final class ChannelDirectory {
     }
 
     /// The channels of the project were not found, to whichever load. Lists that are used say the rest.
-    private func projectNotFound(_ projectKey: String, _ ticket: RequestTicket?) {
+    private func projectNotFound(_ projectKey: String, _ askedAt: Int, _ ticket: RequestTicket?) {
         guard let ticket, isSameSignIn(ticket) else { return }
-        notifications?.projectLost(projectKey, in: ticket.slug)
-        unsavedTasks[ticket.slug]?.store?.doubt(projectKey)
+        projectLost(projectKey, ticket, askedAt: askedAt)
+        unsavedTasks[ticket.slug]?.store?.doubt(projectKey, askedAt: askedAt)
     }
 
     private func noteAnswer() -> Int {
@@ -734,7 +734,7 @@ public final class ChannelDirectory {
             guard let self else { return }
             refused[id] = refusal.map { Refusal(heard: $0.heard) }
             guard let refusal else { return }
-            notifications?.channelsLost([id])
+            notifications?.lost([.channel(id)], askedAt: refusal.asked)
             // A list that was asked for later has named the channel: one more tells what holds now.
             if namedAt[id] ?? 0 > refusal.asked, !isClosingAll { settleCounts() }
         }
@@ -941,7 +941,7 @@ public final class ChannelDirectory {
     /// first: once it has succeeded the channel goes as one that was left.
     public func noteRefused(_ channelID: String, askedAt moment: Int) {
         let id = channelID.lowercased()
-        notifications?.channelsLost([id])
+        notifications?.lost([.channel(id)], askedAt: moment)
         guard leavesOut[id] == nil else {
             return heldRefusals[id] = (max(heldRefusals[id]?.asked ?? 0, moment), SavedOrder.next())
         }
@@ -1044,7 +1044,7 @@ public final class ChannelDirectory {
     /// what waits to be sent there, through any number of switches.
     private func workspaceRefused(_ slug: String, askedAt: Int, by source: RefusalSource = .other) {
         guard let word = unsavedTasks(for: slug)?.workspace.refuse(askedAt: askedAt) else { return }
-        notifications?.workspaceLost(slug)
+        notifications?.lost([.workspace(slug)], askedAt: askedAt)
         guard slug == workspaceSlug else { return }
         search?.workspaceWasRefused()
         savedMessagesList?.workspaceWasRefused()
@@ -1342,7 +1342,7 @@ public final class ChannelDirectory {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
         tasks?.channelsLost(lost)
-        notifications?.channelsLost(lost)
+        notifications?.lost(lost.map { .channel($0) })
         // Before the profile nobody has what is unsent: `askAboutLostChannels` does it then.
         if let outbox = outbox?() { outbox.forget(channels: lost, leftAt: leftAt) } else { lostBeforeProfile.formUnion(lost) }
         listedChannels = listedChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
@@ -1555,7 +1555,7 @@ public final class ChannelDirectory {
     /// `project:removed` of a workspace that is not on screen: something may wait to be sent there.
     func projectRemoved(_ projectKey: String, elsewhere slug: String) {
         unsavedTasks[slug]?.shut(projectKey, reason: .projectGone)
-        notifications?.projectLost(projectKey, in: slug)
+        notifications?.lost([.project(projectKey, slug: slug)])
     }
 
     // MARK: the notification centre (UL-670)
@@ -1573,6 +1573,9 @@ public final class ChannelDirectory {
             NotificationCenterStore(
                 signIn: signIn, client: client, clock: clock, projectOf: { [weak self] in self?.projectKey(of: $0) },
                 isShut: { [weak self] in self?.isShut($0) == true })
+        }
+        sessionClient.refusedPlaces.listen { [weak self] signIn, lost in
+            if let center = self?.notifications, center.signIn == signIn { center.lost(lost) }
         }
         if isOffline { notifications?.disconnected() }
         if let workspaceSlug, loadedSlug == workspaceSlug, !isRefused {
@@ -1595,8 +1598,9 @@ public final class ChannelDirectory {
         }
     }
 
-    func projectLost(_ projectKey: String, _ ticket: RequestTicket) {
-        if isSameSignIn(ticket) { notifications?.projectLost(projectKey, in: ticket.slug) }
+    /// [askedAt]: of the question that was refused, or the moment of an event.
+    func projectLost(_ projectKey: String, _ ticket: RequestTicket, askedAt: Int = SavedOrder.next()) {
+        if isSameSignIn(ticket) { notifications?.lost([.project(projectKey, slug: ticket.slug)], askedAt: askedAt) }
     }
 
     func noteMayBeBack() { notifications?.mayBeBack() }
@@ -1612,7 +1616,7 @@ public final class ChannelDirectory {
         guard isSameSignIn(ticket), failure.isLoss else { return }
         let store = ticket.slug == workspaceSlug ? tasks : nil
         guard failure != .taskGone else { return store?.takeAway(route, .taskGone, askedAt: askedAt) ?? () }
-        projectLost(route.projectKey, ticket)
+        projectLost(route.projectKey, ticket, askedAt: askedAt)
         if let store {
             store.projectRefused(route.projectKey, failure, askedAt: askedAt)
         } else {

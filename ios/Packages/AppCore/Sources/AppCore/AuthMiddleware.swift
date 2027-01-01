@@ -137,12 +137,15 @@ public struct SessionClient: Sendable {
     private let tokens: any TokenStore
     private let client: @Sendable (_ signIn: Int?) -> Client
     let sightings: ChannelSightings
+    let refusedPlaces: RefusedPlaces
 
     init(
-        tokens: any TokenStore, sightings: ChannelSightings, client: @escaping @Sendable (_ signIn: Int?) -> Client
+        tokens: any TokenStore, sightings: ChannelSightings, refusedPlaces: RefusedPlaces,
+        client: @escaping @Sendable (_ signIn: Int?) -> Client
     ) {
         self.tokens = tokens
         self.sightings = sightings
+        self.refusedPlaces = refusedPlaces
         self.client = client
     }
 

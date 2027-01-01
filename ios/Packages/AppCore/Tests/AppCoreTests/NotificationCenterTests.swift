@@ -166,6 +166,65 @@ struct NotificationCenterTests {
         #expect(world.server.count(list) == before + 1)
     }
 
+    /// A workspace admin sees projects that they are not in: their tasks cannot be read, a reminder can.
+    @Test func aProjectTheReaderIsNotInNamesNoTask() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        let channels = Set([web, api, NotificationPlaces.direct["team"]!])
+        world.center.listed("team", projects: ["WEB", "API"], joined: ["API"], channels: channels, answeredAt: SavedOrder.next())
+        #expect(world.hidden == [3, 9])
+    }
+
+    /// The return comes while an answer from before it is on its way: one more read tells.
+    @Test func aReturnHeardDuringAReadIsReadAfterIt() async {
+        let world = NotificationWorld()
+        world.server.lost["a"] = ["side/OPS"]
+        world.server.holds = { $0.hasPrefix(list) }
+        let opening = Task { await world.open() }
+        #expect(await until { world.server.isHeld(list) })
+        world.server.lost["a"] = []
+        await world.event(#"["project:added",{"workspaceSlug":"side","projectKey":"OPS"}]"#)
+        world.server.holds = { _ in false }
+        world.server.release()
+        await opening.value
+        #expect(await until { world.hidden.isEmpty && world.isStill })
+        #expect(world.server.count(list) == 2)
+    }
+
+    /// Lists that were asked for before the refusal do not let the reader in, so they name nothing.
+    @Test func listsFromBeforeARefusalBringNothingBack() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.holds = { $0.hasSuffix("/WEB/channels") }
+        let load = Task { await world.directory.load(workspace: "team") }
+        #expect(await until { world.server.isHeld("/WEB/channels") })
+        // The lists that are asked for since do not come.
+        world.server.holds = { $0.hasPrefix(list) || $0.contains("/workspaces/team/") }
+        world.directory.workspaceRefused(to: world.directory.ticket(for: "team")!, askedAt: SavedOrder.next())
+        #expect(world.hidden == [0, 1, 2, 3, 4, 5, 9])
+        #expect(await until { world.server.isHeld(list) })
+        let before = world.server.count(list)
+        world.server.release("/WEB/channels")
+        _ = await load.value
+        #expect(world.directory.isRefused)
+        world.server.release(list)
+        #expect(await until { world.isStill })
+        #expect(world.hidden == [0, 1, 2, 3, 4, 5] && world.server.count(list) == before)
+    }
+
+    /// The answer names it, and the workspace on screen is still closed.
+    @Test func aRefusedWorkspaceOnScreenStaysHiddenUntilItsListsCome() async {
+        let world = NotificationWorld()
+        await world.open()
+        world.server.instead["/workspaces/team/"] = refusal(404, "workspace.not_found")
+        world.directory.workspaceRefused(to: world.directory.ticket(for: "team")!, askedAt: SavedOrder.next())
+        #expect(await until { world.hidden == [0, 1, 2, 3, 4, 5] && world.isStill })
+        world.server.instead = [:]
+        await world.directory.load(workspace: "team")
+        #expect(await until { world.hidden.isEmpty && world.isStill })
+    }
+
     @Test func aRepositoryThatOthersSeeNowTakesTheReviews() async {
         await takes([9]) {
             await $0.event(#"["task:pull-requests:changed",{"workspaceSlug":"side","projectKey":"OPS","taskKeys":null}]"#)
@@ -324,6 +383,32 @@ struct NotificationCenterTests {
         #expect(await until { world.rows.count == 10 })
     }
 
+    /// The connection comes and goes faster than in two seconds: the first connect counts, until a good read.
+    @Test func quickReconnectsGiveOldRowsNoMoreTime() async {
+        let world = NotificationWorld()
+        await world.open()
+        holdList(world)
+        world.connect()
+        #expect(await until { world.clock.waiting >= 1 })
+        world.clock.advance(by: .milliseconds(1_900))
+        world.disconnect()
+        world.connect()
+        await quiet(rounds: 3)
+        #expect(world.rows.count == 10)
+        world.clock.advance(by: .milliseconds(100))
+        #expect(await until { world.center.rows == nil })
+        // After a good read the next connect begins anew.
+        world.server.holds = { _ in false }
+        while world.server.isHolding { world.server.release() }
+        #expect(await until { world.rows.count == 10 && world.isStill })
+        holdList(world)
+        world.connect()
+        #expect(await until { world.server.isHeld(list) && world.clock.waiting >= 1 })
+        world.clock.advance(by: .milliseconds(1_900))
+        await quiet(rounds: 3)
+        #expect(world.rows.count == 10)
+    }
+
     @Test func aGoodAnswerInTimeKeepsTheRows() async {
         let world = NotificationWorld()
         await world.open()
@@ -479,6 +564,50 @@ struct NotificationCenterTests {
         #expect(!world.center.isReadingOlder && world.server.asked.count == before)
     }
 
+    /// A press for the newest rows during the read of an older page, and the other way round: each goes out after the other.
+    @Test(arguments: [true, false]) func aPressDuringTheOtherReadWaitsForIt(isOlderFirst: Bool) async {
+        let world = NotificationWorld()
+        await world.open(many(8), pageSize: 3)
+        holdList(world)
+        if isOlderFirst { world.center.showOlder() } else { world.center.refresh() }
+        #expect(await until { world.server.isHeld(list) })
+        let before = world.server.count(list)
+        if isOlderFirst { world.center.refresh() } else { world.center.showOlder() }
+        #expect(world.center.isReading && world.center.isReadingOlder)
+        // Asked for twice, it is read once.
+        world.center.refresh()
+        world.center.showOlder()
+        await quiet(rounds: 3)
+        #expect(world.server.count(list) == before && world.server.held.count == 1)
+        world.server.holds = { _ in false }
+        world.server.release()
+        #expect(await until { world.rows.count == 6 && world.isStill })
+        // Both pages again, or the older one.
+        #expect(world.server.count(list) == before + (isOlderFirst ? 2 : 1))
+    }
+
+    /// 40 pages for one loss: one after the other, and once.
+    @Test func aLossInALongListReadsItsPagesOnceOneByOne() async {
+        let world = NotificationWorld()
+        await world.open(many(200), pageSize: 5)
+        while world.center.hasOlder {
+            world.center.showOlder()
+            #expect(await world.settle())
+        }
+        let (before, ids) = (world.server.count(list), world.rows.map(\.id))
+        holdList(world)
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(world.hidden.count == 200)
+        for page in 1...40 {
+            #expect(await until { world.server.isHeld(list) })
+            #expect(world.server.held.count == 1 && world.server.count(list) == before + page && world.rows.map(\.id) == ids)
+            // What else is lost meanwhile joins the next read.
+            world.server.release()
+        }
+        #expect(await until { world.hidden.isEmpty && world.isStill })
+        #expect(world.server.count(list) == before + 40 && world.rows.map(\.id) == ids)
+    }
+
     @Test func aFailedOlderPageKeepsWhatIsHere() async {
         let world = NotificationWorld()
         await world.open(many(8), pageSize: 3)
@@ -599,6 +728,25 @@ struct NotificationCenterTests {
         world.clock.advance(by: .seconds(60))
         #expect(await until { world.hidden.isEmpty && !world.center.failed })
         #expect(world.server.count(list) == before + 1)
+    }
+
+    /// The server named a minute, and then ten seconds to the reader's own press.
+    @Test func theLongestPauseCounts() async {
+        let world = NotificationWorld()
+        await world.open()
+        for wait in [60_000, 10_000] {
+            world.server.instead[list] = (429, #"{"statusCode":429,"code":"request.rate_limited","message":"Slow","retryAfterMs":\#(wait)}"#)
+            await world.center.refreshed()
+        }
+        world.server.instead = [:]
+        let before = world.server.count(list)
+        world.directory.noteRefused(ops, askedAt: 0)
+        #expect(await until { world.clock.waiting >= 1 })
+        world.clock.advance(by: .seconds(59))
+        await quiet(rounds: 4)
+        #expect(world.server.count(list) == before && world.hidden == [6, 9])
+        world.clock.advance(by: .seconds(1))
+        #expect(await until { world.hidden.isEmpty })
     }
 
     @Test func thePersonsPressGoesOutAfterA429() async {

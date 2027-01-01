@@ -283,6 +283,67 @@ struct NotificationOpeningTests {
         #expect(await world.settle())
         await quiet(rounds: 3)
         #expect(world.navigation.channelID == nil && world.opening.failure == nil)
+        // What the other account was refused closes nothing here.
+        #expect(!world.directory.isClosed(ops))
+    }
+
+    /// The page around it has come without it.
+    @Test func aMessageThatIsNotInItsPageTakesItsRow() async {
+        let world = await world()
+        world.server.instead["aroundMessageId"] = (200, #"{"messages":[],"hasMore":false}"#)
+        world.server.holds = { $0.hasPrefix("/api/notifications") }
+        await world.tap(0)
+        #expect(world.opening.failure?.reason == .gone && stays(world) && world.hidden == [0])
+    }
+
+    /// The task alone leaves "Tasks", and its project in another workspace is closed for what waits to be sent there.
+    @Test func aRefusedTaskIsPassedOnToTheTasks() async {
+        var world = await world()
+        let route = TaskRoute(projectKey: "WEB", taskKey: "WEB-1")
+        let store = world.directory.tasks!
+        await store.readCard(route).value
+        #expect(store.item(route) != nil)
+        world.server.instead["/tasks/WEB-1"] = refusal(404, "task.not_found")
+        await world.tap(3)
+        #expect(store.item(route) == nil && store.cards["WEB-1"]?.failure == .taskGone)
+        world = await self.world()
+        world.workspaces.enter("side")
+        await world.follow()
+        let side = world.directory.tasks!.unsaved
+        world.workspaces.enter("team")
+        await world.follow()
+        world.server.instead["/tasks/OPS-1"] = refusal(403, "task.read_forbidden")
+        await world.tap(7)
+        #expect(side.closed["OPS"] != nil && stays(world))
+    }
+
+    /// A conversation that no list has named yet: as a group it opens as one, and the lists are asked for it.
+    @Test func aGroupThatNoListHasNamedIsAskedForAndOpensAsAGroup() async {
+        let world = await world()
+        let group = NotificationPlaces.uuid(99)
+        let before = world.server.count("GET /api/workspaces/team/projects")
+        world.directory.expect(group, .group)
+        let feed = world.directory.feed(for: group, authorID: NotificationPlaces.me)
+        #expect(feed?.offersHere == true)
+        #expect(await until { world.server.count("GET /api/workspaces/team/projects") > before })
+    }
+
+    /// The shell hears of the old thread's end after the new one has opened: that one stays. It ends with its channel.
+    @Test func aThreadOfAnotherWorkspaceOutlivesTheEndOfTheOneBefore() async {
+        let world = await world()
+        let (navigation, directory) = (world.navigation, world.directory)
+        func show() { _ = directory.showThread(navigation.thread, in: navigation.windowID) }
+        await world.tap(1)
+        show()
+        #expect(directory.shownThread(in: navigation.windowID) != nil)
+        await world.tap(8)
+        show()
+        let thread = navigation.thread
+        navigation.followThread(in: directory)
+        #expect(thread != nil && navigation.thread == thread)
+        directory.forget(channels: [NotificationPlaces.direct["side"]!])
+        navigation.followThread(in: directory)
+        #expect(navigation.thread == nil)
     }
 
     @Test func aLookupWithoutAnAnswerEnds() async {

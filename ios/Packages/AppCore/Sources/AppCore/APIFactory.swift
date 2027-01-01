@@ -38,7 +38,7 @@ public enum APIFactory {
     }
 
     /// The client the signed-in app uses (UL-499). Middlewares, outermost first: the native headers
-    /// and the 426 watch; error answers become `APIError`; the access token, with one refresh and a
+    /// and the 426 watch; what a refusal takes is told; error answers become `APIError`; the access token, with one refresh and a
     /// retry on 401. The refresh itself goes through a client without the auth middleware, so a
     /// refresh can never start another one. [onSessionEnded] runs when the server rejects the
     /// refresh token: the pair is already gone from [tokens] by then.
@@ -74,14 +74,14 @@ public enum APIFactory {
             },
             onSessionEnded: onSessionEnded
         )
-        let sightings = ChannelSightings()
-        return SessionClient(tokens: tokens, sightings: sightings) { signIn in
+        let (sightings, refusedPlaces) = (ChannelSightings(), RefusedPlaces())
+        return SessionClient(tokens: tokens, sightings: sightings, refusedPlaces: refusedPlaces) { signIn in
             Client(
                 serverURL: configuration.apiBaseURL,
                 configuration: serverConfiguration,
                 transport: transport,
                 middlewares: [
-                    headers, APIErrorMiddleware(),
+                    headers, RefusedPlacesMiddleware(places: refusedPlaces, signIn: signIn), APIErrorMiddleware(),
                     AuthMiddleware(tokens: tokens, refresher: refresher, signIn: signIn),
                     ChannelSightingsMiddleware(sightings: sightings), AttachmentRepairMiddleware(),
                     DepartureMiddleware(),

@@ -73,6 +73,8 @@ final class NotificationServer {
     private(set) var asked: [String] = []
     /// When the newest page of notifications was made.
     private(set) var listedAt = 0
+    /// The refusals with a code of a place, in the order in which they left the server.
+    private(set) var refusals: [(account: String, place: String, at: Int, askedAt: Int)] = []
     /// Requests whose answer has not left the server.
     var isHolding: Bool { !held.isEmpty }
 
@@ -189,8 +191,19 @@ final class NotificationServer {
         asked.append("\(method) \(path)")
         stopAtCap(asked.count, limit: 20_000)
         let answer = instead.first { path.contains($0.key) }?.value ?? truth(path, account)
-        guard holds(path) else { return answer }
-        return await withCheckedContinuation { held.append(Held(path: path, answer: answer, end: $0)) }
+        let askedAt = SavedOrder.next()
+        let sent = holds(path) ? await withCheckedContinuation { held.append(Held(path: path, answer: answer, end: $0)) } : answer
+        if [403, 404].contains(sent.0) { noteRefusal(sent.1, path, account, askedAt) }
+        return sent
+    }
+
+    private func noteRefusal(_ text: String, _ path: String, _ account: String, _ askedAt: Int) {
+        let parts = path.prefix { $0 != "?" }.split(separator: "/").map(String.init)
+        let place: String? =
+            text.contains("workspace.not_found") ? parts[2]
+            : text.contains("project.not_found") ? "\(parts[2])/\(parts[4])"
+            : text.contains("channel.not_found") ? parts[2] : nil
+        if let place { refusals.append((account, place, SavedOrder.next(), askedAt)) }
     }
 }
 

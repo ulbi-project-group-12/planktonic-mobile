@@ -120,9 +120,7 @@ struct MainShell: View {
         .onChange(of: navigation.thread, initial: true) { _, thread in
             if !directory.showThread(thread, in: navigation.windowID) { navigation.closeThread() }
         }
-        .onChange(of: directory.shownThread(in: navigation.windowID)) { _, shown in
-            if shown == nil { navigation.closeThread() }
-        }
+        .onChange(of: directory.shownThread(in: navigation.windowID)) { navigation.followThread(in: directory) }
         .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
             Task { await AppBadgeUpdater.shared.set(count) }
         }

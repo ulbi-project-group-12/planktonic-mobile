@@ -38,8 +38,8 @@ private final class NotificationModel {
     var random: SeededRandom
     var log: [String] = []
     var account = "a"
-    /// Heard by this sign-in, in the order of the moments.
-    var heard: [Loss] = []
+    /// By events and lists of this sign-in.
+    var told: [Loss] = []
     var connectedAt: (order: Int, time: ContinuousClock.Instant)?
     var isDown = false
     var connections = 0
@@ -179,19 +179,48 @@ private final class NotificationModel {
             + NotificationPlaces.direct.values.sorted()
     }
 
-    func tell(_ place: String) async {
-        heard.append(Loss(place: place, at: SavedOrder.next()))
+    /// An event or a list says so.
+    func tell(_ place: String) {
+        told.append(Loss(place: place, at: SavedOrder.next()))
+        let parts = place.split(separator: "/").map(String.init)
+        if parts.count == 2 {
+            world.directory.projectLost(parts[1], world.directory.ticket(for: parts[0])!)
+        } else {
+            world.directory.forget(channels: [place])
+        }
+    }
+
+    /// What the server has refused to this sign-in, whoever had asked, and what it was told.
+    var heard: [Loss] {
+        told + world.server.refusals.filter { $0.account == account && $0.askedAt > signedInAt }.map { Loss(place: $0.place, at: $0.at) }
+    }
+
+    /// Another screen asks for something; the answer is held like all others.
+    func ask() {
         let directory = world.directory
-        let askedAt = Int.random(in: 0...1, using: &random) == 0 ? 0 : SavedOrder.next()
-        switch place {
-        case "team", "side": directory.workspaceRefused(to: directory.ticket(for: place)!, askedAt: askedAt)
-        case _ where place.contains("/"):
-            let parts = place.split(separator: "/").map(String.init)
-            directory.taskRefused(
-                TaskRoute(projectKey: parts[1], taskKey: "\(parts[1])-1"), Bool.random(using: &random) ? .projectGone : .forbidden,
-                askedAt: askedAt, directory.ticket(for: parts[0])!)
-        default:
-            if Bool.random(using: &random) { directory.noteRefused(place, askedAt: askedAt) } else { directory.forget(channels: [place]) }
+        let slug = directory.workspaceSlug ?? "team"
+        let project = NotificationPlaces.projects[slug]!.randomElement(using: &random)!
+        let route = TaskRoute(projectKey: project, taskKey: "\(project)-1")
+        let channel = places.filter { !$0.contains("/") && $0.count > 4 }.randomElement(using: &random)!
+        let what = Int.random(in: 0..<8, using: &random)
+        log.append("asks \(what) \(slug)/\(project) \(channel.suffix(2))")
+        switch what {
+        case 0: directory.tasks?.readCard(route)
+        case 1: directory.tasks?.readList(project)
+        case 2: directory.tasks?.myWork.refresh()
+        case 3:
+            let isHere = NotificationPlaces.home(of: channel).slug == slug
+            let feed = directory.feed(for: isHere ? channel : NotificationPlaces.channels["\(slug)/\(project)"]!, authorID: NotificationPlaces.me)
+            Task { _ = await feed?.loadLatest() }
+        case 4:
+            let original = ForwardedOriginal(messageID: NotificationPlaces.uuid(5), channelID: channel, body: "", createdAt: .now)
+            Task { await directory.openOriginal(original, navigation: AppNavigation()) }
+        case 5: load(slug)
+        case 6:
+            guard let form = directory.tasks.map({ NewTask(store: $0, projectKey: project, clock: world.clock) }) else { return }
+            form.title = "New"
+            Task { _ = await form.submit(opening: AppNavigation()) }
+        default: if let feed = directory.keptFeed(channel) { Task { await directory.retryClosed(feed) } }
         }
     }
 
@@ -211,10 +240,13 @@ private final class NotificationModel {
             if isLost { server.lost[account]?.remove(place) } else { server.lost[account, default: []].insert(place) }
             log.append("\(isLost ? "regains" : "loses") \(place)")
         case 46..<48: loseAndReturn()
-        case 48..<54:
-            let place = places.randomElement(using: &random)!
+        case 48..<50:
+            let place = places.filter { $0 != "team" && $0 != "side" }.randomElement(using: &random)!
             log.append("hears of \(place)")
-            await tell(place)
+            tell(place)
+        case 50..<54:
+            ask()
+            if Bool.random(using: &random) { ask() }
         case 54..<58:
             log.append("something new")
             world.store([NotificationWorld.everything.randomElement(using: &random)!], for: account)
@@ -271,7 +303,7 @@ private final class NotificationModel {
             account = account == "a" ? "b" : "a"
             wish()
             world.signIn(account)
-            (heard, connectedAt, tap, opened, signedInAt) = ([], nil, nil, 0, SavedOrder.next())
+            (told, connectedAt, tap, opened, signedInAt) = ([], nil, nil, 0, SavedOrder.next())
             world.show()
             load(world.workspaces.currentSlug ?? "team")
         }
@@ -308,7 +340,7 @@ private final class NotificationModel {
             // Without its project a channel is not in the lists either.
             let inside = Set(channels.filter { $0 != lost && (NotificationPlaces.home(of: $0).project.map(listed.contains) ?? true) })
             world.center.listed(slug, projects: listed, joined: listed, channels: inside, answeredAt: at)
-            if !lost.isEmpty { heard.append(Loss(place: lost, at: at)) }
+            if !lost.isEmpty { told.append(Loss(place: lost, at: at)) }
         }
     }
 
@@ -337,7 +369,7 @@ private final class NotificationModel {
         let ids = world.server.items[account]!.reversed().map(\.id)
         try check(!world.rows.isEmpty && world.rows.map(\.id) == Array(ids.prefix(world.rows.count)), "not the server's list")
         try check(world.hidden.isEmpty, "hidden though the reader sees it: \(world.hidden)")
-        try check(world.server.count("/api/notifications") < 250, "asks too often: \(world.server.count("/api/notifications"))")
+        try check(world.server.count("/api/notifications") < 400, "asks too often: \(world.server.count("/api/notifications"))")
         opened = world.opening.opened
         try checkAll()
     }

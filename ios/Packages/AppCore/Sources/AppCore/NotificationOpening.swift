@@ -131,7 +131,7 @@ public final class NotificationOpening {
                 guard directory.isSameSignIn(ticket) else { return .failure(.failed) }
                 guard let message = page.messages.first(where: { $0.id.lowercased() == messageID }), let seq = Int64(message.seq)
                 else {
-                    center.lose(row)
+                    center.lost([target.subject])
                     return .failure(.gone)
                 }
                 // A deleted message that began a thread keeps it.
@@ -169,7 +169,8 @@ public final class NotificationOpening {
             if MessageFeed.closesChannel(error) { directory.noteRefused(channelID, askedAt: askedAt) }
         case .task(_, let route): directory.taskRefused(route, TaskFailure(error), askedAt: askedAt, ticket)
         }
-        center.lose(row)
+        // The refusal may not have said what of it is lost.
+        if !center.isLost(row, since: askedAt) { center.lost([target.subject]) }
         return .gone
     }
 

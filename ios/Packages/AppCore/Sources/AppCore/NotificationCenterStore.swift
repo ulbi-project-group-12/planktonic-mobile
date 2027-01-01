@@ -10,8 +10,9 @@ import Observation
 /// heard, as in "My work". One that was lost stays in its place without its text; one read follows, and only an answer asked
 /// for later names it again. While the place is still closed on screen, a row that a later answer named does not show it either.
 ///
-/// What was missed without a connection is unknown: after a connect the rows wait `confirmLimit` for a new answer, then they
-/// go, and at once when that read fails or nobody looks. Without a connection they stay until a read fails.
+/// What was missed without a connection is unknown: after a connect the rows wait `confirmLimit` for a new answer, however
+/// often the connection comes and goes meanwhile, then they go, and at once when that read fails or nobody looks. Without a
+/// connection they stay until a read fails.
 @MainActor
 @Observable
 public final class NotificationCenterStore {
@@ -69,13 +70,14 @@ public final class NotificationCenterStore {
     /// The server has asked for it (429). No read goes out by itself meanwhile.
     private var pausedUntil: ContinuousClock.Instant?
     @ObservationIgnored private var pause: Task<Void, Never>?
-    /// The rows are from before the last connect.
+    /// The rows are from before a connect; it ends `confirmLimit` after the first one since the last good read.
     @ObservationIgnored private var doubt: Task<Void, Never>?
     @ObservationIgnored private var isConnected = true
     private(set) var isLive = true
 
     // When each was last heard to be lost.
-    @ObservationIgnored private var rowLosses: [String: Int] = [:]
+    /// Messages by id, and tasks as "slug/KEY".
+    @ObservationIgnored private var subjectLosses: [String: Int] = [:]
     @ObservationIgnored private var channelLosses: [String: Int] = [:]
     @ObservationIgnored private var projectLosses: [String: [String: Int]] = [:]
     @ObservationIgnored private var workspaceLosses: [String: Int] = [:]
@@ -154,25 +156,42 @@ public final class NotificationCenterStore {
         endPause()
     }
 
-    func channelsLost(_ channels: Set<String>) {
-        guard isLive, !channels.isEmpty else { return }
+    /// The reader lost [places]. Every refusal comes here by itself (`RefusedPlaces`), and some again from whoever had asked:
+    /// with [askedAt], the moment of that question, one that was heard since is not told twice.
+    func lost(_ places: [LostPlace], askedAt: Int = .max) {
+        guard isLive else { return }
+        let new = places.filter { (self[lossOf: $0] ?? 0) <= askedAt }
+        guard !new.isEmpty else { return }
         let now = SavedOrder.next()
-        for id in channels { channelLosses[id.lowercased()] = now }
-        lost(at: now)
+        for place in new {
+            self[lossOf: place] = now
+            switch place {
+            case .workspace, .project, .channel: repositoryLoss = now
+            case .message, .task: break
+            }
+        }
+        if takeLost() { want() }
     }
 
-    func projectLost(_ projectKey: String, in slug: String) {
-        guard isLive else { return }
-        let now = SavedOrder.next()
-        projectLosses[slug, default: [:]][projectKey.uppercased()] = now
-        lost(at: now)
-    }
-
-    func workspaceLost(_ slug: String) {
-        guard isLive else { return }
-        let now = SavedOrder.next()
-        workspaceLosses[slug] = now
-        lost(at: now)
+    private subscript(lossOf place: LostPlace) -> Int? {
+        get {
+            switch place {
+            case .workspace(let slug): workspaceLosses[slug]
+            case .project(let key, let slug): projectLosses[slug]?[key.uppercased()]
+            case .channel(let id): channelLosses[id.lowercased()]
+            case .message(let id): subjectLosses[id.lowercased()]
+            case .task(let key, let slug): subjectLosses["\(slug)/\(key.uppercased())"]
+            }
+        }
+        set {
+            switch place {
+            case .workspace(let slug): workspaceLosses[slug] = newValue
+            case .project(let key, let slug): projectLosses[slug, default: [:]][key.uppercased()] = newValue
+            case .channel(let id): channelLosses[id.lowercased()] = newValue
+            case .message(let id): subjectLosses[id.lowercased()] = newValue
+            case .task(let key, let slug): subjectLosses["\(slug)/\(key.uppercased())"] = newValue
+            }
+        }
     }
 
     /// A repository was disconnected, or others see it now.
@@ -182,11 +201,6 @@ public final class NotificationCenterStore {
         // Those that are hidden may be seen again.
         let mayBeBack = reading != nil || loaded?.contains { $0.shown.text == .hiddenReview } == true
         if takeLost() || mayBeBack { want() }
-    }
-
-    private func lost(at now: Int) {
-        repositoryLoss = now
-        if takeLost() { want() }
     }
 
     /// The lists of the workspace have come, and let the reader in.
@@ -210,13 +224,6 @@ public final class NotificationCenterStore {
 
     private var mayShowMore: Bool { reading != nil || loaded?.contains { $0.shown.text.isHidden } == true }
 
-    /// Opening [row] has shown that what it is about is not there any more.
-    func lose(_ row: NotificationRow) {
-        guard isLive else { return }
-        rowLosses[row.id] = SavedOrder.next()
-        if takeLost() { want() }
-    }
-
     /// Opening a row has shown that the list is out of date.
     func reread() { if isLive { want() } }
 
@@ -229,7 +236,7 @@ public final class NotificationCenterStore {
     private func isLost(_ row: Row) -> Bool {
         let at = row.askedAt
         guard let place = row.shown.place else { return false }
-        if at <= rowLosses[row.shown.id] ?? 0 { return true }
+        if row.shown.subjects.contains(where: { at <= self[lossOf: $0] ?? 0 }) { return true }
         guard let slug = place.slug else { return at <= repositoryLoss }
         if at <= workspaceLosses[slug] ?? 0 { return true }
         if listings[slug]?.contains(where: { at <= $0.answeredAt && !$0.names(place) }) == true { return true }
@@ -268,8 +275,8 @@ public final class NotificationCenterStore {
         if reading?.isOlder == true { isOlderWanted = true }
         reading = nil
         guard !screens.isEmpty else { return drop() }
-        if loaded != nil {
-            doubt?.cancel()
+        // Another connect gives them no more time: only a good read does.
+        if loaded != nil, doubt == nil {
             let end = clock.now + Self.confirmLimit
             doubt = Task { [weak self, clock] in
                 await clock.pause(until: end)
@@ -311,7 +318,9 @@ public final class NotificationCenterStore {
         if reading == nil, isOlderWanted { cursor == nil ? isOlderWanted = false : read(older: true) }
     }
 
-    /// Reads the next older page, or again all pages that are here.
+    /// Reads the next older page, or again all pages that are here: one request after the other, and what is lost meanwhile
+    /// joins the next pass. There is no limit to them, as each page was asked for by a press of the reader, and a part read
+    /// again would leave lost rows without text, or a list that is shorter than where the reader is.
     private func read(older: Bool) {
         if older { (isOlderWanted, olderFailed) = (false, false) } else { (isWanted, isAsked) = (false, false) }
         let at = SavedOrder.next()

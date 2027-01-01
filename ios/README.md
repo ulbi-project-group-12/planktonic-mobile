@@ -273,14 +273,19 @@ written to disk or to a log.
   nowhere. A standup reminder leads nowhere, as the app has no standup screen; a review request names its pull request
   and has no link yet (UL-1002).
 - **What may be shown** (`NotificationCenterStore.swift`): a row names its channel, task or project only if its page was asked for
-  after the last loss of the workspace, project or channel was heard, whoever heard it. Lists that lack a place count as a loss of it.
+  after the last loss of that, or of its workspace, project or channel, was heard. Every refusal is heard, whoever asked and also when their
+  screen or workspace is gone: `RefusedPlacesMiddleware` (`RefusedPlaces.swift`) sits in the client of the sign-in and reads what is lost
+  from the path and the error code. A screen that handles a 403 or 404 has nothing to add for it. `access.forbidden` and the rights to
+  read or write tasks or to make a channel count for the whole project; a right to one other action, or a part such as an invitation or a file, is no loss.
+  Lists that lack a place count as a loss of it.
   A lost row stays in its place without its text; one read follows, and only a later answer names it again. An event is no answer:
   it only has the list read. A 403 or 404 without an error code, or one about the account, is no refusal. A pull request
-  may be seen through any project, so a loss of anything hides review requests until the next answer. What is still closed on
+  may be seen through any project, so a lost workspace, project or channel hides review requests until the next answer. What is still closed on
   screen in the present workspace stays hidden here too.
-- **When it is read:** when it appears, on a pull, after such a loss or return and after a connect: all pages that are here, swapped in at once.
+- **When it is read:** when it appears, on a pull, after such a loss or return and after a connect: all pages that are here, swapped in at once,
+  one request after the other. So a loss in a list of 40 pages takes 40 requests in a row, once; what else is lost meanwhile joins the next pass.
   The cursor is an id in the order of time, so new rows move no older page. After a connect (`ChannelDirectory.noteConnected`, not the end of the
-  catch-up) the rows wait two seconds for the new answer (the web's UL-1113) and go at once when a read fails or nobody looks. Without a connection
+  catch-up) the rows wait two seconds for the new answer (the web's UL-1113), counted from the first connect since the last good read, and go at once when a read fails or nobody looks. Without a connection
   they stay until a read fails, be it of the newest or of older rows. After a 429 only the
   reader's own presses ask until the pause has ended.
 - **Nothing moves under a finger:** new rows show at once at the top of the list; further down they wait for "New notifications"

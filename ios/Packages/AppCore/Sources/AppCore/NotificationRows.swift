@@ -50,6 +50,13 @@ public enum NotificationTarget: Equatable, Sendable {
         case .message(let slug, _, _, _, _), .task(let slug, _): slug
         }
     }
+
+    var subject: LostPlace {
+        switch self {
+        case .message(_, _, let id, _, _): .message(id)
+        case .task(let slug, let route): .task(route.taskKey, slug: slug)
+        }
+    }
 }
 
 /// What the row names is of this place: once the reader has lost it, the row tells nothing of it. Ids are lowercased and
@@ -79,10 +86,12 @@ public struct NotificationRow: Equatable, Identifiable, Sendable {
     public internal(set) var target: NotificationTarget?
     /// Nil when it names nothing.
     var place: NotificationPlace?
+    /// The messages or the task it is about: with one of them lost it names nothing either.
+    var subjects: [LostPlace] = []
 
     var hidden: NotificationRow {
         var row = self
-        (row.text, row.target, row.place) = (text.hidden, nil, nil)
+        (row.text, row.target, row.place, row.subjects) = (text.hidden, nil, nil, [])
         return row
     }
 }
@@ -107,7 +116,7 @@ extension NotificationRow {
     private mutating func readMention(_ item: WireNotification) {
         guard let message = item.message else { return text = .hiddenMention }
         let (author, kind) = (item.actor?.name, SavedMessage.ChannelKind(serverType: message.channel._type))
-        place = message.place
+        (place, subjects) = (message.place, [message.id, message.parentId].compactMap(\.self).map { .message($0.lowercased()) })
         text =
             message.deleted ? .deletedMention(author: author)
             : kind.isConversation ? .directMention(author: author)
@@ -127,7 +136,7 @@ extension NotificationRow {
         guard let message = item.message else { return text = .hiddenReplies }
         guard let count = item.payload.additionalProperties["count"]?.value as? Int, count > 0 else { return }
         let kind = SavedMessage.ChannelKind(serverType: message.channel._type)
-        place = message.place
+        (place, subjects) = (message.place, [.message(message.id.lowercased())])
         text = kind.isConversation ? .directReplies(count: count) : .replies(count: count, channel: message.channel.name ?? "")
         guard item.entityType == "MESSAGE", item.entityId.isSameID(message.id),
             item.id("rootMessageId") == message.id.lowercased(), item.id("channelId") == message.channelId.lowercased()
@@ -147,6 +156,7 @@ extension NotificationRow {
             text = .taskDue(key: task.key, title: task.title, dueAt: due)
         }
         place = .task(project: task.projectKey.uppercased(), slug: task.workspaceSlug)
+        subjects = [.task(task.key.uppercased(), slug: task.workspaceSlug)]
         guard item.entityType == "TASK", item.entityId.isSameID(task.id) else { return }
         target = .task(slug: task.workspaceSlug, TaskRoute(projectKey: task.projectKey, taskKey: task.key))
     }

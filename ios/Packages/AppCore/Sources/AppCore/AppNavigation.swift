@@ -231,6 +231,12 @@ public final class AppNavigation {
         thread = nil
     }
 
+    /// The thread that [directory] shows in this window has changed: it ends with its channel. Asked again now, as a switch of
+    /// the workspace and a thread of the new one can come in one turn: a view then hears of the old thread's end after that.
+    public func followThread(in directory: ChannelDirectory) {
+        if directory.shownThread(in: windowID) == nil { closeThread() }
+    }
+
     /// The iPad sidebar. A `List` clears its selection at times; a section is always shown.
     public var sidebarSelection: AppSection? {
         get { section }
