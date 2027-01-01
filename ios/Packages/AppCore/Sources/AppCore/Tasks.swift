@@ -262,6 +262,8 @@ public final class TaskStore {
     /// How often each read was refused the workspace while the reader was in it for all others, since `begin`. Twice, and it
     /// is not started by itself: the others would let the reader in and have it asked for again without end.
     @ObservationIgnored private var refusedReads: [Read: Int] = [:]
+    /// The projects in doubt (`doubt`), and since when. A later answer that lets the reader in ends it.
+    @ObservationIgnored private var doubted: [String: Int] = [:]
     /// The lists that `askLists` waits for.
     @ObservationIgnored private var ownLists = 0
     @ObservationIgnored private var returns: [String: Int] = [:]
@@ -367,9 +369,14 @@ public final class TaskStore {
         // Of the first lists nothing is new.
         let bringsProjects = !back.isEmpty || !isFirst && !joined.isSubset(of: before)
         for project in back { _ = unsaved.open(project) }
+        let cleared = doubted.filter { joined.contains($0.key) && $0.value < askedAt }.keys
+        for project in cleared { doubted[project] = nil }
         // Also what is empty because its read failed for a reason of its own.
         if !letIn(askedAt: askedAt) { for project in joined where unsaved.closed[project] == nil { readMissing(of: project) } }
-        myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt, bringsProjects: bringsProjects)
+        myWork.listed(projects: joined, channels: channels, askedAt: askedAt, answeredAt: answeredAt)
+        guard bringsProjects || !cleared.isEmpty else { return }
+        myWork.projectBack(afterDoubt: !bringsProjects)
+        readMyWork(after: Set(back).union(cleared))
     }
 
     /// The server refused the workspace to a request asked for at [askedAt]: to the lists, or to any other read of it.
@@ -482,6 +489,7 @@ public final class TaskStore {
     /// the project, shows its rows again from a later answer only (UL-1111). The caller has started the project's reads.
     func doubt(_ projectKey: String) {
         guard isLive else { return }
+        doubted[projectKey] = SavedOrder.next()
         myWork.projectLost(projectKey, rereads: false)
         readMyWork(after: projectKey)
     }
@@ -523,7 +531,12 @@ public final class TaskStore {
         readAt[projectKey] = max(readAt[projectKey, default: 0], askedAt)
         let wasClosed = unsaved.open(projectKey)
         if !letIn(askedAt: askedAt), wasClosed { readMissing(of: projectKey) }
-        if wasClosed { myWork.refreshIfOpened() }
+        let wasDoubted = doubted[projectKey].map { $0 < askedAt } == true
+        if wasDoubted { doubted[projectKey] = nil }
+        guard wasClosed || wasDoubted else { return }
+        // Not now: another read of the project may be out, and refuse it again.
+        myWork.projectBack(afterDoubt: !wasClosed)
+        readMyWork(after: projectKey)
     }
 
     /// The reader lost these channels (lowercased ids), by an event or by leaving them.
@@ -711,7 +724,8 @@ public final class TaskStore {
             returns[project, default: 0] += 1
             unsaved.ledger.regained()
             read(project)
-            myWork.refreshIfOpened()
+            myWork.projectBack(afterDoubt: false)
+            readMyWork(after: project)
         default:
             break
         }
@@ -732,9 +746,11 @@ public final class TaskStore {
     }
 
     /// The project's own reads may refuse it once more: "My work" is asked after them, or it would be asked twice.
-    private func readMyWork(after projectKey: String) {
-        let reads = reads(of: projectKey)
-        guard !reads.isEmpty else { return myWork.readCut() }
+    private func readMyWork(after projectKey: String) { readMyWork(after: [projectKey]) }
+
+    private func readMyWork(after projects: Set<String>) {
+        let reads = projects.flatMap(reads)
+        guard !reads.isEmpty else { return myWork.readDue() }
         myWork.holdCut()
         Task { [weak self] in
             for read in reads { await read.value }

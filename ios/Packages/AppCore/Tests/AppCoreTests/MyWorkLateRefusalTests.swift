@@ -284,7 +284,9 @@ struct MyWorkLateRefusalTests {
             #expect(await until { world.showsAll }, "\(status)")
             await run.value
             #expect(await world.settled())
-            #expect(await world.reads() == before.map { $0 + 1 }, "\(status)")
+            // These two have the lists or the card read, which say once more that the reader is in.
+            let most = act == .channel || act == .save ? 2 : 1
+            #expect(await zip(world.reads(), before).allSatisfy { $0 > $1 && $0 <= $1 + most }, "\(status)")
             #expect(world.showsAll && world.keepsText(of: act))
         }
     }
@@ -331,7 +333,8 @@ struct MyWorkLateRefusalTests {
         world.directory.noteReconnected()
         #expect(await until { world.showsAll && world.mine.tasksFailure == nil && world.mine.mentionsFailure == nil })
         #expect(await world.settled())
-        #expect(await world.reads() == before.map { $0 + 3 })
+        // One of this reconnect, and one more when the list, asked with it, has let the reader in again.
+        #expect(await zip(world.reads(), before).allSatisfy { $0 >= $1 + 3 && $0 <= $1 + (act == .list ? 4 : 3) })
     }
 
     @Test(arguments: [true, false]) func anAnswerAskedBeforeALateRefusalBringsNoRow(answers: Bool) async throws {
@@ -838,6 +841,191 @@ struct MyWorkLateRefusalTests {
         #expect(await world.reads() == before.map { $0 + 1 })
         #expect(staysIn ? world.showsAll : world.showsNoWeb)
         #expect(world.mine.tasksFailure == nil && world.mine.mentionsFailure == nil)
+    }
+
+    /// The answers on their way were given while the reader was out of the project: nothing in them is cut, and the rows are
+    /// owed all the same. So are they to a reader who pulls before the project's own read has ended.
+    @Test(arguments: [true, false])
+    func anOlderAnswerWithoutTheProjectLeavesItsRowsOwed(pulls: Bool) async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        _ = try await world.press(.columns)
+        await world.letIn()
+        await world.server.update { $0.isIn = false }
+        if !pulls {
+            await world.holdMine()
+            world.mine.refresh()
+            for path in [minePath, mentionsPath] { #expect(await until { await world.server.isHeld(path) }) }
+        }
+        await world.server.update { $0.holds.insert(listPath) }
+        await world.server.release(columnsPath, as: ofProject(403))
+        #expect(await until { await world.server.isHeld(listPath) && world.showsNoWeb })
+        if pulls { await world.mine.refresh().value } else { await world.releaseMine() }
+        #expect(await until { !world.mine.isReading })
+        #expect(world.showsNoWeb)
+        let before = await world.reads()
+        await world.server.update { $0.isIn = true }
+        await world.server.release(listPath, as: (200, "[]"))
+        #expect(await until { world.showsAll })
+        #expect(await world.settled())
+        #expect(await world.reads() == before.map { $0 + 1 })
+    }
+
+    /// A pull that fails meanwhile says so, and is not repeated by itself.
+    @Test func aFailedPullDuringTheProjectsOwnReadIsTheReadersToRepeat() async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        _ = try await world.press(.columns)
+        await world.letIn()
+        await world.server.update { $0.holds.insert(listPath) }
+        await world.server.release(columnsPath, as: ofProject(403))
+        #expect(await until { await world.server.isHeld(listPath) && world.showsNoWeb })
+        await world.server.update { server in for path in [minePath, mentionsPath] { server.instead[path] = (503, "{}") } }
+        await world.mine.refresh().value
+        let before = await world.reads()
+        await world.server.release(listPath)
+        #expect(await world.settled())
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await world.reads() == before)
+        #expect(world.mine.tasksFailure != nil && world.mine.mentionsFailure != nil)
+    }
+
+    /// The reader has pulled again after the failure, and that question is older than the return: its answer lacks the
+    /// project, and the rows are owed.
+    @Test func aSecondPullFromBeforeTheReturnLeavesTheRowsOwed() async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        _ = try await world.press(.columns)
+        await world.letIn()
+        await world.server.update { server in
+            server.isIn = false
+            server.holds.insert(listPath)
+            for path in [minePath, mentionsPath] { server.instead[path] = (503, "{}") }
+        }
+        await world.server.release(columnsPath, as: ofProject(403))
+        #expect(await until { await world.server.isHeld(listPath) && world.showsNoWeb })
+        await world.mine.refresh().value
+        #expect(world.mine.tasksFailure != nil && world.mine.mentionsFailure != nil)
+        await world.server.update { $0.instead = [:] }
+        await world.holdMine()
+        world.mine.refresh()
+        for path in [minePath, mentionsPath] { #expect(await until { await world.server.isHeld(path) }) }
+        await world.server.update { $0.isIn = true }
+        await world.server.release(listPath, as: (200, "[]"))
+        #expect(await until { !world.tasks.isReading })
+        let before = await world.reads()
+        await world.releaseMine()
+        #expect(await until { world.showsAll })
+        #expect(await world.settled())
+        #expect(await world.reads() == before.map { $0 + 1 })
+    }
+
+    /// The project was closed, and "My work" failed meanwhile: with the project it is asked again.
+    @Test func aReturnToAClosedProjectRepeatsWhatFailed() async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        await world.server.update { server in
+            server.instead[columnsPath] = ofProject(403)
+            for path in [listPath, minePath, mentionsPath] { server.instead[path] = (503, "{}") }
+        }
+        await world.tasks.readColumns("WEB").value
+        #expect(await until { world.mine.tasksFailure != nil && world.mine.mentionsFailure != nil })
+        #expect(await world.settled())
+        #expect(world.tasks.block(of: "WEB") == .forbidden)
+        await world.server.update { $0.instead = [:] }
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { world.showsAll })
+    }
+
+    /// The project's own read fails. Lists asked before the refusal decide nothing; later ones let the reader in, and then
+    /// the rows are owed, but a failure that is shown is the reader's to repeat.
+    @Test(arguments: [false, true]) func listsAskedAfterTheRefusalEndTheDoubt(fails: Bool) async throws {
+        let world = LateWorld()
+        await world.opened(.list)
+        _ = try await world.press(.columns)
+        await world.letIn()
+        await world.server.update { $0.holds.insert(channelsPath) }
+        let older = Task { await world.directory.load(workspace: "team") }
+        #expect(await until { await world.server.isHeld(channelsPath) })
+        await world.server.update { server in
+            server.isIn = false
+            server.instead[listPath] = (503, "{}")
+            if fails { for path in [minePath, mentionsPath] { server.instead[path] = (503, "{}") } }
+        }
+        let start = await world.reads()
+        await world.server.release(columnsPath, as: ofProject(403))
+        #expect(await until { await world.reads() == start.map { $0 + 1 } })
+        #expect(await world.settled())
+        #expect(world.showsNoWeb)
+        let before = await world.reads()
+        await world.server.release(channelsPath)
+        #expect(await older.value)
+        #expect(await world.settled())
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await world.reads() == before)
+        await world.server.update { $0.isIn = true }
+        #expect(await world.directory.load(workspace: "team"))
+        if !fails { #expect(await until { world.showsAll }) }
+        #expect(await world.settled())
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await world.reads() == before.map { $0 + (fails ? 0 : 1) })
+    }
+
+    /// The event alone is enough when the lists do not come and nothing of the project is open.
+    @Test func theEventAsksMyWorkWithoutTheLists() async throws {
+        let world = LateWorld()
+        await world.opened()
+        await world.server.update { $0.instead["\(base)/projects"] = (503, "{}") }
+        let before = await world.reads()
+        await world.membership("added")
+        #expect(await until { await world.reads() == before.map { $0 + 1 } })
+    }
+
+    enum Back: CaseIterable, Sendable { case ownRead, lists, event }
+
+    /// The reader is in the project again, and a card of it is still being read: "My work" is asked after that, once. What
+    /// fails then is the reader's to repeat.
+    @Test(arguments: Back.allCases, [true, false])
+    func aReturnAsksMyWorkAfterAllOwnReads(how: Back, fails: Bool) async throws {
+        let world = LateWorld()
+        await world.opened(.card)
+        await world.tasks.readList("WEB").value
+        await world.server.update { $0.instead[columnsPath] = ofProject(403) }
+        switch how {
+        case .ownRead: await world.server.update { $0.holds = [listPath, cardPath] }
+        default: await world.server.update { server in for path in [listPath, cardPath] { server.instead[path] = (503, "{}") } }
+        }
+        let start = await world.reads()
+        await world.tasks.readColumns("WEB").value
+        if how != .ownRead {
+            #expect(await until { await world.reads() == start.map { $0 + 1 } })
+            #expect(await world.settled())
+            #expect(world.tasks.block(of: "WEB") == .forbidden)
+            await world.server.update { server in
+                server.instead = [:]
+                server.holds = [cardPath]
+            }
+        }
+        // The pickers are let in again with the card.
+        await world.server.update { $0.instead[columnsPath] = nil }
+        if fails { await world.server.update { server in for path in [minePath, mentionsPath] { server.instead[path] = (503, "{}") } } }
+        let before = await world.reads()
+        switch how {
+        case .ownRead:
+            for path in [listPath, cardPath] { #expect(await until { await world.server.isHeld(path) }) }
+            await world.server.release(listPath)
+        case .lists: #expect(await world.directory.load(workspace: "team"))
+        case .event: await world.membership("added")
+        }
+        #expect(await until { await world.server.isHeld(cardPath) && world.tasks.rows("WEB") != nil && world.tasks.readsOut == 1 })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await world.reads() == before)
+        await world.server.release(cardPath)
+        #expect(await until { await world.reads() == before.map { $0 + 1 } })
+        #expect(await world.settled())
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await world.reads() == before.map { $0 + 1 })
+        #expect(fails ? world.mine.tasksFailure != nil && world.mine.mentionsFailure != nil : world.showsAll)
     }
 
     /// Two projects at once: "My work" waits for the reads of both.

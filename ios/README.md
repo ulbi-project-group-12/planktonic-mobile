@@ -288,7 +288,10 @@ is retired at sign-out, a session end or another sign-in; a late answer of the o
   may be of it, go as soon as any refusal of it is heard, however old, and whether or not something of it is open
   (`TaskStore.doubt`): of two answers nobody knows which one the server gave last. So does a refusal to a request of an earlier
   visit to the workspace, and a channel list that is not found in a load of the lists that is not used; not one to another
-  sign-in. One read of each half follows, after the project's own reads (`MyWorkStore.holdCut`), and only an answer asked after the refusal brings the rows back. If that read fails the half says
+  sign-in. One read of each half follows, after the project's own reads (`MyWorkStore.holdCut`), and only an answer asked
+  after the refusal brings the rows back. Each half owes that read (`tasksDue`, `mentionsDue`) until one asked later has
+  ended: an older answer may lack the project without a sign of it. When lists or a read of the project let the reader in
+  again, both halves owe one more, after the project's other reads (`projectBack`). If that read fails the half says
   so, the rows stay away, and the next one is that of a reconnect, an event or the reader.
 - **One way to a task:** `AppNavigation.open(task:)`. Plaques, mentions and links are to call it. A link from
   outside the app does not open a task yet (UL-992).

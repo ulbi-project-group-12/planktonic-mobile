@@ -800,10 +800,10 @@ struct MyWorkTests {
         #expect((1...2).contains(await world.reads(mentionsPath) - before))
     }
 
-    /// A read is out when the project is lost, and fails: one more is asked for what the loss has cut. None when that read
-    /// was asked after the loss, or succeeds.
+    /// A read is out when the project is lost: one more is asked for what the loss has cut, whatever that one brings. An
+    /// answer without the project may be older than the reader's return to it. None when it was asked after the loss.
     @Test(arguments: [tasksPath, mentionsPath], [503, 200])
-    func aReadFromBeforeALossThatFailsIsAskedAgain(path: String, status: Int) async throws {
+    func aReadFromBeforeALossIsAskedAgain(path: String, status: Int) async throws {
         let world = WorkWorld()
         let store = try await world.opened()
         let isTasks = path == tasksPath
@@ -829,7 +829,7 @@ struct MyWorkTests {
                 held = read()
                 await gate.arrived.untilRaised()
             }
-            store.readCut()
+            store.readDue()
             #expect(await world.reads(path) == before + 1)
             await world.server.update {
                 ($0.tasks, $0.mentions) = ((200, json(taskJSON("API", 1))), (200, pageJSON([])))
@@ -837,7 +837,7 @@ struct MyWorkTests {
             await gate.release.raise()
             await held?.value
             #expect(await until { !store.isReading })
-            #expect(await world.reads(path) == before + (status == 503 && !isAskedAfter ? 2 : 1))
+            #expect(await world.reads(path) == before + (isAskedAfter ? 1 : 2))
             let isCut = isTasks ? store.tasksAreCut : store.mentionsNote == .reading
             #expect(isCut == (status == 503 && isAskedAfter && isTasks))
             #expect((isTasks ? store.tasksFailure : store.mentionsFailure) == (status == 503 && isAskedAfter ? .unavailable : nil))
@@ -862,13 +862,32 @@ struct MyWorkTests {
         let held = path == tasksPath ? store.readTasks() : store.readMentions()
         await gate.arrived.untilRaised()
         store.projectLost("WEB", rereads: false)
-        store.readCut()
+        store.readDue()
         await gate.release.raise()
         await held.value
         #expect(await until { !store.isReading })
         await quiet()
         #expect(await world.reads(path) == before + 2)
         #expect((path == tasksPath ? store.tasksFailure : store.mentionsFailure) == .unavailable)
+    }
+
+    /// The workspace is refused to the read that is out: what was owed before goes with the rows.
+    @Test(arguments: [tasksPath, mentionsPath])
+    func aRefusedWorkspaceOwesNothing(path: String) async throws {
+        let world = WorkWorld()
+        let store = try await world.opened()
+        await world.server.update { ($0.tasks, $0.mentions) = (refusal(404), refusal(404)) }
+        let before = await world.reads(path)
+        let gate = await world.server.hold(path)
+        let held = path == tasksPath ? store.readTasks() : store.readMentions()
+        await gate.arrived.untilRaised()
+        store.projectLost("WEB", rereads: false)
+        await gate.release.raise()
+        await held.value
+        #expect(await until { !store.isReading })
+        await quiet()
+        #expect(store.isRefused)
+        #expect(await world.reads(path) == before + 1)
     }
 
     @Test(arguments: [false, true])
@@ -1424,6 +1443,8 @@ private actor ChaosServer {
     var round = 0
     var isFree = false
     private(set) var asked = 0
+    /// The number of the last request of each path.
+    private(set) var last: [String: Int] = [:]
     private var held: [Held] = []
 
     func update(_ change: @Sendable (isolated ChaosServer) -> Void) { change(self) }
@@ -1475,6 +1496,7 @@ private actor ChaosServer {
         asked += 1
         stopAtCap(asked)
         let number = asked
+        last[path] = number
         let early = says(path, number)
         if isFree { return early }
         return await withCheckedContinuation {
@@ -1491,6 +1513,16 @@ private actor ChaosServer {
         let round: Int
 
         var status: Int { answer.0 }
+        /// The project that this answer lets the reader into, by a read of its own.
+        var admittedProject: String? {
+            guard status == 200, path.contains("/projects/"), !path.hasSuffix("/channels"), !path.hasSuffix(" POST") else { return nil }
+            return path.contains("/projects/WEB/") ? "WEB" : "API"
+        }
+        /// The lists say that the reader is in it.
+        func lists(_ project: String) -> Bool {
+            status == 200 && path == "\(base)/projects"
+                && answer.1.contains(#""key":"\#(project)","description":"","canCreateChannel":true"#)
+        }
         var isOfWorkspace: Bool { answer.1.contains("workspace.not_found") }
         /// The project that was refused, by a request of its own.
         var refusedProject: String? {
@@ -1531,6 +1563,12 @@ private final class WorkChaos {
     /// of all ("").
     private var heard: [String: Int] = [:]
     private var seenLists = 0
+    /// The projects that were refused while "My work" had their rows, or was being read, and the number of the last request
+    /// before that. With a later answer that lets the reader in the rows are owed: `returned` has the last one before it.
+    /// The lists may have let them in before a read of the project did: `relisted` has the last one before those.
+    private var refusedRows: [String: Int] = [:]
+    private var relisted: [String: Int] = [:]
+    private var returned: [String: Int] = [:]
     /// The newest request that was refused the workspace, and the newest one that nobody waits for any more.
     private var refusedNumber = 0
     /// The rounds of them.
@@ -1571,7 +1609,7 @@ private final class WorkChaos {
         if let store { retired.append(store) }
         store = new
         new.clock = clock
-        heard = [:]
+        (heard, refusedRows, relisted, returned) = ([:], [:], [:], [:])
     }
 
     private func event(_ name: String, _ payload: String) {
@@ -1600,16 +1638,33 @@ private final class WorkChaos {
         return found
     }
 
+    /// A project was let in again after its refusal, and nobody has asked since what "My work" has of it. A failure tells
+    /// the reader, who can try again.
+    private func forgotten() async -> [String] {
+        guard let store, !store.isReading, !store.isRefused, store.wasOpened, directory.tasks?.isReading != true else { return [] }
+        var found: [String] = []
+        let last = await server.last
+        for (key, number) in returned {
+            if store.tasksFailure == nil, last[tasksPath] ?? 0 <= number { found.append("the tasks of \(key) are not asked for") }
+            if store.mentionsFailure == nil, last[mentionsPath] ?? 0 <= number { found.append("the mentions of \(key) are not asked for") }
+        }
+        return found
+    }
+
     /// The machine may be slow: only what stays is wrong.
     private func check() async {
-        for _ in 0..<40 where !forbidden().isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
-        let found = forbidden()
+        for _ in 0..<40 {
+            guard await !(forbidden() + forgotten()).isEmpty else { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let found = await forbidden() + forgotten()
         #expect(found.isEmpty, "\(found) \(text)")
     }
 
     private func release(_ path: String? = nil) async {
         let before = await server.asked
         let isOlderPage = store?.loadingMore == true
+        let (isReading, shown) = (store?.isReading == true, Set((store?.tasks ?? []).map(\.projectKey)))
         guard let gone = await server.release(pick(1000), path) else { return }
         log.append("\(gone.path.replacingOccurrences(of: base, with: "")) \(gone.status)")
         await quiet()
@@ -1617,9 +1672,19 @@ private final class WorkChaos {
         guard gone.person == person, let store else { return }
         if gone.isOfWorkspace {
             note([""], before)
+            (refusedRows, relisted, returned) = ([:], [:], [:])
             (refusedNumber, refusedRound) = (max(refusedNumber, gone.number), max(refusedRound, gone.round))
         }
-        if let project = gone.refusedProject { note([project], before) }
+        if let project = gone.refusedProject {
+            note([project], before)
+            (relisted[project], returned[project]) = (nil, nil)
+            if isReading || shown.contains(project) { refusedRows[project] = before }
+        } else if let project = gone.admittedProject, let refused = refusedRows[project], gone.number > refused {
+            (refusedRows[project], returned[project]) = (nil, relisted[project] ?? before)
+        }
+        for (project, refused) in refusedRows where relisted[project] == nil && gone.number > refused && gone.lists(project) {
+            relisted[project] = before
+        }
         guard gone.visit == visit else { return }
         // A read of "My work" was let in, and all refusals are of older questions: nobody is left with "not found".
         if gone.status == 200, gone.number > givenUpNumber, gone.round > refusedRound,

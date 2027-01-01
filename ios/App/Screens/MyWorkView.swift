@@ -229,7 +229,7 @@ struct MyWorkView: View {
         _ title: LocalizedStringKey, failure: LocalizedStringKey, isFailed: Bool, retry: @escaping () -> Void
     ) -> some View {
         ZStack(alignment: .leading) {
-            header(title).lineLimit(1).opacity(isFailed ? 0 : 1).accessibilityHidden(isFailed)
+            header(title).lineLimit(1).minimumScaleFactor(0.6).opacity(isFailed ? 0 : 1).accessibilityHidden(isFailed)
             HStack(spacing: 12) {
                 ViewThatFits(in: .horizontal) {
                     Text(failure).lineLimit(1)

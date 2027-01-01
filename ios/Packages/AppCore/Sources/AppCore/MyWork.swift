@@ -128,11 +128,10 @@ public final class MyWorkStore {
     /// When the last read of each half was asked for.
     @ObservationIgnored private var tasksOut = 0
     @ObservationIgnored private var mentionsOut = 0
-    /// When a loss last cut the rows, and whether the read that was out then has to be followed by another one.
-    @ObservationIgnored private var tasksCutAt = 0
-    @ObservationIgnored private var mentionsCutAt = 0
-    @ObservationIgnored private var tasksOwed = false
-    @ObservationIgnored private var mentionsOwed = false
+    /// Since when each half owes a read: a loss has cut its rows, or the reader is back in a project. Only the answer to a
+    /// question asked later settles it, or the failure of one, which the screen shows.
+    @ObservationIgnored private var tasksDue: Int?
+    @ObservationIgnored private var mentionsDue: Int?
     /// The losses whose projects are being read: what they have cut is asked for after that (`holdCut`).
     @ObservationIgnored private var cutHolds = 0
     @ObservationIgnored private var mentionsRun: Task<Void, Never>?
@@ -226,6 +225,7 @@ public final class MyWorkStore {
                 guard let self else { return }
                 self.tasksWanted = false
                 await self.performTasks()
+                if self.tasksDue != nil, self.mayReadDue { self.tasksWanted = true }
             } while self?.tasksWanted == true
             self?.tasksRun = nil
         }
@@ -265,6 +265,7 @@ public final class MyWorkStore {
                 } else {
                     break
                 }
+                if self.mentionsDue != nil, self.mayReadDue { self.mentionsWanted = true }
             }
             self?.mentionsRun = nil
             self?.changedMessages = [:]
@@ -320,8 +321,7 @@ public final class MyWorkStore {
 
     /// The directory's lists, asked for at [askedAt], have come, the last of them at [answeredAt]: these are all the
     /// projects the reader is in and all the channels there are. Rows of others go, unless they were asked for later.
-    /// [bringsProjects]: the reader is in one again, or in a new one, and no event may have told.
-    func listed(projects: Set<String>, channels: Set<String>, askedAt: Int, answeredAt: Int, bringsProjects: Bool = false) {
+    func listed(projects: Set<String>, channels: Set<String>, askedAt: Int, answeredAt: Int) {
         let projects = Set(projects.map { $0.uppercased() })
         let channels = Set(channels.map { $0.lowercased() })
         // What the lists before lacked was lost then, also if it is back by now.
@@ -331,11 +331,7 @@ public final class MyWorkStore {
         }
         listing = (projects, channels, answeredAt)
         listedAskedAt = askedAt
-        guard isRefused, askedAt > refusalAskedAt else {
-            takeLost()
-            if bringsProjects { refreshIfOpened() }
-            return
-        }
+        guard isRefused, askedAt > refusalAskedAt else { return takeLost() }
         // The reader is in the workspace, after all. A read here that fails now has failed for a reason of its own.
         isRefused = false
         if opened { refresh() }
@@ -353,22 +349,29 @@ public final class MyWorkStore {
     }
 
     /// The project (uppercased key) is lost or asked about anew, by an event or by a refusal. Said again it changes
-    /// nothing, unless there are new rows that may be of it. Without [rereads] the caller calls `readCut`.
+    /// nothing, unless there are new rows that may be of it. Without [rereads] the caller calls `readDue`.
     func projectLost(_ projectKey: String, rereads: Bool = true) {
         lostProjects[projectKey.uppercased()] = SavedOrder.next()
         takeLost(rereads: rereads)
     }
 
-    /// Asks again what the loss of a project has cut. A read that is out does it: if it was asked before the loss it asks
-    /// once more by itself, also when it fails. Not so an older page.
-    func readCut() {
-        guard cutHolds == 0 else { return }
-        if tasksAreCut {
-            if tasksRun == nil { readTasks() } else { tasksOwed = tasksOut < tasksCutAt }
-        }
-        if mentionsAreCut {
-            if mentionsRun == nil || loadingMore { readMentions() } else { mentionsOwed = mentionsOut < mentionsCutAt }
-        }
+    /// Asks what is owed. A half that is being read does so by itself when that read has ended and settled nothing.
+    func readDue() {
+        guard mayReadDue else { return }
+        if tasksDue != nil, tasksRun == nil { readTasks() }
+        if mentionsDue != nil, mentionsRun == nil { readMentions() }
+    }
+
+    private var mayReadDue: Bool { cutHolds == 0 && isLive }
+
+    /// The reader is in a project again, or in a new one: both halves may have more of it. The caller calls `readDue`.
+    /// [afterDoubt]: it was never closed. A half that has failed since the doubt is the reader's to repeat then.
+    func projectBack(afterDoubt: Bool) {
+        guard opened else { return }
+        asksAfterRefusal = true
+        let now = SavedOrder.next()
+        if !afterDoubt || tasksFailure == nil || tasksRun != nil { tasksDue = now }
+        if !afterDoubt || mentionsFailure == nil || mentionsRun != nil { mentionsDue = now }
     }
 
     /// A project is lost, and its own reads are out: they may refuse it once more. Until `endHold` an answer here that lacks
@@ -377,7 +380,7 @@ public final class MyWorkStore {
 
     func endHold() {
         cutHolds -= 1
-        readCut()
+        readDue()
     }
 
     func taskLost(_ taskKey: String) {
@@ -401,15 +404,15 @@ public final class MyWorkStore {
         if let rows = tasks {
             let left = rows.filter { !isLost($0, since: tasksAskedAt) }
             if left.count < rows.count {
-                (tasks, tasksAreCut, tasksCutAt) = (left, true, SavedOrder.next())
-                if rereads { readTasks() }
+                (tasks, tasksAreCut) = (left, true)
+                if rereads { readTasks() } else { tasksDue = SavedOrder.next() }
             }
         }
         if let rows = mentions {
             let left = rows.filter { !isLost($0, since: mentionsAskedAt[$0.id] ?? 0) }
             if left.count < rows.count {
-                (mentions, mentionsAreCut, mentionsCutAt) = (left, true, SavedOrder.next())
-                if rereads { readMentions() }
+                (mentions, mentionsAreCut) = (left, true)
+                if rereads { readMentions() } else { mentionsDue = SavedOrder.next() }
             }
         }
     }
@@ -442,6 +445,7 @@ public final class MyWorkStore {
         mentions = nil
         mentionsFailure = nil
         mentionsAreCut = false
+        (tasksDue, mentionsDue) = (nil, nil)
         mentionsAskedAt = [:]
         nextCursor = nil
         pages = 0
@@ -513,12 +517,13 @@ public final class MyWorkStore {
     private func performTasks() async {
         guard isLive else { return }
         let askedAt = SavedOrder.next()
-        (tasksOut, tasksOwed) = (askedAt, false)
+        tasksOut = askedAt
         let (client, slug) = (ticket.client, workspaceSlug)
         let result = await ask(askedAt: askedAt, by: clock.now + Self.limit) {
             try await client.taskListMine(path: .init(slug: slug)).ok.body.json.map { MyTask($0) }
         }
         guard isHeard(result, askedAt: askedAt) else { return }
+        if let due = tasksDue, askedAt > due { tasksDue = nil }
         switch result {
         case .success(let answer):
             guard askedAt > refusedAt else {
@@ -527,8 +532,8 @@ public final class MyWorkStore {
             }
             let kept = answer.filter { !isLost($0, since: askedAt) }
             // Something was lost after the question: whether it is back is for a later answer to say.
-            tasksAreCut = kept.count < answer.count
-            if tasksAreCut, cutHolds == 0 { tasksWanted = true }
+            if kept.count < answer.count { tasksDue = SavedOrder.next() }
+            tasksAreCut = tasksDue != nil
             tasksAskedAt = askedAt
             var seen: Set<String> = []
             tasks = kept.filter { seen.insert($0.id).inserted }
@@ -541,7 +546,6 @@ public final class MyWorkStore {
             if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
             guard !isRefused, askedAt > refusedAt else { return }
             tasksFailure = TaskFailure(error)
-            if tasksOwed { tasksWanted = true }
         }
     }
 
@@ -566,8 +570,7 @@ public final class MyWorkStore {
         var kept: [MyMention] = []
         for item in items {
             if isLost(item, since: askedAt) {
-                mentionsAreCut = true
-                if cutHolds == 0 { mentionsWanted = true }
+                (mentionsAreCut, mentionsDue) = (true, SavedOrder.next())
                 continue
             }
             if let change = changedMessages[item.messageID.lowercased()], change.at > askedAt {
@@ -580,10 +583,14 @@ public final class MyWorkStore {
         return kept
     }
 
+    private func settleMentions(_ askedAt: Int) {
+        if let due = mentionsDue, askedAt > due { mentionsDue = nil }
+    }
+
     private func performMentions() async {
         guard isLive else { return }
         let askedAt = SavedOrder.next()
-        (mentionsOut, mentionsOwed) = (askedAt, false)
+        mentionsOut = askedAt
         var rows: [MyMention] = []
         var seen: Set<String> = []
         var cursor: String?
@@ -592,6 +599,7 @@ public final class MyWorkStore {
         repeat {
             let result = await page(after: cursor, askedAt: askedAt, by: end)
             guard isHeard(result, askedAt: askedAt) else { return }
+            if case .failure = result { settleMentions(askedAt) }
             switch result {
             case .success(let page):
                 guard isCurrentQuestion(askedAt) else {
@@ -605,11 +613,11 @@ public final class MyWorkStore {
                 if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
                 guard !isRefused, isCurrentQuestion(askedAt) else { return }
                 mentionsFailure = TaskFailure(error)
-                if mentionsOwed { mentionsWanted = true }
                 return
             }
         } while read < pages && cursor != nil
-        (mentionsAreCut, mentionsAskedAt) = (false, [:])
+        settleMentions(askedAt)
+        (mentionsAreCut, mentionsAskedAt) = (mentionsDue != nil, [:])
         mentions = kept(rows, askedAt: askedAt)
         nextCursor = cursor
         pages = read
