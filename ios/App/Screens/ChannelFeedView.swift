@@ -200,7 +200,9 @@ private struct FeedContent: View {
                 .accessibilityHidden(true)
         }
         .overlay {
-            if feed.isClosed {
+            if feed.isClosed, directory.isRefused {
+                WorkspaceRefusedView { retryClosed() }
+            } else if feed.isClosed {
                 ContentUnavailableView {
                     Label("This channel is not available to you.", systemImage: "lock")
                 } actions: {

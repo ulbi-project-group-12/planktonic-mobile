@@ -28,7 +28,8 @@ struct NewMessageSheet: View {
                 .safeAreaInset(edge: .bottom) { footer }
         }
         .interactiveDismissDisabled(!model.canClose)
-        .task { await model.load() }
+        // Also when the workspace is back after a refusal: the people have gone with it, and the ticks stay.
+        .task(id: model.isRefused) { if !model.isRefused { await model.load() } }
         // However the sheet goes, its late answer opens nothing.
         .onDisappear { model.close() }
         .onChange(of: model.notices, initial: true) { before, notices in
@@ -41,7 +42,9 @@ struct NewMessageSheet: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let people = model.people {
+        if model.isRefused {
+            WorkspaceRefusedView { Task { await model.reopen() } }
+        } else if let people = model.people {
             if people.isEmpty {
                 Text("There is no one else in this workspace yet.")
                     .foregroundStyle(.secondary)

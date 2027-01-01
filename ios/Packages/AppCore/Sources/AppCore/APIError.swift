@@ -5,6 +5,7 @@ import OpenAPIRuntime
 /// An error answer of the api, read once for every route: the status and the fields of the error
 /// body (packages/contracts/src/errors) that the app acts on.
 public struct APIError: Error, Equatable, Sendable {
+    /// 502 for a 403 or 404 without a `code`, see `init(status:body:retryAfterHeader:)`.
     public let status: Int
     /// The body's `code`, e.g. `auth.email_taken`.
     public let code: String?
@@ -53,10 +54,15 @@ public struct APIError: Error, Equatable, Sendable {
     /// Reads [body] leniently: any JSON object, any missing field. A body that is not JSON keeps
     /// only the status. [retryAfterHeader] is the `Retry-After` header, used when the body names no
     /// wait; only its seconds form is read, the one the api sends.
+    ///
+    /// Every error of our api has a code (UL-452). A 403 or 404 without one is from a proxy or a deploy, which knows nothing
+    /// of the reader's access nor of what was made: it is a bad gateway, for every request alike.
     public init(status: Int, body: Data, retryAfterHeader: String? = nil) {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         let header = retryAfterHeader.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         let wait = [Self.retryAfter(json), header].compactMap { $0 }.first { $0.isFinite && $0 > 0 }
+        let isOfApi = (json["code"] as? String)?.isEmpty == false
+        let status = [403, 404].contains(status) && !isOfApi ? 502 : status
         self.init(status: status, json: json, retryAfter: wait, conflictBody: status == 409 ? body : nil)
     }
 

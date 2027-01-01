@@ -368,6 +368,8 @@ public final class ForwardMessage: Identifiable {
     /// Public channels were left out because the source is not public.
     public var hidesPublic: Bool { offered.hidesPublic }
 
+    public var isRefused: Bool { directory.isRefused }
+
     /// The lists of the workspace have not been read yet.
     public var loadingTargets: Bool { !directory.hasLists(ticket) }
 
@@ -442,11 +444,15 @@ public final class ForwardMessage: Identifiable {
         _ note: String, to target: String, key: String, by deadline: ContinuousClock.Instant
     ) async throws -> Copy {
         let (client, channelID, messageID) = (ticket.client, feed.channelID, message.id)
+        // It can wait for a new token, and the workspace be refused meanwhile. The sheet keeps the note.
+        let mayLeave = { @MainActor @Sendable [directory] in !directory.isInRefusedWorkspace(target) }
         return try await bounded(by: deadline) {
-            let copy = try await client.messagesForward(
-                path: .init(channelId: channelID, messageId: messageID),
-                body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
-            ).created.body.json
+            let copy = try await Departure.$mayLeave.withValue(mayLeave) {
+                try await client.messagesForward(
+                    path: .init(channelId: channelID, messageId: messageID),
+                    body: .json(.init(clientMsgId: key, note: note, targetChannelId: target))
+                ).created.body.json
+            }
             return Copy(channelID: copy.channelId, messageID: copy.id, seq: Int64(copy.seq))
         }
     }

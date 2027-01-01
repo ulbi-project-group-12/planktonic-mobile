@@ -214,7 +214,7 @@ private struct ChannelTransport: ClientTransport {
         default:
             var response = HTTPResponse(status: .init(code: status))
             response.headerFields[.contentType] = "application/json"
-            return (response, HTTPBody(Data(answer.utf8)))
+            return (response, HTTPBody(Data(asOfApi(status, answer).utf8)))
         }
     }
 }

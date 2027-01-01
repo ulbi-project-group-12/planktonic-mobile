@@ -57,7 +57,9 @@ private struct MessageSearchContent: View {
     }
 
     @ViewBuilder private var content: some View {
-        if search.query.isEmpty {
+        if directory.isRefused {
+            WorkspaceRefusedView { Task { await directory.reload() } }
+        } else if search.query.isEmpty {
             Text("Type a query in the search field and press Enter.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -238,68 +240,92 @@ private struct SearchFiltersSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Picker("Project", selection: projectSelection) {
-                        Text("Any project").tag(nil as String?)
-                        ForEach(directory.chatProjects) { project in
-                            Text(verbatim: project.name).tag(project.id as String?)
-                        }
+            form
+                .modifier(RefusedCover(directory: directory))
+                .navigationTitle("Search filters")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
                     }
-                    Picker("Channel", selection: $draft.channelID) {
-                        Text(draft.projectID == nil ? "Choose a project first" : "Any channel")
-                            .tag(nil as String?)
-                        ForEach(channels) { channel in
-                            Text(verbatim: "# \(channel.name)").tag(channel.id as String?)
-                        }
-                    }
-                    .disabled(draft.projectID == nil)
-                    NavigationLink {
-                        AuthorFilterPicker(search: search, selection: $draft.authorID)
-                    } label: {
-                        LabeledContent("Author") {
-                            if let author = search.members.first(where: { $0.id == draft.authorID }) {
-                                Text(verbatim: author.name)
-                            } else if draft.authorID != nil {
-                                Text("Member")
-                            } else {
-                                Text("Anyone")
-                            }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            search.applyFilters(draft)
+                            dismiss()
                         }
                     }
                 }
-                Section {
-                    OptionalDatePicker(title: "From date", clearLabel: "Clear the from date", date: $draft.from)
-                    OptionalDatePicker(title: "To date", clearLabel: "Clear the to date", date: $draft.to)
+                .task {
+                    _ = search.loadMembers()
                 }
-                if !draft.isEmpty {
-                    Section {
-                        Button("Reset filters") { draft = SearchFilters() }
-                    }
+                // A project or channel lost while the sheet is open must not come back with Done.
+                .onChange(of: directory.searchOffer, initial: true) { _, offer in
+                    // Of a refused workspace nothing is on offer, and what was picked waits for it.
+                    if let offer { draft.keep(within: offer) }
                 }
-            }
-            .navigationTitle("Search filters")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        search.applyFilters(draft)
-                        dismiss()
-                    }
-                }
-            }
-            .task {
-                _ = search.loadMembers()
-            }
-            // A project or channel lost while the sheet is open must not come back with Done.
-            .onChange(of: directory.searchableChannels, initial: true) { _, available in
-                draft.keep(within: available)
-            }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                Picker("Project", selection: projectSelection) {
+                    Text("Any project").tag(nil as String?)
+                    ForEach(directory.chatProjects) { project in
+                        Text(verbatim: project.name).tag(project.id as String?)
+                    }
+                }
+                Picker("Channel", selection: $draft.channelID) {
+                    Text(draft.projectID == nil ? "Choose a project first" : "Any channel")
+                        .tag(nil as String?)
+                    ForEach(channels) { channel in
+                        Text(verbatim: "# \(channel.name)").tag(channel.id as String?)
+                    }
+                }
+                .disabled(draft.projectID == nil)
+                NavigationLink {
+                    AuthorFilterPicker(search: search, selection: $draft.authorID)
+                        .modifier(RefusedCover(directory: directory))
+                } label: {
+                    LabeledContent("Author") {
+                        if let author = search.members.first(where: { $0.id == draft.authorID }) {
+                            Text(verbatim: author.name)
+                        } else if draft.authorID != nil {
+                            Text("Member")
+                        } else {
+                            Text("Anyone")
+                        }
+                    }
+                }
+            }
+            Section {
+                OptionalDatePicker(title: "From date", clearLabel: "Clear the from date", date: $draft.from)
+                OptionalDatePicker(title: "To date", clearLabel: "Clear the to date", date: $draft.to)
+            }
+            if !draft.isEmpty {
+                Section {
+                    Button("Reset filters") { draft = SearchFilters() }
+                }
+            }
+        }
+    }
+}
+
+/// The refused workspace over a screen of the filter sheet, which stays under it with what was picked.
+private struct RefusedCover: ViewModifier {
+    let directory: ChannelDirectory
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityHidden(directory.isRefused)
+            .overlay {
+                if directory.isRefused {
+                    WorkspaceRefusedView { Task { await directory.reload() } }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(.systemGroupedBackground))
+                }
+            }
     }
 }
 

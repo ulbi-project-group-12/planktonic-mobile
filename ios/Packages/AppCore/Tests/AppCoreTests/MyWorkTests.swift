@@ -373,7 +373,7 @@ struct MyWorkTests {
             $0.mentions = (200, pageJSON([mentionJSON(1)]))
         }
         await store.refresh().value
-        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.mentions?.count == 1)
     }
 
     @Test func aSuccessAloneBringsTheOtherHalfBack() async throws {
@@ -386,7 +386,11 @@ struct MyWorkTests {
         await world.server.update { $0.tasks = (200, json(taskJSON("WEB", 1))) }
         await world.taskEvent()
         #expect(await until { !store.isReading })
-        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.mentions?.count == 1)
+        // The mentions stand under the names of their channels, and only the lists bring those back (UL-1099).
+        #expect(store.shownMentions?.isEmpty == true)
+        #expect(await world.directory.load(workspace: "team"))
+        #expect(await until { !store.isReading && store.shownMentions?.count == 1 })
     }
 
     @Test func anAnswerAskedBeforeTheRefusalBringsNothing() async throws {
@@ -417,7 +421,7 @@ struct MyWorkTests {
         await gate.release.raise()
         await mentions.value
         #expect(await until { !store.isReading })
-        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.mentions?.count == 1)
         #expect(await world.reads(tasksPath) == 2)
         #expect(await world.reads(mentionsPath) == 2)
         // An old one of the lists is no answer to these reads: it is asked about each time.
@@ -559,7 +563,7 @@ struct MyWorkTests {
     @Test func aProjectWhoseChannelListIsNotFoundTakesItsTasks() async throws {
         let world = WorkWorld()
         let store = try await world.opened()
-        let gone = refusal(404)
+        let gone = (404, #"{"statusCode":404,"code":"project.not_found","message":"No"}"#)
         await world.server.update {
             $0.others["\(base)/projects/WEB/channels"] = gone
             $0.tasks = (503, "{}")
@@ -657,7 +661,7 @@ struct MyWorkTests {
         #expect(projects.isRefused && projects.rows("WEB") == nil)
         await store.refresh().value
         #expect(!projects.isRefused)
-        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.mentions?.count == 1)
     }
 
     /// Every read of the workspace fails, and that of [what] with [no].
@@ -1154,7 +1158,7 @@ struct MyWorkTests {
         }
         _ = await load.value
         #expect(await until { !store.isReading })
-        #expect(!store.isRefused && store.tasks?.count == 3 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 3 && store.mentions?.count == 1)
     }
 
     /// Another list failed, and five seconds later the load has given up.
@@ -1207,7 +1211,7 @@ struct MyWorkTests {
         await second.release.raise()
         await held.value
         #expect(await until { !store.isReading })
-        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.mentions?.count == 1)
     }
 
     /// The same with an older page as the later read.
@@ -1234,7 +1238,7 @@ struct MyWorkTests {
         await held.value
         #expect(await until { !store.isReading })
         #expect(!store.isRefused && !store.loadingMore)
-        #expect(store.tasks?.count == 1 && store.shownMentions?.count == 1)
+        #expect(store.tasks?.count == 1 && store.mentions?.count == 1)
     }
 
     /// The lists let the reader in again. That "My work" cannot be read has a reason of its own then.
@@ -1271,7 +1275,7 @@ struct MyWorkTests {
         await gate.release.raise()
         await held.value
         #expect(await until { !store.isReading })
-        #expect(!store.isRefused && store.tasks?.count == 1 && store.shownMentions?.count == 1)
+        #expect(!store.isRefused && store.tasks?.count == 1 && store.mentions?.count == 1)
     }
 
     @Test(arguments: ["message:deleted", "thread:reply:deleted"], [false, true])
@@ -1586,8 +1590,8 @@ private final class WorkChaos {
         guard directory.listsAnswered(after: seenLists), store === directory.tasks?.myWork else { return }
         while directory.listsAnswered(after: seenLists) { seenLists += 1 }
         // The channels of a project can be not found after the project list has named it.
-        let keys = directory.projects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
-        let ids = directory.filterChannels.values.joined().map(\.id)
+        let keys = directory.listedProjects.filter { $0.canCreateChannel && $0.channelsAreRead }.map(\.key)
+        let ids = directory.listedChannels.values.joined().map(\.id)
         note(["API", "WEB"].filter { !keys.contains($0) } + [channel, other, third].filter { !ids.contains($0) }, before)
     }
 

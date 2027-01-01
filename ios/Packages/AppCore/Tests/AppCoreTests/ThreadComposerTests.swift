@@ -213,6 +213,9 @@ private struct ReplyWorld {
                 return (200, #"{"messages":[\#(root)\#(wireRoot(otherRootID, seq: 2))],"hasMore":false}"#)
             }
             if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
+            if path == "/api/workspaces/team" {
+                return (200, #"{"id":"0190f5c4-0000-7000-8000-0000000000f1","name":"team","slug":"team","role":"MEMBER","canCreateProject":false}"#)
+            }
             if path == "/api/workspaces/team/projects" {
                 return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
             }

@@ -90,7 +90,9 @@ public final class ChannelAbout: Identifiable {
     /// The server refused the channel: nothing of it shows until a later read succeeds.
     public private(set) var isRefused = false
     /// The same, or its feed was refused.
-    public var isUnavailable: Bool { isRefused || directory.isClosed(channelID) }
+    public var isUnavailable: Bool { isRefused || directory.isClosed(channelID) || (members != nil && needsRead) }
+    /// The workspace is open again after a refusal, and who is in the channel has not been read since.
+    public var needsRead: Bool { !directory.isRefused && !directory.maySpeak(askedAt: membersReadAt) }
     /// One change at a time.
     public private(set) var working: Work?
     public private(set) var failure: Failure?
@@ -123,6 +125,8 @@ public final class ChannelAbout: Identifiable {
     private var readAgain = false
     /// `changes` as the newest answer of each list was asked for: tells whether a list knows of a change.
     private var membersAsOf = -1
+    /// When `members` were asked for.
+    private var membersReadAt = 0
     private var invitationsAsOf = -1
 
     /// Nil unless [channelID] is a listed channel of a project. [site]: see `ChannelInviteLink`.
@@ -198,8 +202,11 @@ public final class ChannelAbout: Identifiable {
             let roster = try await ticket.client.channelListMembers(
                 path: .init(slug: path.slug, channelId: path.channel)
             ).ok.body.json
-            guard isUpToDate(asked) else { return false }
-            let show = { [self, asked] in
+            guard isUpToDate(asked), maySpeak(askedAt) else { return false }
+            let show = { [self, asked, askedAt] in
+                // The invitations have no moment of their own: those of before a refusal go, and wait for their read.
+                if !directory.maySpeak(askedAt: membersReadAt) { (invitations, created) = (nil, nil) }
+                membersReadAt = askedAt
                 (loadFailed, isRefused) = (false, false)
                 membersAsOf = asked
                 members = roster.members.map {
@@ -211,7 +218,7 @@ public final class ChannelAbout: Identifiable {
             if isRefused, roster.canInvite { waiting = show } else { show() }
         } catch {
             if MessageFeed.closesChannel(error) { tellFeed(askedAt: askedAt) }
-            guard isUpToDate(asked) else { return false }
+            guard isUpToDate(asked), maySpeak(askedAt) else { return false }
             if [403, 404].contains(error.apiError?.status) { refuse() } else { loadFailed = true }
             return false
         }
@@ -224,7 +231,7 @@ public final class ChannelAbout: Identifiable {
             let list = try await ticket.client.channelListInvites(
                 path: .init(slug: path.slug, channelId: path.channel)
             ).ok.body.json
-            guard isUpToDate(asked) else { return false }
+            guard isUpToDate(asked), maySpeak(askedAt) else { return false }
             waiting?()
             invitationsFailed = false
             invitationsAsOf = asked
@@ -236,7 +243,7 @@ public final class ChannelAbout: Identifiable {
             if let made = created, !list.contains(where: { $0.id == made.id }) { created = nil }
         } catch {
             if MessageFeed.saysChannelNotFound(error) { tellFeed(askedAt: askedAt) }
-            guard isUpToDate(asked) else { return false }
+            guard isUpToDate(asked), maySpeak(askedAt) else { return false }
             if error.apiError?.status != 404 { waiting?() }
             switch error.apiError?.status {
             case 403:
@@ -251,6 +258,13 @@ public final class ChannelAbout: Identifiable {
 
     /// False drops the answer. What was changed meanwhile is asked for again by whoever changed it.
     private func isUpToDate(_ asked: Int) -> Bool { isLive && asked == changes }
+
+    /// False drops an answer of before the workspace was refused. Open again, it is asked for once more, here or by the screen.
+    private func maySpeak(_ askedAt: Int) -> Bool {
+        if directory.maySpeak(askedAt: askedAt) { return true }
+        if !directory.isRefused { readAgain = true }
+        return false
+    }
 
     /// The reader is no admin now.
     private func dropRights() {

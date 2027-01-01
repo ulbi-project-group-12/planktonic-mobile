@@ -255,7 +255,7 @@ private actor Server: ClientTransport {
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
         for (name, value) in headers { response.headerFields[name] = value }
-        return (response, HTTPBody(Data(answer.utf8)))
+        return (response, HTTPBody(Data(asOfApi(status, answer).utf8)))
     }
 }
 

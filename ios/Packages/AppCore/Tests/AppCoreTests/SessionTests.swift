@@ -6,6 +6,17 @@ import Testing
 
 @testable import AppCore
 
+/// As the api's own filter (UL-452): each of its errors has a code, the general one of the status if no other. A body that is
+/// not JSON is of somebody else, a proxy, and stays.
+func asOfApi(_ status: Int, _ body: String) -> String {
+    let general = [403: "access.forbidden", 404: "resource.not_found"]
+    guard let code = general[status],
+        var json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any], json["code"] == nil
+    else { return body }
+    json["code"] = code
+    return (try? JSONSerialization.data(withJSONObject: json)).map { String(decoding: $0, as: UTF8.self) } ?? body
+}
+
 /// A server stand-in: answers each request from a handler and records what was sent.
 actor ScriptedTransport: ClientTransport {
     struct Sent: Sendable {
@@ -29,7 +40,8 @@ actor ScriptedTransport: ClientTransport {
 
     /// This server's answer, without recording a request: lets another transport delegate to it.
     func answer(_ path: String, _ authorization: String?, _ body: String) async -> (Int, String) {
-        await handler(path, authorization, body)
+        let (status, answer) = await handler(path, authorization, body)
+        return (status, asOfApi(status, answer))
     }
 
     func send(
@@ -46,7 +58,7 @@ actor ScriptedTransport: ClientTransport {
         let (status, answer) = await handler(path, authorization, text)
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, HTTPBody(Data(answer.utf8)))
+        return (response, HTTPBody(Data(asOfApi(status, answer).utf8)))
     }
 }
 

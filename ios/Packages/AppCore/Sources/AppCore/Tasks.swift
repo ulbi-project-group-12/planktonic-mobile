@@ -227,7 +227,7 @@ public final class TaskStore {
     public private(set) var columns: [String: TaskChoices<TaskColumn>] = [:]
     public private(set) var people: [String: TaskChoices<TaskPerson>] = [:]
     /// The server refused the workspace to some request, and nothing asked later has let the reader in.
-    public var isRefused: Bool { unsaved.workspaceClosure != nil }
+    public var isRefused: Bool { unsaved.workspace.closure != nil }
     /// The saves that run or failed, and what is typed (`TaskEditing.swift`). It was there before this
     /// store and stays after it.
     let unsaved: UnsavedTasks
@@ -242,9 +242,7 @@ public final class TaskStore {
     @ObservationIgnored private var epochs: [String: Int] = [:]
     /// The same for all of them: how often the workspace was refused.
     @ObservationIgnored private var refusals = 0
-    /// When the newest question was asked whose answer let the reader into the workspace.
-    @ObservationIgnored private var admittedAt = 0
-    /// The same for each project, by its own reads.
+    /// When the newest question was asked whose answer let the reader into each project, by its own reads.
     @ObservationIgnored private var readAt: [String: Int] = [:]
     /// The same for its list alone.
     @ObservationIgnored private(set) var listReadAt: [String: Int] = [:]
@@ -275,7 +273,9 @@ public final class TaskStore {
         workspaceSlug = ticket.slug
         myWork = MyWorkStore(directory: directory, ticket: ticket)
         unsaved.store = self
-        myWork.onRefused = { [weak self] askedAt in self?.close(askedAt: askedAt) }
+        myWork.onRefused = { [weak directory] askedAt in
+            directory?.workspaceRefused(to: ticket, askedAt: askedAt, by: .myWork)
+        }
         myWork.onLetIn = { [weak self] askedAt in self?.letIn(askedAt: askedAt) }
     }
 
@@ -361,23 +361,24 @@ public final class TaskStore {
 
     /// The server refused the workspace to a request asked for at [askedAt]: to the lists, or to any other read of it.
     func workspaceRefused(askedAt: Int) {
-        close(askedAt: askedAt)
-        myWork.listsRefused(askedAt: askedAt)
+        guard isLive else { return }
+        workspaceRefused(unsaved.workspace.refuse(askedAt: askedAt), askedAt: askedAt)
+    }
+
+    /// The same, already judged. "My work" has closed itself when it was the one that heard it.
+    func workspaceRefused(_ word: WorkspaceAccess.Word, askedAt: Int, byMyWork: Bool = false) {
+        guard isLive else { return }
+        close(word)
+        if !byMyWork { myWork.listsRefused(askedAt: askedAt) }
     }
 
     /// Nothing of the workspace shows until a read that is asked for from now on succeeds.
-    private func close(askedAt: Int) {
-        guard isLive else { return }
-        guard askedAt > admittedAt else {
+    private func close(_ word: WorkspaceAccess.Word) {
+        guard case .new(let wasRefused) = word else {
             // The reader was let in later. What is shown stays, unless the reads say otherwise.
-            if !isRefused { readOpen() }
+            if case .outdated = word, !isRefused { readOpen() }
             return
         }
-        let known = unsaved.workspaceClosure
-        let wasRefused = known != nil
-        // The other lists of one load, all of them refused, or the late word of an older question.
-        if let known, askedAt <= known.askedAt { return }
-        unsaved.workspaceClosure = .init(askedAt: askedAt, reason: .workspaceGone)
         refusals += 1
         refuseEdits { _ in true }
         lists = lists.mapValues { _ in ProjectList() }
@@ -396,9 +397,7 @@ public final class TaskStore {
     /// what is open is read then, as a read since may have failed for a reason of its own.
     @discardableResult
     private func letIn(askedAt: Int) -> Bool {
-        admittedAt = max(admittedAt, askedAt)
-        guard let known = unsaved.workspaceClosure, askedAt > known.heardAt else { return false }
-        unsaved.workspaceClosure = nil
+        guard unsaved.workspace.letIn(askedAt: askedAt) else { return false }
         unsaved.ledger.rereadRefused()
         for project in Set(lists.keys).union(shownRoutes.map(\.projectKey)) { readMissing(of: project) }
         return true
@@ -451,7 +450,11 @@ public final class TaskStore {
     func refusedLate(_ projectKey: String, _ failure: TaskFailure, askedAt: Int) {
         guard isLive, failure.isLoss, failure != .taskGone, !isOutdated(projectKey, askedAt: askedAt) else { return }
         guard block(of: projectKey) != nil else { return projectRefused(projectKey, failure, askedAt: askedAt) }
-        unsaved.shut(projectKey, reason: failure, askedAt: askedAt)
+        guard unsaved.shut(projectKey, reason: failure, askedAt: askedAt) else { return }
+        // A read that is out was asked before this was heard: it does not take it back. The card asks for the pickers anew.
+        epochs[projectKey, default: 0] += 1
+        columns[projectKey] = refusedAgain(columns[projectKey], projectKey)
+        people[projectKey] = refusedAgain(people[projectKey], projectKey)
     }
 
     /// Whether the reader was let into the project by an answer to a question asked after [askedAt].
@@ -801,6 +804,12 @@ public final class TaskStore {
         if isLive, lists[projectKey] != nil { wanted.insert(.list(projectKey)) }
     }
 
+    /// The same of a card that shows nothing, not even a reason: nobody else would ask.
+    private func askAgain(_ route: TaskRoute) {
+        guard isLive, isShown(route), let card = cards[route.taskKey], card.item == nil, card.failure == nil else { return }
+        wanted.insert(.card(route))
+    }
+
     /// The project can be read: what its cards were refused before says nothing now. The shown ones are
     /// read again.
     private func forgetRefusals(_ projectKey: String) {
@@ -822,7 +831,7 @@ public final class TaskStore {
             let answer = try await client.taskGetByKey(
                 path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey)
             ).ok.body.json
-            guard isSame(route.projectKey, epoch) else { return }
+            guard isSame(route.projectKey, epoch) else { return askAgain(route) }
             // A save found the task gone after the question: the shown card is asked again already.
             guard taskLosses[route.taskKey, default: 0] <= losses else { return }
             // It can be older than the answer to a save that went out after it was asked.
@@ -843,7 +852,17 @@ public final class TaskStore {
             letIn(to: route.projectKey, askedAt: askedAt)
             if isShown(route) { readMissingChoices(route.projectKey) }
         } catch {
-            guard isSame(route.projectKey, epoch) else { return refusedLate(route.projectKey, TaskFailure(error), askedAt: askedAt) }
+            guard isSame(route.projectKey, epoch) else {
+                let failure = TaskFailure(error)
+                refusedLate(route.projectKey, failure, askedAt: askedAt)
+                // Asked again after a refusal, the card and the list would drop each other's answers without end.
+                // Not so when the project was let in since: this is the older news.
+                guard failure.isLoss, failure != .taskGone, !isOutdated(route.projectKey, askedAt: askedAt) else {
+                    return askAgain(route)
+                }
+                if cards[route.taskKey]?.item == nil, cards[route.taskKey]?.failure == nil { cards[route.taskKey]?.failure = failure }
+                return
+            }
             switch TaskFailure(error) {
             case let failure where failure.isLoss && failure != .taskGone && isOutdated(route.projectKey, askedAt: askedAt):
                 wanted.insert(.card(route))

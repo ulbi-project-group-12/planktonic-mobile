@@ -196,7 +196,7 @@ private actor ReactionServer: ClientTransport {
         let (status, text) = try result.get()
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, HTTPBody(Data(text.utf8)))
+        return (response, HTTPBody(Data(asOfApi(status, text).utf8)))
     }
 }
 

@@ -124,7 +124,9 @@ struct ForwardSheet: View {
         }
         if shown.isEmpty {
             Section {
-                if model.loadingTargets {
+                if model.isRefused {
+                    Text("Workspace not found").foregroundStyle(.secondary)
+                } else if model.loadingTargets {
                     Text("Loading channels\u{2026}").foregroundStyle(.secondary)
                 } else {
                     Text("No channels or conversations found.").foregroundStyle(.secondary)

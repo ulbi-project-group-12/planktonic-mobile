@@ -327,14 +327,17 @@ actor OutboxServer {
     func makeDirect() { hasDirect = true }
     /// Not in the list any more, though still open to the reader.
     func unlistDirect() { hasDirect = false }
+    /// The same for a channel of a project.
+    private var unlisted: Set<String> = []
+    func list(_ channel: String, _ isListed: Bool) { if isListed { unlisted.remove(channel) } else { unlisted.insert(channel) } }
     func failConversations(_ fails: Bool) { conversationsFail = fails }
     func leave(_ how: Leave) { leave = how }
     func archive(_ channel: String) { archived.insert(channel) }
     func failLists(_ fails: Bool) { listFails = fails }
     func failDetail(_ fails: Bool) { detailFails = fails }
     func answerReads(_ answer: (Int, String)?) { reading = answer }
-    /// The next request whose path contains [part] is answered from the state of now, and the answer travels
-    /// until it is released.
+    /// The next request whose path contains [part], or is it when that ends with "$", is answered from the state of
+    /// now, and the answer travels until it is released.
     func gate(_ part: String) -> (arrived: Flag, release: Flag) {
         let gate = (arrived: Flag(), release: Flag())
         gates.append((part, gate.arrived, gate.release))
@@ -363,7 +366,38 @@ actor OutboxServer {
     func close(_ channel: String) { closed.insert(channel.lowercased()) }
     func open(_ channel: String) { closed.remove(channel.lowercased()) }
     /// The app may write an id either way.
-    private func isClosed(_ channel: String) -> Bool { closed.contains(channel.lowercased()) }
+    private func isClosed(_ channel: String) -> Bool {
+        closed.contains(channel.lowercased()) || refusedWorkspaces.contains(Self.home(of: channel))
+    }
+    /// Workspaces the reader is out of (UL-1099): they are not found, and neither is any channel of them.
+    private var refusedWorkspaces: Set<String> = []
+    func refuse(_ workspace: String) { refusedWorkspaces.insert(workspace) }
+    func admit(_ workspace: String) { refusedWorkspaces.remove(workspace) }
+    func isRefused(_ workspace: String) -> Bool { refusedWorkspaces.contains(workspace) }
+    static func home(of channel: String) -> String { World.channels[channel.lowercased()] ?? "team" }
+    /// Message and reply requests that came for a refused workspace.
+    var strayPosts: Int { strays.count }
+    /// Their keys.
+    private(set) var strays: [String] = []
+    /// Every request, in order.
+    private(set) var lines: [String] = []
+    /// The answers about a whole workspace: the number of the request, the workspace, the list, and whether it was refused.
+    private var words: [(line: Int, workspace: String, list: String, isRefusal: Bool)] = []
+    /// The number of the first request after [line] that says so: a refusal, or the last of three lists that came.
+    func word(on workspace: String, isRefusal: Bool, after line: Int) -> Int? {
+        let said = words.filter { $0.workspace == workspace && $0.line > line && $0.isRefusal == isRefusal }
+        if isRefusal { return said.first?.line }
+        let lists = ["projects", "direct-messages", "group-conversations"].map { list in said.first { $0.list == list }?.line }
+        return lists.contains(nil) ? nil : lists.compactMap { $0 }.min()
+    }
+    /// The next answers to the requests whose line contains the part, before anything else; `always` stay.
+    private var stubs: [(part: String, answer: (Int, String), always: Bool)] = []
+    func stub(_ part: String, _ status: Int, _ body: String, always: Bool = false) { stubs.append((part, (status, body), always)) }
+    static let cancelled = -1
+    func unstub() { stubs = [] }
+    /// One message is found and none is saved, in every workspace that lets the reader in.
+    func answerSearches() { searchesAnswered = true }
+    private var searchesAnswered = false
     /// Still in the lists, though its messages are refused.
     func refuseMessages(_ refuse: Bool, of channel: String) { if refuse { sealed.insert(channel) } else { sealed.remove(channel) } }
     /// Message requests from now on are handled, and their answers travel until `release`.
@@ -415,7 +449,7 @@ actor OutboxServer {
     func send(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
         asked += 1
         stopAtCap(asked, limit: 20_000)
-        guard let index = gates.firstIndex(where: { path.contains($0.part) }) else {
+        guard let index = gates.firstIndex(where: { path.contains($0.part) || path + "$" == $0.part }) else {
             return try await answer(method, path, token, body)
         }
         let gate = gates.remove(at: index)
@@ -442,9 +476,25 @@ actor OutboxServer {
     }
 
     private func answer(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
+        let line = "\(method) \(path)"
+        lines.append(line)
+        if let index = stubs.firstIndex(where: { line.contains($0.part) || line + "$" == $0.part }) {
+            let answer = stubs[index].always ? stubs[index].answer : stubs.remove(at: index).answer
+            // The screen that waited has gone.
+            if answer.0 == Self.cancelled { throw URLError(.cancelled) }
+            return answer
+        }
         let author = token?.hasPrefix("Bearer b") == true ? World.grace : World.ada
         let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
+        if parts.count == 4, method == "GET", !refusedWorkspaces.contains(parts[2]) {
+            words.append((lines.count, parts[2], parts[3], false))
+        }
         switch parts.dropFirst().first {
+        case "workspaces" where parts.count > 2 && refusedWorkspaces.contains(parts[2]):
+            words.append((lines.count, parts[2], parts.last!, true))
+            return (404, #"{"statusCode":404,"code":"workspace.not_found","message":"Not found"}"#)
+        case "workspaces" where parts.count == 3 && method == "GET":
+            return (200, #"{"id":"0190f5c4-0000-7000-8000-0000000000f1","name":"\#(parts[2])","slug":"\#(parts[2])","role":"MEMBER","canCreateProject":false}"#)
         case "auth" where path.hasSuffix("/login"):
             let letter = String(decoding: body, as: UTF8.self).contains("grace") ? "b" : "a"
             return (200, #"{"accessToken":"\#(accessToken ?? letter + "1")","refreshToken":"\#(letter)\#(UUID().uuidString)"}"#)
@@ -492,6 +542,10 @@ actor OutboxServer {
             if detailFails { return Self.unavailable }
             if isClosed(parts[4]) { return Self.missing }
             return (200, #"{"id":"\#(parts[4])","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[]}"#)
+        case "workspaces" where searchesAnswered && parts.last == "saved-messages":
+            return (200, #"{"items":[],"nextCursor":null}"#)
+        case "workspaces" where searchesAnswered && parts.count == 5 && parts[3] == "search":
+            return (200, #"{"items":[{"id":"0190f5c4-0000-7000-9000-c10000000001","seq":"1","channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC","projectKey":"BE"},"author":{"id":"\#(World.grace)","name":"Grace"},"createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"text":"secret","fragments":[]}],"nextCursor":null,"approximate":false}"#)
         case "workspaces" where parts.count == 4 && parts.last == "members":
             return (200, #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#)
         case "workspaces" where parts.last == "direct-messages" && method == "POST":
@@ -506,7 +560,7 @@ actor OutboxServer {
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
         case "workspaces" where path.hasSuffix("/projects/BE/channels"):
-            let listed = World.channels.filter { $0.value == parts[2] && !isClosed($0.key) }.keys.sorted()
+            let listed = World.channels.filter { $0.value == parts[2] && !isClosed($0.key) && !unlisted.contains($0.key) }.keys.sorted()
             let channels = listed.map {
                 #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(archived.contains($0) ? #""2026-12-10T10:00:00.000Z""# : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
             }
@@ -571,6 +625,7 @@ actor OutboxServer {
         struct Request: Decodable { let clientMsgId: String; let body: String }
         let request = try JSONDecoder().decode(Request.self, from: body)
         replyPosts.append((author, channel, root, request.clientMsgId, request.body))
+        if refusedWorkspaces.contains(Self.home(of: channel)) { strays.append(request.clientMsgId) }
         if !replyAnswers.isEmpty { return replyAnswers.removeFirst() }
         let fault = replyFaults.isEmpty ? nil : replyFaults.removeFirst()
         switch fault {
@@ -603,6 +658,7 @@ actor OutboxServer {
         struct Request: Decodable { let clientMsgId: String; let body: String; let attachmentIds: [String]? }
         let request = try JSONDecoder().decode(Request.self, from: body)
         posts.append((author, channel, request.clientMsgId, request.body))
+        if refusedWorkspaces.contains(Self.home(of: channel)) { strays.append(request.clientMsgId) }
         postedFiles.append(request.attachmentIds)
         atOnce += 1
         mostAtOnce = max(mostAtOnce, atOnce)

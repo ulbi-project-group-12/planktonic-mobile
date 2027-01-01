@@ -33,6 +33,9 @@ struct GroupAboutSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await model.load() }
+        .onChange(of: model.needsRead) { _, needsRead in
+            if needsRead { Task { await model.load() } }
+        }
         .onChange(of: model.exit.left || model.exit.isGone, initial: true) { _, over in
             if over { dismiss() }
         }

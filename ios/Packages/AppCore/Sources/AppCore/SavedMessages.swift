@@ -551,6 +551,8 @@ public final class SavedMessagesList {
 
     /// The server refused the workspace to a read asked for at this moment.
     @ObservationIgnored var onRefused: @MainActor (Int) -> Void = { _ in }
+    /// While the workspace is refused nothing is asked for: no answer could show. `workspaceIsBack` asks then.
+    @ObservationIgnored var watch = RefusalWatch()
 
     public var hasMore: Bool { nextCursor != nil }
 
@@ -574,11 +576,16 @@ public final class SavedMessagesList {
     }
 
     private func loadFirst(isAutomatic: Bool = false) async {
-        guard !retired, !mustWait(isAutomatic) else { return }
+        guard !retired else { return }
+        guard !watch.isRefused() else {
+            loadFailure = .workspaceNotFound
+            return
+        }
+        guard !mustWait(isAutomatic) else { return }
         generation += 1
         let started = generation
         let readAt = SavedOrder.next()
-        loading = true
+        (loading, loadingMore) = (true, false)
         defer { if started == generation { loading = false } }
         async let members: Void = loadNames()
         do {
@@ -615,7 +622,8 @@ public final class SavedMessagesList {
         let started = generation
         let readAt = SavedOrder.next()
         loadingMore = true
-        defer { loadingMore = false }
+        // Not of a page that somebody asked for since.
+        defer { if started == generation { loadingMore = false } }
         do {
             let page = try await page(.init(cursor: cursor))
             guard started == generation, !retired else { return }
@@ -684,6 +692,20 @@ public final class SavedMessagesList {
         return true
     }
 
+    /// The server refused the workspace, to whatever request: the same, and an answer on its way is dropped.
+    func workspaceWasRefused() {
+        guard !retired else { return }
+        // Not opened yet, it has nothing to read again.
+        if rows != nil || loading || loadFailure != nil { loadFailure = .workspaceNotFound }
+        generation += 1
+        (rows, nextCursor, loadedPages, names) = (nil, nil, 0, [:])
+        (loading, loadingMore, moreFailed) = (false, false, false)
+    }
+
+    func workspaceIsBack() {
+        if rows == nil, loadFailure != nil { refetch() }
+    }
+
     /// The channel was refused, or can be read again. A read asked for from now on tells whether its rows may show.
     func noteAccess(_ channelID: String, isOpen: Bool) {
         let id = channelID.lowercased()
@@ -740,7 +762,7 @@ public final class SavedMessagesList {
         let pageCount = max(loadedPages, 1)
         // Paging from a cursor of the span being replaced would load the wrong page; the button
         // stays disabled for this short read instead of spending a request that must be dropped.
-        loading = true
+        (loading, loadingMore) = (true, false)
         defer { if started == generation { loading = false } }
         var pages: [Page] = []
         var cursor: String?
@@ -884,10 +906,12 @@ public final class SavedMessagesList {
     }
 
     private func loadNames() async {
+        // It starts beside a page, and the refusal can be heard before it does.
+        guard !watch.isRefused() else { return }
         let askedAt = SavedOrder.next()
         do {
             let members = try await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json
-            guard !retired else { return }
+            guard !retired, watch.maySpeak(askedAt) else { return }
             names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         } catch {
             if ChannelDirectory.isRefusal(error) { onRefused(askedAt) }

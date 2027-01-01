@@ -75,6 +75,11 @@ private actor ChannelServer {
         "GET \(membersPath)": asAdmin,
         "GET \(invitesPath)": nonePending,
         "GET \(base)": (200, "{\(theChannel),\"canManageChannel\":true}"),
+        // The reader is in the workspace: asked before a channel is taken for lost.
+        "GET /api/workspaces/team": (
+            200,
+            #"{"id":"0190f5c4-0000-7000-8000-000000000001","name":"Team","slug":"team","role":"MEMBER","canCreateProject":false}"#
+        ),
         "GET \(workspacesPath)": (
             200,
             #"[{"id":"0190f5c4-0000-7000-8000-000000000001","name":"Team","slug":"team"},{"id":"0190f5c4-0000-7000-8000-000000000002","name":"Side","slug":"side"}]"#
@@ -152,7 +157,7 @@ private struct MethodTransport: ClientTransport {
         if status == offline { throw URLError(.notConnectedToInternet) }
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
-        return (response, answer.isEmpty ? nil : HTTPBody(Data(answer.utf8)))
+        return (response, answer.isEmpty ? nil : HTTPBody(Data(asOfApi(status, answer).utf8)))
     }
 }
 
@@ -335,6 +340,30 @@ struct ChannelAboutTests {
         await about.load()
         #expect(!about.invitationsFailed)
         #expect(about.invitations?.count == 1)
+    }
+
+    /// The members are read again after a refusal of the workspace, the invitations are not: who was invited, and the link
+    /// of the one just made, wait for a read of their own (UL-1099).
+    @Test func invitationsOfBeforeARefusalWaitForTheirOwnRead() async throws {
+        let world = ChannelWorld()
+        await world.server.set("GET \(invitesPath)", onePending)
+        await world.server.set("POST \(invitesPath)", made)
+        let about = try await world.about()
+        await about.invite(linus)
+        #expect(about.invitations?.count == 1 && about.created != nil)
+        world.directory.workspaceRefused(to: try #require(world.directory.requestTicket()), askedAt: SavedOrder.next())
+        await world.directory.load(workspace: "team")
+        #expect(about.needsRead)
+        await world.server.set("GET \(invitesPath)", refusal(503))
+        await about.load()
+        #expect(about.members?.count == 2 && about.invitationsFailed && about.invitations == nil && about.created == nil)
+        await world.server.set("GET \(invitesPath)", onePending)
+        await about.load()
+        #expect(about.invitations?.count == 1 && !about.invitationsFailed)
+        // Any other failure keeps them.
+        await world.server.set("GET \(invitesPath)", refusal(503))
+        await about.load()
+        #expect(about.invitations?.count == 1 && about.invitationsFailed)
     }
 
     /// Nothing of the channel shows, and the lists are read once, however often it is refused.

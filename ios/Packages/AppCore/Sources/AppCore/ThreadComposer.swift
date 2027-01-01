@@ -48,6 +48,10 @@ public final class ThreadComposer: ComposerDraft {
     /// From an earlier run, "sending" since: nothing goes before a list of this run names the channel, unless the
     /// reader presses Send or Retry.
     @ObservationIgnored private(set) var isWaiting = false
+    /// By its workspace alone: it had been let go before.
+    @ObservationIgnored private var isHeldByWorkspace = false
+    /// Held so, and going now as a message does, whether a list names the channel or not: the server tells.
+    @ObservationIgnored private var isLetGo = false
     /// From an earlier run, and the reader has sent nothing here since.
     @ObservationIgnored private(set) var restored: Set<String> = []
     /// A try had no clear answer: the server may have them.
@@ -129,6 +133,18 @@ public final class ThreadComposer: ComposerDraft {
         return (try? outbox.store(record)) != nil
     }
 
+    /// Of the records that say nothing of it. False: the device could not take one, which still says nothing then.
+    func note(workspace: String) -> Bool {
+        var isStored = true
+        for id in records.filter({ $0.value.workspace == nil }).keys {
+            records[id]?.workspace = workspace
+            guard !save(id) else { continue }
+            records[id]?.workspace = nil
+            isStored = false
+        }
+        return isStored
+    }
+
     public func canRetry(_ id: String) -> Bool { records[id]?.isFinal != true }
 
     /// Sends a failed reply again, under its own `clientMsgId`. One that was refused, or not deleted, goes only when
@@ -198,16 +214,26 @@ public final class ThreadComposer: ComposerDraft {
     /// archive, nor while the channel is closed: `MessageFeed.reopen` tries again.
     func noteListed(isArchived: Bool) {
         if feed == nil { sendsAlone = !isArchived }
+        // What was let go stops at an archive too.
+        if isArchived { isLetGo = false }
         guard isWaiting else { return }
         if isArchived { return failAll() }
         if takesReplies { startSending() }
+    }
+
+    /// The workspace is open again. Only for what was held by that: a channel opened from a notification may never be in a
+    /// list, and its feed may open by nothing else.
+    func noteWorkspaceBack() {
+        guard isHeldByWorkspace else { return }
+        isLetGo = true
+        startSending()
     }
 
     /// The lists have just lost the channel.
     func noteUnlisted() { sendsAlone = false }
 
     private func startSending() {
-        isWaiting = false
+        (isWaiting, isHeldByWorkspace) = (false, false)
         guard sender == nil else { return }
         // The outbox too: the answer can come when the sign-in is over.
         sender = Task { [outbox] in await sendAll(in: outbox) }
@@ -223,8 +249,13 @@ public final class ThreadComposer: ComposerDraft {
         // The reply whose own 429 has been waited out: a second one in a row stops the thread.
         var limited: String?
         while let reply = unsent.first(where: { $0.delivery == .sending }) {
+            // As in the outbox. `noteListed` or `noteWorkspaceBack` goes on.
+            guard outbox?.isHeld(channelID) != true else {
+                (isWaiting, isHeldByWorkspace) = (true, true)
+                break
+            }
             // The channel was lost, closed or archived after the press.
-            guard takesReplies else {
+            guard takesReplies || isLetGo else {
                 failAll()
                 break
             }
@@ -238,13 +269,18 @@ public final class ThreadComposer: ComposerDraft {
             }
             let askedAt = SavedOrder.next()
             do {
-                let answer = try await client.threadsCreate(
-                    path: .init(channelId: channelID, messageId: rootID),
-                    body: .json(.init(body: reply.body, clientMsgId: reply.id))
-                ).created.body.json
+                let request = { @Sendable [client, channelID, rootID] in
+                    try await client.threadsCreate(
+                        path: .init(channelId: channelID, messageId: rootID),
+                        body: .json(.init(body: reply.body, clientMsgId: reply.id))
+                    ).created.body.json
+                }
+                let answer = if let outbox { try await outbox.sending(to: channelID, request) } else { try await request() }
                 settle(reply.id, in: outbox)
                 // In the feed of now, which may not be the one it was sent from.
                 if !retired { feed?.showOwn(ThreadReply(answer), rootID: rootID) }
+            } catch where error.isHeldBack {
+                continue
             } catch {
                 if outbox?.noteReplyFailure(error, in: channelID) == true, limited != reply.id {
                     limited = reply.id
@@ -253,7 +289,7 @@ public final class ThreadComposer: ComposerDraft {
                 }
             }
         }
-        sender = nil
+        (sender, isLetGo) = (nil, false)
     }
 
     /// The whole channel closes with a refusal of it, whether it has a feed now or not. Any other is about the thread.
@@ -284,7 +320,7 @@ public final class ThreadComposer: ComposerDraft {
 
     /// Not stored, one is sent once more after a restart.
     private func failAll() {
-        isWaiting = false
+        (isWaiting, isHeldByWorkspace) = (false, false)
         for index in unsent.indices where unsent[index].delivery == .sending {
             unsent[index].delivery = .failed
             records[unsent[index].id]?.failed = true

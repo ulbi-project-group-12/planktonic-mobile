@@ -122,6 +122,8 @@ public final class ChannelLeave {
         guard directory.isSameSignIn(ticket) else { return }
         // From the last answer to the deletion nothing is awaited.
         let isOut = inGroup == false && directory.membership(of: channelID) == asked
+            // "Not found" is no word about the group when the whole workspace is refused.
+            && (post.accepted || !directory.isInRefusedWorkspace(channelID))
         guard isOut || (inGroup != true && isPlainLeave) else {
             if let refusedAt { directory.noteRefused(channelID, askedAt: refusedAt) }
             leaveFailed = true

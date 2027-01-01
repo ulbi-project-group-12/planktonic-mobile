@@ -415,11 +415,7 @@ public final class MyWorkStore {
     /// reads none of its channels.
     private func mayBe(_ mention: MyMention, in projects: Dictionary<String, Int>.Keys) -> Bool {
         if mention.channelKind == .direct || mention.channelKind == .group { return false }
-        let id = mention.channelID.lowercased()
-        let project = directory?.projects.first { project in
-            directory?.filterChannels[project.id]?.contains { $0.id.lowercased() == id } == true
-        }
-        return project.map { projects.contains($0.key.uppercased()) } ?? true
+        return directory?.projectKey(of: mention.channelID).map { projects.contains($0.uppercased()) } ?? true
     }
 
     private func drop() {

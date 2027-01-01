@@ -60,6 +60,9 @@ struct ChannelAboutSheet: View {
         .onChange(of: model.isUnavailable) { _, unavailable in
             if unavailable { (choosing, removing, revoking) = (false, nil, nil) }
         }
+        .onChange(of: model.needsRead) { _, needsRead in
+            if needsRead { Task { await model.load() } }
+        }
         // Only what is new: when one line goes, the others are not read again.
         .onChange(of: said) { old, new in
             let news = new.filter { !old.contains($0) }

@@ -499,13 +499,13 @@ struct ReadMarkRetryFeedTests {
         private(set) var marks: [(seq: String, at: ContinuousClock.Instant)] = []
         var count: Int { marks.count }
 
-        func answerMarks(_ status: Int) { self.status = status }
+        private var refusal = #"{"message":"no"}"#
+        func answerMarks(_ status: Int, _ body: String? = nil) { (self.status, refusal) = (status, body ?? refusal) }
         func list(_ listed: Bool) { self.listed = listed }
         func failPages(until end: ContinuousClock.Instant) { pagesFrom = end }
         func forget() { marks = [] }
 
         func answer(_ path: String, _ body: String) -> (Int, String) {
-            let refusal = #"{"message":"no"}"#
             if path == readPath {
                 let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
                 marks.append((seq, clock.now))
@@ -592,6 +592,14 @@ struct ReadMarkRetryFeedTests {
         #expect(await server.count == 0)
         await pass(1)
         #expect(await server.count == 1)
+    }
+
+    /// A proxy or a deploy answers so (UL-1099).
+    @Test(arguments: [403, 404]) func anAnswerWithoutACodeIsAskedForAgain(status: Int) async throws {
+        await server.answerMarks(status, "<html></html>")
+        let feed = try await failedMark()
+        await pass(2)
+        #expect(await server.count == 2 && !feed.isClosed)
     }
 
     @Test(arguments: [400, 403, 404, 409, 422]) func aRefusalIsNotAskedForAgain(status: Int) async throws {

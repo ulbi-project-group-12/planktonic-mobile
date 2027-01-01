@@ -77,7 +77,7 @@ private actor KeyedServer {
     /// Instead of what is true.
     var channelAnswer: (Int, String)?
     func answerChannel(_ status: Int, code: String? = nil) {
-        channelAnswer = (status, #"{"statusCode":\#(status),"code":"\#(code ?? "")","message":"No"}"#)
+        channelAnswer = (status, #"{"statusCode":\#(status),"code":"\#(code ?? "request.failed")","message":"No"}"#)
     }
     /// Groups the lists do not name yet.
     private var unlisted: Set<String> = []
@@ -88,6 +88,13 @@ private actor KeyedServer {
         channelGate = gate
         return gate
     }
+    /// The next read of the list of groups.
+    func holdLists() -> (arrived: Flag, release: Flag) {
+        let gate = (arrived: Flag(), release: Flag())
+        listGate = gate
+        return gate
+    }
+    private var listGate: (arrived: Flag, release: Flag)?
     func leave(_ id: String) {
         for index in groups.indices where groups[index].id == id { groups[index].isLeft = true }
     }
@@ -113,6 +120,11 @@ private actor KeyedServer {
             let key = body.firstMatch(of: /"clientRequestId":"([^"]+)"/).map { String($0.1) }
             return await take(Post(slug: slug, author: author, key: key, people: Set(ids)))
         case "group-conversations":
+            if let gate = listGate {
+                listGate = nil
+                await gate.arrived.raise()
+                await gate.release.untilRaised()
+            }
             guard listStatus == 200 else { return (listStatus, "{}") }
             let rows = groups.filter { $0.slug == slug && $0.author == author && !$0.isLeft && !unlisted.contains($0.id) }.map { group in
                 let people = group.people.sorted().map { #"{"userId":"\#($0)","name":"\#(names[$0] ?? "?")","active":true}"# }
@@ -687,6 +699,50 @@ struct GroupOnceTests {
         #expect(sheet.earlierNames == "Grace, Linus")
         #expect(world.directory.conversation(for: id) == nil)
         return (sheet, id)
+    }
+
+    /// Asked for before the workspace was refused, or refused with it: the answer says nothing of the group, the button and
+    /// the ticks stay, and the next press asks anew (UL-1099).
+    @Test(arguments: [(200, nil), (404, "channel.not_found"), (404, "workspace.not_found")] as [(Int, String?)])
+    func aLookupOfBeforeARefusalSaysNothing(status: Int, code: String?) async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        let picked = sheet.picked
+        let gate = await world.server.holdChannel()
+        if status != 200 { await world.server.answerChannel(status, code: code) }
+        let press = Task { await sheet.openEarlier(in: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.workspaceRefused(to: try #require(world.directory.requestTicket()), askedAt: SavedOrder.next())
+        await gate.release.raise()
+        await press.value
+        #expect(world.navigation.channelID == nil && world.directory.conversation(for: id) == nil)
+        #expect(sheet.earlierGroupID == id && sheet.picked == picked)
+    }
+
+    /// The same while the closed channel is opened again, after the group's own answer (UL-1099).
+    @Test func aRefusalWhileTheGroupIsReopenedOpensNothing() async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        let picked = sheet.picked
+        world.directory.noteRefused(id, askedAt: SavedOrder.next())
+        #expect(world.directory.isClosed(id))
+        let gate = await world.server.holdLists()
+        let press = Task { await sheet.openEarlier(in: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.workspaceRefused(to: try #require(world.directory.requestTicket()), askedAt: SavedOrder.next())
+        await gate.release.raise()
+        await press.value
+        #expect(world.navigation.channelID == nil && world.directory.conversation(for: id) == nil)
+        #expect(sheet.earlierGroupID == id && sheet.picked == picked)
+    }
+
+    /// The workspace is refused to the lookup itself.
+    @Test func aLookupTellsThatTheWorkspaceIsRefused() async throws {
+        let world = OnceWorld()
+        let (sheet, id) = try await unlisted(world)
+        await world.server.answerChannel(404, code: "workspace.not_found")
+        await sheet.openEarlier(in: world.navigation)
+        #expect(world.directory.isRefused && sheet.earlierGroupID == id && !sheet.picked.isEmpty)
     }
 
     /// A list can lack a group that exists: the group itself is asked, and opens with its people.

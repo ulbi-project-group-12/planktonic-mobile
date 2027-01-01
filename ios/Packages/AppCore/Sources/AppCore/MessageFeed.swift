@@ -237,6 +237,10 @@ public final class MessageFeed: ComposerDraft {
     /// The channel roster in the server's order, for suggestion labels and ordering.
     private var roster: [MentionCandidate] = []
     private var namesRequested = false
+    private(set) var namesAreOut = false
+    /// A refusal of the workspace took them, and no read has brought them since: one that fails is asked for again by whatever
+    /// reads next.
+    private var namesTaken = false
     private var namesTries = RefusedTries()
     /// Bumped when the shown history is replaced: an older page asked for before is dropped.
     private var historyGeneration = 0
@@ -1102,7 +1106,9 @@ public final class MessageFeed: ComposerDraft {
     /// the user's rights here maybe.
     func noteListsLoaded() {
         guard visits > 0 else { return unseen.lists = true }
-        if canSend { refreshRight() }
+        guard canSend else { return }
+        refreshRight()
+        if namesTaken { Task { await loadNames() } }
     }
 
     /// Not while the channel is closed: `reopen` asks.
@@ -1440,6 +1446,14 @@ public final class MessageFeed: ComposerDraft {
     private func endPauseOfChecks() {
         accessPauseEnd = accessPauseEnd.map { min($0, clock.now) }
         if isCheckAsleep { cancelVerification() }
+    }
+
+    /// The workspace, refused as a whole, is open again: what waited for that is asked for now, once.
+    func noteWorkspaceBack() {
+        guard !retired, accessRefused else { return }
+        renewTries()
+        endPauseOfChecks()
+        verifyRows()
     }
 
     private func pauseBeforeCheck() {
@@ -2125,7 +2139,10 @@ public final class MessageFeed: ComposerDraft {
         if !readingScreens.isEmpty { updateReading() }
         for thread in threads.values { thread.noteChannelBack() }
         uploads.noteChannelBack()
-        if visits > 0 { refreshRight() }
+        if visits > 0 {
+            refreshRight()
+            Task { await loadNames() }
+        }
         checkEnd()
         // The first page was refused, and a read of something else opened the channel.
         if visits > 0, !loadedOnce, endLoads == 0 { Task { await openAgain() } }
@@ -2159,6 +2176,15 @@ public final class MessageFeed: ComposerDraft {
         refusedAt = SavedOrder.next()
         pins.noteChannelRefused()
         close()
+    }
+
+    /// The same for the whole workspace: who is in the channel is for a later read to say as well. One that is out asks once
+    /// more by itself. A conversation has its people from the lists.
+    func noteWorkspaceRefused(askedAt moment: Int) {
+        noteRefused(askedAt: moment)
+        guard !isConversation else { return }
+        (knownNames, roster, namesTaken) = ([:], [], true)
+        if !namesAreOut { namesRequested = false }
     }
 
     /// The first refusal of an open channel.
@@ -2909,7 +2935,7 @@ public final class MessageFeed: ComposerDraft {
     /// Asked again by the next load when the channel was closed to this request.
     private func loadNames() async {
         guard !isConversation, !namesRequested, !accessRefused, !namesTries.isUsedUp else { return }
-        namesRequested = true
+        (namesRequested, namesAreOut) = (true, true)
         let askedAt = SavedOrder.next()
         let members: [Operations.ChannelListMembers.Output.Ok.Body.JsonPayload.MembersPayloadPayload]
         do {
@@ -2917,13 +2943,30 @@ public final class MessageFeed: ComposerDraft {
                 path: .init(slug: workspaceSlug, channelId: channelID)
             ).ok.body.json.members
         } catch {
+            namesAreOut = false
             if Self.closesChannel(error) {
                 namesRequested = false
                 namesTries.noteRefused()
                 noteRefused(askedAt: askedAt)
+            } else if Self.isCancellation(error) {
+                // The screen has gone, and the names are still owed: the next load asks.
+                namesRequested = false
+            } else if askedAt < refusedAt {
+                // It says nothing of now, as an answer of before the refusal.
+                namesRequested = false
+                await loadNames()
+            } else if namesTaken {
+                namesRequested = false
             }
             return
         }
+        namesAreOut = false
+        guard askedAt > refusedAt else {
+            // Of before the last refusal: asked for once more, now or when the channel opens.
+            namesRequested = false
+            return await loadNames()
+        }
+        namesTaken = false
         knownNames = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         roster = members.map { MentionCandidate(userId: $0.userId, name: $0.name) }
     }
