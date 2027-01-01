@@ -8,8 +8,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 
-/** Another screen asks for the conversation [channelId], at the message [seq] if that is given. */
-data class OpenRequest(val channelId: String, val seq: Long? = null)
+/** Another screen asks for the conversation [channelId], at the message [seq] if that is given, with the thread of [threadRootId] on top of it (UL-661). */
+data class OpenRequest(val channelId: String, val seq: Long? = null, val threadRootId: String? = null)
 
 /**
  * The message that the conversation about to open is to show (UL-606), in the saved state of the signed-in shell. The

@@ -66,12 +66,14 @@ fun TaskCardRoute(
     showBack: Boolean,
     onBack: () -> Unit,
     onOpenChannel: (String) -> Unit,
+    /** The list beside or under the card is that of "Projects", and not "My work". */
+    isOverProject: Boolean = true,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val now by viewModel.now.collectAsStateWithLifecycle()
     val placeKey by viewModel.placeKey.collectAsStateWithLifecycle()
     LaunchedEffect(route, placeKey) {
-        if (placeKey != null) viewModel.showCard(route)
+        if (placeKey != null) viewModel.showCard(route, isOverProject)
     }
     DisposableEffect(route) {
         onDispose { viewModel.hideCard(route) }
@@ -89,7 +91,7 @@ fun TaskCardRoute(
         failure = card?.failure,
         showBack = showBack,
         onBack = onBack,
-        onRetry = { viewModel.showCard(route) },
+        onRetry = { viewModel.showCard(route, isOverProject) },
         onOpenChannel = onOpenChannel,
         editing = TaskEditing(
             actions,

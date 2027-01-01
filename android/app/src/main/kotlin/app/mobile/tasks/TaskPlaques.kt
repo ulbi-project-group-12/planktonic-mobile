@@ -188,6 +188,9 @@ class TaskPlaques @Inject constructor() {
         refusals[id]?.let { (readAt[id] ?: 0) <= it } == true
     }
 
+    /** When the last loss of the channel was heard, 0 without one: what was asked for up to then says nothing of it. */
+    fun refusedAt(channelId: String): Long = synchronized(lock) { refusals[channelId.lowercase()] ?: 0 }
+
     /** It was listed since, which a page of its history has not confirmed yet. */
     fun isListedAgain(channelId: String): Boolean = synchronized(lock) { isRefused(channelId) && channelId.lowercase() in asked }
 

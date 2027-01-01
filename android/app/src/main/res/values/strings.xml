@@ -977,4 +977,27 @@
     <string name="forward_mark">Forwarded · %1$s</string>
     <string name="forward_open_original">Open original</string>
     <string name="forward_original_failed">Couldn’t open the message.</string>
+
+    <!-- "My work" in the Tasks tab (UL-661) -->
+    <string name="my_work_title">My work</string>
+    <string name="my_work_projects">Projects</string>
+    <string name="my_work_tasks">Tasks</string>
+    <string name="my_work_mentions">Mentions</string>
+    <string name="my_work_tasks_loading">Loading your tasks</string>
+    <string name="my_work_tasks_empty">No open tasks assigned to you in this workspace yet.</string>
+    <string name="my_work_tasks_failed">Couldn’t load your tasks.</string>
+    <string name="my_work_tasks_refresh_failed">Couldn’t refresh your tasks</string>
+    <string name="my_work_mentions_loading">Loading your mentions</string>
+    <string name="my_work_mentions_empty">Nobody has mentioned you in this workspace yet.</string>
+    <string name="my_work_mentions_closed">The messages that mention you are in channels that are not available to you.</string>
+    <string name="my_work_mentions_failed">Couldn’t load your mentions.</string>
+    <string name="my_work_mentions_refresh_failed">Couldn’t refresh your mentions</string>
+    <string name="my_work_mentions_older">Show older mentions</string>
+    <string name="my_work_mentions_older_failed">Couldn’t load older mentions</string>
+    <string name="my_work_mention_here">Mentioned everyone in the channel</string>
+    <string name="my_work_mention_in_thread">In a thread</string>
+    <string name="my_work_open_task">Open the task</string>
+    <string name="my_work_task_label">%1$s, %2$s, %3$s, priority: %4$s</string>
+    <string name="my_work_task_due">due %1$s</string>
+    <string name="my_work_task_overdue">overdue, due %1$s</string>
 </resources>

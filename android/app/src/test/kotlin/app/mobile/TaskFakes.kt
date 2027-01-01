@@ -7,6 +7,7 @@ import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
+import app.mobile.api.models.TaskListMine200ResponseInner
 import app.mobile.api.models.TaskListMine200ResponseInnerColumn
 import app.mobile.api.models.TaskMentions200ResponseInner
 import app.mobile.api.models.TaskMove200Response
@@ -129,7 +130,9 @@ class FakeTasksApi : TasksApi {
         return people(key)
     }
 
-    override suspend fun taskListMine(slug: String) = unused()
+    var mine: suspend (slug: String) -> List<TaskListMine200ResponseInner> = { emptyList() }
+
+    override suspend fun taskListMine(slug: String): List<TaskListMine200ResponseInner> = mine(slug)
     override suspend fun taskMentions(slug: String, key: String, keys: String): List<TaskMentions200ResponseInner> = unused()
     override suspend fun taskMove(slug: String, key: String, taskKey: String, taskMoveRequest: TaskMoveRequest): TaskMove200Response = unused()
     override suspend fun taskUpdate(slug: String, key: String, taskKey: String, taskUpdateRequest: TaskUpdateRequest): TaskList200ResponseInner {

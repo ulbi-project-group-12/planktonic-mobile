@@ -1,6 +1,7 @@
 package app.mobile.di
 
 import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.apis.MentionsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.PinsApi
 import app.mobile.api.apis.ReactionsApi
@@ -12,6 +13,7 @@ import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupAttempts
+import app.mobile.chats.MentionRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PinRepository
 import app.mobile.chats.PresenceRepository
@@ -69,6 +71,9 @@ object ChatsProvidersModule {
     fun savedMessagesApi(retrofit: SessionRetrofit): SessionApi<SavedMessagesApi> = retrofit.create(SavedMessagesApi::class.java)
 
     @Provides
+    fun mentionsApi(retrofit: SessionRetrofit): SessionApi<MentionsApi> = retrofit.create(MentionsApi::class.java)
+
+    @Provides
     fun threadsApi(retrofit: SessionRetrofit): SessionApi<ThreadsApi> = retrofit.create(ThreadsApi::class.java)
 
     @Provides
@@ -109,6 +114,10 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun savedSignOut(repository: SavedRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun mentionSignOut(repository: MentionRepository): SignOutHook
 
     @Binds
     @IntoSet

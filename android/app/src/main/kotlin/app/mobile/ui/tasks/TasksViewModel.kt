@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MentionListState
+import app.mobile.chats.MentionRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.realtime.ConnectionState
@@ -82,6 +84,7 @@ class TasksViewModel @Inject constructor(
     savedTexts: SavedTexts = SavedTexts(),
     clock: Clock = Clock(System::currentTimeMillis),
     private val messages: MessageRepository? = null,
+    private val mentioned: MentionRepository? = null,
 ) : ViewModel() {
     val connection: StateFlow<ConnectionState> = realtime.state
 
@@ -272,19 +275,71 @@ class TasksViewModel @Inject constructor(
         pickChanges.value += 1
     }
 
+    /** The reader's mentions in the place on screen (UL-661); null while nothing is known of them. Their tasks are in [ui]. */
+    val mentions: StateFlow<MentionListState?> = combine(mentioned?.list ?: flowOf(null), place) { state, current -> state?.takeIf { it.slug == current?.slug } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Screens that show "My work": during a change of the layout the next one may come before the last one goes. */
+    private var myWorkScreens = 0
+    private var showingMyWork: Job? = null
+
+    /** "My work" came on screen; it follows the place until [hideMyWork]. */
+    fun showMyWork() {
+        if (++myWorkScreens > 1) return
+        showingMyWork = viewModelScope.launch {
+            place.collect { current ->
+                if (current == null) return@collect
+                tasks.showMine(current.slug, true)
+                mentioned?.openList(current.slug)
+            }
+        }
+    }
+
+    fun hideMyWork() {
+        if (--myWorkScreens > 0) return
+        showingMyWork?.cancel()
+        showingMyWork = null
+        place.value?.let { tasks.showMine(it.slug, false) }
+        mentioned?.closeList()
+    }
+
+    /** Both halves. A list of the chats opens what is closed there, and is asked for only then. */
+    fun refreshMyWork() {
+        val current = place.value ?: return
+        tasks.readMine(current.slug)
+        mentioned?.openList(current.slug)
+        if (ui.value.tasks.isRefused || mentions.value?.isClosed == true) refreshChats(current)
+    }
+
+    fun reloadMyTasks() {
+        place.value?.let { tasks.readMine(it.slug) }
+    }
+
+    fun reloadMentions() {
+        val current = place.value ?: return
+        mentioned?.openList(current.slug)
+        if (mentions.value?.isClosed == true) refreshChats(current)
+    }
+
+    fun loadOlderMentions() {
+        mentioned?.loadOlder()
+    }
+
+    private fun refreshChats(current: Stay) = viewModelScope.launch {
+        try {
+            conversations.refresh(current.slug)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The project list's own failure is kept with it, and the task list has its own.
+        }
+    }
+
     /** Pull to refresh: the project list comes through the conversation refresh; tasks are read directly. */
     fun refresh() {
         val current = place.value ?: return
         val project = shown.value.takeIf { it.place == current }?.let(::selectedIn)
-        viewModelScope.launch {
-            try {
-                conversations.refresh(current.slug)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The project list's own failure is kept with it, and the task list has its own.
-            }
-        }
+        refreshChats(current)
         if (project != null) tasks.readList(current.slug, project)
     }
 
@@ -315,12 +370,15 @@ class TasksViewModel @Inject constructor(
     /** At a switch the place follows the workspace a moment later. */
     private val Stay.isOnScreen: Boolean get() = place.value == this && this@TasksViewModel.slug.value == slug && signIns.current == signIn
 
-    /** A card appeared on screen, or went away: realtime reads the shown one. */
-    fun showCard(route: TaskRoute?) {
+    private var hadCard = false
+
+    /** A card appeared on screen, or went away: realtime reads the shown one. [isOverProject]: the list beside or under it is that of "Projects". */
+    fun showCard(route: TaskRoute?, isOverProject: Boolean = true) {
         val current = place.value ?: return
         // The first card of the process may be a restored one: the picker's choice is not saved, and the list beside
         // or under the card is that of its project. In a later place an old card can be on screen for a moment.
-        if (route != null && current.turn == 1 && current.slug !in pickedProjects) pick(current, route.projectKey)
+        if (route != null && isOverProject && !hadCard && current.turn == 1 && current.slug !in pickedProjects) pick(current, route.projectKey)
+        if (route != null) hadCard = true
         tasks.show(current.slug, route)
         if (route != null) {
             tasks.readCard(current.slug, route)

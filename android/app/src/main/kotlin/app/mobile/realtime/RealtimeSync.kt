@@ -13,6 +13,7 @@ import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ChannelAnswer
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
+import app.mobile.chats.MentionRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
 import app.mobile.chats.PinRepository
@@ -84,6 +85,7 @@ class RealtimeSync @Inject constructor(
     private val pins: PinRepository? = null,
     private val saved: SavedRepository? = null,
     private val typing: TypingRepository? = null,
+    private val mentions: MentionRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -201,6 +203,7 @@ class RealtimeSync @Inject constructor(
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
                     saved?.openWorkspace(workspace?.slug)
+                    mentions?.openWorkspace(workspace?.slug)
                     typing?.openWorkspace(workspace?.slug)
                     if (workspace == null) return@collectLatest
                     // Its debt could not be paid while another workspace was open.
@@ -231,6 +234,7 @@ class RealtimeSync @Inject constructor(
         presence?.recovered(missed.slug)
         pins?.recovered(missed.slug)
         saved?.recovered(missed.slug)
+        mentions?.recovered(missed.slug)
     }
 
     /** A channel that closes is asked about, by [lostChannels] alone. One that opens again reads what it missed, and a list that lacks it is read. */
@@ -418,6 +422,7 @@ class RealtimeSync @Inject constructor(
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
         if (state == ConnectionState.CONNECTED) pins?.connected() else pins?.disconnected()
         if (state == ConnectionState.CONNECTED) saved?.connected() else saved?.disconnected()
+        if (state == ConnectionState.CONNECTED) mentions?.connected() else mentions?.disconnected()
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
@@ -504,6 +509,7 @@ class RealtimeSync @Inject constructor(
                     decoded.getOrNull()?.let { message ->
                         pins?.applyMessage(message)
                         saved?.applyMessage(message)
+                        mentions?.applyMessage(message)
                     }
                     // An edit can remove a mention and a deletion always does: the list has the count. One
                     // more doubt, so that edits without end are no requests without end.
@@ -546,7 +552,10 @@ class RealtimeSync @Inject constructor(
             PIN_ADDED -> pinAdded(data)?.let { pins?.applyAdded(it) }
             PIN_REMOVED -> pins?.applyRemoved(uuid(data, "channelId") ?: return, uuid(data, "messageId") ?: return)
             // No message of the channel: it counts nowhere, and waits for nothing that those wait for.
-            THREAD_REPLY_NEW, THREAD_REPLY_UPDATED, THREAD_REPLY_DELETED -> threadChange(data, isNew = name == THREAD_REPLY_NEW)?.let { threads?.apply(it) }
+            THREAD_REPLY_NEW, THREAD_REPLY_UPDATED, THREAD_REPLY_DELETED -> threadChange(data, isNew = name == THREAD_REPLY_NEW)?.let { change ->
+                if (name != THREAD_REPLY_NEW) mentions?.applyReply(change.reply)
+                threads?.apply(change)
+            }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 var failure: Exception? = null

@@ -247,6 +247,20 @@ Versions without a path in their filter leave its links to the browser.
   Room could delete the channel. A deadline turns overdue on the minute (`TasksViewModel.now`, one clock for the list
   and the card, still while no screen shows it), as on the web and in iOS. Task
   links from outside the app are UL-994; assignee, priority and due date at creation are UL-995.
+- **My work** (UL-661): the first of the two sections of the Tasks tab, beside "Projects"; which one is open is in the saved state of the signed-in
+  shell. It has the reader's open tasks of all projects of the workspace, grouped by project in the server's order, and the messages that mention
+  them, 50 at a time with "Show older mentions". Each half has its own failure and "Try again". A task opens its card, a mention its channel at the message, a reply
+  its thread. A task opened from elsewhere switches to "Projects", so back leads to its project. Review requests are not there (UL-1003).
+  - The tasks are one more read of `WorkspaceTaskStore` (`TaskRead.MineRead`), under the same lock and rules as the lists. The mentions are in
+    `chats/MentionRepository.kt`, in memory. Both are read when the section appears, on a pull and after a connect; while it is on screen also after what may have
+    changed them (task and project events, a save, an edited message of a row). No event tells of a new mention.
+  - A row shows only if its answer was asked for after the last loss of its workspace, project and channel was heard. A lost row is thrown away, one read follows,
+    and only a later answer brings it back. A list of projects that lacks one counts against every answer that was on its way then (`TaskRepository.lostAt`), also when the project was
+    not known here. So does a refusal that was asked for before the last good answer: it closes nothing, as nobody knows which the server gave last, but the project's tasks and mentions go here until a later answer. A mention does not name its project: that of its channel counts, as the lists named it, and for a channel that no list has had any lost project does.
+  - `/tasks/mine` has only tasks of projects the reader is in, so an answer asked after a refusal opens those projects and the workspace again. Reads that nobody asked for are at most four in a row, then the screen offers "Try again".
+    A project that is back has the mentions read again too (`TaskRepository.returnsOf`). `workspace.not_found` closes the workspace at once, whichever request about its tasks hears it.
+  - A refresh that failed stands in the place of the half's title, which has the room for it from the start, so no row moves under a finger.
+  - Mentions in a channel that is closed here do not show. If there are no others the screen says so, and not that nobody mentioned the reader.
 - **Tasks from messages** (UL-643): "Create task" in a message's menu (and as a TalkBack action) opens the New task sheet
   with the message's first line as the title and all of it as the description (`tasks/TaskSourceText.kt`, the web's
   `source-text.ts`), the channel's project picked if the reader can create tasks there. The sheet's text belongs to that
@@ -303,8 +317,8 @@ Versions without a path in their filter leave its links to the browser.
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
   newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
   Another tab, conversation or sheet is a wish too, but not where the shell goes by itself. `MainScaffold.onPlace` tells
-  which, and what is open now: a notice is left out only while its channel is on screen. A row of the list, a saved message (UL-606) or the
-  channel of a task opens at once, without the hand-over, and counts as a wish that was reached (`onOpen`): nothing asked
+  which, and what is open now: a notice is left out only while its channel is on screen. A row of the list, a saved message (UL-606), a mention (UL-661, a reply with
+  its thread: `OpenRequest.threadRootId`) or the channel of a task opens at once, without the hand-over, and counts as a wish that was reached (`onOpen`): nothing asked
   for before opens over it. The
   shell asks again when it takes one (sign-in, workspace, order, not lost since), and whoever asked is told once whether it opened.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
@@ -453,7 +467,7 @@ Versions without a path in their filter leave its links to the browser.
     drops its people at the refusal and names nobody until a read succeeds; one that fails is tried again with the next list or "Try again". The `@` list is dropped too, and the authors' names are read once on the return. The last attempt of a worker gives up nothing of a refused workspace: it ends,
     the text or reply waits without one, and the opening sends it or asks for a worker again. While Room cannot say which channels there are, `MessageRepository.isHeld` looks before each send. The open workspace's list is read again as after any failed read (2 s to a minute), those of the others from 10 s to 10 minutes. When the list lets the
     reader in and another request refuses them each time, each next list after three such times in a connection waits, from a minute to 10. A refused workspace that the server's list of all
-    workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again, the open one included: that list is read at a connect, at a start and after "Try again".
+    workspaces lacks (`ClosedChannels.goneWorkspaces`) is not asked about before that has it again, the open one included: that list is read at a start or sign-in, after "Try again" where the workspaces could not be loaded, for a push of a workspace that is not known here, and after an accepted invitation; not at a connect.
   - Pins, saved messages, names, rights, members, invitations, participants and threads are not asked for while the channel is closed, and are read once when it
     opens. One that is refused with the whole channel although a page is let in right after is asked for three times, each of which closes the
     channel for that one read; then no more (`ClosedChannels.mayAsk`), or a part that is refused for good would close it with every connect. A visit, "Try

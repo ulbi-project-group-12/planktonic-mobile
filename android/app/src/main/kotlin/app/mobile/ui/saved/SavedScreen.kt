@@ -134,7 +134,7 @@ internal fun SavedScreen(
             }
             item(key = "hint") { Hint(R.string.saved_hint) }
             items(entries, key = { it.messageId }) { entry ->
-                SavedRow(entry, channelLabel(entry, conversationName(entry.message.channelId)), mentions, actions)
+                SavedRow(entry, channelLabel(entry.kind, entry.channelName, conversationName(entry.message.channelId)), mentions, actions)
                 HorizontalDivider()
             }
             if (state.olderFailed) {
@@ -186,11 +186,11 @@ private fun Problem(text: Int, action: String, onAction: () -> Unit, modifier: M
 
 /** A channel by its name; a conversation by the people in it, as the list of conversations names it. */
 @Composable
-private fun channelLabel(entry: SavedEntry, known: String?): String = when (entry.kind) {
-    ConversationKind.CHANNEL -> "# ${entry.channelName ?: known.orEmpty()}"
+internal fun channelLabel(kind: ConversationKind?, channelName: String?, known: String?): String = when (kind) {
+    ConversationKind.CHANNEL -> "# ${channelName ?: known.orEmpty()}"
     ConversationKind.DIRECT -> known ?: stringResource(R.string.saved_direct)
     ConversationKind.GROUP -> known ?: stringResource(R.string.saved_group)
-    null -> entry.channelName ?: known ?: stringResource(R.string.saved_conversation)
+    null -> channelName ?: known ?: stringResource(R.string.saved_conversation)
 }
 
 /** TalkBack: the message as one node that leads to it, then "Remove from saved". */

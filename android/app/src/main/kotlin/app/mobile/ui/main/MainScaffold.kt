@@ -51,6 +51,7 @@ import app.mobile.ui.chats.OnlinePeople
 import app.mobile.ui.chats.ThreadKey
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
+import app.mobile.ui.chats.openThread
 import app.mobile.ui.chats.removeChannel
 import app.mobile.ui.feed.LocalComposerDrafts
 import app.mobile.ui.feed.LocalOpenRequests
@@ -59,6 +60,7 @@ import app.mobile.ui.feed.rememberComposerDrafts
 import app.mobile.ui.feed.rememberOpenRequests
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.tasks.TaskListKey
+import app.mobile.ui.tasks.TasksSection
 import app.mobile.ui.tasks.openTask
 import kotlinx.coroutines.flow.withIndex
 
@@ -69,6 +71,9 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
     SEARCH(R.string.nav_search, R.drawable.ic_nav_search),
     PROFILE(R.string.nav_profile, R.drawable.ic_nav_profile),
 }
+
+/** What the Tasks tab has of the shell: which of its lists is on screen (UL-661), and the way to a conversation, by the user's wish. */
+class TasksShell(val section: TasksSection, val onSection: (TasksSection) -> Unit, val open: (OpenRequest) -> Unit)
 
 /**
  * The signed-in shell: a bottom bar on a phone, a navigation rail from 600dp (tablet, unfolded
@@ -106,7 +111,7 @@ fun MainScaffold(
     notice: @Composable () -> Unit = {},
     channelInfo: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
     workspaceSlug: String? = null,
-    tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, openChannel: (String) -> Unit) -> Unit)? = null,
+    tasks: (@Composable (backStack: NavBackStack<NavKey>, adaptiveInfo: WindowAdaptiveInfo, shell: TasksShell) -> Unit)? = null,
     openedTask: TaskRoute? = null,
     onOpenedTaskHandled: () -> Unit = {},
     onLeave: () -> Unit = {},
@@ -120,16 +125,19 @@ fun MainScaffold(
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
     // A workspace switch returns this tab to its root: keys of the old workspace are not asked in the new one.
     val tasksBackStack = key(workspaceSlug) { rememberNavBackStack(TaskListKey) }
+    // Of the sign-in, as all saved state here: the next one starts with "My work".
+    var tasksSection by rememberSaveable { mutableStateOf(TasksSection.MY_WORK) }
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
     val requests = rememberOpenRequests()
-    val open = { request: OpenRequest ->
+    val open: (OpenRequest) -> Unit = { request ->
         destination = Destination.CHATS
         // First: the feed takes it when it opens.
         requests.ask(request)
         chatsBackStack.openChannel(request.channelId)
+        request.threadRootId?.let { chatsBackStack.openThread(request.channelId, it) }
     }
-    val openForUser = { request: OpenRequest ->
+    val openForUser: (OpenRequest) -> Unit = { request ->
         onOpen()
         open(request)
     }
@@ -164,6 +172,8 @@ fun MainScaffold(
     LaunchedEffect(openedTask) {
         val route = openedTask ?: return@LaunchedEffect
         destination = Destination.TASKS
+        // The way back leads to the list of its project.
+        tasksSection = TasksSection.PROJECTS
         tasksBackStack.openTask(route.projectKey, route.taskKey)
         onOpenedTaskHandled()
     }
@@ -218,7 +228,7 @@ fun MainScaffold(
                     ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick)
                 }
                 Destination.TASKS -> if (tasks != null) {
-                    tasks(tasksBackStack, adaptiveInfo) { channelId -> openForUser(OpenRequest(channelId)) }
+                    tasks(tasksBackStack, adaptiveInfo, TasksShell(tasksSection, { tasksSection = it }, openForUser))
                 } else {
                     ComingSoon(Destination.TASKS)
                 }

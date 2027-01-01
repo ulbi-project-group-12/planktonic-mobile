@@ -29,7 +29,7 @@ internal fun HttpException.isRefusal(): Boolean = isRefusal(code(), peekCode())
 internal fun HttpException.refusesWorkspace(): Boolean = isRefusal()
 
 /** The same of a request that also names other people, or asks for a right: only the workspace's own "not found" is about the reader. */
-internal fun HttpException.namesNoWorkspace(): Boolean = code() == 404 && peekCode() == "workspace.not_found"
+internal fun Throwable.namesNoWorkspace(): Boolean = this is HttpException && code() == 404 && peekCode() == "workspace.not_found"
 
 /**
  * What the answer to a request in a project says of the reader's place in it; null when it says nothing. Who may read the
@@ -85,8 +85,9 @@ internal class TaskAccess(private val now: () -> Long) {
         /** [always]: also when the reader was let in by something asked later. */
         fun refuse(reason: TaskFailure, askedAt: Long, now: () -> Long, always: Boolean = false): Heard {
             val wasClosed = this.reason != null
-            if (!always && !wasClosed && askedAt <= admitted) return Heard.OUTDATED
+            // Also of one that closes nothing: of the two answers nobody knows which the server gave last, so what was asked for before this says nothing.
             heard = now()
+            if (!always && !wasClosed && askedAt <= admitted) return Heard.OUTDATED
             losses += 1
             // The newer question has the reason, whichever is heard last.
             if (!wasClosed || askedAt >= refused) this.reason = reason
@@ -121,6 +122,9 @@ internal class TaskAccess(private val now: () -> Long) {
 
     /** How often the project was lost, by itself or with its workspace. It only grows, so an answer from before a loss is told by it. */
     fun losses(projectKey: String): Int = workspace.losses + (projects[projectKey]?.losses ?: 0)
+
+    /** When the last refusal of the project was heard, also one that closed nothing, or with null of any project; 0 without one. What was asked for up to then says nothing of it. */
+    fun lostAt(projectKey: String?): Long = if (projectKey == null) projects.values.maxOfOrNull { it.heard } ?: 0 else projects[projectKey]?.heard ?: 0
 
     /** Never [Heard.OUTDATED]. */
     fun refuseWorkspace(askedAt: Long): Heard = workspace.refuse(TaskFailure.WORKSPACE_GONE, askedAt, now, always = true)
