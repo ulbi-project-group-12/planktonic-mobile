@@ -318,18 +318,19 @@ class ChatsViewModel @Inject constructor(
             workspaces.slugOf(target.workspaceId)
         } ?: return@boundOr
         // Nor to its workspace: the user asked for something else since, and is there.
-        val isWanted = { !openings.isOvertaken(opening.asked) && (!opening.yields || openings.isNewest(opening.asked)) }
+        // Or whoever asked for it has given up, and said so.
+        val isWanted = { opening.isOpen.isActive && !openings.isOvertaken(opening.asked) && (!opening.yields || openings.isNewest(opening.asked)) }
         if (!isWanted()) return@boundOr
         if (slug.value != slugOfTarget) {
             // Opened once the screen shows that workspace, so the switch does not drop it; a switch
             // that does not take (the workspace just went) opens nothing.
-            if (!workspaces.enter(slugOfTarget, slug, isWanted) { openings.isAdopted(slugOfTarget, opening.asked) }) return@boundOr
+            if (!workspaces.enter(slugOfTarget, slug, isWanted, over = opening.isOpen) { openings.isAdopted(slugOfTarget, opening.asked) }) return@boundOr
         } else {
             // A conversation that may be newer than the stored list.
             refresh()
         }
         ensureCurrent()
-        val handed = ChannelOpening(target.channelId, signIn, slugOfTarget, opening.asked, opening.yields, seq = target.seq, threadRootId = target.threadRootId) { opening.isOpen.complete(it) }
+        val handed = ChannelOpening(target.channelId, signIn, slugOfTarget, opening.asked, opening.yields, isWanted = { opening.isOpen.isActive }, seq = target.seq, threadRootId = target.threadRootId) { opening.isOpen.complete(it) }
         openings.offer(handed)
         try {
             opening.isOpen.await()

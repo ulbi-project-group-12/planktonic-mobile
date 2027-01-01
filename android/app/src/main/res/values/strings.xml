@@ -1005,6 +1005,7 @@
     <string name="notifications_loading">Loading notifications</string>
     <string name="notifications_load_failed">Couldn’t load notifications.</string>
     <string name="notifications_empty">No notifications yet. Mentions and replies in your threads show up here.</string>
+    <string name="notifications_newer">New notifications</string>
     <string name="notifications_older">Show older</string>
     <string name="notifications_older_failed">Couldn’t load older notifications.</string>
     <string name="notifications_unread">Unread</string>

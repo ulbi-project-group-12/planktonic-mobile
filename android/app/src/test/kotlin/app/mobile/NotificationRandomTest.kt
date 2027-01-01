@@ -24,10 +24,13 @@ class NotificationRandomTest {
         val lostAt = mutableMapOf<String, Long>()
         val askedAt = mutableMapOf<String, Long>()
         val log = mutableListOf<String>()
+        /** What the newest pages began with. */
+        val tops = mutableSetOf<String>()
         onAnswer = { name, at, answer ->
             val code = (answer.exceptionOrNull() as? HttpException)?.response()?.errorBody()?.source()?.peek()?.readUtf8().orEmpty()
             log += "$at $name ${if (answer.isSuccess) "ok" else code}"
             if ("workspace.not_found" in code) lostAt["team"] = tasks.asking()
+            if (name == "notifications" && answer.isSuccess) tops += "${(answer.getOrThrow() as NotificationList200Response).items.first().id}"
             if (name.startsWith("notifications") && answer.isSuccess) (answer.getOrThrow() as NotificationList200Response).items.forEach { askedAt["${it.id}"] = at }
         }
         pause = { delay(random.nextLong(0, 40)) }
@@ -39,6 +42,7 @@ class NotificationRandomTest {
             // No gaps: what is here is all of the server's from the first to the last.
             val numbers = rows.map { it.id.takeLast(4).toInt(16) }
             assertEquals("seed $seed: no gaps", (numbers.last()..numbers.first()).toList().reversed(), numbers)
+            assertTrue("seed $seed: nothing newer is left out", rows.first().id in tops)
             for (row in rows) {
                 val place = row.place
                 if (place == null) {
@@ -55,7 +59,7 @@ class NotificationRandomTest {
         var next = 13
         center.open()
         repeat(60) {
-            when (random.nextInt(14)) {
+            when (random.nextInt(15)) {
                 0, 1 -> center.open()
                 2, 3 -> center.loadOlder()
                 4 -> center.close()
@@ -81,10 +85,27 @@ class NotificationRandomTest {
                 10 -> scope.launch { connect() }
                 11 -> fail("notifications", listOf(httpError(500), httpError(429), httpError(404, ""), java.io.IOException("offline")).random(random))
                 12 -> fail("notifications older", httpError(500))
+                // A connect while the server lets no first page through, and the reader asks for an older one.
+                14 -> {
+                    fail("notifications", httpError(429))
+                    center.open()
+                    later(100)
+                    scope.launch { connect() }
+                    later(random.nextLong(100, 1_990))
+                    held += "notifications older"
+                    center.loadOlder()
+                    later(random.nextLong(1, 2_500))
+                    release("notifications older")
+                }
                 13 -> notifications.all += ServerNotification(next++, listOf("general", "backend", "bob", "elsewhere").random(random))
             }
             now()
             check()
+            // Long enough for the rows of before a connect to go, now and then.
+            if (random.nextInt(8) == 0) {
+                later(2_100)
+                check()
+            }
             repeat(random.nextInt(1, 5)) {
                 later(random.nextLong(1, 40))
                 check()
@@ -110,7 +131,7 @@ class NotificationRandomTest {
 
     @Test
     fun `nothing that was lost is named before a later answer names it`() {
-        for (seed in 1..120) scenario(seed)
+        for (seed in 1001..1400) scenario(seed)
         assertTrue("$named named, $hiddenRows hidden", named > 10_000 && hiddenRows > 5_000)
     }
 }

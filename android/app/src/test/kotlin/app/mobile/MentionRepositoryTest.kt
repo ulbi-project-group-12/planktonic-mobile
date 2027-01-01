@@ -18,6 +18,17 @@ class MentionRepositoryTest {
         mentions += (1..count).map { ServerMention(it, "general") }
     }
 
+    /** Somebody else asked, "Open original" say, and nothing of that channel is on this device. */
+    @Test
+    fun `a refusal of a channel that is not here takes its mentions at once`() = myWorkWorld {
+        appear()
+        held += "mentions"
+        hidden += "general"
+        messages.closedChannels.refuse("${idOf("general")}", app.mobile.chats.ChannelAsk.Press, signIn, onlyIfHere = true)
+        now()
+        assertEquals(listOf(3, 2), numbers())
+    }
+
     @Test
     fun `appearing reads the newest page`() = myWorkWorld {
         held += "mentions"

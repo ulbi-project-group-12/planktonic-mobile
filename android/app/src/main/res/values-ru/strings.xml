@@ -1030,6 +1030,7 @@
     <string name="notifications_loading">Загрузка уведомлений</string>
     <string name="notifications_load_failed">Не удалось загрузить уведомления.</string>
     <string name="notifications_empty">Уведомлений пока нет. Здесь появятся упоминания и ответы в ваших ветках.</string>
+    <string name="notifications_newer">Новые уведомления</string>
     <string name="notifications_older">Показать более ранние</string>
     <string name="notifications_older_failed">Не удалось загрузить более ранние уведомления.</string>
     <string name="notifications_unread">Непрочитано</string>

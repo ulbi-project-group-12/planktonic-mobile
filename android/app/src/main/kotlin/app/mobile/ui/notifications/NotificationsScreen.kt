@@ -13,14 +13,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -28,12 +32,20 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -60,6 +72,7 @@ import app.mobile.ui.tasks.formatTaskInstant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.launch
 
 /** What the reader does in the notification centre. */
 internal data class NotificationsActions(
@@ -94,12 +107,14 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
             },
         )
         val rows = state.rows
-        // Above the list: the row may be out of sight by now. Not for one that leads nowhere any more.
+        // Not for a row that leads nowhere any more.
         val failed = opening?.takeIf { it.hasFailed }?.let { rows?.firstOrNull { row -> row.id == it.id && row.target != null } }
-        if (failed != null) Problem(R.string.notifications_open_failed, isEnabled = true) { actions.onOpen(failed) }
         // Only what the reader pulled for turns the indicator: reads of its own are quiet.
         var isPulled by remember { mutableStateOf(false) }
         LaunchedEffect(state.loading) { if (!state.loading) isPulled = false }
+        val list = rememberLazyListState()
+        val news = rememberNews(rows, list)
+        var problemsHeight by remember { mutableIntStateOf(0) }
         PullToRefreshBox(
             isRefreshing = isPulled && state.loading,
             onRefresh = {
@@ -108,11 +123,11 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
             },
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Under the last row, so that the "New message" button of two panes never covers it.
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-                if (state.failed) item(key = "failed") { Problem(R.string.notifications_load_failed, isEnabled = !state.loading, actions.onReload) }
+            // The last row can always be scrolled out from under what failed.
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 16.dp + with(LocalDensity.current) { problemsHeight.toDp() })) {
                 if (rows == null) {
-                    if (!state.failed) item(key = "loading") { CenteredMessage(stringResource(R.string.notifications_loading), progress = true) }
+                    if (state.failed) item(key = "failed") { Problem(R.string.notifications_load_failed, isEnabled = !state.loading, actions.onReload) }
+                    else item(key = "loading") { CenteredMessage(stringResource(R.string.notifications_loading), progress = true) }
                     return@LazyColumn
                 }
                 if (rows.isEmpty() && !state.hasOlder) {
@@ -135,9 +150,50 @@ internal fun NotificationsScreen(state: NotificationListState, opening: Notifica
                     }
                 }
             }
+            if (news.isAbove) {
+                val scope = rememberCoroutineScope()
+                FilledTonalButton(
+                    onClick = { scope.launch { list.scrollToItem(0) } },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                ) { Text(stringResource(R.string.notifications_newer), textAlign = TextAlign.Center) }
+            }
+            // Over the list, wherever the reader is in it: it moves no row under a finger.
+            Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { problemsHeight = it.height }) {
+                if (failed != null) FloatingProblem { Problem(R.string.notifications_open_failed, isEnabled = true) { actions.onOpen(failed) } }
+                if (state.failed && rows != null) FloatingProblem { Problem(R.string.notifications_load_failed, isEnabled = !state.loading, actions.onReload) }
+            }
         }
     }
 }
+
+/** [isAbove]: rows came above the ones on screen, and the reader has not been there since. */
+private class News {
+    var top by mutableStateOf<String?>(null)
+    var isAbove by mutableStateOf(false)
+
+    companion object {
+        val Saver = listSaver<News, String?>({ listOf(it.top, "new".takeIf { _ -> it.isAbove }) }) { (top, isAbove) -> News().also { it.top = top; it.isAbove = isAbove != null } }
+    }
+}
+
+/** The list keeps the row that is on top of the screen in its place. Whoever is at the very top goes on seeing the newest, and anybody else is told. */
+@Composable
+private fun rememberNews(rows: List<NotificationRow>?, list: LazyListState): News {
+    val news = rememberSaveable(saver = News.Saver) { News() }
+    val top = rows?.firstOrNull()?.id
+    // Before the new rows are laid out: the place is still that among the old ones.
+    SideEffect {
+        if (top == news.top) return@SideEffect
+        news.top = top
+        if (!list.canScrollBackward) list.requestScrollToItem(0) else news.isAbove = true
+    }
+    LaunchedEffect(list) { snapshotFlow { list.canScrollBackward }.collect { if (!it) news.isAbove = false } }
+    return news
+}
+
+@Composable
+private fun FloatingProblem(content: @Composable () -> Unit) =
+    Surface(Modifier.fillMaxWidth().padding(8.dp), shape = MaterialTheme.shapes.medium, tonalElevation = 3.dp, shadowElevation = 3.dp, content = content)
 
 /** One node for TalkBack, with an action only where the row leads somewhere. */
 @Composable

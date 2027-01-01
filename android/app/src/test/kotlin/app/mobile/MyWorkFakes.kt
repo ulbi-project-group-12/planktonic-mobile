@@ -201,7 +201,8 @@ class MyWorkWorld(val test: TestScope, val scope: CoroutineScope) {
         access = ChannelAccess(), projects = projects, tasks = tasks, closed = messages.closedChannels,
     )
     val current = MemoryCurrentWorkspaceStore("team")
-    val workspaces = WorkspaceRepository(FakeWorkspaceDao(), current, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, tasks = tasks, closed = messages.closedChannels)
+    val workspaceDao = FakeWorkspaceDao()
+    val workspaces = WorkspaceRepository(workspaceDao, current, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, tasks = tasks, closed = messages.closedChannels)
     val mentioned = MentionRepository(messages, conversations, SessionApi(mentionsApi), tokens.signIns, scope, tasks)
     val center = NotificationCenter(messages, conversations, tasks, SessionApi(notifications.api), tokens.signIns, scope)
     val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(1), tasks = tasks, mentions = mentioned, notifications = center)

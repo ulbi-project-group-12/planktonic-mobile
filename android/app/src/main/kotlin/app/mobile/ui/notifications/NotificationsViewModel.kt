@@ -113,10 +113,12 @@ class NotificationsViewModel @Inject constructor(
         if (signIns.current != signIn) return true
         val found = (answer as? FoundMessage.Here)?.row
         // Whoever went elsewhere meanwhile finds the row so later. The message that began a thread may be deleted, and the thread is there.
-        if (answer == FoundMessage.Gone || answer == FoundMessage.Refused || (found?.deleted == true && !target.isThread)) {
-            center.lose(row, isWholeChannel = answer == FoundMessage.Refused)
+        if (answer == FoundMessage.Gone || (found?.deleted == true && !target.isThread)) {
+            center.lose(row)
             return true
         }
+        // The centre has heard it as any refusal of a channel, and has turned all rows of that.
+        if (answer == FoundMessage.Refused) return true
         val seq = found?.seq ?: return false
         val workspaceId = stored(target.slug) ?: return false
         if (!isWanted()) return true
@@ -133,7 +135,7 @@ class NotificationsViewModel @Inject constructor(
         val sight = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { tasks.find(signIn, target.slug, route) }
         if (signIns.current != signIn) return true
         if (sight == TaskSight.GONE) {
-            center.lose(row, isWholeChannel = false)
+            center.lose(row)
             return true
         }
         if (sight != TaskSight.OPEN || stored(target.slug) == null) return false

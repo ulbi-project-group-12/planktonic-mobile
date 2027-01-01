@@ -1,9 +1,17 @@
 package app.mobile
 
 import androidx.lifecycle.viewModelScope
+import app.mobile.chats.FoundMessage
+import app.mobile.data.local.ForwardedOriginal
 import app.mobile.push.PushTarget
+import app.mobile.workspace.enter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -149,9 +157,32 @@ class NotificationsViewModelTest {
         held += "notifications"
         screens.tap(5)
         assertEquals(listOf("mention in general", "mention hidden", "mention hidden"), told()!!.take(3))
+        assertNull("no other try is offered", screens.model.opening.value)
         screens.tap(1)
         assertEquals(listOf("mention hidden", "mention hidden", "mention hidden"), told()!!.take(3))
         assertEquals("mention hidden", told()!!.last())
+    }
+
+    /** "Open original" of a forwarded message asks by the same way, and nothing of that channel is on this device. */
+    @Test
+    fun `a refusal that another screen hears takes the rows at once`() = notificationScreens { screens ->
+        add(ServerNotification(5, "elsewhere"), ServerNotification(6, "elsewhere"), screens = screens)
+        held += "notifications"
+        screens.model.reload()
+        now()
+        val before = count("notifications")
+        hidden += "elsewhere"
+        assertEquals(FoundMessage.Refused, screens.forwards.find(signIn, ForwardedOriginal("${idOf("the original")}", "${idOf("elsewhere")}", body = "", createdAt = 0)))
+        now()
+        assertEquals(listOf("mention hidden", "mention hidden", "WEB-1"), told()!!.take(3))
+        releaseFirst("notifications")
+        assertEquals("an answer asked before it brings nothing back", listOf("mention hidden", "mention hidden", "WEB-1"), told()!!.take(3))
+        assertEquals("one fresh read", before + 1, count("notifications"))
+        hidden -= "elsewhere"
+        release("notifications")
+        screens.model.reload()
+        now()
+        assertEquals(listOf("mention in elsewhere", "mention in elsewhere"), told()!!.take(2))
     }
 
     @Test
@@ -252,6 +283,96 @@ class NotificationsViewModelTest {
         watch.cancel()
         assertEquals("team", current.slug.value)
         assertTrue(screens.opened.isEmpty())
+    }
+
+    // "Couldn't open" is the last word: nothing of it happens later.
+
+    private fun MyWorkWorld.tapElsewhere(screens: NotificationScreens): List<String?> {
+        add(ServerNotification(5, "elsewhere"), screens = screens)
+        val places = mutableListOf<String?>()
+        scope.launch(UnconfinedTestDispatcher(test.testScheduler)) { current.slug.collect { places += it } }
+        screens.tap(5)
+        return places
+    }
+
+    @Test
+    fun `a slow look for the workspace does not switch after the failure was told`() = notificationScreens { screens ->
+        val gate = CompletableDeferred<Unit>()
+        workspaceDao.onSlugOf = { gate.await() }
+        val places = tapElsewhere(screens)
+        later(10_000)
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        gate.complete(Unit)
+        later(60_000)
+        assertEquals(listOf("team"), places)
+        assertTrue(screens.opened.isEmpty())
+    }
+
+    @Test
+    fun `a switch that waits its turn is not made after the failure was told`() = notificationScreens { screens ->
+        val gate = CompletableDeferred<Unit>()
+        val turn = CompletableDeferred<Unit>()
+        workspaceDao.onSlugOf = { gate.await() }
+        val places = tapElsewhere(screens)
+        scope.launch { tokens.signIns.bound { write { turn.await() } } }
+        now()
+        gate.complete(Unit)
+        later(10_000)
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        turn.complete(Unit)
+        later(60_000)
+        assertEquals(listOf("team"), places)
+        assertTrue(screens.opened.isEmpty())
+    }
+
+    @Test
+    fun `a switch that is under way is taken back with the failure`() = notificationScreens { screens ->
+        workspaceDao.hidden = "other"
+        workspaceDao.rows.value = workspaceDao.rows.value.reversed()
+        workspaceDao.onSlugOf = { delay(7_000) }
+        val places = tapElsewhere(screens)
+        later(9_999)
+        assertEquals("other", current.slug.value)
+        later(1)
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        assertEquals(listOf("team", "other", "team"), places)
+    }
+
+    @Test
+    fun `a shell that is late takes nothing that was given up`() = notificationScreens { screens ->
+        screens.takes = false
+        val push = screens.pushOpen.set(PushTarget(workspaceDao.idOf("team")!!, "${idOf("general")}"))
+        now()
+        val handed = screens.chats.opened.value!!
+        screens.pushOpen.withdraw(push)
+        assertFalse(screens.chats.take(handed))
+    }
+
+    /** The back stack of tasks is made anew with its workspace: a card that is put there too early is lost. */
+    @Test
+    fun `a card waits for the workspace it is of`() = notificationScreens { screens ->
+        screens.takes = false
+        screens.tap(4)
+        assertTrue(screens.tab.openedTask.value != null)
+        assertFalse(screens.tab.isOpenedIn("other"))
+        assertTrue(screens.tab.isOpenedIn("team"))
+    }
+
+    /** The two models see the switch one after the other: the older wish hears of it last. */
+    @Test
+    fun `an older opening does not take back the workspace that a newer one came into`() = notificationScreens { screens ->
+        suspend fun enter(asked: Int, shown: StateFlow<String?>) =
+            workspaces.enter("other", shown, { screens.openings.isNewest(asked) }) { screens.openings.isAdopted("other", asked) }
+        val late = MutableStateFlow<String?>("team")
+        val message = screens.openings.ask()
+        val older = scope.async { enter(message, late) }
+        now()
+        assertEquals("other", current.slug.value)
+        assertTrue(enter(screens.openings.ask(), MutableStateFlow("other")))
+        late.value = "other"
+        now()
+        assertFalse(older.await())
+        assertEquals("other", current.slug.value)
     }
 
     /** A push that is tapped while a row is looked up is the newer wish. */

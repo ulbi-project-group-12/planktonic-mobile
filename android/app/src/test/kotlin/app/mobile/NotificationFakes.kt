@@ -126,15 +126,19 @@ fun NotificationRow.told(): String = when (val text = text) {
 class NotificationScreens(private val world: MyWorkWorld) {
     val pushOpen = PendingPushOpen()
     val openings = pushOpen.openings
-    val model = NotificationsViewModel(world.center, Forwards(SessionApi(world.messagesApi), world.messages, world.conversations, world.tokens.signIns), world.tasks, world.workspaces, pushOpen, world.tokens.signIns)
+    val forwards = Forwards(SessionApi(world.messagesApi), world.messages, world.conversations, world.tokens.signIns)
+    val model = NotificationsViewModel(world.center, forwards, world.tasks, world.workspaces, pushOpen, world.tokens.signIns)
     private val groups = NewGroups(SessionApi(FakeChannelsApi()), world.tokens.signIns)
     val chats = ChatsViewModel(world.workspaces, world.conversations, FakeRealtime(), pushOpen, world.tokens.signIns, groups, DepartedChats(), world.projects, world.messages.closedChannels)
     val tab = TasksViewModel(world.workspaces, world.conversations, world.projects, world.tasks, world.tokens.signIns, FakeRealtime(), SavedStateHandle(), messages = world.messages, mentioned = world.mentioned)
     val opened = mutableListOf<String>()
 
+    /** False: the shell is busy and takes nothing of what waits for it. */
+    var takes = true
+
     init {
-        world.scope.launch { chats.opened.filterNotNull().collect { if (chats.take(it)) opened += it.told() } }
-        world.scope.launch { tab.openedTask.filterNotNull().collect { opened += "${world.current.slug.value} ${it.taskKey}"; tab.consumeOpenedTask() } }
+        world.scope.launch { chats.opened.filterNotNull().collect { if (takes && chats.take(it)) opened += it.told() } }
+        world.scope.launch { tab.openedTask.filterNotNull().collect { if (!takes) return@collect; opened += "${world.current.slug.value} ${it.taskKey}"; tab.consumeOpenedTask() } }
         world.now()
     }
 

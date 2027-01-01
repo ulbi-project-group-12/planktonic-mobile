@@ -85,6 +85,9 @@ class TaskPlaques @Inject constructor() {
     private val refusals = mutableMapOf<String, Long>()
     private val readAt = mutableMapOf<String, Long>()
 
+    /** When each channel was refused of which nothing was here then. No plaque hides for it: a list that brings the channel later tells it, see [refuse]. */
+    private val unlisted = mutableMapOf<String, Long>()
+
     /** Refused channels that were listed since: their rows were asked for again. */
     private val asked = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
@@ -188,8 +191,17 @@ class TaskPlaques @Inject constructor() {
         refusals[id]?.let { (readAt[id] ?: 0) <= it } == true
     }
 
-    /** When the last loss of the channel was heard, 0 without one: what was asked for up to then says nothing of it. */
-    fun refusedAt(channelId: String): Long = synchronized(lock) { refusals[channelId.lowercase()] ?: 0 }
+    /**
+     * When the last loss of the channel was heard, whoever heard it and whether or not anything of it is here (UL-671); 0 without one. What was asked for
+     * up to then says nothing of it.
+     */
+    fun refusedAt(channelId: String): Long = synchronized(lock) { channelId.lowercase().let { maxOf(refusals[it] ?: 0, unlisted[it] ?: 0) } }
+
+    /** The channel, of which nothing is here, was refused at the moment [heardAt]. */
+    fun noteUnlisted(channelId: String, heardAt: Long) = change {
+        unlisted[channelId.lowercase()] = heardAt
+        emptySet()
+    }
 
     /** It was listed since, which a page of its history has not confirmed yet. */
     fun isListedAgain(channelId: String): Boolean = synchronized(lock) { isRefused(channelId) && channelId.lowercase() in asked }
@@ -406,7 +418,7 @@ class TaskPlaques @Inject constructor() {
     /** The session is over. */
     fun clear() = change {
         floor = ++moment
-        for (all in listOf(slugs, known, losses, placeLosses, proofs, listings, regains, pages, added, refusals, readAt)) all.clear()
+        for (all in listOf(slugs, known, losses, placeLosses, proofs, listings, regains, pages, added, refusals, readAt, unlisted)) all.clear()
         asked.clear()
         deleted.clear()
         emptySet()

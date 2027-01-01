@@ -93,7 +93,7 @@ class NotificationCenter @Inject constructor(
     /** The rows are from before the last connect. */
     private var doubt: Job? = null
 
-    /** What only an opened notification has heard: when, by the id of the row, or of a channel of which nothing is here. */
+    /** What only an opened notification has heard: when, by the id of the row. Refusals come from the places that hear them all, see [isLost]. */
     private val losses = mutableMapOf<String, Long>()
 
     /** Closed channels and workspaces that rows were lost with: the list is read once they are open again. */
@@ -143,11 +143,15 @@ class NotificationCenter @Inject constructor(
 
     // What was lost.
 
+    /**
+     * Whoever asked: a refused workspace is told to `TaskRepository.closeWorkspace`, a project to `TaskRepository.projectRefused`, and a channel, also one of
+     * which nothing is on this device, to [MessageRepository.noteRefused].
+     */
     private fun isLost(row: Row): Boolean {
         if (row.askedAt <= (losses[row.shown.id] ?: 0)) return true
         val place = row.shown.place ?: return false
         if (closed.isOutdated(place.slug, row.ledgerAt)) return true
-        if (place.channelId != null && row.askedAt <= maxOf(plaques.refusedAt(place.channelId), losses[place.channelId] ?: 0)) return true
+        if (place.channelId != null && row.askedAt <= plaques.refusedAt(place.channelId)) return true
         return place.isOfProject && row.askedAt <= tasks.lostAt(place.slug, place.projectKey)
     }
 
@@ -170,16 +174,14 @@ class NotificationCenter @Inject constructor(
         if (isBack || returned.isNotEmpty()) wantList()
     }
 
-    /** Opening [row] has shown that the reader cannot see it; [isWholeChannel]: nor anything else of its channel. */
-    fun lose(row: NotificationRow, isWholeChannel: Boolean): Unit = change {
-        val now = plaques.asking()
-        losses[row.id] = now
-        if (isWholeChannel) row.place?.channelId?.let { losses[it] = now }
-    }
+    /** Opening [row] has shown that what it is about is not there any more. */
+    fun lose(row: NotificationRow): Unit = change { losses[row.id] = plaques.asking() }
 
     private fun drop() {
         doubt?.cancel()
         doubt = null
+        // It goes on from rows that are not here any more, and would stand alone.
+        if (reading?.isOlder == true) reading = null
         rows = null
         cursor = null
         pages = 0
@@ -244,9 +246,8 @@ class NotificationCenter @Inject constructor(
     // The reads.
 
     private fun wantList() {
-        // [open] reads in any case.
-        if (!isShown) return
-        if (reading == null && (isAsked || pauses.isEmpty())) read(isOlder = false) else isWanted = true
+        // Off screen nothing is asked. [open] reads, and after a read that is still out then this one follows.
+        if (isShown && reading == null && (isAsked || pauses.isEmpty())) read(isOlder = false) else isWanted = true
     }
 
     /** Reads the next older page, or again all pages that are here. */

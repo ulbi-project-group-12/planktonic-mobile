@@ -850,7 +850,12 @@ class MessageRepository @Inject constructor(
      */
     suspend fun noteRefused(channelId: String, ask: ChannelAsk, signIn: Int? = null, onlyIfHere: Boolean = false): Unit = withContext(NonCancellable) {
         signIns.boundOr(Unit, signIn) {
-            write { if (!onlyIfHere || isHere(channelId) || !reactions.noteUnlisted(channelId.lowercase(), ask, plaques.asking())) refuseInWrite(channelId, ask) }
+            write {
+                val heardAt = plaques.asking()
+                // It closes nothing here, and is news for lists that name channels of which nothing else is here.
+                if (onlyIfHere && !isHere(channelId) && reactions.noteUnlisted(channelId.lowercase(), ask, heardAt)) plaques.noteUnlisted(channelId, heardAt)
+                else refuseInWrite(channelId, ask)
+            }
             // While Room fails they are hidden all the same, and this or the next write tries again.
             saveReactions()
         }

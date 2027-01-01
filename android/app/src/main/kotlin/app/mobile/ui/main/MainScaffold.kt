@@ -48,6 +48,7 @@ import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.LocalOnlinePeople
 import app.mobile.ui.chats.OnlinePeople
+import app.mobile.ui.chats.NotificationsKey
 import app.mobile.ui.chats.ThreadKey
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
@@ -198,8 +199,8 @@ fun MainScaffold(
         // stands over the list; with one pane it goes, and with a thread, which takes the place of the list.
         primaryActionContentHorizontalAlignment = if (floats && twoPane) Alignment.Start else Alignment.End,
         primaryActionContent = primaryAction@{
-            // Nor over the notifications, which a phone shows in place of the list (UL-671).
-            val isOverComposer = if (twoPane) chatsBackStack.any { it is ThreadKey } else chatsBackStack.size > 1
+            // Nor over the notifications, which take the place of the list too (UL-671).
+            val isOverComposer = if (twoPane) chatsBackStack.any { it is ThreadKey || it is NotificationsKey } else chatsBackStack.size > 1
             if (destination == Destination.CHATS && floats && isOverComposer) return@primaryAction
             // A collapsed rail is narrower than the label: the button shows its icon, which then names it.
             val narrow = suiteType == NavigationSuiteType.NavigationRail ||

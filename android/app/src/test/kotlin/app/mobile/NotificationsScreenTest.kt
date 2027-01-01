@@ -29,7 +29,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import app.mobile.chats.ChannelOpening
 import app.mobile.data.local.ConversationKind
 import app.mobile.notifications.NotificationListState
@@ -52,6 +55,7 @@ import java.time.Instant
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -173,6 +177,106 @@ class NotificationsScreenTest {
             scrollTo("$text в ветке в личных сообщениях")
             node("$text в ветке в личных сообщениях").assertExists()
         }
+    }
+
+    // New rows, and what failed.
+
+    private fun numbered(numbers: IntProgression) = NotificationListState(numbers.map { row(100 - it, NotificationText.MentionInChannel("Ada", "channel-$it.")) }, hasOlder = true)
+
+    private fun scrolled(offset: Int) = compose.onNode(hasScrollToNodeAction()).performScrollToIndex(offset).also { compose.waitForIdle() }
+
+    private fun top(n: Int) = node("channel-$n.").fetchSemanticsNode().positionInRoot.y
+
+    private fun show(next: NotificationListState) {
+        state = next
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `new rows are seen at once by whoever is at the top`() {
+        state = numbered(30 downTo 1)
+        screen()
+        show(state.copy(loading = true))
+        show(numbered(33 downTo 4))
+        node("channel-33.").assertIsDisplayed()
+        compose.onNodeWithText("New notifications").assertDoesNotExist()
+    }
+
+    @Test
+    fun `further down nothing moves, and the way to what is new is shown`() {
+        state = numbered(40 downTo 1)
+        screen()
+        scrolled(10)
+        val before = top(28)
+        show(numbered(43 downTo 4))
+        assertEquals(before, top(28))
+        image("newer")
+        compose.onNodeWithText("New notifications").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).performClick()
+        node("channel-43.").assertIsDisplayed()
+        compose.onNodeWithText("New notifications").assertDoesNotExist()
+        // The same rows again are no news.
+        scrolled(10)
+        show(numbered(43 downTo 4).copy(loading = true))
+        compose.onNodeWithText("New notifications").assertDoesNotExist()
+    }
+
+    @Test
+    fun `whoever scrolls to the top needs no way there`() {
+        state = numbered(40 downTo 1)
+        screen()
+        scrolled(10)
+        show(numbered(43 downTo 4))
+        scrolled(0)
+        scrolled(10)
+        compose.onNodeWithText("New notifications").assertDoesNotExist()
+    }
+
+    /** After a connect that brought no answer in time. Not for a single frame, or TalkBack says it. */
+    @Test
+    fun `a list that went is no news`() {
+        state = numbered(40 downTo 1)
+        screen()
+        scrolled(10)
+        compose.mainClock.autoAdvance = false
+        state = NotificationListState(loading = true)
+        repeat(4) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText("New notifications").assertDoesNotExist()
+        }
+        compose.mainClock.autoAdvance = true
+        show(numbered(43 downTo 4))
+        node("channel-43.").assertIsDisplayed()
+        compose.onNodeWithText("New notifications").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a failure is seen wherever the reader is, and moves no row`() {
+        state = numbered(40 downTo 1)
+        screen()
+        val first = top(40)
+        show(state.copy(failed = true))
+        compose.onNodeWithText("Couldn’t load notifications.").assertIsDisplayed()
+        assertEquals(first, top(40))
+        scrolled(10)
+        val before = top(28)
+        opening = NotificationOpening("72", hasFailed = true)
+        compose.waitForIdle()
+        image("failures")
+        compose.onNodeWithText("Couldn’t load notifications.").assertIsDisplayed()
+        compose.onNodeWithText("Couldn’t open the notification.").assertIsDisplayed()
+        assertEquals(before, top(28))
+    }
+
+    @Test
+    fun `a failure covers nothing for good`() {
+        state = numbered(40 downTo 1).copy(failed = true)
+        opening = NotificationOpening("72", hasFailed = true)
+        screen()
+        scrollTo("Show older")
+        compose.onNode(hasScrollToNodeAction()).performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        val end = compose.onNodeWithText("Show older").fetchSemanticsNode().boundsInRoot.bottom
+        assertTrue(end <= compose.onNodeWithText("Couldn’t load notifications.").fetchSemanticsNode().boundsInRoot.top)
     }
 
     // The shell.

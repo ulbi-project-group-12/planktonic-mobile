@@ -178,6 +178,24 @@ class NotificationCenterTest {
         assertEquals(everything, told())
     }
 
+    /** The read was asked for before the return, and nobody looked when that was heard. */
+    @Test
+    fun `a return that is heard off screen during a read brings one more`() = myWorkWorld {
+        look()
+        joined -= "WEB"
+        hearProject("WEB", isAdded = false)
+        later(1_000)
+        held += "notifications"
+        look()
+        center.close()
+        joined += "WEB"
+        hearProject("WEB", isAdded = true)
+        later(1_000)
+        look()
+        release("notifications")
+        assertEquals(everything, told())
+    }
+
     @Test
     fun `a project that is lost takes its tasks and channels`() = myWorkWorld {
         look()
@@ -304,6 +322,25 @@ class NotificationCenterTest {
         assertEquals(2, count("notifications"))
     }
 
+    /** The pause keeps the first page back, and not the older one: that would stand alone, without what is newer. */
+    @Test
+    fun `an older page that is out goes with the rows it belongs to`() = myWorkWorld {
+        many(9, perPage = 3)
+        look()
+        fail("notifications", httpError(429))
+        look()
+        disconnect()
+        connect()
+        held += "notifications older"
+        center.loadOlder()
+        later(NotificationCenter.CONFIRM_MS)
+        assertNull(told())
+        release("notifications older")
+        assertNull("not without the newest", told())
+        later(HOUR)
+        assertEquals(listOf(9, 8, 7), ids())
+    }
+
     @Test
     fun `an answer to a question of before the connect is dropped`() = myWorkWorld {
         held += "notifications"
@@ -422,6 +459,9 @@ class NotificationCenterTest {
         look()
         center.onSignOut()
         assertNull(told())
+        tasks.plaques.noteUnlisted("a", tasks.asking())
+        tasks.plaques.clear()
+        assertEquals(0, tasks.plaques.refusedAt("a"))
     }
 
     @Test

@@ -182,8 +182,8 @@ class WorkspaceRepository @Inject constructor(
     /** The server id of a stored workspace; null when the stored list lacks it. */
     suspend fun idOf(slug: String): String? = dao.idOf(slug)
 
-    /** Switches to a workspace from the stored list, without asking the server. */
-    suspend fun switchTo(slug: String): Int = signIns.bound { write { choose(slug) } }
+    /** Switches to a workspace from the stored list, without asking the server. Null when that is not [isWanted] any more as its turn comes. */
+    suspend fun switchTo(slug: String, isWanted: () -> Boolean = { true }): Int? = signIns.bound { write { if (isWanted()) choose(slug) else null } }
 
     /**
      * Takes back the [switchTo] that returned [choice] and that the screen never showed, unless another choice was made since,

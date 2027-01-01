@@ -51,7 +51,10 @@ class FakeWorkspaceDao : WorkspaceDao() {
         rows.value = bySlug.values.toList()
     }
 
-    override suspend fun slugOf(id: String): String? = rows.value.firstOrNull { it.id == id }?.slug
+    /** Runs before a workspace is looked up by its id. */
+    var onSlugOf: suspend () -> Unit = {}
+
+    override suspend fun slugOf(id: String): String? = onSlugOf().let { rows.value.firstOrNull { it.id == id }?.slug }
 
     override suspend fun idOf(slug: String): String? = rows.value.firstOrNull { it.slug == slug }?.id
 
