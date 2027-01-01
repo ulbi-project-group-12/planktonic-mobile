@@ -95,6 +95,7 @@ public final class AppNavigation {
         tasksPath = [route]
         madeTask = nil
         showsChannelSwitcher = false
+        showsNotifications = false
     }
 
     /// Counts the changes of the section, channel, thread and task, and every channel or message opened,
@@ -184,6 +185,10 @@ public final class AppNavigation {
     public var showsChannelSwitcher = false {
         didSet { if showsChannelSwitcher, !oldValue { wishes += 1 } }
     }
+    /// The notification centre (UL-670): it closes once a place has opened.
+    public var showsNotifications = false {
+        didSet { if showsNotifications, !oldValue { wishes += 1 } }
+    }
     /// ⌘N: bumped on each request for a new message; the composer (UL-505) follows it.
     public private(set) var composeRequests = 0
     /// A new message needs a workspace; the toolbar button and ⌘N follow this.
@@ -243,6 +248,7 @@ public final class AppNavigation {
         section = .chats
         channelID = id
         showsChannelSwitcher = false
+        showsNotifications = false
     }
 
     /// Opens the channel around one of its messages.

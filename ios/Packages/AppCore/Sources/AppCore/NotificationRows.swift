@@ -36,7 +36,7 @@ public enum NotificationText: Equatable, Sendable {
         }
     }
 
-    var isHidden: Bool { self == hidden && self != .other }
+    public var isHidden: Bool { self == hidden && self != .other }
 }
 
 /// Where a tap leads.

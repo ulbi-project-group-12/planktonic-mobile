@@ -42,8 +42,8 @@ public final class NotificationOpening {
     public private(set) var openingID: String?
     public private(set) var failure: Failure?
     public private(set) var confirming: Switch?
-    /// Grows with each row that was opened: the list closes then.
-    public private(set) var opened = 0
+    /// Grows with each row that was opened.
+    private(set) var opened = 0
     private var number = 0
 
     private let center: NotificationCenterStore

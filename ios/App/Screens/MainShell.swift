@@ -179,6 +179,14 @@ struct MainShell: View {
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
             ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)
         }
+        // Of all workspaces: it stays when the workspace changes.
+        .sheet(isPresented: Bindable(navigation).showsNotifications) {
+            NotificationsSheet(
+                directory: directory, workspaces: workspaces, navigation: navigation,
+                userID: { [session] in session.user?.id }
+            )
+            .coversFeed(navigation)
+        }
     }
 
     private var channelInvite: Binding<PendingChannelInvite?> {
@@ -457,6 +465,14 @@ private struct ChannelListColumn: View {
                 ToolbarItem(placement: .topBarLeading) {
                     WorkspaceSwitcher(workspaces: workspaces, onCreate: onCreateWorkspace)
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    navigation.showsNotifications = true
+                } label: {
+                    Label("Notifications", systemImage: "bell")
+                }
+                .accessibilityHint("Shows the notifications from all your workspaces")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

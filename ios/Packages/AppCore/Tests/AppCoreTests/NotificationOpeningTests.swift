@@ -26,11 +26,12 @@ struct NotificationOpeningTests {
     @Test func eachRowOpensItsOwnPlace() async {
         for (index, row) in NotificationWorld.everything.enumerated() {
             let world = await world()
-            let stored = world.server.items["a"]!.reversed()[world.server.items["a"]!.reversed().startIndex]
-            #expect(stored.about == NotificationWorld.everything[0])
             let item = Array(world.server.items["a"]!.reversed())[index]
-            await world.tap(index)
             let navigation = world.navigation
+            navigation.showsNotifications = true
+            await world.tap(index)
+            // The list stays until a place has opened.
+            #expect(navigation.showsNotifications == (world.rows[index].target == nil))
             switch row {
             case .mention(let channel):
                 #expect(navigation.channelID == channel && navigation.thread == nil && navigation.section == .chats)
