@@ -426,6 +426,9 @@ class TaskRepository @Inject constructor(
         synchronized(kept.lock) { kept.listedLocked(listed, joined.map { it.uppercase() }.toSet(), asked) }
     }
 
+    /** Under the lock of the tasks of that place, which whoever hears it must not take again. */
+    internal var onWord: (Place, ProjectWord) -> Unit = { _, _ -> }
+
     /** The chats of a refused workspace close too (UL-1100). In the write that has heard it. */
     internal var onWorkspaceRefused: suspend (slug: String) -> Unit = {}
 
@@ -550,7 +553,7 @@ class TaskRepository @Inject constructor(
 
     /** Its requests are never repeated by the network stack: "never left" has to mean it. */
     private fun unsavedLocked(place: Place) = unsaved.getOrPut(place) {
-        UnsavedTasks(place, singleShotApi, signIns, scope, plaques, onAccess = { accessState.update { it + 1 } }, closeWorkspace = { closeWorkspace(place.slug, it) }) { kept ->
+        UnsavedTasks(place, singleShotApi, signIns, scope, plaques, onAccess = { accessState.update { it + 1 } }, closeWorkspace = { closeWorkspace(place.slug, it) }, onWord = { onWord(place, it) }) { kept ->
             texts.update { if (kept.isEmpty()) it - place else it + (place to kept) }
         }
     }

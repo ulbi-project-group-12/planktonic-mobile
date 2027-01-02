@@ -69,7 +69,12 @@ import app.mobile.ui.chats.MadeChannelHost
 import app.mobile.ui.chats.NewChannelHost
 import app.mobile.ui.chats.NewChannelViewModel
 import app.mobile.ui.chats.NewMessageHost
+import app.mobile.ui.chats.ProjectScreens
 import app.mobile.ui.chats.rememberChatsHost
+import app.mobile.ui.projects.NewProjectRoute
+import app.mobile.ui.projects.ProjectEditRoute
+import app.mobile.ui.projects.ProjectRoute
+import app.mobile.ui.projects.ProjectsViewModel
 import app.mobile.ui.chats.rememberOnlinePeople
 import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.ForwardHost
@@ -110,7 +115,10 @@ fun SessionRoot(
         // (UL-517); the profile tab holds the account (UL-511/UL-512).
         // First: what an ended process had written in threads is there before a screen asks, also behind an invitation.
         viewModel<ThreadTextsViewModel>()
-        WorkspaceGate { workspaces, switcher ->
+        val projectsViewModel: ProjectsViewModel = viewModel()
+        val newProject by projectsViewModel.newProject.collectAsStateWithLifecycle()
+        val newProjectWish by projectsViewModel.newWish.collectAsStateWithLifecycle()
+        WorkspaceGate(onNewProject = if (newProject.canCreate == true) projectsViewModel::wishNew else null) { workspaces, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
             val tasksViewModel: TasksViewModel = viewModel()
             val newChannelViewModel: NewChannelViewModel = viewModel()
@@ -196,6 +204,17 @@ fun SessionRoot(
                     onPlace = host.onPlace,
                     onOpen = host.onOpen,
                     onPick = host.onPick,
+                    projects = workspaces.current?.slug.let { slug ->
+                        ProjectScreens(
+                            slug,
+                            overview = { key, onBack, onEdit, onTasks -> ProjectRoute(projectsViewModel, slug.orEmpty(), key, onBack, onEdit, onTasks) },
+                            edit = { key, onBack -> ProjectEditRoute(projectsViewModel, slug.orEmpty(), key, onBack) },
+                            new = { onBack, onOpen -> NewProjectRoute(projectsViewModel, onBack, onOpen) },
+                        )
+                    },
+                    onPickProject = tasksViewModel::pickProject,
+                    newProject = newProjectWish,
+                    takeNewProject = projectsViewModel::takeNewWish,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask, onShown = tasksViewModel::madeTaskShown) }
                 val isForwardTold = ForwardNoticeHost(forwardViewModel, isCovered = madeTask != null || newTask != null)

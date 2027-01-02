@@ -91,6 +91,10 @@ class FakeWorkspaceApi : WorkspaceApi {
     var projects: suspend (String) -> List<ProjectList200ResponseInner> = { emptyList() }
     var members: (String) -> List<WorkspaceListMembers200ResponseInner> = { emptyList() }
 
+    var createProject: suspend (slug: String, ProjectCreateRequest) -> ProjectList200ResponseInner = { _, _ -> unused() }
+    var projectByKey: suspend (slug: String, key: String) -> ProjectGetByKey200Response = { _, _ -> unused() }
+    var updateProject: suspend (slug: String, key: String, ProjectUpdateRequest) -> ProjectList200ResponseInner = { _, _, _ -> unused() }
+
     /** Test hook while the people are being read. */
     var beforeMembers: suspend () -> Unit = {}
 
@@ -104,9 +108,9 @@ class FakeWorkspaceApi : WorkspaceApi {
 
     override suspend fun inviteList(slug: String): List<InviteList200ResponseInner> = unused()
 
-    override suspend fun projectCreate(slug: String, projectCreateRequest: ProjectCreateRequest): ProjectList200ResponseInner = unused()
+    override suspend fun projectCreate(slug: String, projectCreateRequest: ProjectCreateRequest): ProjectList200ResponseInner = createProject(slug, projectCreateRequest)
 
-    override suspend fun projectGetByKey(slug: String, key: String): ProjectGetByKey200Response = unused()
+    override suspend fun projectGetByKey(slug: String, key: String): ProjectGetByKey200Response = projectByKey(slug, key)
 
     override suspend fun projectList(slug: String): List<ProjectList200ResponseInner> = projects(slug)
 
@@ -133,7 +137,7 @@ class FakeWorkspaceApi : WorkspaceApi {
     override suspend fun projectLeave(slug: String, key: String): Unit = unused()
 
     override suspend fun projectUpdate(slug: String, key: String, projectUpdateRequest: ProjectUpdateRequest): ProjectList200ResponseInner =
-        unused()
+        updateProject(slug, key, projectUpdateRequest)
 
     override suspend fun workspaceUpdate(slug: String, workspaceUpdateRequest: WorkspaceUpdateRequest): WorkspaceList200ResponseInner = unused()
 

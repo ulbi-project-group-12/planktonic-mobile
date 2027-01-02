@@ -337,6 +337,16 @@ Versions without a path in their filter leave its links to the browser.
   one list of the channels from before the first lost answer, of at most 6 000 characters for all drafts; a longer one is not
   saved, and the next process says that a channel may exist without naming one. No event announces a new channel: others see it
   at their next list read.
+- **Projects** (UL-631): the header of a project in the chats opens its overview, and "New project" is in the menu of the workspaces for those whom `canCreateProject` allows. The three screens
+  (`ui/projects/ProjectScreens.kt`) stand in the chats tab, each for its workspace; another workspace closes them. The overview leads to the project's tasks; members, stand-ups and decisions get their links with their screens.
+  Rights are the server's: `canEditProject`, `canReadTasks`, `canCreateProject`, read again after `project:changed`, `workspace:changed`, `project:added` and a connect. A failed read of `canCreateProject` is repeated after two seconds, doubled up to a minute, while its workspace is open; not without a connection. Texts and the key follow the web (`ProjectTexts.kt`).
+  - `projects/ProjectPages.kt` reads and saves one project. A 404 by whatever request, `project:removed`, a list without the project or a refused workspace hides it at once, until a read asked later succeeds; a 403 or 404
+    without a code decides nothing. It has its own `TaskAccess`, since a workspace admin sees projects whose tasks are closed to them (`ProjectWord` is what the tasks tell it). A 403 of a save takes the right only.
+    After a connect the page goes by "Lists after a connect", with 10 s instead of two (`PAGE_LIMIT_MS`, as the web's pages); what is typed stays in view, and saving waits.
+  - A save sends only what was changed, with the stored texts the person has seen (`expected`, at most 10). A 409 `project.version_conflict` saved nothing: both texts are shown, and "Save mine" agrees to the one that was shown, no newer one.
+    A text whose answer was lost is added to `expected`, so it is nobody else's. Typed text stays through Back, rotation, a live event and the process's end (`ProjectDrafts.kt`: the five forms changed last) until it is saved or discarded.
+  - `projects/NewProjects.kt` creates. The route has no idempotency key, but a key is one in the workspace: after a lost answer the project of that key is asked for, and named if it has the name that was sent and was not in
+    the list before. Another key is not sent before that is known. The offer goes when the project or its workspace is refused; an answer asked before a refusal says nothing, in all of `projects/`. A request that the server takes up only after that check can still make a project: nothing tells that one, but the list shows it.
 - **One way to open a conversation** (UL-619): a tapped notification, an accepted invitation, "New message" and "New channel"
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
   newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
