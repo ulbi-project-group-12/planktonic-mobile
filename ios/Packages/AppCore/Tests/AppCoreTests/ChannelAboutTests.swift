@@ -440,12 +440,12 @@ struct ChannelAboutTests {
         #expect(await world.server.sent.count == sent)
     }
 
-    @Test(arguments: ["channel:changed", "channel:updated", "reconnect"])
+    @Test(arguments: ["channel:changed", "channel:updated"])
     func somethingChangedElsewhereAsksForAnotherRead(event: String) async throws {
         let world = ChannelWorld()
         let about = try await world.about()
         let before = about.changesElsewhere
-        if event == "reconnect" { world.directory.noteReconnected() } else { await world.realtime().handle(channelEvent(event)) }
+        await world.realtime().handle(channelEvent(event))
         #expect(about.changesElsewhere > before)
     }
 

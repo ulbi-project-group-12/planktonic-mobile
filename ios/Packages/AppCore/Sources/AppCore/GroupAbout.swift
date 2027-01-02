@@ -32,6 +32,9 @@ public final class GroupAbout: Identifiable {
     public var isUnavailable: Bool { isRefused || directory.isClosed(channelID) }
     public private(set) var loadFailed = false
     public let exit: ChannelLeave
+    /// The screen has read here.
+    private var wasOpened = false
+    @ObservationIgnored private var unconfirmed = UnconfirmedRows()
 
     private let directory: ChannelDirectory
     private let ticket: ChannelDirectory.RequestTicket
@@ -44,12 +47,27 @@ public final class GroupAbout: Identifiable {
         self.ticket = ticket
         self.channelID = channelID
         exit = ChannelLeave(directory: directory, ticket: ticket, channelID: channelID)
+        directory.tellOfConnects(self)
     }
 
     /// An answer asked for before the workspace was refused says nothing. Open again, it is asked for once more, here or by
     /// the screen.
     public func load() async {
+        wasOpened = true
         while await !read(), needsRead {}
+    }
+
+    /// The people of before may have left since, or the reader (`UnconfirmedRows`). A closed channel opens by the reads of
+    /// its feed or of the lists.
+    func connected() {
+        guard wasOpened, directory.isCurrent(ticket), !isUnavailable, !exit.left else { return }
+        _ = unconfirmed.connected(hasRows: people != nil, on: directory.pauses) { [weak self] in self?.takeOut() }
+        Task { await load() }
+    }
+
+    private func takeOut() {
+        unconfirmed.settle()
+        people = nil
     }
 
     /// False when the answer was dropped for that.
@@ -62,6 +80,10 @@ public final class GroupAbout: Identifiable {
             ).ok.body.json
             guard directory.isSameSignIn(ticket) else { return true }
             guard directory.maySpeak(askedAt: askedAt) else { return false }
+            // Of before a connect: another read is out.
+            guard unconfirmed.isConfirmed(by: askedAt) else { return true }
+            unconfirmed.settle()
+            loadFailed = false
             (isRefused, peopleReadAt) = (false, askedAt)
             people = (channel.groupParticipants ?? [])
                 .map { Participant(id: $0.userId, name: $0.name, active: $0.active) }
@@ -69,7 +91,9 @@ public final class GroupAbout: Identifiable {
             guard directory.isSameSignIn(ticket) else { return true }
             guard directory.maySpeak(askedAt: askedAt) else { return false }
             guard MessageFeed.closesChannel(error) else {
+                guard unconfirmed.isConfirmed(by: askedAt) else { return true }
                 loadFailed = true
+                if unconfirmed.failed(isConnected: !directory.isOffline) { takeOut() }
                 return true
             }
             directory.noteRefused(channelID, askedAt: askedAt)
@@ -86,3 +110,5 @@ public final class GroupAbout: Identifiable {
         await load()
     }
 }
+
+extension GroupAbout: ReadsOnConnect {}

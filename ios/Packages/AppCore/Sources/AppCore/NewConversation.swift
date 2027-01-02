@@ -70,7 +70,10 @@ public final class NewConversation: Identifiable {
     private let clock: any PauseClock
     /// A group's POST is out: its answer is the only word on whether the group exists.
     public private(set) var creatingGroup = false
-    private var loading = false
+    /// The load that is out. One that a connect has replaced changes nothing.
+    private var loading: Int?
+    private var wasOpened = false
+    @ObservationIgnored private var unconfirmed = UnconfirmedRows()
     private var closed = false
     /// Its group was made or opened, and it is going: it makes no other one.
     private var isDone = false
@@ -93,6 +96,7 @@ public final class NewConversation: Identifiable {
         self.profile = profile
         attempt = directory.groupAttempt(for: ticket)
         opening = attempt.open()
+        directory.tellOfConnects(self)
     }
 
     /// The people the search leaves on screen.
@@ -180,28 +184,47 @@ public final class NewConversation: Identifiable {
     }
 
     public func load() async {
-        guard isLive, !loading else { return }
-        loading = true
-        defer { loading = false }
+        guard isLive, loading == nil else { return }
+        wasOpened = true
+        let turn = SavedOrder.next()
+        loading = turn
+        defer { if loading == turn { loading = nil } }
         loadFailure = nil
         // The reader is left out of the list, so who that is has to be known first.
         if currentUserID() == nil { await profile?.refreshProfile() }
         guard isLive else { return }
         guard currentUserID() != nil else {
+            guard loading == turn else { return }
             loadFailure = .unavailable
             return
         }
         // Refused, and let in again, while the answer was on its way: it is of before, and nobody else asks.
-        repeat { await readPeople() } while isLive && !isRefused && people == nil && loadFailure == nil
+        repeat { await readPeople() } while isLive && loading == turn && !isRefused && people == nil && loadFailure == nil
     }
 
-    /// The list on screen stays when it cannot be read again.
+    /// The people of before may be gone since (`UnconfirmedRows`). The ticks, the search and a request that is out stay.
+    func connected() {
+        guard isLive, wasOpened, !isRefused else { return }
+        _ = unconfirmed.connected(hasRows: people != nil, on: directory.pauses) { [weak self] in self?.takeOut() }
+        loading = nil
+        Task { await load() }
+    }
+
+    /// No read has confirmed them. One that is out brings them back.
+    private func takeOut() {
+        unconfirmed.settle()
+        read = nil
+    }
+
+    /// The list on screen stays when it cannot be read again, if it is confirmed and the socket is connected.
     private func readPeople() async {
         guard isLive else { return }
         let askedAt = SavedOrder.next()
         do {
             let members = try await ticket.client.workspaceListMembers(path: .init(slug: ticket.slug)).ok.body.json
-            guard isLive, directory.maySpeak(askedAt: askedAt), let me = currentUserID() else { return }
+            guard isLive, directory.maySpeak(askedAt: askedAt), unconfirmed.isConfirmed(by: askedAt), let me = currentUserID()
+            else { return }
+            unconfirmed.settle()
             let others = members.filter { $0.userId.caseInsensitiveCompare(me) != .orderedSame }
                 .map { Person(id: $0.userId, name: $0.name) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -209,7 +232,9 @@ public final class NewConversation: Identifiable {
             picked.formIntersection(others.map(\.id))
         } catch {
             if ChannelDirectory.isRefusal(error) { directory.workspaceRefused(to: ticket, askedAt: askedAt) }
-            guard isLive, people == nil, directory.maySpeak(askedAt: askedAt) else { return }
+            guard isLive, directory.maySpeak(askedAt: askedAt), unconfirmed.isConfirmed(by: askedAt) else { return }
+            if unconfirmed.failed(isConnected: !directory.isOffline) { takeOut() }
+            guard people == nil else { return }
             loadFailure = WorkspaceFailure(error)
         }
     }
@@ -416,3 +441,5 @@ public final class NewConversation: Identifiable {
         }
     }
 }
+
+extension NewConversation: ReadsOnConnect {}

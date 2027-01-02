@@ -51,3 +51,9 @@ struct UnconfirmedRows {
         timer = nil
     }
 }
+
+/// A screen that reads a list for itself: the directory tells it of every connect.
+@MainActor
+protocol ReadsOnConnect: AnyObject {
+    func connected()
+}

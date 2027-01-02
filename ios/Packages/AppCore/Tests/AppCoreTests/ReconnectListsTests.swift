@@ -14,6 +14,8 @@ enum ReconnectList: CaseIterable, Sendable {
     case tasks
     /// The found messages, and the people of the author filter.
     case search, authors
+    /// The sheets "About channel", of a channel and of a group, and "New message".
+    case members, groupPeople, newMessage
 
     /// Those that a failed read without a connection takes away. What the phone knows of the chats has to do then.
     static let withoutChats = allCases.filter { $0 != .chats }
@@ -30,7 +32,9 @@ enum ReconnectList: CaseIterable, Sendable {
         case .mentions: "/team/my-mentions"
         case .tasks: "/projects/BE/tasks"
         case .search: "/team/search"
-        case .authors: "/team/members"
+        case .authors, .newMessage: "/team/members"
+        case .members: "/channels/\(World.general)/members"
+        case .groupPeople: "/team/channels/\(World.group)"
         }
     }
 
@@ -45,7 +49,11 @@ enum ReconnectList: CaseIterable, Sendable {
         case .myTasks: #"[{\#(Self.task),"project":{"key":"BE","name":"Backend"}}]"#
         case .search:
             #"{"items":[{"id":"\#(Self.messageID)","seq":"1","channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC","projectKey":"BE"},"author":{"id":"\#(World.grace)","name":"Grace"},"createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"text":"secret","fragments":[]}],"nextCursor":null,"approximate":false}"#
-        case .authors: #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#
+        case .members:
+            #"{"canInvite":true,"inviteCandidates":[],"members":[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER","canRemove":true}]}"#
+        case .groupPeople:
+            #"{"id":"\#(World.group)","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[{"userId":"\#(World.grace)","name":"Grace","active":true}]}"#
+        case .authors, .newMessage: #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#
         case .tasks:
             #"[{\#(Self.task),"description":"","author":{"id":"\#(World.grace)","name":"Grace"},"assignee":null,"version":1,"createdAt":"2026-12-10T10:00:00.000Z","blockedReason":null}]"#
         case .mentions:
@@ -66,7 +74,7 @@ enum ReconnectList: CaseIterable, Sendable {
     var events: [String] {
         let edited = OutboxServer.wire(Self.row).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
         return switch self {
-        case .saved, .mentions, .search, .authors: [#"["message:updated",{"message":\#(edited)}]"#]
+        case .saved, .mentions, .search, .authors, .members, .groupPeople, .newMessage: [#"["message:updated",{"message":\#(edited)}]"#]
         case .myTasks, .tasks: [Self.taskEvent]
         case .pins: [#"["message:updated",{"message":\#(edited)}]"#, #"["pin:added",{"pin":\#(Self.pin)}]"#]
         case .chats: [#"["message:new",{"message":\#(OutboxServer.wire(Self.row))}]"#]
@@ -86,6 +94,9 @@ final class ReconnectWorld {
     let device = Device()
     let realtime: RealtimeStore
     private let connector: FakeConnector
+    private(set) var about: ChannelAbout?
+    private(set) var group: GroupAbout?
+    private(set) var sheet: NewConversation?
     private var connects = 0
     var app: Device.Run { device.app! }
     var server: OutboxServer { device.server }
@@ -103,6 +114,7 @@ final class ReconnectWorld {
     static func showing(_ list: ReconnectList, connects: Int = 4) async -> ReconnectWorld {
         let world = ReconnectWorld(connects: connects)
         await world.server.stub(list.request, 200, list.answer, always: true)
+        await world.server.makeGroup()
         await world.device.open()
         #expect(await world.connect())
         #expect(await until { world.realtime.state == .connected })
@@ -142,6 +154,16 @@ final class ReconnectWorld {
             directory.search?.text = "secret"
             await directory.search?.submit()?.value
         case .authors: await directory.search?.loadMembers()?.value
+        case .members:
+            about = ChannelAbout(directory: directory, channelID: World.general, site: URL(string: "http://localhost")!)
+            await about?.load()
+        case .groupPeople:
+            group = GroupAbout(directory: directory, channelID: World.group)
+            await group?.load()
+        case .newMessage:
+            sheet = NewConversation(
+                directory: directory, currentSlug: { "team" }, currentUserID: { World.ada }, clock: device.clock)
+            await sheet?.load()
         }
     }
 
@@ -156,6 +178,9 @@ final class ReconnectWorld {
         case .tasks: await directory.tasks?.readList("BE").value
         case .search: await directory.search?.retry()?.value
         case .authors: await directory.search?.loadMembers()?.value
+        case .members: await about?.load()
+        case .groupPeople: await group?.load()
+        case .newMessage: await sheet?.load()
         }
     }
 
@@ -171,6 +196,9 @@ final class ReconnectWorld {
         case .tasks: directory.tasks?.rows("BE").map { !$0.isEmpty }
         case .search: directory.search?.hits.map { !$0.isEmpty }
         case .authors: directory.search?.members.isEmpty == false ? true : nil
+        case .members: about?.members.map { !$0.isEmpty }
+        case .groupPeople: group?.participants.map { !$0.isEmpty }
+        case .newMessage: sheet?.people.map { !$0.isEmpty }
         }
     }
 
@@ -184,6 +212,9 @@ final class ReconnectWorld {
         case .tasks: directory.tasks?.lists["BE"]?.failure != nil
         case .search: directory.search?.loadFailure != nil
         case .authors: directory.search?.membersFailed == true
+        case .members: about?.loadFailed == true
+        case .groupPeople: group?.loadFailed == true
+        case .newMessage: sheet?.loadFailure != nil
         }
     }
 
@@ -262,7 +293,7 @@ struct ReconnectListsTests {
         await new.release.raise()
         // Whoever waited for the old one has waited for this. Of the chats, the search and its people nobody waits so.
         await pull.value
-        if [.chats, .search, .authors].contains(list) { #expect(await until { world.shows(list) == true }) }
+        if [.chats, .search, .authors, .groupPeople, .newMessage].contains(list) { #expect(await until { world.shows(list) == true }) }
         #expect(world.shows(list) == true)
     }
 
@@ -298,7 +329,8 @@ struct ReconnectListsTests {
         let world = await ReconnectWorld.showing(list)
         await world.answer(list, 500)
         await world.press(list)
-        #expect(world.shows(list) == true && world.hasFailed(list))
+        // "New message" does not say so.
+        #expect(world.shows(list) == true && world.hasFailed(list) != (list == .newMessage))
     }
 
     /// A channel that nobody has open: its next visit must not begin with the old pins.
@@ -525,5 +557,89 @@ struct ReconnectListsTests {
         #expect(await world.reads(.search) == 0)
         #expect(await world.reads(.authors) == 0)
         #expect(world.directory.search?.text == "half a word")
+    }
+
+    private static let inviteID = "0190f5c4-0000-7000-8000-0000000000f7"
+    private static let invites =
+        #"[{"id":"\#(inviteID)","recipientId":"\#(World.ada)","recipientName":"Linus","expiresAt":"2027-01-02T10:00:00.000Z"}]"#
+
+    /// "About channel" with one person to invite, and an invitation that waits.
+    private func aboutWithInvites() async throws -> (world: ReconnectWorld, about: ChannelAbout) {
+        let world = await ReconnectWorld.showing(.members)
+        await world.server.unstub()
+        await world.server.stub("GET /api/workspaces/team/channels/\(World.general)/invites", 200, Self.invites, always: true)
+        await world.server.stub(ReconnectList.members.request, 200, Self.rosterWithLinus, always: true)
+        await world.press(.members)
+        let about = try #require(world.about)
+        #expect(about.invitations?.count == 1 && about.candidates?.count == 1)
+        return (world, about)
+    }
+
+    private static let rosterWithLinus = ReconnectList.members.answer.replacingOccurrences(
+        of: #""inviteCandidates":[]"#, with: #""inviteCandidates":[{"userId":"\#(World.ada)","name":"Linus"}]"#)
+
+    /// The people are confirmed, the invitations are not: only those go.
+    @Test func onlyTheInvitationsGoWhenOnlyTheyFail() async throws {
+        let (world, about) = try await aboutWithInvites()
+        await world.server.unstub()
+        await world.server.stub("/channels/\(World.general)/invites", 500, "{}", always: true)
+        await world.server.stub(ReconnectList.members.request, 200, Self.rosterWithLinus, always: true)
+        #expect(await world.connect())
+        #expect(await until { about.invitations == nil && about.invitationsFailed })
+        await world.pass(.seconds(5))
+        #expect(about.members?.count == 1 && about.candidates?.count == 1 && !about.loadFailed)
+    }
+
+    /// The invitation goes out, the connection comes back, and the old people go before the answer: the link still shows.
+    @Test func anInvitationThatIsOutAtAConnectKeepsItsLink() async throws {
+        let (world, about) = try await aboutWithInvites()
+        // First: the path is the same as of the list.
+        await world.server.unstub()
+        await world.server.stub(
+            "POST /api/workspaces/team/channels/\(World.general)/invites", 201,
+            #"{"id":"\#(Self.inviteID)","recipientId":"\#(World.ada)","expiresAt":"2027-01-02T10:00:00.000Z"}"#, always: true)
+        await world.server.stub("/channels/\(World.general)/invites", 200, Self.invites, always: true)
+        await world.server.stub(ReconnectList.members.request, 200, Self.rosterWithLinus, always: true)
+        let post = await world.server.gate("/channels/\(World.general)/invites")
+        let work = Task { await about.invite(World.ada) }
+        #expect(await until { await post.arrived.raised > 0 })
+        let own = await world.server.gate(ReconnectList.members.request)
+        #expect(await world.connect())
+        #expect(await until { await own.arrived.raised > 0 })
+        await world.pass(.seconds(2))
+        #expect(about.members == nil && about.working?.action == .invite && !about.mayNotInvite)
+        await post.release.raise()
+        #expect(await until { about.created?.id == Self.inviteID })
+        await own.release.raise()
+        await work.value
+        #expect(about.created?.id == Self.inviteID && about.failure == nil && about.members?.count == 1)
+    }
+
+    @Test func theTicksOfANewMessageStay() async throws {
+        let world = await ReconnectWorld.showing(.newMessage)
+        let sheet = try #require(world.sheet)
+        sheet.toggle(World.grace)
+        sheet.query = "Gr"
+        await world.answer(.newMessage, 500)
+        #expect(await world.connect())
+        #expect(await until { world.shows(.newMessage) == nil && world.hasFailed(.newMessage) })
+        #expect(sheet.picked == [World.grace] && sheet.query == "Gr" && !sheet.canSubmit)
+        await world.answer(.newMessage, 200)
+        await world.press(.newMessage)
+        #expect(sheet.picked == [World.grace] && sheet.shown.count == 1 && sheet.canSubmit)
+    }
+
+    /// What was typed and what is not sent is there when every list has gone.
+    @Test func textAndUnsentMessagesOutliveTheLists() async {
+        let world = await ReconnectWorld.showing(.pins)
+        let feed = world.app.feed()
+        await world.server.fail(Array(repeating: .offline, count: 50))
+        _ = feed.send("unsent")
+        feed.draft = "half a word"
+        await world.server.failLists(true)
+        await world.answer(.pins, 500)
+        #expect(await world.connect())
+        #expect(await until { world.directory.listsAreHidden && world.shows(.pins) == nil })
+        #expect(feed.draft == "half a word" && world.app.unsent().map(\.body) == ["unsent"])
     }
 }

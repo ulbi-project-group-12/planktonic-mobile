@@ -199,7 +199,14 @@ public final class ChannelDirectory {
     @ObservationIgnored private var listings: [String: Int] = [:]
     /// See `changeCount`.
     private var changeCounts: [String: Int] = [:]
-    private var reconnects = 0
+    /// The screens with a list of their own, as long as they are open.
+    @ObservationIgnored private var screens: [Screen] = []
+    private struct Screen { weak var reader: (any ReadsOnConnect)? }
+
+    func tellOfConnects(_ reader: any ReadsOnConnect) {
+        screens.removeAll { $0.reader == nil }
+        screens.append(Screen(reader: reader))
+    }
     /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
     /// The new group being created in each workspace, by slug, and the sign-in it is of (UL-1060). It outlives
@@ -819,7 +826,6 @@ public final class ChannelDirectory {
 
     func noteReconnected() {
         disconnected = false
-        reconnects += 1
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
     }
@@ -833,6 +839,7 @@ public final class ChannelDirectory {
         savedMessagesList?.connected()
         tasks?.connected()
         search?.connected()
+        for screen in screens { screen.reader?.connected() }
         for feed in feeds.values { feed.pins.connected(reads: feed.canSend) }
     }
 
@@ -1946,8 +1953,8 @@ public final class ChannelDirectory {
     }
 
     /// Grows when something about the channel may have changed for its members (`channel:changed`,
-    /// `channel:updated`, a reconnect): "About channel" reads again.
-    func changeCount(of channelID: String) -> Int { (changeCounts[channelID.lowercased()] ?? 0) + reconnects }
+    /// `channel:updated`): "About channel" reads again. Of a connect it hears itself (`ReadsOnConnect`).
+    func changeCount(of channelID: String) -> Int { changeCounts[channelID.lowercased()] ?? 0 }
 
     func noteChanged(_ channelID: String) { changeCounts[channelID.lowercased(), default: 0] += 1 }
 

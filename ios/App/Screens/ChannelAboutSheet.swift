@@ -53,7 +53,7 @@ struct ChannelAboutSheet: View {
             if over { dismiss() }
         }
         // Nobody can be chosen any more: the right went, or the channel.
-        .onChange(of: model.candidates == nil) { _, none in
+        .onChange(of: model.mayNotInvite) { _, none in
             if none { choosing = false }
         }
         // These name people.
@@ -301,7 +301,18 @@ private struct InviteePicker: View {
             .disabled(model.working != nil)
         }
         .overlay {
-            if shown.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query) }
+            if model.members == nil {
+                if model.loadFailed {
+                    VStack(spacing: 12) {
+                        Text("Couldn\u{2019}t load channel members").foregroundStyle(.secondary)
+                        Button("Try again") { Task { await model.load() } }
+                    }
+                } else {
+                    ProgressView()
+                }
+            } else if shown.isEmpty, !query.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
         }
         .navigationTitle("Choose a project member")
         .navigationBarTitleDisplayMode(.inline)
