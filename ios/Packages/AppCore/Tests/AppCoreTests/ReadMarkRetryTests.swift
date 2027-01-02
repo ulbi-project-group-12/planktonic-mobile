@@ -479,6 +479,9 @@ extension MessageFeed {
         noteRow(message, shown: shown, on: window)
     }
 
+    /// The screen scrolls to the newest row.
+    func followEnd() { followEnd(on: window) }
+
     private func inFront() {
         if readingScreens[window] == nil { setReadingActive(true) }
     }
