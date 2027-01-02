@@ -166,6 +166,28 @@ struct NotificationRefusalTests {
         #expect(world.hidden == (why == .lost ? [0, 1, 9] : []) && feed.isClosed == (why == .lost))
     }
 
+    /// Several refused at once ask once. A later one asks again.
+    @Test func refusedDownloadsAskOnceAtATime() async throws {
+        let (world, feed, _) = try await reading()
+        let store = AttachmentStore(client: try #require(world.directory.requestTicket()).client, accountID: "a")
+        defer { store.retire() }
+        let file = FeedAttachment(fileId: NotificationPlaces.uuid(77), name: "a.png", mime: "image/png", size: 5, status: .ready, width: 5, height: 5)
+        world.server.instead["/files/"] = no(403, "file.download_forbidden")
+        let messages = "\(webChannel)/messages"
+        world.server.holds = { $0.contains(messages) }
+        let before = world.server.count(messages)
+        for _ in 0..<2 {
+            await #expect(throws: (any Error).self) { try await store.download(file, in: feed) }
+            await quiet(rounds: 12)
+        }
+        #expect(world.server.count(messages) == before + 1)
+        world.server.holds = { _ in false }
+        world.server.release()
+        await quiet(rounds: 12)
+        await #expect(throws: (any Error).self) { try await store.download(file, in: feed) }
+        #expect(await until { world.server.count(messages) == before + 2 })
+    }
+
     /// What is asked for because of a refusal is not about the things that the refused request was about.
     @Test func theListReadAfterARefusalNamesNothing() async {
         let places = RefusedPlaces()

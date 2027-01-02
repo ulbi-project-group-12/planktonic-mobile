@@ -452,31 +452,43 @@ struct NotificationReadTests {
     }
 
     /// The lists lacked the channel once and have it again, and nothing here was of it: the event is from before that.
-    @Test(arguments: [true, false]) func aLateEventNamesNoPlaceThatWasGoneMeanwhile(duringRead: Bool) async {
-        let world = await world([.review])
-        world.store([.mention(channel: ops)])
-        world.server.holds = { $0.hasPrefix(list) }
-        if duringRead {
-            // Its answer lacks the row.
-            world.server.items["a"]!.removeLast()
-            world.center.refresh()
-            #expect(await until { world.server.isHeld(list) })
-            world.store([.mention(channel: ops)])
-            world.server.events["a"]!.removeLast()
-        }
-        for channels: Set<String> in [[ops], [], [ops]] {
+    @Test(arguments: [true, false]) func aLateEventNamesNoPlaceThatWasGoneMeanwhile(duringRead: Bool) async throws {
+        let world = await world([.mention(channel: web)])
+        func lists(_ channels: Set<String>) {
             world.center.listed("side", projects: ["OPS"], joined: ["OPS"], channels: channels, answeredAt: SavedOrder.next())
         }
+        lists([ops])
+        world.server.holds = { duringRead && $0.hasPrefix(list) }
         if duringRead {
-            world.server.release()
-            #expect(await until { world.isStill || world.server.isHeld(list) })
+            world.center.refresh()
+            try #require(await until { world.server.isHeld(list) })
         }
+        // Its answer lacks the row.
+        world.store([.mention(channel: ops)])
+        lists([])
+        lists([ops])
+        world.server.holds = { _ in false }
+        if duringRead {
+            // Closed, so the one more read that this wants does not go out.
+            world.center.disappear(in: world.window)
+            world.server.release()
+        }
+        try #require(await world.settle())
+        // Nothing is read now, so only the newest lists are kept.
+        lists([ops])
+        world.server.holds = { $0.hasPrefix(list) }
         world.deliver()
-        #expect(world.rows.count == 2 && world.hidden.contains(0))
-        #expect(await until { world.server.isHeld(list) })
+        #expect(world.rows.count == 2 && world.hidden == [0])
+        if duringRead { world.center.appear(in: world.window) }
+        try #require(await until { world.server.isHeld(list) })
         world.server.holds = { _ in false }
         world.server.release()
         #expect(await until { world.isStill && world.hidden.isEmpty })
+        // What was gone before that read bars nothing that comes after it.
+        world.store([.mention(channel: ops)])
+        let before = world.server.count(list)
+        world.deliver()
+        #expect(world.rows.count == 3 && world.hidden.isEmpty && world.server.count(list) == before)
     }
 
     /// Only a read says whether the old rows still hold.
@@ -578,6 +590,19 @@ struct NotificationReadTests {
         #expect(world.directory.unreadNotifications == 9)
     }
 
+    /// Neither the answer nor the event has come: the next list tells.
+    @Test func aLostAnswerIsSettledByTheList() async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(NotificationServer.read) }
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.server.isHolding })
+        world.server.release(as: (503, "{}"))
+        #expect(await until { world.center.readFailed })
+        world.center.refresh()
+        #expect(await world.settle())
+        #expect(!world.center.readFailed && unread(world) == Array(1..<10))
+    }
+
     @Test func aPressWithoutAnAnswerEnds() async {
         let world = await world()
         world.server.holds = { $0.hasPrefix(NotificationServer.read) || $0 == NotificationServer.readAll }
@@ -638,13 +663,16 @@ struct NotificationReadTests {
         #expect(await until { world.server.isHolding })
         // Two, so that one is of another minute.
         world.store([.review, .review])
+        // The answer comes before the event of the same moment.
+        let moment = world.server.events["a"]!.removeFirst()
         world.deliver()
-        #expect(unread(world) == [0, 1] || unread(world).count == 12)
+        #expect(unread(world).count == 12)
         let before = world.server.count(list)
         world.server.holds = { $0.hasPrefix(list) }
         world.server.release(NotificationServer.readAll)
         #expect(await until { !world.center.isReadingAll && world.server.isHeld(list) })
         #expect(unread(world).contains(0) && unread(world).allSatisfy { $0 < 2 })
+        world.hear(moment)
         world.server.holds = { _ in false }
         world.server.release(list)
         #expect(await world.settle())
@@ -790,6 +818,13 @@ struct NotificationReadTests {
     }
 
     // MARK: the sign-in
+
+    /// The tokens change first, and the directory hears of it after that.
+    @Test func theNumberIsOfThisSignInOnly() async {
+        let world = await world()
+        world.tokens.save(nil)
+        #expect(world.directory.unreadNotifications == nil)
+    }
 
     @Test func theNextPersonHasNothingOfTheLast() async {
         let world = await world()
