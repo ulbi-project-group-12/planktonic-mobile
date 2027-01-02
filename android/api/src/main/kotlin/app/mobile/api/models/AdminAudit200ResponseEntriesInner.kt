@@ -32,13 +32,13 @@ import kotlinx.serialization.Contextual
  * @param action
  * @param actorKind
  * @param actorUserId
- * @param after Masked value after the change; null when none.
- * @param before Masked value before the change; null when none.
+ * @param after
+ * @param before
  * @param createdAt
  * @param id
  * @param impersonationId
  * @param ip
- * @param meta Extra identifiers (CLI: host, OS user); null when none.
+ * @param meta
  * @param reason
  * @param requestId
  * @param sessionId
@@ -60,13 +60,11 @@ data class AdminAudit200ResponseEntriesInner (
     @Contextual @SerialName(value = "actorUserId")
     val actorUserId: java.util.UUID?,
 
-    /* Masked value after the change; null when none. */
     @Contextual @SerialName(value = "after")
-    val after: kotlin.Any?,
+    val after: kotlinx.serialization.json.JsonElement,
 
-    /* Masked value before the change; null when none. */
     @Contextual @SerialName(value = "before")
-    val before: kotlin.Any?,
+    val before: kotlinx.serialization.json.JsonElement,
 
     @Contextual @SerialName(value = "createdAt")
     val createdAt: java.time.OffsetDateTime,
@@ -80,9 +78,8 @@ data class AdminAudit200ResponseEntriesInner (
     @SerialName(value = "ip")
     val ip: kotlin.String?,
 
-    /* Extra identifiers (CLI: host, OS user); null when none. */
     @Contextual @SerialName(value = "meta")
-    val meta: kotlin.Any?,
+    val meta: kotlinx.serialization.json.JsonElement,
 
     @SerialName(value = "reason")
     val reason: kotlin.String?,

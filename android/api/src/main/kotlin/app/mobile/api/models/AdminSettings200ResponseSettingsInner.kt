@@ -31,7 +31,7 @@ import kotlinx.serialization.Contextual
 /**
  * @param category Category of the platform admin rights table (A Registration … O).
  * @param categoryName
- * @param defaultValue The default from code; null for ENV keys.
+ * @param defaultValue
  * @param description
  * @param env The env variable that sets or locks it.
  * @param isSet For ENV keys: the variable has a value.
@@ -44,7 +44,7 @@ import kotlinx.serialization.Contextual
  * @param storage
  * @param updatedAt
  * @param updatedBy
- * @param `value` Current value. A secret is never sent: null, with `isSet` telling if it exists.
+ * @param `value`
  * @param version Database override version.
  */
 @Serializable
@@ -58,9 +58,8 @@ data class AdminSettings200ResponseSettingsInner (
     @SerialName(value = "categoryName")
     val categoryName: kotlin.String,
 
-    /* The default from code; null for ENV keys. */
     @Contextual @SerialName(value = "defaultValue")
-    val defaultValue: kotlin.Any?,
+    val defaultValue: kotlinx.serialization.json.JsonElement,
 
     @SerialName(value = "description")
     val description: kotlin.String,
@@ -102,9 +101,8 @@ data class AdminSettings200ResponseSettingsInner (
     @Contextual @SerialName(value = "updatedBy")
     val updatedBy: java.util.UUID?,
 
-    /* Current value. A secret is never sent: null, with `isSet` telling if it exists. */
     @Contextual @SerialName(value = "value")
-    val `value`: kotlin.Any?,
+    val `value`: kotlinx.serialization.json.JsonElement,
 
     /* Database override version. */
     @SerialName(value = "version")
