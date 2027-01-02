@@ -9,6 +9,7 @@ import app.mobile.workspace.WorkspaceRole
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
 import java.net.ConnectException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -491,6 +492,127 @@ class WorkspaceTransferTest {
         assertNull(world.state.notice)
     }
 
+    /** The transfer to Bob is done, its answer is lost, and the list could not be read after it. */
+    private fun TestScope.loseTransfer(world: MembersWorld) {
+        world.lose("transfer", IOException("reset"))
+        world.fail("people", httpError(500))
+        press(world)
+        assertEquals(MemberProblem.UNKNOWN, world.problem)
+        assertEquals(before, world.rows())
+        world.asked.clear()
+    }
+
+    private fun assertHandedOver(world: MembersWorld, rows: List<String> = after) {
+        assertEquals(rows, world.rows())
+        assertNull("${world.state.notice}", world.state.notice)
+        assertEquals(toBob, world.state.handedOver)
+    }
+
+    /** Whoever it is for, and also in a dialog that was opened anew: an earlier try may have handed it over. */
+    @Test
+    fun aTryThatComesToNothingAfterALostAnswerDoesNotSayThatNothingWasDone() {
+        val failures = listOf(ConnectException("refused"), refusal(429, "rate_limited", 5), refusal(400, "validation_failed"))
+        for (failure in failures) for (person in listOf(bob, ann)) for (isReopened in listOf(false, true)) world { world ->
+            loseTransfer(world)
+            if (isReopened) world.members.endTransfer(world.team)
+            world.fail("transfer", failure)
+            world.held += "people"
+            press(world, person)
+            assertEquals("$failure", MemberProblem.UNKNOWN, world.problem)
+            val isOffline = failure is ConnectException
+            assertEquals("$failure", if (isOffline) 0 else 1, world.count("people"))
+            if (isOffline) world.connect()
+            world.release("people")
+            runCurrent()
+            assertHandedOver(world)
+        }
+    }
+
+    /** Once a list shows that the lost one was not done, the next failure is told as what it is. */
+    @Test
+    fun aListAskedForLaterEndsTheDoubt() = world { world ->
+        world.fail("transfer", IOException("reset"), ConnectException("refused"))
+        world.fail("people", httpError(500))
+        press(world)
+        world.members.refresh(world.team)
+        runCurrent()
+        assertEquals(before, world.rows())
+        press(world)
+        assertEquals(MemberProblem.OFFLINE, world.problem)
+        assertFalse(world.state.notice!!.isUnclear)
+    }
+
+    @Test
+    fun aRefusalAfterALostAnswerDoesNotSayThatNothingWasDone() {
+        // Bob has it, and has made the former owner a member, or has passed it on.
+        for (roles in listOf(mapOf("Me" to "MEMBER"), mapOf("Bob" to "ADMIN", "Ann" to "OWNER"))) world { world ->
+            loseTransfer(world)
+            world.roles += roles
+            world.held += "people"
+            press(world)
+            assertEquals(MemberProblem.FORBIDDEN, world.problem)
+            assertTrue(world.state.notice!!.isUnclear)
+            world.release("people")
+            runCurrent()
+            assertEquals("its own word goes only when Bob has it", "Ann" in roles, world.state.notice != null)
+            assertNull(world.state.handedOver)
+        }
+        for ((failure, problem) in listOf(refusal(404, "workspace.member_not_found") to MemberProblem.LEFT, refusal(409, "workspace.member_changed") to MemberProblem.CHANGED)) world { world ->
+            loseTransfer(world)
+            world.fail("transfer", failure)
+            world.held += "people"
+            press(world, ann)
+            assertEquals(problem, world.problem)
+            assertTrue(world.state.notice!!.isUnclear)
+            world.release("people")
+            runCurrent()
+            assertHandedOver(world)
+        }
+    }
+
+    @Test
+    fun theProofAfterALostAnswerLeavesTheDoubt() {
+        for (isCancelled in listOf(true, false)) world { world ->
+            loseTransfer(world)
+            world.security.recent = false
+            world.fail("transfer", refusal(403, "auth.reauth_required"), refusal(403, "auth.reauth_required"))
+            world.held += "people"
+            press(world)
+            assertNotNull(world.question)
+            if (isCancelled) world.members.reauthentication.cancel() else world.members.reauthentication.confirmPassword(ACCOUNT_PASSWORD)
+            runCurrent()
+            assertEquals(if (isCancelled) MemberProblem.UNKNOWN else MemberProblem.NOT_CONFIRMED, world.problem)
+            if (!isCancelled) assertTrue(world.state.notice!!.isUnclear)
+            assertEquals(1, world.count("people"))
+            world.release("people")
+            runCurrent()
+            assertHandedOver(world)
+        }
+        // Whoever closed the dialog is told nothing more.
+        world { world ->
+            loseTransfer(world)
+            world.fail("transfer", refusal(403, "auth.reauth_required"))
+            press(world)
+            world.members.endTransfer(world.team)
+            runCurrent()
+            assertNull(world.state.notice)
+        }
+    }
+
+    /** Also without a lost answer: somebody else's transfer, or the reader's on another device. */
+    @Test
+    fun noWordOfAFailureStaysWhenTheListShowsTheNewOwner() {
+        for (failure in listOf(ConnectException("refused"), refusal(429, "rate_limited", 5))) world { world ->
+            world.fail("transfer", failure)
+            press(world)
+            assertNotNull(world.state.notice)
+            world.roles += mapOf("Me" to "ADMIN", "Bob" to "OWNER")
+            world.connect()
+            runCurrent()
+            assertHandedOver(world)
+        }
+    }
+
     @Test
     fun aLostAnswerToATransferThatWasNotDoneLeavesTheWord() = world { world ->
         world.fail("transfer", IOException("reset"))
@@ -591,6 +713,19 @@ class WorkspaceTransferTest {
         assertNull(world.state.handedOver)
         assertNull(world.state.busy)
         assertNull(world.rows())
+    }
+
+    /** The request has its token and waits for a connection when the reader signs out. */
+    @Test
+    fun aTransferWithoutAConnectionDoesNotOutliveTheSignIn() = world { world ->
+        val connection = CompletableDeferred<Unit>()
+        world.unconnected["transfer"] = connection
+        press(world)
+        world.signOut()
+        connection.complete(Unit)
+        runCurrent()
+        assertEquals(0, world.count("transfer"))
+        assertEquals("OWNER", world.roles["Me"])
     }
 
     // The screen of one workspace

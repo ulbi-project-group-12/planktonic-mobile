@@ -50,6 +50,9 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     var ownRole: String? = null
     val asked = mutableListOf<Asked>()
 
+    /** The names of the requests that have their token and no connection yet, until the gate opens: then the app is asked for the last time. */
+    val unconnected = mutableMapOf<String, CompletableDeferred<Unit>>()
+
     /** The names of the requests whose answers wait until [release]. */
     val held = mutableSetOf<String>()
 
@@ -71,6 +74,11 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     }
 
     private suspend fun <T> request(name: String, slug: String, work: () -> T): T {
+        unconnected[name]?.let { gate ->
+            val leaving = askedNow()
+            gate.await()
+            leaving.ensureMayLeave()
+        }
         val one = Asked(name, slug).also { asked += it }
         val answer = runCatching {
             failures[name]?.removeFirstOrNull()?.let { throw it }

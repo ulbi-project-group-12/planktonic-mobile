@@ -341,7 +341,7 @@ private fun nameOf(role: WorkspaceRole): Int = when (role) {
 
 @Composable
 private fun textOf(notice: MemberNotice): String {
-    if (notice.change is MemberChange.Transfer) return transferTextOf(notice.problem)
+    if (notice.change is MemberChange.Transfer) return transferTextOf(notice)
     val isRemoval = notice.change is MemberChange.Remove
     return when (notice.problem) {
         MemberProblem.FORBIDDEN -> stringResource(R.string.members_forbidden)
@@ -356,8 +356,8 @@ private fun textOf(notice: MemberNotice): String {
 }
 
 @Composable
-private fun transferTextOf(problem: MemberProblem): String {
-    val why = when (problem) {
+private fun transferTextOf(notice: MemberNotice): String {
+    val why = when (notice.problem) {
         MemberProblem.UNKNOWN -> return stringResource(R.string.members_transfer_unknown)
         MemberProblem.FORBIDDEN -> R.string.members_transfer_forbidden
         MemberProblem.CHANGED -> R.string.members_transfer_changed
@@ -367,7 +367,8 @@ private fun transferTextOf(problem: MemberProblem): String {
         MemberProblem.RATE_LIMITED -> R.string.new_channel_rate_limited
         MemberProblem.FAILED -> R.string.error_unavailable
     }
-    return stringResource(R.string.members_transfer_failed, stringResource(why))
+    // An earlier try may have handed it over.
+    return if (notice.isUnclear) stringResource(why) else stringResource(R.string.members_transfer_failed, stringResource(why))
 }
 
 private fun textOf(result: OpenResult): Int = when (result) {

@@ -72,7 +72,8 @@ enum class MemberProblem {
     FAILED,
 }
 
-data class MemberNotice(val change: MemberChange, val problem: MemberProblem)
+/** [isUnclear]: this try came to nothing, but an earlier transfer of the workspace, whose answer was lost, may have been done. */
+data class MemberNotice(val change: MemberChange, val problem: MemberProblem, val isUnclear: Boolean = false)
 
 enum class MembersFailure { FAILED, WORKSPACE_GONE }
 
@@ -144,6 +145,9 @@ class WorkspaceMembersRepository @Inject constructor(
 
         /** People whose removal was sent, and the answer lost. */
         val lostRemovals = mutableSetOf<String>()
+
+        /** Transfers whose answer was lost, until a list that was asked for later is here: meanwhile nobody can say that the workspace was not handed over. */
+        val lostTransfers = mutableSetOf<MemberChange.Transfer>()
 
         /** The transfer that the reader is at. */
         var transfer: Transferring? = null
@@ -329,23 +333,25 @@ class WorkspaceMembersRepository @Inject constructor(
 
     private fun take(one: Kept, answer: Answer) {
         one.doubt.settle()
+        val lost = one.lostTransfers.toList()
+        one.lostTransfers.clear()
         one.state.update { now ->
-            val notice = now.notice?.takeUnless { isMet(it, answer.people) }
-            // Also when the answer to it was lost. Not any more once the list says otherwise.
-            val handedOver = now.handedOver ?: now.notice?.takeIf { notice == null }?.change as? MemberChange.Transfer
-            val isTrue = answer.viewerRole == WorkspaceRole.ADMIN && answer.people.any { it.userId == handedOver?.userId && it.role == WorkspaceRole.OWNER }
-            now.copy(people = answer.people, viewerRole = answer.viewerRole, failure = null, notice = notice, handedOver = handedOver.takeIf { isTrue })
+            // The transfer that the list shows as done, also when its answer was lost and whatever became of a later try. None any more once the list says otherwise.
+            val landed = (listOfNotNull(now.handedOver, now.notice?.change as? MemberChange.Transfer) + lost)
+                .firstOrNull { transfer -> answer.people.any { it.userId == transfer.userId && it.role == WorkspaceRole.OWNER } }
+            val notice = now.notice?.takeUnless { isMet(it, answer.people, hasOwner = landed != null) }
+            now.copy(people = answer.people, viewerRole = answer.viewerRole, failure = null, notice = notice, handedOver = landed.takeIf { answer.viewerRole == WorkspaceRole.ADMIN })
         }
     }
 
-    /** The list shows what was asked for: there is nothing to say of how it came to be. */
-    private fun isMet(notice: MemberNotice, people: List<WorkspaceMember>): Boolean {
-        if (notice.problem != MemberProblem.UNKNOWN && notice.problem != MemberProblem.FORBIDDEN && notice.problem != MemberProblem.CHANGED) return false
+    /** The list shows what was asked for: there is nothing to say of how it came to be. [hasOwner]: one of the transfers that were asked for was done. */
+    private fun isMet(notice: MemberNotice, people: List<WorkspaceMember>, hasOwner: Boolean): Boolean {
         val person = people.firstOrNull { it.userId == notice.change.userId }
         return when (val change = notice.change) {
             is MemberChange.SetRole -> person?.role == change.role
-            is MemberChange.Remove -> person == null
-            is MemberChange.Transfer -> person?.role == WorkspaceRole.OWNER
+            // That they are out is the word itself when they had left before.
+            is MemberChange.Remove -> person == null && notice.problem != MemberProblem.LEFT
+            is MemberChange.Transfer -> hasOwner
         }
     }
 
@@ -418,7 +424,7 @@ class WorkspaceMembersRepository @Inject constructor(
         val slug = one.place.slug
         val id = UUID.fromString(change.userId)
         // Also after a wait for a token: not to a workspace that was refused since the press.
-        val mayLeave: suspend () -> Boolean = { !one.isRefused && closed.workspaceRefusedAt(slug) <= bar }
+        val mayLeave: suspend () -> Boolean = { synchronized(lock) { one.isCurrent && !one.isRefused && closed.workspaceRefusedAt(slug) <= bar } }
         // Null without an answer in time. The role is null after a removal.
         val answer = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) {
             attempt {
@@ -453,7 +459,7 @@ class WorkspaceMembersRepository @Inject constructor(
         val work = this
         val slug = one.place.slug
         val id = UUID.fromString(change.userId)
-        fun isWanted() = synchronized(lock) { one.transfer === mine && closed.workspaceRefusedAt(slug) <= bar }
+        fun isWanted() = synchronized(lock) { one.isCurrent && one.transfer === mine && closed.workspaceRefusedAt(slug) <= bar }
         // Null when the reader did not confirm, or has left it.
         val answer = attempt {
             reauthentication.confirmed(
@@ -480,14 +486,20 @@ class WorkspaceMembersRepository @Inject constructor(
         write {
             synchronized(lock) {
                 checkWorkspace(one)
-                if (one.transfer === mine) one.transfer = null
+                val isWaitedFor = one.transfer === mine
+                if (isWaitedFor) one.transfer = null
                 val wasTold = endOut(one)
                 val role = answer.getOrNull()?.role
                 when {
                     // As in [send].
                     one.bar > bar -> read(one, isNew = true)
                     role != null -> handedOver(one, change, role, wasTold)
-                    refusal == null || refusal.wasHeld -> if (wasTold) loseRight(one)
+                    refusal == null || refusal.wasHeld -> {
+                        // Nothing came of this try, and of the lost one nobody knows yet.
+                        val isUnclear = isWaitedFor && one.lostTransfers.isNotEmpty()
+                        if (isUnclear) one.state.update { it.copy(notice = MemberNotice(change, MemberProblem.UNKNOWN)) }
+                        if (wasTold) loseRight(one) else if (isUnclear) read(one, isNew = true)
+                    }
                     else -> {
                         if (wasTold) one.state.update { it.copy(viewerRole = null) }
                         if (!refused(one, change, refusal) && wasTold) read(one, isNew = true)
@@ -542,10 +554,12 @@ class WorkspaceMembersRepository @Inject constructor(
 
     /** [refusal] is null without an answer. One read follows where the list may be wrong (then true), and never another by itself. */
     private fun refused(one: Kept, change: MemberChange, refusal: ProjectRefusal?): Boolean {
-        fun tell(problem: MemberProblem) = one.state.update { it.copy(notice = MemberNotice(change, problem)) }
+        val isUnclear = change is MemberChange.Transfer && one.lostTransfers.isNotEmpty()
+        fun tell(problem: MemberProblem) = one.state.update { it.copy(notice = MemberNotice(change, problem, isUnclear)) }
         when {
             refusal == null || refusal.mayHaveLanded -> {
                 if (change is MemberChange.Remove) one.lostRemovals += change.userId
+                if (change is MemberChange.Transfer) one.lostTransfers += change
                 tell(MemberProblem.UNKNOWN)
             }
             refusal.status == 404 && refusal.code == "workspace.member_not_found" -> {
@@ -560,16 +574,21 @@ class WorkspaceMembersRepository @Inject constructor(
             }
             refusal.status == 409 -> tell(MemberProblem.CHANGED)
             else -> {
+                val isOffline = refusal.neverLeft && !refusal.wasHeld
+                val isDemand = refusal.status == 403 && refusal.code == Reauthentication.REQUIRED
                 tell(
                     when {
-                        refusal.neverLeft && !refusal.wasHeld -> MemberProblem.OFFLINE
+                        // What these would say of this try is not what the reader has to know.
+                        isUnclear && !isDemand -> MemberProblem.UNKNOWN
+                        isOffline -> MemberProblem.OFFLINE
                         refusal.waitMs != null -> MemberProblem.RATE_LIMITED
-                        refusal.status == 403 && refusal.code == Reauthentication.REQUIRED -> MemberProblem.NOT_CONFIRMED
+                        isDemand -> MemberProblem.NOT_CONFIRMED
                         else -> MemberProblem.FAILED
                     },
                 )
                 refusal.waitMs?.let { rest(one, it) }
-                return false
+                // The server can be reached, and its list tells what became of the lost one. Without a connection the next connect brings it.
+                if (!isUnclear || isOffline) return false
             }
         }
         read(one, isNew = true)

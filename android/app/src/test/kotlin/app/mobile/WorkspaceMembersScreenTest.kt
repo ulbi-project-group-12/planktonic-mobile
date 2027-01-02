@@ -298,6 +298,14 @@ class WorkspaceMembersScreenTest {
             node(text).assertIsDisplayed().assert(polite).assert(hasAnyAncestor(isDialog()))
             inDialog("Transfer").assertIsEnabled()
         }
+        // An earlier try may have been done: why this one was not, and not a word of the workspace.
+        for ((problem, text) in listOf(
+            MemberProblem.FORBIDDEN to "Only the owner can transfer the workspace, and you are not the owner now.",
+            MemberProblem.NOT_CONFIRMED to "The server still asks to confirm it’s you. Try again.",
+        )) {
+            compose.runOnIdle { state = read.copy(notice = MemberNotice(toBob, problem, isUnclear = true)) }
+            node(text).assertIsDisplayed()
+        }
         compose.runOnIdle { state = read.copy(isResting = true, notice = MemberNotice(toBob, MemberProblem.RATE_LIMITED)) }
         inDialog("Transfer").assertIsNotEnabled()
         // Nobody knows the right now: it may come back.
