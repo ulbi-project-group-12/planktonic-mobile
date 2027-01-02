@@ -126,6 +126,9 @@ struct ForwardSheet: View {
             Section {
                 if model.isRefused {
                     Text("Workspace not found").foregroundStyle(.secondary)
+                } else if let failure = model.targetsFailure {
+                    WorkspaceFailureText(failure: failure)
+                    Button("Try again") { Task { await model.reloadTargets() } }
                 } else if model.loadingTargets {
                     Text("Loading channels\u{2026}").foregroundStyle(.secondary)
                 } else {

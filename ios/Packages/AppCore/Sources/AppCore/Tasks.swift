@@ -1264,6 +1264,14 @@ public final class NewTask: Identifiable {
         return source.directory.projects.filter(\.canCreateChannel)
     }
 
+    /// Those on offer. While the lists are hidden only the picked one: the form goes on with it.
+    public var offeredProjects: [ProjectChannels] {
+        source?.directory.listsAreHidden == true ? projects.filter { $0.key == picked } : projects
+    }
+
+    /// The projects are being read again, and none is picked yet.
+    public var isLoadingProjects: Bool { source?.directory.listsAreHidden == true && offeredProjects.isEmpty }
+
     public func pick(_ projectKey: String?) {
         guard source != nil, !isLocked, projectKey != picked else { return }
         picked = projectKey

@@ -355,6 +355,7 @@ public final class ChannelDirectory {
         listSources = [:]
         ledgers = [:]
         dropWantedReload()
+        forgetDoubt()
         archivedChannels = []
         listedChannels = [:]
         search?.retire()
@@ -637,6 +638,10 @@ public final class ChannelDirectory {
             presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
+            if unconfirmed.isConfirmed(by: askedAt) {
+                unconfirmed.settle()
+                listsAreHidden = false
+            }
             tellLists(lost: Set(lost.map { $0.lowercased() }))
             // Not let in: a refusal came while they were on their way, and has had them asked for once more.
             // What was held is not only of this workspace's refusal: these lists may tell where an old message belongs.
@@ -655,6 +660,8 @@ public final class ChannelDirectory {
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
             guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
             loadFailure = WorkspaceFailure(error)
+            // Without a connection they stay, unlike other lists: what the phone knows of the chats has to do then.
+            if unconfirmed.isInDoubt, unconfirmed.isConfirmed(by: askedAt) { hideLists() }
             return false
         }
     }
@@ -820,6 +827,7 @@ public final class ChannelDirectory {
     func noteConnected() {
         isOffline = false
         notifications?.connected()
+        connectLists()
         savedMessagesList?.connected()
         for feed in feeds.values { feed.pins.connected(reads: feed.canSend) }
     }
@@ -914,9 +922,9 @@ public final class ChannelDirectory {
         filterChannels.mapValues { $0.filter { !hidesName($0.id) } }
     }
 
-    /// What a search can be narrowed to. Nil while the workspace is refused: that takes no filter away, and the end of it is a
-    /// change also when nothing is on offer then.
-    public var searchOffer: [String: [ChannelSummary]]? { isRefused ? nil : searchableChannels }
+    /// What a search can be narrowed to. Nil while the workspace is refused or the lists are hidden: that takes no filter away,
+    /// and the end of it is a change also when nothing is on offer then.
+    public var searchOffer: [String: [ChannelSummary]]? { isRefused || listsAreHidden ? nil : searchableChannels }
 
     /// "Try again" of a screen about a closed channel: only a read of its feed opens it, or of the lists without one.
     func reopen(_ channelID: String) async {
@@ -1667,9 +1675,9 @@ public final class ChannelDirectory {
     func isCurrent(_ ticket: RequestTicket) -> Bool { isSameSignIn(ticket) && scope == ticket.scope }
 
     /// The failed load to tell about: the lists on screen are not this workspace's answer, or
-    /// there is nothing on screen. A row added here (`noteOpened`) is no answer.
+    /// there is nothing on screen, or nothing is shown (`listsAreHidden`). A row added here (`noteOpened`) is no answer.
     public var visibleLoadFailure: WorkspaceFailure? {
-        loadedSlug != workspaceSlug || isEmpty ? loadFailure : nil
+        loadedSlug != workspaceSlug || isEmpty || listsAreHidden ? loadFailure : nil
     }
 
     /// `channel:removed` came for the channel, or the reader left it. A channel that a list only lacks
@@ -1736,6 +1744,51 @@ public final class ChannelDirectory {
             }
         }
     }
+
+    /// No lists have confirmed the chats and projects since a connect (`UnconfirmedRows`). They are kept: an open conversation
+    /// keeps its name, and nothing is sent or dropped by it. But none is offered until lists asked for since have come, and
+    /// nothing says that there are none.
+    public private(set) var listsAreHidden = false
+    @ObservationIgnored private var unconfirmed = UnconfirmedRows()
+    /// The load that the last connect began. Its catch-up waits for it instead of beginning another one.
+    @ObservationIgnored private var connectLoad: (slug: String, task: Task<Bool, Never>)?
+
+    private func connectLists() {
+        guard let slug = workspaceSlug else { return }
+        _ = unconfirmed.connected(hasRows: loadedSlug == slug && !listsAreHidden, on: clock) { [weak self] in
+            self?.hideLists()
+        }
+        connectLoad?.task.cancel()
+        connectLoad = (slug, Task { [weak self] in
+            guard !Task.isCancelled, let self, workspaceSlug == slug else { return false }
+            return await load(workspace: slug)
+        })
+    }
+
+    /// The lists for the first catch-up of a connection. False: see `load`.
+    func loadForCatchUp() async -> Bool {
+        guard let slug = workspaceSlug else { return true }
+        guard let begun = connectLoad, begun.slug == slug else { return await load(workspace: slug) }
+        connectLoad = nil
+        return await begun.task.value
+    }
+
+    private func hideLists() {
+        unconfirmed.settle()
+        listsAreHidden = true
+    }
+
+    /// Of another workspace, or of none.
+    private func forgetDoubt() {
+        unconfirmed.settle()
+        listsAreHidden = false
+        connectLoad?.task.cancel()
+        connectLoad = nil
+    }
+
+    /// What the lists of chats and projects show.
+    public var shownProjects: [ProjectChannels] { listsAreHidden ? [] : chatProjects }
+    public var shownConversations: [Conversation] { listsAreHidden ? [] : conversations }
 
     /// The server refused to make a channel in a project of the workspace on screen: what it said counts until lists
     /// asked for from now on. The load starts here and at once, which drops every answer asked for earlier.
@@ -1929,6 +1982,7 @@ public final class ChannelDirectory {
         listSources = [:]
         ledgers = [:]
         dropWantedReload()
+        forgetDoubt()
         archivedChannels = []
         listedChannels = [:]
         search?.retire()

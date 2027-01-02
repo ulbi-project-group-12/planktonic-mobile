@@ -46,7 +46,7 @@ struct TasksRootView: View {
                         .navigationTitle(directory.projects.first { $0.key == key }?.name ?? key)
                         .toolbarTitleMenu {
                             Picker("Project", selection: picked(slug, key)) {
-                                ForEach(directory.projects) { project in
+                                ForEach(directory.listsAreHidden ? [] : directory.projects) { project in
                                     Text(verbatim: project.name).tag(project.key)
                                 }
                             }
@@ -61,6 +61,10 @@ struct TasksRootView: View {
                                 .disabled(store.lists[key]?.items == nil)
                             }
                         }
+                } else if directory.listsAreHidden {
+                    HiddenLists(directory: directory)
+                        .padding()
+                        .navigationTitle(AppSection.tasks.title)
                 } else {
                     ScrollView {
                         ContentUnavailableView("No projects yet", systemImage: AppSection.tasks.systemImage)
@@ -655,12 +659,14 @@ struct NewTaskSheet: View {
 
     private var projectSection: some View {
         Section {
-            if model.projects.isEmpty {
+            if model.isLoadingProjects {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if model.projects.isEmpty {
                 Text("There is no project in this workspace where you can create tasks.").foregroundStyle(.secondary)
             } else {
                 Picker("Project", selection: Binding(get: { model.projectKey }, set: { model.pick($0) })) {
                     if model.projectKey == nil { Text("Select a project").tag(String?.none) }
-                    ForEach(model.projects) { project in
+                    ForEach(model.offeredProjects) { project in
                         Text(verbatim: "\(project.key) \u{2014} \(project.name)").tag(Optional(project.key))
                     }
                 }

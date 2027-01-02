@@ -517,11 +517,15 @@ public final class RealtimeStore {
         catchUps += 1
         let connection = connections
         state = .syncing
+        // The connect itself has asked for the lists, the pins and "Saved".
         var listed = true
-        if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
+        if attempt == 1 {
+            listed = await directory.loadForCatchUp()
+        } else if let slug = directory.workspaceSlug {
+            listed = await directory.load(workspace: slug)
+        }
         await account?.retryAttachments()
-        // Not awaited: a slow one must not hold the feeds' syncing state. The connect itself has asked for the pins, and
-        // for the Saved list below.
+        // Not awaited: a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
             if attempt > 1 { feed.refetchLists() } else { feed.saved.refetch() }
         }

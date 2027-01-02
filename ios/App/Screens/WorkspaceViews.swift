@@ -186,6 +186,22 @@ struct InviteSheet: View {
     }
 }
 
+/// In place of chats or projects that no lists have confirmed since a connect (`ChannelDirectory.listsAreHidden`).
+struct HiddenLists: View {
+    let directory: ChannelDirectory
+
+    var body: some View {
+        if let failure = directory.loadFailure {
+            VStack(spacing: 12) {
+                WorkspaceFailureText(failure: failure)
+                Button("Try again") { Task { await directory.reload() } }
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity)
+        }
+    }
+}
+
 /// A workspace failure in the user's language; nothing when there is none.
 struct WorkspaceFailureText: View {
     let failure: WorkspaceFailure?

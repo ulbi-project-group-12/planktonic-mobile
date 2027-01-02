@@ -6,12 +6,18 @@ import Testing
 /// A list that a connect has read again, as its screen sees it.
 enum ReconnectList: CaseIterable, Sendable {
     case saved, pins
+    /// The chats and the projects, which come in one load.
+    case chats
+
+    /// Those that a failed read without a connection takes away. What the phone knows of the chats has to do then.
+    static let withoutChats = allCases.filter { $0 != .chats }
 
     /// Part of the request line of its own read.
     var request: String {
         switch self {
         case .saved: "/team/saved-messages"
         case .pins: "/channels/\(World.general)/pins"
+        case .chats: "/team/direct-messages"
         }
     }
 
@@ -21,8 +27,13 @@ enum ReconnectList: CaseIterable, Sendable {
         case .saved:
             #"{"items":[{"savedAt":"2026-12-10T10:00:00.000Z","channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC"},"message":\#(OutboxServer.wire(Self.row))}],"nextCursor":null}"#
         case .pins: #"{"pins":[\#(Self.pin)]}"#
+        case .chats:
+            #"[{"channelId":"\#(World.direct)","peer":{"userId":"\#(World.grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
         }
     }
+
+    /// Part of the request line of something else that the connect has read.
+    var other: String { self == .chats ? "/channels/\(World.general)/messages" : "/group-conversations" }
 
     /// Events about what the list shows, and about something new in it.
     var events: [String] {
@@ -30,6 +41,7 @@ enum ReconnectList: CaseIterable, Sendable {
         return switch self {
         case .saved: [#"["message:updated",{"message":\#(edited)}]"#]
         case .pins: [#"["message:updated",{"message":\#(edited)}]"#, #"["pin:added",{"pin":\#(Self.pin)}]"#]
+        case .chats: [#"["message:new",{"message":\#(OutboxServer.wire(Self.row))}]"#]
         }
     }
 
@@ -93,6 +105,9 @@ final class ReconnectWorld {
         case .pins:
             await app.feed().beginVisit(unread: nil)
             await app.feed().pins.load()
+        case .chats:
+            await directory.reload()
+            await app.feed().beginVisit(unread: nil)
         }
     }
 
@@ -101,6 +116,7 @@ final class ReconnectWorld {
         switch list {
         case .saved: await directory.savedMessagesList?.catchUp()
         case .pins: await app.feed().pins.load()
+        case .chats: await directory.reload()
         }
     }
 
@@ -109,6 +125,8 @@ final class ReconnectWorld {
         switch list {
         case .saved: directory.savedMessagesList?.items.map { !$0.isEmpty }
         case .pins: app.feed().pins.pins.map { !$0.isEmpty }
+        case .chats:
+            directory.listsAreHidden ? nil : !directory.shownProjects.isEmpty && !directory.shownConversations.isEmpty
         }
     }
 
@@ -116,6 +134,7 @@ final class ReconnectWorld {
         switch list {
         case .saved: directory.savedMessagesList?.loadFailure != nil
         case .pins: app.feed().pins.loadFailure != nil
+        case .chats: directory.loadFailure != nil
         }
     }
 
@@ -134,7 +153,7 @@ struct ReconnectListsTests {
     /// Nothing of the rest of the catch-up is waited for, and the list does not say that it is empty.
     @Test(arguments: ReconnectList.allCases) func theOldRowsGoAfterTwoSecondsWhateverElseHangs(list: ReconnectList) async {
         let world = await ReconnectWorld.showing(list)
-        let (rest, own) = (await world.server.gate("/group-conversations"), await world.server.gate(list.request))
+        let (rest, own) = (await world.server.gate(list.other), await world.server.gate(list.request))
         #expect(await world.connect())
         // It is out beside the rest, which has not been answered.
         #expect(await until { await own.arrived.raised > 0 })
@@ -153,7 +172,7 @@ struct ReconnectListsTests {
     /// The same with its own read answered: nothing changes on screen.
     @Test(arguments: ReconnectList.allCases) func aGoodReadKeepsTheRowsWhateverElseHangs(list: ReconnectList) async {
         let world = await ReconnectWorld.showing(list)
-        let rest = await world.server.gate("/group-conversations")
+        let rest = await world.server.gate(list.other)
         let reads = await world.reads(list)
         #expect(await world.connect())
         #expect(await until { await world.reads(list) == reads + 1 })
@@ -192,8 +211,9 @@ struct ReconnectListsTests {
         await world.pass(.seconds(2))
         #expect(world.shows(list) == nil)
         await new.release.raise()
-        // Whoever waited for the old one has waited for this.
+        // Whoever waited for the old one has waited for this. The chats tell their callers that another load is out.
         await pull.value
+        if list == .chats { #expect(await until { world.shows(list) == true }) }
         #expect(world.shows(list) == true)
     }
 
@@ -214,7 +234,7 @@ struct ReconnectListsTests {
         #expect(await until { world.shows(list) == true })
     }
 
-    @Test(arguments: ReconnectList.allCases) func withoutAConnectionTheRowsStayUntilAReadFails(list: ReconnectList) async {
+    @Test(arguments: ReconnectList.withoutChats) func withoutAConnectionTheRowsStayUntilAReadFails(list: ReconnectList) async {
         let world = await ReconnectWorld.showing(list)
         await world.disconnect()
         await world.pass(.seconds(60))
@@ -261,5 +281,95 @@ struct ReconnectListsTests {
         #expect(await world.reads(list) == reads)
         await world.pass(.seconds(10))
         #expect(await until { world.shows(list) == true && !world.hasFailed(list) })
+    }
+
+    /// Connected anew, with the chats hidden and their load held.
+    private func hiddenChats() async -> (world: ReconnectWorld, own: (arrived: Flag, release: Flag)) {
+        let world = await ReconnectWorld.showing(.chats)
+        let own = await world.server.gate(ReconnectList.chats.request)
+        #expect(await world.connect())
+        #expect(await until { await own.arrived.raised > 0 })
+        return (world, own)
+    }
+
+    /// Hidden is not lost: what is open keeps its name, and nothing is dropped.
+    @Test func whileTheChatsAreHiddenWhatIsOpenGoesOn() async {
+        let (world, own) = await hiddenChats()
+        let directory = world.directory
+        let feed = world.app.feed()
+        feed.draft = "half a word"
+        let (title, unread) = (directory.title(for: World.direct), directory.totalUnreadCount)
+        await world.pass(.seconds(2))
+        #expect(directory.shownProjects.isEmpty && directory.shownConversations.isEmpty && directory.searchOffer == nil)
+        #expect(title == "Grace" && directory.title(for: World.direct) == title)
+        #expect(directory.conversation(for: World.direct) != nil && directory.totalUnreadCount == unread)
+        #expect(feed.canSend && feed.draft == "half a word" && directory.projectKeys == ["BE"])
+        await own.release.raise()
+        #expect(await until { directory.searchOffer?.isEmpty == false })
+    }
+
+    @Test func forwardOffersNoHiddenTargetAndKeepsTheChoice() async throws {
+        let world = await ReconnectWorld.showing(.chats)
+        await world.server.post("hello")
+        await world.app.feed().catchUp()
+        let message = try #require(world.app.feed().messages.first)
+        let forward = try #require(
+            ForwardMessage(directory: world.directory, feed: world.app.feed(), message: message, clock: world.device.clock))
+        forward.pick(World.direct)
+        forward.note = "look"
+        #expect(forward.canSubmit && !forward.targets.isEmpty)
+        await world.answer(.chats, 500)
+        #expect(await world.connect())
+        #expect(await until { forward.targetsFailure != nil })
+        #expect(forward.targets.isEmpty && !forward.canSubmit && forward.loadingTargets && forward.failure == nil)
+        await world.answer(.chats, 200)
+        await forward.reloadTargets()
+        #expect(forward.target?.id == World.direct && forward.note == "look" && forward.canSubmit && !forward.loadingTargets)
+    }
+
+    @Test func aTaskFromAMessageKeepsItsProjectAlone() async throws {
+        let world = await ReconnectWorld.showing(.chats)
+        await world.server.post("hello")
+        await world.app.feed().catchUp()
+        let message = try #require(world.app.feed().messages.first)
+        let task = try #require(NewTask(directory: world.directory, feed: world.app.feed(), message: message))
+        #expect(task.projectKey == "BE")
+        await world.answer(.chats, 500)
+        #expect(await world.connect())
+        #expect(await until { world.directory.listsAreHidden })
+        #expect(task.projectKey == "BE" && task.offeredProjects.map(\.key) == ["BE"] && !task.isLoadingProjects)
+        task.pick(nil)
+        #expect(task.offeredProjects.isEmpty && task.isLoadingProjects)
+    }
+
+    /// The phone knows its chats without a connection, and a failed load does not take them.
+    @Test func withoutAConnectionTheChatsStay() async {
+        let world = await ReconnectWorld.showing(.chats)
+        await world.disconnect()
+        await world.answer(.chats, OutboxServer.offline)
+        await world.press(.chats)
+        await world.pass(.seconds(60))
+        #expect(world.shows(.chats) == true && world.hasFailed(.chats) && world.directory.visibleLoadFailure == nil)
+    }
+
+    /// The doubt is of one workspace, and its load does not bring the reader back to it.
+    @Test func anotherWorkspaceIsNotHidden() async {
+        let (world, own) = await hiddenChats()
+        await world.pass(.seconds(2))
+        #expect(world.directory.listsAreHidden)
+        await world.directory.load(workspace: "side")
+        #expect(!world.directory.listsAreHidden && !world.directory.shownProjects.isEmpty)
+        await own.release.raise()
+        await world.pass(.seconds(5))
+        #expect(world.directory.workspaceSlug == "side" && !world.directory.listsAreHidden)
+    }
+
+    /// The workspace is changed in the same turn as the connect, before its load has left.
+    @Test func aConnectDoesNotLoadAWorkspaceThatWasLeft() async {
+        let world = await ReconnectWorld.showing(.chats)
+        world.directory.noteConnected()
+        world.directory.enter(workspace: "side")
+        await quiet(rounds: 30)
+        #expect(world.directory.workspaceSlug == "side")
     }
 }
