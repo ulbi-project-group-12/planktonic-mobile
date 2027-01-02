@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -147,6 +148,104 @@ class NewProjectsTest {
             runCurrent()
             assertEquals("$error", true, world.form.canCreate)
         }
+    }
+
+    /** The first read of the right in "team" fails with [error]; [isShown]: a screen looks at the workspace. */
+    private fun failingRight(error: () -> Exception, isShown: Boolean = true, block: suspend TestScope.(ProjectWorld) -> Unit) = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        try {
+            val world = ProjectWorld(scope)
+            world.around = { if (it == "right") Call(it, before = { throw error() }) else Call(it) }
+            if (isShown) scope.launch { world.new.state(world.team).collect {} }
+            world.new.readRight(world.team)
+            runCurrent()
+            assertNull(world.form.canCreate)
+            assertEquals(1, world.count("right"))
+            block(world)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aFailedReadOfTheRightIsRepeatedWithGrowingPauses() {
+        // Each anew: the body of an answer is read once.
+        for ((error, make) in listOf("500" to { httpError(500) }, "no answer" to { IOException() }, "a proxy" to { refusal(404, null) })) failingRight(make) { world ->
+            advanceTimeBy(1_999)
+            assertEquals("$error", 1, world.count("right"))
+            advanceTimeBy(2)
+            assertEquals("$error", 2, world.count("right"))
+            advanceTimeBy(3_990)
+            assertEquals(2, world.count("right"))
+            advanceTimeBy(20)
+            assertEquals(3, world.count("right"))
+            // 8, 16, 32 and 60 seconds, and then each minute.
+            advanceTimeBy(56_100)
+            assertEquals(6, world.count("right"))
+            advanceTimeBy(120_000)
+            assertEquals(8, world.count("right"))
+            world.around = { Call(it) }
+            advanceTimeBy(60_000)
+            assertEquals(true, world.form.canCreate)
+            val reads = world.count("right")
+            advanceTimeBy(600_000)
+            assertEquals("it was read", reads, world.count("right"))
+            world.around = { if (it == "right") Call(it, before = { throw httpError(500) }) else Call(it) }
+            world.new.readRight(world.team)
+            advanceTimeBy(2_001)
+            assertEquals("the pause is short again", reads + 2, world.count("right"))
+        }
+    }
+
+    @Test
+    fun aRateLimitOfTheRightIsWaitedOut() = failingRight({ httpError(429, """{"retryAfterSeconds":30}""") }) { world ->
+        advanceTimeBy(29_990)
+        assertEquals(1, world.count("right"))
+        advanceTimeBy(20)
+        assertEquals(2, world.count("right"))
+    }
+
+    @Test
+    fun theRightIsNotRepeatedWithoutAConnectionARightOrAScreen() {
+        failingRight({ java.net.ConnectException() }) { world ->
+            advanceTimeBy(600_000)
+            assertEquals("the connect reads it", 1, world.count("right"))
+        }
+        failingRight({ refusal(404, "workspace.not_found") }) { world ->
+            advanceTimeBy(600_000)
+            assertEquals("the list brings it back", 1, world.count("right"))
+        }
+        failingRight({ httpError(500) }, isShown = false) { world ->
+            advanceTimeBy(600_000)
+            assertEquals("another workspace is open", 1, world.count("right"))
+        }
+        failingRight({ httpError(500) }) { world ->
+            world.new.onSignOut()
+            advanceTimeBy(600_000)
+            assertEquals("signed out", 1, world.count("right"))
+        }
+    }
+
+    @Test
+    fun aReadOfTheRightThatFailsAfterTheSignOutIsNotRepeated() = failingRight({ httpError(500) }) { world ->
+        val gate = CompletableDeferred<Unit>()
+        world.around = { if (it == "right") Call(it, before = { gate.await(); throw httpError(500) }) else Call(it) }
+        world.new.readRight(world.team)
+        runCurrent()
+        world.new.onSignOut()
+        gate.complete(Unit)
+        advanceTimeBy(600_000)
+        assertEquals(2, world.count("right"))
+    }
+
+    @Test
+    fun aConnectTakesThePlaceOfTheWaitingRead() = failingRight({ httpError(500) }) { world ->
+        advanceTimeBy(1_000)
+        world.around = { Call(it) }
+        world.new.readRight(world.team)
+        advanceTimeBy(600_000)
+        assertEquals(true, world.form.canCreate)
+        assertEquals(2, world.count("right"))
     }
 
     @Test

@@ -10,6 +10,7 @@ import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
 import app.mobile.di.ApplicationScope
 import app.mobile.di.SingleShot
+import app.mobile.realtime.RealtimeSync
 import app.mobile.tasks.Place
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
@@ -19,6 +20,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +96,10 @@ class NewProjects @Inject constructor(
         var isReadingRight = false
         var isRightWanted = false
 
+        /** Waits to read the right again after a failure. */
+        var rightRetry: Job? = null
+        var rightPause = RealtimeSync.FIRST_SETTLE_PAUSE_MS
+
         /** When the server last refused a creation: an older "may create" is over. */
         var refusedAt = 0L
     }
@@ -126,16 +132,19 @@ class NewProjects @Inject constructor(
 
     // The right
 
-    /** Whether the person may create a project, by the server's own word. A failed read changes nothing. */
+    /** Whether the person may create a project, by the server's own word. A failed read changes nothing, and is repeated while a screen looks at the workspace. */
     fun readRight(place: Place): Unit = synchronized(lock) {
         if (signIns.current != place.signIn) return
         val one = keptOf(place)
+        one.rightRetry?.cancel()
+        one.rightRetry = null
         if (one.isReadingRight) {
             one.isRightWanted = true
             return
         }
         one.isReadingRight = true
         scope.launch {
+            var failure: ProjectRefusal? = null
             try {
                 signIns.boundOr(Unit, place.signIn) {
                     val askedAt = tasks.asking()
@@ -149,15 +158,30 @@ class NewProjects @Inject constructor(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // A refusal is told to all, and comes back through the pages.
+                failure = ProjectRefusal(error)
             } finally {
                 val isWanted = synchronized(lock) {
                     one.isReadingRight = false
-                    one.isRightWanted.also { one.isRightWanted = false } && isCurrent(one)
+                    if (failure == null) one.rightPause = RealtimeSync.FIRST_SETTLE_PAUSE_MS
+                    val isWanted = one.isRightWanted.also { one.isRightWanted = false } && isCurrent(one)
+                    if (!isWanted) failure?.let { retryRightLocked(one, it) }
+                    isWanted
                 }
                 if (isWanted) readRight(place)
             }
+        }
+    }
+
+    /** Not without a connection: the next connect reads it. Nor for a workspace that no screen looks at: it is read when one does. */
+    private fun retryRightLocked(one: Kept, failure: ProjectRefusal) {
+        if (!isCurrent(one) || (!failure.mayHaveLanded && failure.waitMs == null)) return
+        val pause = maxOf(one.rightPause, failure.waitMs ?: 0)
+        one.rightPause = minOf(one.rightPause * 2, RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+        one.rightRetry = scope.launch {
+            delay(pause)
+            if (one.state.subscriptionCount.value > 0) readRight(one.place)
         }
     }
 
@@ -331,7 +355,10 @@ class NewProjects @Inject constructor(
     }
 
     override suspend fun onSignOut(): Unit = synchronized(lock) {
-        kept.values.forEach { it.state.value = NewProjectState() }
+        kept.values.forEach {
+            it.rightRetry?.cancel()
+            it.state.value = NewProjectState()
+        }
         kept.clear()
         formsState.value = emptyMap()
     }

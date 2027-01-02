@@ -1,6 +1,7 @@
 package app.mobile.projects
 
 import app.mobile.api.infrastructure.Serializer
+import app.mobile.auth.NotSentException
 import app.mobile.files.UploadApiException
 import app.mobile.tasks.isBareRefusal
 import app.mobile.tasks.isRefusal
@@ -27,6 +28,9 @@ internal class ProjectRefusal(error: Throwable) {
         }
     }
     val code: String? = text(body?.get("code"))
+
+    /** The app itself held it back: what it was for was refused meanwhile. The connection may be fine. */
+    val wasHeld: Boolean = error is NotSentException
 
     val neverLeft: Boolean = status == null && error.neverLeft()
 

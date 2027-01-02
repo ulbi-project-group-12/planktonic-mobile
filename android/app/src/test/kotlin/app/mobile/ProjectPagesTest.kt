@@ -668,6 +668,20 @@ class ProjectPagesTest {
     }
 
     @Test
+    fun aSaveHeldBackByARefusalIsNotToldAsOffline() = test { world ->
+        world.type(NAME, "Mine")
+        world.pages.save(world.core)
+        // Removed from the project, as a workspace admin: its own read brings it back.
+        world.tasks.projectRemoved("team", "CORE")
+        runCurrent()
+        assertEquals("nothing went out", 0, world.updates.size)
+        assertEquals("Core", world.page.details?.texts?.name)
+        assertEquals(ProjectSaveFailure.REFUSED, world.page.edit.failure)
+        save(world)
+        assertEquals("the next press saves", "Mine", world.server[0].name)
+    }
+
+    @Test
     fun nothingIsSavedWhileThePageIsHidden() = test { world ->
         world.type(NAME, "Mine")
         world.failing("read") { IOException() }

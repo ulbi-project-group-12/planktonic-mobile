@@ -339,7 +339,7 @@ Versions without a path in their filter leave its links to the browser.
   at their next list read.
 - **Projects** (UL-631): the header of a project in the chats opens its overview, and "New project" is in the menu of the workspaces for those whom `canCreateProject` allows. The three screens
   (`ui/projects/ProjectScreens.kt`) stand in the chats tab, each for its workspace; another workspace closes them. The overview leads to the project's tasks; members, stand-ups and decisions get their links with their screens.
-  Rights are the server's: `canEditProject`, `canReadTasks`, `canCreateProject`, read again after `project:changed`, `workspace:changed`, `project:added` and a connect. Texts and the key follow the web (`ProjectTexts.kt`).
+  Rights are the server's: `canEditProject`, `canReadTasks`, `canCreateProject`, read again after `project:changed`, `workspace:changed`, `project:added` and a connect. A failed read of `canCreateProject` is repeated after two seconds, doubled up to a minute, while its workspace is open; not without a connection. Texts and the key follow the web (`ProjectTexts.kt`).
   - `projects/ProjectPages.kt` reads and saves one project. A 404 by whatever request, `project:removed`, a list without the project or a refused workspace hides it at once, until a read asked later succeeds; a 403 or 404
     without a code decides nothing. It has its own `TaskAccess`, since a workspace admin sees projects whose tasks are closed to them (`ProjectWord` is what the tasks tell it). A 403 of a save takes the right only.
     After a connect the page goes by "Lists after a connect", with 10 s instead of two (`PAGE_LIMIT_MS`, as the web's pages); what is typed stays in view, and saving waits.

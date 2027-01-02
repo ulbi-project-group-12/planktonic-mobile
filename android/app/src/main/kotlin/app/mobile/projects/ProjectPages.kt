@@ -463,6 +463,7 @@ class ProjectPages @Inject constructor(
         val failure = when {
             problems.isNotEmpty() -> null
             refusal == null || mayBeSaved -> ProjectSaveFailure.UNKNOWN
+            refusal.wasHeld -> ProjectSaveFailure.REFUSED
             refusal.neverLeft -> ProjectSaveFailure.OFFLINE
             refusal.waitMs != null -> ProjectSaveFailure.RATE_LIMITED
             else -> ProjectSaveFailure.REFUSED
