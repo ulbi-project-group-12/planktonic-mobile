@@ -297,6 +297,26 @@ struct ReconnectListsTests {
         #expect(world.shows(list) == true)
     }
 
+    /// Nor does its failure: the rows stay for the new read, and no reason is said.
+    @Test(arguments: ReconnectList.refreshed) func anOlderFailureSaysNothing(list: ReconnectList) async {
+        let world = await ReconnectWorld.showing(list)
+        await world.answer(list, 500)
+        let old = await world.server.gate(list.request)
+        let pull = Task { await world.press(list) }
+        #expect(await until { await old.arrived.raised > 0 })
+        await world.answer(list, 200)
+        let new = await world.server.gate(list.request)
+        #expect(await world.connect())
+        #expect(await until { await new.arrived.raised > 0 })
+        await old.release.raise()
+        await quiet(rounds: 30)
+        #expect(world.shows(list) == true && !world.hasFailed(list))
+        await new.release.raise()
+        await pull.value
+        await quiet(rounds: 30)
+        #expect(world.shows(list) == true && !world.hasFailed(list))
+    }
+
     @Test(arguments: ReconnectList.allCases) func connectsInARowShareTheTwoSeconds(list: ReconnectList) async {
         let world = await ReconnectWorld.showing(list)
         let first = await world.server.gate(list.request)
@@ -641,5 +661,101 @@ struct ReconnectListsTests {
         #expect(await world.connect())
         #expect(await until { world.directory.listsAreHidden && world.shows(.pins) == nil })
         #expect(feed.draft == "half a word" && world.app.unsent().map(\.body) == ["unsent"])
+    }
+
+    /// No read takes the place of the old one before the pause has ended. Its answer still says nothing.
+    @Test(arguments: [ReconnectList.saved, .pins]) func anOlderAnswerDuringAPauseConfirmsNothing(list: ReconnectList) async {
+        let world = await ReconnectWorld.showing(list)
+        let old = await world.server.gate(list.request)
+        let pull = Task { await world.press(list) }
+        #expect(await until { await old.arrived.raised > 0 })
+        // The pause is shared with the marks, or with the pins, of every channel.
+        let random = world.app.feed(World.random)
+        await world.server.stub(
+            list == .pins ? "/channels/\(World.random)/pins" : "/channels/\(World.random)/saved-messages", 429,
+            #"{"statusCode":429,"message":"Too many","retryAfterMs":60000}"#)
+        if list == .pins { await random.pins.load() } else { await random.saved.load() }
+        #expect(await world.connect())
+        await world.pass(.seconds(2))
+        #expect(world.shows(list) == nil && world.hasFailed(list))
+        await old.release.raise()
+        await world.pass(.seconds(50))
+        #expect(world.shows(list) == nil)
+        await world.pass(.seconds(10))
+        #expect(await until { world.shows(list) == true && !world.hasFailed(list) })
+        await pull.value
+    }
+
+    @Test func twoConnectsInOneTurnReadTheListsOnce() async {
+        let world = await ReconnectWorld.showing(.chats)
+        let reads = await world.reads(.chats)
+        world.directory.noteConnected()
+        world.directory.noteConnected()
+        await quiet(rounds: 50)
+        #expect(await world.reads(.chats) == reads + 1)
+    }
+
+    /// The doubt and the hiding end with the workspace, also when nothing of the next one can be read.
+    @Test(arguments: [false, true]) func aNewWorkspaceBeginsWithoutDoubt(hidden: Bool) async {
+        let (world, own) = await hiddenChats()
+        if hidden { await world.pass(.seconds(2)) }
+        #expect(world.directory.listsAreHidden == hidden)
+        world.directory.enter(workspace: "side")
+        #expect(!world.directory.listsAreHidden)
+        await world.pass(.seconds(5))
+        #expect(!world.directory.listsAreHidden)
+        await own.release.raise()
+    }
+
+    /// The names of the people were on their way with the first page.
+    @Test func theNamesOfSavedMessagesComeAfterAConnect() async throws {
+        let world = ReconnectWorld()
+        await world.server.stub(ReconnectList.saved.request, 200, ReconnectList.saved.answer, always: true)
+        await world.device.open()
+        #expect(await world.connect())
+        #expect(await until { world.realtime.state == .connected })
+        let list = try #require(world.directory.savedMessages())
+        let people = await world.server.gate("/team/members")
+        await world.server.stub("/team/members", 200, ReconnectList.newMessage.answer, always: true)
+        let load = Task { await list.load() }
+        #expect(await until { await people.arrived.raised > 0 && world.shows(.saved) == true })
+        #expect(await world.connect())
+        #expect(await until { list.names[World.grace] == "Grace" })
+        await people.release.raise()
+        await load.value
+    }
+
+    /// A closed group opens by the reads of its feed or of the lists, not by one more at each connect.
+    @Test func aConnectDoesNotAskForAClosedGroup() async throws {
+        let world = await ReconnectWorld.showing(.groupPeople)
+        await world.server.unstub()
+        await world.server.stub(
+            ReconnectList.groupPeople.request, 403, #"{"statusCode":403,"code":"channel.forbidden","message":"no"}"#, always: true)
+        await world.press(.groupPeople)
+        #expect(try #require(world.group).isUnavailable)
+        world.directory.noteConnected()
+        let reads = await world.reads(.groupPeople)
+        await quiet(rounds: 50)
+        #expect(await world.reads(.groupPeople) == reads)
+    }
+
+    /// "Has already accepted" is said of a person who is in, and lists that are gone do not say that they are out.
+    @Test func whoHadAcceptedIsStillSaidWithoutTheLists() async throws {
+        let (world, about) = try await aboutWithInvites()
+        let invites = "/channels/\(World.general)/invites"
+        await world.server.unstub()
+        await world.server.stub("\(invites)/\(Self.inviteID)", 404, #"{"statusCode":404,"code":"invite.not_found","message":"no"}"#)
+        await world.server.stub(invites, 200, "[]", always: true)
+        await world.server.stub(
+            ReconnectList.members.request, 200,
+            ReconnectList.members.answer.replacingOccurrences(
+                of: #""members":["#,
+                with: #""members":[{"userId":"\#(World.ada)","name":"Linus","role":"MEMBER","canRemove":true},"#), always: true)
+        await about.revoke(Self.inviteID)
+        #expect(about.joinedMeanwhile.map(\.recipientName) == ["Linus"])
+        await world.answer(.members, 500)
+        #expect(await world.connect())
+        #expect(await until { about.members == nil && about.loadFailed })
+        #expect(about.joinedMeanwhile.map(\.recipientName) == ["Linus"])
     }
 }

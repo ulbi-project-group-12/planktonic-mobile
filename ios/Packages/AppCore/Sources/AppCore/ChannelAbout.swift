@@ -123,8 +123,6 @@ public final class ChannelAbout: Identifiable {
     private var reading: Task<Void, Never>?
     /// Of `reading`. One that a connect has replaced ends with the one in its place.
     private var turn = 0
-    /// The screen has read here.
-    private var wasOpened = false
     @ObservationIgnored private var unconfirmedMembers = UnconfirmedRows()
     @ObservationIgnored private var unconfirmedInvitations = UnconfirmedRows()
     /// Asked for while a read was out.
@@ -170,7 +168,6 @@ public final class ChannelAbout: Identifiable {
 
     /// One read at a time; asked for during one, there is one more after it.
     public func load() async {
-        wasOpened = true
         if let reading {
             readAgain = true
             return await reading.value
@@ -188,7 +185,6 @@ public final class ChannelAbout: Identifiable {
     /// The people of before may have lost the channel since, and the reader the sight of them (`UnconfirmedRows`). A change
     /// that is out goes on, and the link that was made stays.
     func connected() {
-        guard wasOpened else { return }
         _ = unconfirmedMembers.connected(hasRows: members != nil, on: directory.pauses) { [weak self] in self?.takeOut() }
         _ = unconfirmedInvitations.connected(hasRows: invitations != nil, on: directory.pauses) { [weak self] in
             self?.invitations = nil
@@ -200,10 +196,7 @@ public final class ChannelAbout: Identifiable {
     /// No read has confirmed them. One that is out brings them back.
     private func takeOut() {
         unconfirmedMembers.settle()
-        guard members != nil else { return }
         (members, candidates, invitations, invitationsFailed) = (nil, nil, nil, false)
-        // While a leave is out nothing is read.
-        if reading == nil { loadFailed = true }
     }
 
     /// "Try again" while the channel is closed.

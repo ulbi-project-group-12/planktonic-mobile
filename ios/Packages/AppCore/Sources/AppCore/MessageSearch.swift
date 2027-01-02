@@ -306,8 +306,7 @@ public final class MessageSearch {
     /// The hits of before a connect may name what was lost since (`UnconfirmedRows`), and so may the people. Both are read
     /// again, the hits with as many pages as there were or were asked for. What is typed and picked stays.
     func connected() {
-        // `workspaceIsBack` asks for those of a refused one.
-        guard !retired, !watch.isRefused() else { return }
+        guard !retired else { return }
         if membersTask != nil {
             _ = unconfirmedMembers.connected(hasRows: !members.isEmpty, on: clock) { [weak self] in self?.members = [] }
             loadMembers()

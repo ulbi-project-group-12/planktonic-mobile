@@ -72,7 +72,6 @@ public final class NewConversation: Identifiable {
     public private(set) var creatingGroup = false
     /// The load that is out. One that a connect has replaced changes nothing.
     private var loading: Int?
-    private var wasOpened = false
     @ObservationIgnored private var unconfirmed = UnconfirmedRows()
     private var closed = false
     /// Its group was made or opened, and it is going: it makes no other one.
@@ -185,7 +184,6 @@ public final class NewConversation: Identifiable {
 
     public func load() async {
         guard isLive, loading == nil else { return }
-        wasOpened = true
         let turn = SavedOrder.next()
         loading = turn
         defer { if loading == turn { loading = nil } }
@@ -204,7 +202,7 @@ public final class NewConversation: Identifiable {
 
     /// The people of before may be gone since (`UnconfirmedRows`). The ticks, the search and a request that is out stay.
     func connected() {
-        guard isLive, wasOpened, !isRefused else { return }
+        guard isLive else { return }
         _ = unconfirmed.connected(hasRows: people != nil, on: directory.pauses) { [weak self] in self?.takeOut() }
         loading = nil
         Task { await load() }

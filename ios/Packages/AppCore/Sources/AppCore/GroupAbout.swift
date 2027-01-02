@@ -32,8 +32,6 @@ public final class GroupAbout: Identifiable {
     public var isUnavailable: Bool { isRefused || directory.isClosed(channelID) }
     public private(set) var loadFailed = false
     public let exit: ChannelLeave
-    /// The screen has read here.
-    private var wasOpened = false
     @ObservationIgnored private var unconfirmed = UnconfirmedRows()
 
     private let directory: ChannelDirectory
@@ -53,14 +51,13 @@ public final class GroupAbout: Identifiable {
     /// An answer asked for before the workspace was refused says nothing. Open again, it is asked for once more, here or by
     /// the screen.
     public func load() async {
-        wasOpened = true
         while await !read(), needsRead {}
     }
 
     /// The people of before may have left since, or the reader (`UnconfirmedRows`). A closed channel opens by the reads of
     /// its feed or of the lists.
     func connected() {
-        guard wasOpened, directory.isCurrent(ticket), !isUnavailable, !exit.left else { return }
+        guard directory.isCurrent(ticket), !isUnavailable else { return }
         _ = unconfirmed.connected(hasRows: people != nil, on: directory.pauses) { [weak self] in self?.takeOut() }
         Task { await load() }
     }
