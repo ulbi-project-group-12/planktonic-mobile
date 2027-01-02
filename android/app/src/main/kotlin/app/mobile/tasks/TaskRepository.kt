@@ -27,12 +27,12 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
@@ -252,7 +252,7 @@ internal sealed interface TaskRead {
 /**
  * The tasks of one sign-in and workspace, in memory only (UL-635): a list for each project that was
  * opened and a card for each task. Reads of one list or card never overlap: one is out and at most
- * one more waits. An answer is stored only while the sign-in is the one it was asked in and its
+ * one more waits; a connect gives one that is out another job. An answer is stored only while the sign-in is the one it was asked in and its
  * project was not lost since. Workspace switches retire the whole place through [activate].
  */
 @Singleton
@@ -598,7 +598,7 @@ class WorkspaceTaskStore internal constructor(
 
     /** Pickers that were refused though the project was read again: they wait for [begin], or they and the card could ask in turns without end. */
     private val refusedChoices = mutableSetOf<TaskRead>()
-    private val reading = mutableMapOf<TaskRead, Job>()
+    private val reading = mutableMapOf<TaskRead, Reading>()
     private val wanted = mutableSetOf<TaskRead>()
 
     /** How long the server wants to be left alone by a read that it has just refused (429). */
@@ -1016,10 +1016,11 @@ class WorkspaceTaskStore internal constructor(
         if (retired) return
         isConnected = true
         connectedAt = plaques.asking()
-        // Their answers are from before it, and may never come: each begins anew once it has ended.
-        reading.filterKeys { it is TaskRead.ListRead || it == TaskRead.MineRead }.forEach { (read, job) ->
-            wanted += read
-            job.cancel()
+        // Their answers are from before it, and may never come.
+        reading.filterKeys { it is TaskRead.ListRead || it == TaskRead.MineRead }.forEach { (read, out) ->
+            val former = out.job
+            launchLocked(read, out)
+            former.cancel()
         }
         val value = mutableState.value
         value.lists.forEach { (key, list) ->
@@ -1090,42 +1091,54 @@ class WorkspaceTaskStore internal constructor(
         rereads.forEach(::readCard)
     }
 
-    private fun start(read: TaskRead): Job? {
-        val created = synchronized(lock) {
-            if (retired) return null
-            reading[read]?.let {
-                wanted += read
-                return it
-            }
-            rests.remove(read)?.cancel()
-            val launched = scope.launch(start = CoroutineStart.LAZY) {
-                do {
-                    synchronized(lock) {
-                        wanted.remove(read)
-                        askedIn.remove(read)
-                        waits.remove(read)
-                    }
-                    perform(read)
-                    // A connect may have cancelled it just now: what is wanted then is for the next job.
-                    coroutineContext.ensureActive()
-                    // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
-                    val isDone = synchronized(lock) { (read !in wanted || restLocked(read)).also { if (it) endLocked(read) } }
-                } while (!isDone)
-            }
-            launched.invokeOnCompletion {
-                // Only a job that was cancelled is still there. One that never began ends in [connected], under its lock; [scope] starts the next one elsewhere.
-                val restart = synchronized(lock) {
-                    val isLeft = reading[read] === launched
-                    if (isLeft) endLocked(read)
-                    isLeft && read in wanted && !retired
-                }
-                if (restart) start(read)
-            }
-            reading[read] = launched
-            launched
+    /**
+     * A read that is out. [job] makes it, and a connect gives it another: before a job takes what is [wanted] or ends the read, it looks
+     * under the same [lock] whether the read is still its own. [ended] is for whoever waits: it ends with the read, whichever job made it.
+     */
+    private class Reading {
+        lateinit var job: Job
+        val ended = Job()
+    }
+
+    /** The job ends when an answer that began after this call is in. */
+    private fun start(read: TaskRead): Job? = synchronized(lock) {
+        if (retired) return null
+        reading[read]?.let {
+            wanted += read
+            return it.ended
         }
-        created.start()
-        return created
+        rests.remove(read)?.cancel()
+        val out = Reading()
+        reading[read] = out
+        launchLocked(read, out)
+        out.ended
+    }
+
+    private fun isOwnLocked(read: TaskRead, job: Job) = reading[read]?.job === job
+
+    /** Gives [out] its job. One that it had owns nothing from here on. */
+    private fun launchLocked(read: TaskRead, out: Reading) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext.job
+            while (true) {
+                synchronized(lock) {
+                    if (!isOwnLocked(read, self)) return@launch
+                    wanted.remove(read)
+                    askedIn.remove(read)
+                    waits.remove(read)
+                }
+                perform(read)
+                // In one step: whoever comes before it gets this read and one more request, whoever comes after a new read.
+                synchronized(lock) {
+                    if (!isOwnLocked(read, self)) return@launch
+                    if (read !in wanted || restLocked(read)) return@launch endLocked(read)
+                }
+            }
+        }
+        out.job = job
+        // Cut off, and not by a connect.
+        job.invokeOnCompletion { synchronized(lock) { if (isOwnLocked(read, job)) endLocked(read) } }
+        job.start()
     }
 
     /** True: the one that is wanted after [read] waits for the server's time. */
@@ -1145,10 +1158,10 @@ class WorkspaceTaskStore internal constructor(
     }
 
     private fun endLocked(read: TaskRead) {
-        reading.remove(read)
-        if (read != TaskRead.MineRead) return
+        val out = reading.remove(read)
         // An answer that says nothing any more, and no read follows: the reader is not left waiting.
-        mineLocked { it.copy(loading = false, failure = it.failure ?: TaskFailure.UNAVAILABLE.takeIf { _ -> it.items == null && !access.isRefused }) }
+        if (read == TaskRead.MineRead) mineLocked { it.copy(loading = false, failure = it.failure ?: TaskFailure.UNAVAILABLE.takeIf { _ -> it.items == null && !access.isRefused }) }
+        out?.ended?.complete()
     }
 
     private suspend fun perform(read: TaskRead) {
