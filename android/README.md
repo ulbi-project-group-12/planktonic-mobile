@@ -1004,9 +1004,12 @@ Versions without a path in their filter leave its links to the browser.
   goes. The ticket stays good, so the code still signs in afterwards. One request for a sign-in: its state
   lives and goes with the ticket, and an answer about an older ticket is dropped. The way back to the code
   works while a request is out, and its late refusal never disturbs the code entry. After a 429 nothing is
-  sent until the server's time is over, also after a way back or a rotation; a wait over a minute is told
-  without a countdown. The answer may take 20 seconds in all: the server sends the letter first. Without
-  one the text says that the letter may be on its way. A finished password reset ends every unfinished
+  sent until the server's time is over, also after a way back or a rotation, and also when that is more than
+  a day; a wait over a minute is told without a countdown. The answer may take 20 seconds in all: the server sends the letter first. Without
+  one the text says that the letter may be on its way.
+  A letter may be out after no answer and after a 503, which the server also sends after mailing one
+  (UL-900): that warning stays with the ticket, beside later refusals and after the way back, until a
+  letter is confirmed. The texts stand below the buttons, so neither button moves when one appears. A finished password reset ends every unfinished
   sign-in (`SignIns.endUnfinished`), as the server does for its account: the app cannot tell whose the
   reset was. The ticket and the typed code are in memory only, not in saved state.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for

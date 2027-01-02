@@ -280,6 +280,41 @@ class TwoFactorRecoveryScreenTest {
         }
     }
 
+    private val mayBeOut = "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again."
+    private val mailDown = "Recovery by email isn’t available on this server right now. If a letter arrives, it is valid."
+
+    @Test
+    fun theWarningShowsBesideARefusalAndAfterTheWayBack() {
+        recovery = RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryFailed), warning = AuthResult.RecoveryUnconfirmed)
+        show()
+        compose.onNodeWithText(mayBeOut).assertExists()
+        compose.onNodeWithText("Couldn’t request recovery. Try again a little later.").assertExists()
+        compose.onNodeWithText("Back to the code").performScrollTo().performClick()
+        compose.onNodeWithText(mayBeOut).assertDoesNotExist()
+        compose.onNodeWithText(link).performScrollTo().performClick()
+        compose.onNodeWithText(mayBeOut).assertExists()
+
+        recovery = RecoveryState(open = true, warning = AuthResult.RecoveryMailUnavailable)
+        compose.onNodeWithText(mailDown).assertExists()
+        compose.onNodeWithText(send).assertIsEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp")
+    fun aWarningOrARefusalMovesNoButton() {
+        recovery = RecoveryState(open = true, form = FormState(busy = true))
+        show()
+        fun places() = listOf(send, "Back to the code").map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
+        val before = places()
+
+        recovery = RecoveryState(open = true, warning = AuthResult.RecoveryUnconfirmed)
+        compose.onNodeWithText(mayBeOut).assertIsDisplayed()
+        assertEquals(before, places())
+        recovery = RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryFailed), warning = AuthResult.RecoveryMailUnavailable)
+        compose.onNodeWithText(mailDown).assertIsDisplayed()
+        assertEquals(before, places())
+    }
+
     @Test
     fun theTimeIsThePhonesOwn() {
         val at = Instant.parse("2026-12-24T23:30:00Z")

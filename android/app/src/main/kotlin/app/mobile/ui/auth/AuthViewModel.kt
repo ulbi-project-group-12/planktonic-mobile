@@ -58,13 +58,16 @@ data class RecoverySent(val disabledAt: Instant?)
 
 /**
  * Recovery without the second factor, inside its step: [open] while its screen is in place of the code
- * entry. After a 429 nothing is sent before [retryAt], on [Clock.elapsedRealtime].
+ * entry. After a 429 nothing is sent before [retryAt], on [Clock.elapsedRealtime]. [warning] says that a letter
+ * may be out although none is confirmed (UL-900): [AuthResult.RecoveryUnconfirmed] or
+ * [AuthResult.RecoveryMailUnavailable], which the server also answers after sending one.
  */
 data class RecoveryState(
     val open: Boolean = false,
     val form: FormState = FormState(),
     val sent: RecoverySent? = null,
     val retryAt: Long? = null,
+    val warning: AuthResult? = null,
 )
 
 /** The sign-ins that run in a Custom Tab. */
@@ -517,11 +520,11 @@ class AuthViewModel @Inject constructor(
 
     /**
      * Back to the code entry, which still works, also while a request is out: a slow one must not hold the
-     * user here. A failure goes with the screen; the server's wait and a letter that was sent stay.
+     * user here. A failure goes with the screen; the server's wait, the warning and a letter that was sent stay.
      */
     fun closeRecovery() {
         val current = recoveryState.value
-        recoveryState.value = if (current.form.busy || recoveryWaits()) current.copy(open = false) else RecoveryState(sent = current.sent)
+        recoveryState.value = if (current.form.busy || recoveryWaits()) current.copy(open = false) else RecoveryState(sent = current.sent, warning = current.warning)
     }
 
     private fun recoveryWaits() = secondsUntil(recoveryState.value.retryAt, clock.elapsedRealtime()) > 0
@@ -531,7 +534,7 @@ class AuthViewModel @Inject constructor(
         val ticket = twoFactorTicket.value ?: return
         val current = recoveryState.value
         if (!current.open || current.form.busy || current.sent != null || recoveryWaits()) return
-        recoveryState.value = RecoveryState(open = true, form = FormState(busy = true))
+        recoveryState.value = RecoveryState(open = true, form = FormState(busy = true), warning = current.warning)
         viewModelScope.launch {
             var sent: RecoverySent? = null
             val result = repository.requestTwoFactorRecovery(ticket) { sent = RecoverySent(it) }
@@ -545,14 +548,16 @@ class AuthViewModel @Inject constructor(
             }
             // Back at the code entry nothing disturbs it: a code on its way may be what spent the ticket.
             // Only what matters before another request waits for the recovery to be opened again.
-            val shown = result.takeIf {
-                it != AuthResult.Success && (open || it is AuthResult.RateLimited || it == AuthResult.RecoveryUnconfirmed)
-            }
+            val mayBeOut = result == AuthResult.RecoveryUnconfirmed || result == AuthResult.RecoveryMailUnavailable
+            val shown = result.takeIf { it != AuthResult.Success && !mayBeOut && (open || it is AuthResult.RateLimited) }
+            // A later refusal takes nothing back: only a confirmed letter does.
+            val warning = if (mayBeOut) result else recoveryState.value.warning.takeIf { sent == null }
             recoveryState.value = RecoveryState(
                 open = open,
                 form = FormState(result = shown),
                 sent = sent,
                 retryAt = (result as? AuthResult.RateLimited)?.retryAfterSeconds?.let { clock.elapsedRealtime() + it * 1_000L },
+                warning = warning,
             )
         }
     }

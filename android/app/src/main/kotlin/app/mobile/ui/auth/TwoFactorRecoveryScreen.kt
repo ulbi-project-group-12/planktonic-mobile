@@ -1,7 +1,9 @@
 package app.mobile.ui.auth
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -9,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -17,6 +20,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import app.mobile.R
 import app.mobile.auth.AuthResult
 import app.mobile.ui.feed.rememberSecondsUntil
@@ -34,13 +38,13 @@ import java.util.Locale
 internal fun TwoFactorRecoveryScreen(state: RecoveryState, onRequest: () -> Unit, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val sent = state.sent
-    FormColumn {
+    // From the deadline, not from the answer: a rotation or a way back does not start it again.
+    val retryIn = rememberSecondsUntil(state.retryAt)
+    // From the top: centred, a text that comes with an answer would move the buttons under a finger.
+    FormColumn(Alignment.Top) {
         ResetTitle(if (sent == null) R.string.two_factor_recovery_title else R.string.two_factor_recovery_sent_title)
         if (sent == null) {
             Note(stringResource(R.string.two_factor_recovery_hint))
-            // From the deadline, not from the answer: a rotation or a way back does not start it again.
-            val retryIn = rememberSecondsUntil(state.retryAt)
-            RecoveryResult(state.form.result, retryIn)
             Button(onClick = onRequest, enabled = !state.form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.two_factor_recovery_action))
             }
@@ -54,6 +58,8 @@ internal fun TwoFactorRecoveryScreen(state: RecoveryState, onRequest: () -> Unit
         TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.two_factor_recovery_back))
         }
+        // Below the buttons, so that neither moves when a text appears.
+        RecoveryResult(state.warning, state.form.result, retryIn)
     }
 }
 
@@ -63,9 +69,11 @@ internal fun recoveryTime(at: Instant, locale: Locale, zone: ZoneId = ZoneId.sys
 
 /** The limits last for minutes or a day: only a wait that ends within the minute is counted down. */
 @Composable
-private fun RecoveryResult(result: AuthResult?, retryIn: Int) {
+private fun RecoveryResult(warning: AuthResult?, result: AuthResult?, retryIn: Int) {
     // Always there: TalkBack reads what changes in a live region, not a new one.
-    Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+    Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // A letter may be out (UL-900): said beside whatever the last request was refused with.
+        ResultText(warning, 0)
         val wait = (result as? AuthResult.RateLimited)?.let { it.retryAfterSeconds ?: Int.MAX_VALUE }
         when {
             wait == null || (retryIn == 0 && wait != Int.MAX_VALUE) -> ResultText(result, retryIn)

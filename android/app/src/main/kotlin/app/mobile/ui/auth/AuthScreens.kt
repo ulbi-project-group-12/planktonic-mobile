@@ -347,10 +347,10 @@ internal fun BrowserHost(url: String?, onOpened: () -> Unit, onMissing: () -> Un
 }
 
 @Composable
-internal fun FormColumn(content: @Composable () -> Unit) {
+internal fun FormColumn(vertical: Alignment.Vertical = Alignment.CenterVertically, content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(12.dp, vertical),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(painterResource(R.drawable.brand_mark), contentDescription = null, modifier = Modifier.size(64.dp))
