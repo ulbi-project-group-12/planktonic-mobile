@@ -296,12 +296,29 @@ written to disk or to a log.
   something of the place; nothing else opens instead. Then, with nothing awaited in between, the workspace changes
   (`WorkspaceStore.enter`, `ChannelDirectory.enter`) and the place opens: a message in its channel, a reply's whole thread, a task.
   If the switch would delete files or an edit that are not sent, the reader is asked first. Any newer wish of theirs wins,
-  also a workspace chosen in any window (`WorkspaceStore.choices`); an older choice that still waits yields to the tap. A workspace that is being created or joined
+  also a tap on a row that leads nowhere, and a workspace chosen in any window (`WorkspaceStore.choices`); an older choice that still waits yields to the tap. A workspace that is being created or joined
   counts from the moment it was asked for: if something newer was chosen since, it is in the list but not opened. A place that was lost and is back
   before the answer came does not open. A conversation that
   no list has named yet is announced with `ChannelDirectory.expect`, so its feed is not taken for one of a project channel.
-- **Unread** is what the server said (`readAt`): a dot and heavier text, "Unread" for VoiceOver. Opening a row marks nothing; the number on the bell,
-  marking and "Read all" are UL-1004.
+- **The number on the bell** (UL-1004, `NotificationCount.swift`): the unread notifications of all workspaces, "99+" above 99, from the sign-in on
+  (`ChannelDirectory.followNotifications`). It is only ever the server's own number (`unread-count`); nothing is added or subtracted here. It is asked for
+  again after an event, the answer to a marking, a connect, and when the reader opens or pulls the list: 300 ms to gather, one request at a time, one more if something
+  came during it. A connect really ends the request that is out. A failure keeps the number and is repeated after 10 seconds, then less and less, up to
+  5 minutes; what the reader does cuts that short. Without a connection, in the background too, only what the reader does asks. A 429 to any request
+  of the centre holds back the number and the list; a press still goes out. It counts what the reader has lost too, as the server and the site do.
+  The badge of the app's icon is another number and stays so: the unread messages (`AppBadgeUpdater`).
+- **Events** are heard at once (`RealtimeStore.arrived`), not after the catch-up. `notification:new` has the whole row, which takes its place without a request;
+  one that came during a read is put in again after it, and one older than the pages here waits for its page. It names a place no more than the newest page here may, and not one that a
+  list has lacked since: it can have been written before a loss. It ends no doubt after a connect. An event that cannot be read has the number and the list read.
+- **Marking:** a tap marks the row at once, whatever becomes of the opening, and also one that leads nowhere; a swipe, or "Mark read" among VoiceOver's actions, marks it without
+  opening. If the server does not take it, the row is unread again and "Try again" stands over the end of the list; nothing repeats it by itself. It goes
+  once the row was read in another way, whatever came first. A failed "Read all" is only about what was there at the press: a later notification neither keeps it nor brings it
+  back. Pressed without a list, nothing tells what was there, so the failure goes when the list comes. VoiceOver says a failure once, also one that shows only when the list is back; one more beside a shown one is not said. A swipe, "Mark read" and "Read all" end no lookup of an earlier tap: they do not say where the reader wants to go.
+  A row that was read one by one stays read whatever an older list or event says. Looking marks nothing.
+- **"Read all"** waits for the server, whose moment (`upTo`) decides: what comes meanwhile stays unread. Its answer and its event say the same moment, and the second
+  of them changes nothing. Rows up to it, also of an answer on its way, show as read, and the list is read once more: one that was committed late may still be unread.
+- **A file that the server refuses** with `file.download_forbidden` may be of a lost channel, or its link has run out: the channel is asked once
+  (`MessageFeed.noteDownloadRefused`), and only a refusal of that counts as a loss.
 
 ## Tasks
 

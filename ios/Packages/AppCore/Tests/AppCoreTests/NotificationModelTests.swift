@@ -4,7 +4,8 @@ import Testing
 @testable import AppCore
 
 /// The notification centre in any order of questions, answers, losses, returns, connects, taps, workspace switches and sign-ins
-/// (UL-670), against a server that knows who may see what, and a shell that follows a switch late.
+/// (UL-670), and of events, markings and readings on another device (UL-1004), against a server that knows who may see what and
+/// what was read, and a shell that follows a switch late.
 @MainActor
 struct NotificationModelTests {
     /// More with `NOTIFICATION_SEEDS=5000 swift test --filter NotificationModel`.
@@ -50,6 +51,24 @@ private final class NotificationModel {
     /// The moment of the newest page that the server has made for this sign-in.
     var signedInAt = 0
 
+    /// An event on its way: of this connection, or it is lost.
+    var coming: [String] = []
+    /// The rows of which this sign-in was told by an event, and the ones that one told to be read.
+    var toldNew: Set<String> = []
+    var toldRead: Set<String> = []
+    /// What the number may be: an answer to this sign-in.
+    var countsBefore = 0
+    /// Requests for the number that may go out without a connection: one for each thing that the reader did.
+    var asksWhileDown = 0
+    var refreshes = 0
+    /// What there was when the reader last pressed "Read all", and what they marked.
+    var pressed: Set<String> = []
+    /// Nothing was here then.
+    var isPressedBlind = false
+    /// What had been said when no failure was shown last, and when one was.
+    var saidBefore = 0
+    var lastShown: (said: Int, marks: Int)?
+
     init(seed: UInt64) {
         self.seed = seed
         random = SeededRandom(mixing: seed)
@@ -70,7 +89,9 @@ private final class NotificationModel {
         world.workspaces.enter("team")
         await world.follow()
         world.show()
+        world.connect()
         _ = await world.settle()
+        world.server.events = [:]
         world.server.holds = { _ in true }
         (place, signedInAt) = (shown, SavedOrder.next())
     }
@@ -106,7 +127,17 @@ private final class NotificationModel {
         if let rows = world.center.rows {
             let numbers = rows.compactMap { row in stored.firstIndex { $0.id == row.id } }
             try check(numbers.count == rows.count, "a row of another account")
-            try check(zip(numbers, numbers.dropFirst()).allSatisfy { $0 == $1 + 1 }, "a double, a gap or a wrong order: \(numbers)")
+            // Between two rows only one can be missing that no event has told of.
+            try check(
+                zip(numbers, numbers.dropFirst()).allSatisfy { above, below in
+                    above > below && stored[(below + 1)..<above].allSatisfy { !toldNew.contains($0.id) }
+                }, "a double, a gap or a wrong order: \(numbers)")
+            for (row, number) in zip(rows, numbers) {
+                let item = stored[number]
+                try check(!row.isUnread || !toldRead.contains(row.id), "unread again: \(row)")
+                let isCovered = world.server.upTo[account].map { world.server.createdAt(item) < $0 } == true
+                try check(row.isUnread || world.server.isRead(item, account) || isCovered, "read by nobody: \(row)")
+            }
             for (row, number) in zip(rows, numbers) where !row.text.isHidden {
                 let moment = stamp(row.text)
                 try check(!isLost(stored[number], since: moment ?? world.server.listedAt), "shown though it is lost: \(row)")
@@ -116,6 +147,10 @@ private final class NotificationModel {
                 if let moment { try check(moment > signedInAt || signedInAt == 0 || account == "a", "of another sign-in") }
             }
         }
+        let counts = (world.server.counts[account] ?? []).dropFirst(countsBefore)
+        try check(world.center.unreadCount.map(counts.contains) != false, "not the server's number: \(world.center.unreadCount ?? -1)")
+        try check(world.server.held.count { $0.path == NotificationServer.number } < 2, "two requests for the number")
+        if isDown { try check(asksWhileDown >= 0, "asks for the number without a connection") }
         if world.opening.opened != opened {
             opened = world.opening.opened
             guard let tap, !tap.isOver else { return try check(false, "opened without a wish") }
@@ -224,12 +259,139 @@ private final class NotificationModel {
         }
     }
 
+    /// What the server has sent goes on its way, or is lost without a connection.
+    func send() {
+        if !isDown { coming += world.server.events[account] ?? [] }
+        world.server.events = [:]
+    }
+
+    func cutOff() {
+        send()
+        coming = []
+    }
+
+    /// Mostly in the order of the server; some come twice, and some never.
+    func hearOne() {
+        guard !coming.isEmpty else { return }
+        let index = Int.random(in: 0..<3, using: &random) > 0 ? 0 : coming.indices.randomElement(using: &random)!
+        let event = coming[index]
+        let fate = Int.random(in: 0..<10, using: &random)
+        if fate > 1 { coming.remove(at: index) }
+        log.append("event \(event.prefix(90)) \(fate == 0 ? "lost" : fate == 1 ? "and once more later" : "")")
+        if fate == 0 { return _ = coming.remove(at: index) }
+        world.hear(event)
+        let ids = (world.server.items[account] ?? []).map(\.id)
+        if event.contains("notification:new") { toldNew.formUnion(ids.filter { event.contains("{\"id\":\"\($0)\",\"type\"") }) }
+        if event.contains("readAt"), event.contains("notification:read") { toldRead.formUnion(ids.filter(event.contains)) }
+    }
+
+    /// "Try again" shows only when it has something to do.
+    func tryAgain() throws {
+        let (isShown, unread) = (world.center.readFailed, world.rows.count(where: \.isUnread))
+        world.center.retryRead()
+        try check(!isShown || world.center.isReadingAll || world.rows.count(where: \.isUnread) < unread, "\"Try again\" does nothing")
+    }
+
+    /// The reader marks, or somebody reads on another device.
+    func readSomething() async throws {
+        let server = world.server
+        switch Int.random(in: 0..<10, using: &random) {
+        case 0..<4:
+            let rows = world.rows.filter(\.isUnread)
+            guard let row = (rows.isEmpty ? world.rows : rows).randomElement(using: &random) else { return }
+            log.append("marks \(row.id.suffix(3))")
+            world.center.markRead(row.id)
+            guard !isDown, Int.random(in: 0..<4, using: &random) == 0 else { return }
+            log.append("connects again, and the rows go")
+            connect()
+            try await rest()
+            world.clock.advance(by: .seconds(2))
+        case 4..<6:
+            if Int.random(in: 0..<3, using: &random) == 0, let last = server.items[account]!.last {
+                log.append("elsewhere reads all but \(last.id.suffix(3))")
+                for item in server.items[account]! where item.id != last.id { server.markRead(item.id, account) }
+            }
+            log.append("reads all")
+            world.center.readAll()
+        case 6:
+            log.append("marks again")
+            try tryAgain()
+        case 7..<9:
+            guard let item = server.items[account]!.randomElement(using: &random) else { return }
+            log.append("elsewhere reads \(item.id.suffix(3))")
+            server.markRead(item.id, account)
+        default:
+            log.append("elsewhere reads all")
+            server.markAllRead(account)
+        }
+    }
+
+    var marksSent: Int { world.server.count(NotificationServer.read) + world.server.count(NotificationServer.readAll) }
+
+    /// Each shown failure was said once.
+    func checkSaid() throws {
+        let said = world.center.readFailures
+        guard world.center.readFailed else {
+            if world.center.rows != nil { saidBefore = said }
+            return
+        }
+        try check(said > saidBefore, "a failure that was not said")
+        if let last = lastShown, last.marks == marksSent { try check(said == last.said, "a failure said again") }
+        // One that is still out may fail without a new request.
+        lastShown = world.server.held.contains { $0.path.hasPrefix("/api/read-") } ? nil : (said, marksSent)
+    }
+
+    /// A shown failure concerns a row that was there when the press was made.
+    func checkFailure(atRest: Bool = false) throws {
+        guard world.center.readFailed else { return }
+        if atRest {
+            let stored = world.server.items[account]!
+            try check(
+                stored.contains { !world.server.isRead($0, account) && pressed.contains($0.id) }, "a failure of nothing that was pressed: rows \(world.rows.map { ($0.id.suffix(3), $0.isUnread) }), older \(world.center.hasOlder), number \(world.center.unreadCount ?? -1), "
+                    + "unread \(stored.filter { !world.server.isRead($0, account) }.map { $0.id.suffix(3) }), pressed \(pressed.map { $0.suffix(3) }.sorted())")
+        } else if let rows = world.center.rows, !world.center.hasOlder, world.center.unreadCount ?? 0 <= rows.count(where: \.isUnread) {
+            try check(rows.contains { $0.isUnread && pressed.contains($0.id) }, "a failure of a row that came later")
+        }
+    }
+
     func step() async throws {
         let server = world.server
-        switch Int.random(in: 0..<100, using: &random) {
+        let (wasReadingAll, wasUnread) = (world.center.isReadingAll, Set(world.rows.filter(\.isUnread).map(\.id)))
+        let before = (isDown: isDown, asks: server.count(NotificationServer.number), sent: sent)
+        try await act()
+        if !world.center.readFailed, world.center.rows != nil || world.center.isReadingAll { saidBefore = world.center.readFailures }
+        if world.center.isReadingAll, !wasReadingAll {
+            pressed = Set(server.items[account]!.map(\.id))
+            isPressedBlind = world.center.rows == nil
+        }
+        // Marked one by one, or read: then it is in no failure.
+        pressed.formUnion(wasUnread.subtracting(world.rows.filter(\.isUnread).map(\.id)))
+        try await rest()
+        // Nothing was here then: the list that comes while it is out tells.
+        if isPressedBlind, world.center.isReadingAll || wasReadingAll { pressed.formUnion(server.items[account]!.map(\.id)) }
+        send()
+        if isDown, before.isDown {
+            asksWhileDown += sent - before.sent - (server.count(NotificationServer.number) - before.asks)
+        } else {
+            // What the reader did before the connection went may still go out.
+            asksWhileDown = 2 + server.held.count { $0.path.hasPrefix("/api/read-") }
+        }
+        try checkAll()
+        try checkFailure()
+        try checkSaid()
+    }
+
+    /// All that the reader did and that asks for the number: a marking asks with its answer.
+    var sent: Int { refreshes + world.server.count(NotificationServer.read) + world.server.count(NotificationServer.readAll) }
+
+    func act() async throws {
+        let server = world.server
+        switch Int.random(in: 0..<125, using: &random) {
+        case 100..<114: hearOne()
+        case 114..<125: try await readSomething()
         case 0..<38:
             guard let one = server.held.randomElement(using: &random) else { return }
-            let isRead = Int.random(in: 0..<5, using: &random) > 0
+            let isRead = Int.random(in: 0..<(one.path.hasPrefix("/api/read-") ? 2 : 5), using: &random) > 0
             let failure = [(503, "{}"), (NotificationServer.offline, ""), (429, "{}"), (403, #"{"code":"auth.email_unverified"}"#)]
                 .randomElement(using: &random)!
             log.append("answer \(one.path) \(isRead ? "" : "\(failure.0)")")
@@ -252,26 +414,39 @@ private final class NotificationModel {
             world.store([NotificationWorld.everything.randomElement(using: &random)!], for: account)
         case 58..<63:
             log.append("refresh")
+            refreshes += 1
             world.center.refresh()
         case 63..<69:
             log.append("older")
             world.center.showOlder()
         case 69..<72:
             log.append("off and on screen")
+            refreshes += 1
             world.center.disappear(in: world.window)
             if Bool.random(using: &random) { connect() }
             world.center.appear(in: world.window)
         case 72..<77:
             log.append(isDown ? "connects" : "disconnects")
-            if isDown { connect() } else { world.disconnect() }
-            isDown.toggle()
+            if isDown {
+                connect()
+            } else {
+                cutOff()
+                world.disconnect()
+                isDown = true
+            }
         case 77..<82:
             log.append("time goes by")
             try await rest()
-            world.clock.advance(by: [.seconds(1), .seconds(2), .seconds(11)].randomElement(using: &random)!)
+            world.clock.advance(by: [.milliseconds(300), .seconds(1), .seconds(2), .seconds(11)].randomElement(using: &random)!)
         case 82..<91:
-            guard let row = world.rows.filter({ $0.target != nil }).randomElement(using: &random) else { return }
+            guard let row = world.rows.randomElement(using: &random) else { return }
             log.append("tap \(row.id.suffix(3)) \(row.text)")
+            // The row that is being opened may have lost its place meanwhile: a second tap of it changes nothing, and the lookup says so.
+            if row.target == nil, world.opening.openingID != row.id {
+                tap = nil
+                world.opening.open(row)
+                return try check(world.opening.openingID == nil && world.opening.failure == nil, "an earlier tap goes on")
+            }
             if world.opening.openingID != row.id {
                 let item = server.items[account]!.first { $0.id == row.id }!
                 tap = Tap(item: item, at: SavedOrder.next(), opened: opened)
@@ -300,20 +475,24 @@ private final class NotificationModel {
             place = shown
         default:
             log.append("another account")
+            cutOff()
             account = account == "a" ? "b" : "a"
             wish()
             world.signIn(account)
             (told, connectedAt, tap, opened, signedInAt) = ([], nil, nil, 0, SavedOrder.next())
+            (pressed, isPressedBlind, saidBefore, lastShown) = ([], false, 0, nil)
+            (toldNew, toldRead, countsBefore) = ([], [], server.counts[account]?.count ?? 0)
+            refreshes += 1
             world.show()
             load(world.workspaces.currentSlug ?? "team")
         }
-        try await rest()
-        try checkAll()
     }
 
     /// The catch-up loads the lists, however long that takes, and only then tells the feeds.
     func connect() {
+        cutOff()
         world.disconnect()
+        isDown = false
         connectedAt = (SavedOrder.next(), world.clock.now)
         world.realtime.apply(.connected)
         connections += 1
@@ -352,6 +531,7 @@ private final class NotificationModel {
         try await rest()
         world.opening.cancel()
         wish()
+        cutOff()
         if isDown { world.connect() }
         isDown = false
         for slug in ["side", "team"] {
@@ -365,13 +545,35 @@ private final class NotificationModel {
         world.center.appear(in: world.window)
         world.center.refresh()
         try await rest()
+        for _ in 0..<2 {
+            world.clock.advance(by: .milliseconds(300))
+            try await rest()
+        }
+        try checkFailure(atRest: true)
+        try checkSaid()
+        world.center.retryRead()
+        for _ in 0..<2 {
+            try await rest()
+            world.clock.advance(by: .milliseconds(300))
+        }
+        try await rest()
         try check(world.isStill && !world.center.failed, "the last read did not end well")
         let ids = world.server.items[account]!.reversed().map(\.id)
         try check(!world.rows.isEmpty && world.rows.map(\.id) == Array(ids.prefix(world.rows.count)), "not the server's list")
         try check(world.hidden.isEmpty, "hidden though the reader sees it: \(world.hidden)")
         try check(world.server.count("/api/notifications") < 400, "asks too often: \(world.server.count("/api/notifications"))")
+        let stored = world.server.items[account]!
+        try check(world.center.unreadCount == world.server.unread(account), "not the number: \(world.center.unreadCount ?? -1)")
+        try check(
+            world.rows.allSatisfy { row in row.isUnread == !world.server.isRead(stored.first { $0.id == row.id }!, account) },
+            "not what the server says is unread")
+        try check(!world.center.readFailed && !world.center.isReadingAll, "a marking did not end")
         opened = world.opening.opened
         try checkAll()
+        let asked = world.server.asked.count
+        world.clock.advance(by: .seconds(3_600))
+        try await rest()
+        try check(world.server.asked.count == asked, "asks without a reason")
     }
 }
 

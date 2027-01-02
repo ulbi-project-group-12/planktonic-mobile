@@ -551,7 +551,7 @@ private struct FeedContent: View {
         guard let attachments, let opening = ChannelBound(attachment, over: feed) else { return }
         Task {
             do {
-                let file = try await attachments.downloaded(attachment)
+                let file = try await attachments.downloaded(attachment, in: feed)
                 // The reader went on: the file is there for the next tap.
                 if onScreen, let file = opening.with(file) { filePresentation = file }
             } catch {
@@ -871,8 +871,8 @@ extension Binding {
 
 extension AttachmentStore {
     /// A downloaded file, ready to be shown.
-    func downloaded(_ attachment: FeedAttachment) async throws -> DownloadPresentation {
-        let url = try await download(attachment)
+    func downloaded(_ attachment: FeedAttachment, in feed: MessageFeed) async throws -> DownloadPresentation {
+        let url = try await download(attachment, in: feed)
         guard FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileNoSuchFile) }
         return DownloadPresentation(url: url, title: attachment.displayName)
     }

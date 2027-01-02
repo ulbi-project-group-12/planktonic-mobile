@@ -80,7 +80,7 @@ enum NotificationPlace: Equatable, Sendable {
 public struct NotificationRow: Equatable, Identifiable, Sendable {
     public let id: String
     public let createdAt: Date
-    public let isUnread: Bool
+    public internal(set) var isUnread: Bool
     public internal(set) var text = NotificationText.other
     /// Nil when there is nothing to open, or no screen for it in this app.
     public internal(set) var target: NotificationTarget?
@@ -94,11 +94,26 @@ public struct NotificationRow: Equatable, Identifiable, Sendable {
         (row.text, row.target, row.place, row.subjects) = (text.hidden, nil, nil, [])
         return row
     }
+
+    var read: NotificationRow {
+        var row = self
+        row.isUnread = false
+        return row
+    }
 }
 
 // The one place that reads the wire: each type with the fields it needs, and `.other` for all else, so that no row fails its
 // page.
 typealias WireNotification = Operations.NotificationList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload
+
+struct NotificationNewEvent: Decodable { let notification: WireNotification }
+
+/// Of one, or of all up to a moment.
+struct NotificationReadEvent: Decodable {
+    let id: String?
+    let all: Bool?
+    let upTo: Date?
+}
 
 extension NotificationRow {
     init(_ item: WireNotification) {

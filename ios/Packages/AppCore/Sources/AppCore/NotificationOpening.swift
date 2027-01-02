@@ -61,8 +61,13 @@ public final class NotificationOpening {
         (self.navigation, self.userID, self.clock) = (navigation, userID, clock)
     }
 
-    /// A second tap of the row that is being opened changes nothing.
-    public func open(_ row: NotificationRow) { if openingID != row.id { open(row, agreed: []) } }
+    /// A tap. It marks the row as read, whatever becomes of the opening and also when the row leads nowhere (UL-1004). A second
+    /// tap of the row that is being opened changes nothing.
+    public func open(_ row: NotificationRow) {
+        guard openingID != row.id else { return }
+        center.markRead(row.id)
+        open(row, agreed: [])
+    }
 
     /// The reader agreed to lose what `confirming` names. All of it is asked again: the question may have stood for long.
     public func confirm() { if let confirming { open(confirming.row, agreed: confirming.losing) } }
@@ -77,8 +82,9 @@ public final class NotificationOpening {
     }
 
     private func open(_ row: NotificationRow, agreed: Set<UnsentItem>) {
-        guard let target = row.target, center.isLive, !navigation.isGone else { return }
+        // First: of two taps the last one counts, also when it leads nowhere.
         cancel()
+        guard let target = row.target, center.isLive, !navigation.isGone else { return }
         let (mine, place, askedAt) = (number, navigation.place, SavedOrder.next())
         // In any window, and before this one's shell has followed it.
         let choice = workspaces.beginChoice()

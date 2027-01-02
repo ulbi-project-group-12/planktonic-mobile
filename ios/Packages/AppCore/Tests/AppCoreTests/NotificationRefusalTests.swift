@@ -1,4 +1,5 @@
 import Foundation
+import HTTPTypes
 import Testing
 
 @testable import AppCore
@@ -84,7 +85,7 @@ struct NotificationRefusalTests {
         let world = NotificationWorld()
         await world.open()
         let id = world.server.items["a"]!.last!.messageID
-        world.server.instead["\(webChannel)/messages"] = (200, #"{"messages":[{"id":"\#(id)","seq":"5","channelId":"\#(webChannel)","authorId":"\#(NotificationPlaces.uuid(1))","clientMsgId":"k","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":false}"#)
+        world.server.instead["\(webChannel)/messages"] = (200, #"{"messages":[{"id":"\#(id)","seq":"5","channelId":"\#(webChannel)","authorId":"\#(NotificationPlaces.uuid(1))","clientMsgId":"k","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false,"attachments":[{"fileId":"\#(NotificationPlaces.uuid(77))","name":"a.png","mime":"image/png","size":5,"status":"READY","width":5,"height":5}]}],"hasMore":false}"#)
         let feed = try #require(world.directory.feed(for: webChannel, authorID: NotificationPlaces.me))
         await feed.loadLatest()
         world.server.instead = [:]
@@ -142,6 +143,64 @@ struct NotificationRefusalTests {
             support: UploadSupport(root: root, network: FakeUploadNetwork()), clock: world.clock)
         uploads.attach([.bytes("a.txt")])
         #expect(await until { world.hidden == [0, 1, 9] })
+    }
+
+    private enum Download: CaseIterable { case lost, linkRanOut, noAnswer, otherCode }
+
+    /// The code of a refused download does not tell a lost channel from a link that has run out: the channel is asked once.
+    @Test(arguments: Download.allCases, [true, false]) private func aRefusedDownloadHasTheChannelAsked(why: Download, inViewer: Bool) async throws {
+        let (world, feed, _) = try await reading()
+        let store = AttachmentStore(client: try #require(world.directory.requestTicket()).client, accountID: "a")
+        defer { store.retire() }
+        let file = FeedAttachment(fileId: NotificationPlaces.uuid(77), name: "a.png", mime: "image/png", size: 5, status: .ready, width: 5, height: 5)
+        if inViewer { store.openImage(file, of: try #require(feed.messages.first), in: feed) }
+        #expect((store.viewer != nil) == inViewer)
+        world.server.instead["/files/"] = no(403, why == .otherCode ? "auth.email_unverified" : "file.download_forbidden")
+        if why == .lost { world.server.lost["a"] = [webChannel] }
+        if why == .noAnswer { world.server.instead["\(webChannel)/messages"] = (503, "{}") }
+        world.server.holds = { $0.hasPrefix(list) }
+        let before = world.server.count("\(webChannel)/messages")
+        await #expect(throws: (any Error).self) { try await store.download(file, in: inViewer ? nil : feed) }
+        #expect(await until { world.server.count("\(webChannel)/messages") == before + (why == .otherCode ? 0 : 1) })
+        await quiet(rounds: 12)
+        #expect(world.hidden == (why == .lost ? [0, 1, 9] : []) && feed.isClosed == (why == .lost))
+    }
+
+    /// Several refused at once ask once. A later one asks again.
+    @Test func refusedDownloadsAskOnceAtATime() async throws {
+        let (world, feed, _) = try await reading()
+        let store = AttachmentStore(client: try #require(world.directory.requestTicket()).client, accountID: "a")
+        defer { store.retire() }
+        let file = FeedAttachment(fileId: NotificationPlaces.uuid(77), name: "a.png", mime: "image/png", size: 5, status: .ready, width: 5, height: 5)
+        world.server.instead["/files/"] = no(403, "file.download_forbidden")
+        let messages = "\(webChannel)/messages"
+        world.server.holds = { $0.contains(messages) }
+        let before = world.server.count(messages)
+        for _ in 0..<2 {
+            await #expect(throws: (any Error).self) { try await store.download(file, in: feed) }
+            await quiet(rounds: 12)
+        }
+        #expect(world.server.count(messages) == before + 1)
+        world.server.holds = { _ in false }
+        world.server.release()
+        await quiet(rounds: 12)
+        await #expect(throws: (any Error).self) { try await store.download(file, in: feed) }
+        #expect(await until { world.server.count(messages) == before + 2 })
+    }
+
+    /// What is asked for because of a refusal is not about the things that the refused request was about.
+    @Test func theListReadAfterARefusalNamesNothing() async {
+        let places = RefusedPlaces()
+        var heard: [(lost: [LostPlace], unnamed: [LostPlace])] = []
+        places.listen { _, lost in heard.append((lost, RefusedPlaces.unnamed)) }
+        let middleware = RefusedPlacesMiddleware(places: places, signIn: 1)
+        _ = await RefusedPlaces.$unnamed.withValue([.channel(api)]) {
+            try? await middleware.intercept(
+                .init(method: .post, scheme: nil, authority: nil, path: "/api/files/upload-url"), body: nil,
+                baseURL: URL(string: "https://example.com")!, operationID: "x"
+            ) { _, _, _ in throw APIError(status: 404, code: "channel.not_found") }
+        }
+        #expect(heard.count == 1 && heard.first?.lost == [.channel(api)] && heard.first?.unnamed == [])
     }
 
     /// The first message of a thread, without the channel: the reply's row leads there.

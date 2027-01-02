@@ -243,7 +243,10 @@ struct MissedEventsTests {
         for _ in 1...600 {
             directory.applyMessage(channelID: channel, seq: Int64(await server.post()), own: false)
             clock.advance(by: .seconds(1))
-            await quiet(rounds: 1)
+            // As in the test with the failing list: no message comes while a list is on its way.
+            guard await until({ !directory.isReadingLists && clock.waiting == (directory.wantsReload ? 1 : 0) }) else {
+                return _ = Issue.record("no rest")
+            }
         }
         let loads = await server.listLoads
         #expect(loads > 5)
@@ -373,6 +376,12 @@ struct MissedEventsTests {
         #expect(await server.listLoads == 3)
     }
 
+    /// Nothing is read, and both the lists and the catch-up wait for their next try, or need none. Only then may the clock
+    /// go on: with a slow answer still out, the messages that come are in doubt and cost one more read.
+    private func isAtRest(_ directory: ChannelDirectory, _ store: RealtimeStore) async -> Bool {
+        await until { !directory.isReadingLists && clock.waiting == (store.state == .connected ? 0 : 2) }
+    }
+
     @Test func tenMinutesOfTrafficWithAFailingListMakeNoStorm() async {
         let directory = await directory()
         let store = store(directory)
@@ -380,10 +389,11 @@ struct MissedEventsTests {
         await server.fail(.http, times: .max)
         await store.start()
         #expect(await eventually { await server.listLoads == 2 })
+        #expect(await isAtRest(directory, store))
         for second in 1...600 {
             if second % 3 == 0 { await store.handle(arrives(await server.post())) }
             clock.advance(by: .seconds(1))
-            await quiet(rounds: 1)
+            guard await isAtRest(directory, store) else { return _ = Issue.record("no rest after \(second) s") }
         }
         let loads = await server.listLoads
         #expect(loads > 10)
@@ -391,9 +401,41 @@ struct MissedEventsTests {
         #expect(store.state == .syncing)
 
         await server.fail(.http, times: 0)
-        #expect(await advance(upTo: 60) { directory.totalUnreadCount == 220 })
-        #expect(await eventually { await store.state == .connected })
+        for _ in 1...60 where store.state != .connected {
+            clock.advance(by: .seconds(1))
+            #expect(await isAtRest(directory, store))
+        }
+        #expect(store.state == .connected && directory.totalUnreadCount == 220)
         #expect(await server.listLoads == loads + 1)
+        // Then nothing more is asked.
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await server.listLoads == loads + 1)
+        await store.stop()
+    }
+
+    /// The server is back, but its answer is slow, and a message comes meanwhile: the answer may have counted it or not. The
+    /// next try is long due by then, so one more read follows at once, and no other.
+    @Test func aMessageDuringTheReadThatRecoversCostsOneMore() async {
+        let directory = await directory()
+        let store = store(directory)
+        _ = await server.post(20)
+        await server.fail(.http, times: 1)
+        let release = await server.hold(load: 3)
+        await store.start()
+        #expect(await eventually { await server.listLoads == 2 })
+        #expect(await isAtRest(directory, store))
+        #expect(await advance(upTo: 5) { await server.listLoads == 3 })
+        await store.handle(arrives(await server.post()))
+        clock.advance(by: .seconds(60))
+        await quiet()
+        #expect(await server.listLoads == 3)
+        await release.raise()
+        #expect(await eventually { await server.listLoads == 4 })
+        #expect(await until { store.state == .connected && directory.totalUnreadCount == 21 })
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await server.listLoads == 4)
         await store.stop()
     }
 }
