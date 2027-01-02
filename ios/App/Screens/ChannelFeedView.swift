@@ -829,7 +829,7 @@ private struct FeedContent: View {
     /// [asked]: pressed, not only scrolled to.
     private func loadNewer(using proxy: ScrollViewProxy, asked: Bool = true) {
         Task {
-            if asked { await feed.loadNewer() } else { await feed.newerRowAppeared() }
+            if asked { await feed.loadNewer() } else { await feed.newerRowAppeared(on: screen) }
             newestChanged(using: proxy)
             if !feed.hasNewer, feed.newBelowCount > 0 {
                 arrivals.add(feed.newBelowCount)

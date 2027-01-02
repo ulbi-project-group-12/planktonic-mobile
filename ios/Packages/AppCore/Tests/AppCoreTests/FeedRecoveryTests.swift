@@ -751,7 +751,7 @@ struct FeedRecoveryTests {
         await world.server.fail("/messages", .unavailable, times: 1)
         await world.open()
         #expect(feed.loadFailure != nil && feed.hasNewer && world.seqs() == Array(50...99))
-        await feed.newerRowAppeared()
+        await feed.newerRowAppeared(on: world.screen)
         if reconnects { await feed.catchUp() }
         #expect(await world.pass(upTo: reconnects ? 0 : 5) { world.seqs().last == 200 && !feed.hasNewer })
         #expect(feed.loadFailure == nil)
@@ -771,7 +771,7 @@ struct FeedRecoveryTests {
         // The screen would scroll to where the last visit had jumped, and the feed take the reader for one at the end.
         #expect(feed.jumpSeq == nil && feed.followsEnd(on: world.screen))
         // The row at the bottom is on screen at once. Its page would leave them in the history, with 51 still to come.
-        await feed.newerRowAppeared()
+        await feed.newerRowAppeared(on: world.screen)
         if reconnects { await feed.catchUp() }
         #expect(await world.pass(upTo: reconnects ? 0 : 5) { world.seqs().last == 200 && !feed.hasNewer })
         #expect(feed.failedTarget == 20 && feed.loadFailure != nil)
@@ -796,8 +796,105 @@ struct FeedRecoveryTests {
         #expect(await world.server.pages == pages)
         #expect(world.seqs() == Array(50...99) && feed.hasNewer)
         // Nor is the page below kept from them.
-        await feed.newerRowAppeared()
+        await feed.newerRowAppeared(on: world.screen)
         #expect(world.seqs() == Array(50...149) && feed.hasNewer)
+    }
+
+    /// The channel with [count] messages, opened in the window 50 to 99 that the last visit left: for a message that
+    /// cannot be fetched, or for the newest page, which did not come.
+    private func openInAnOldWindow(_ count: Int, forMessage: Bool) async -> RecoveryWorld {
+        let world = await RecoveryWorld(count)
+        let feed = await world.open()
+        #expect(await feed.jumpTo(seq: 75))
+        feed.readingEnded(on: world.screen)
+        feed.endVisit(on: world.screen)
+        await world.server.fail("/messages", .unavailable, times: 1)
+        feed.setReadingActive(true, on: world.screen)
+        await feed.beginVisit(unread: nil, target: forMessage ? 20 : nil, on: world.screen)
+        #expect(feed.hasNewer && world.seqs() == Array(50...99))
+        return world
+    }
+
+    /// They scroll up in that window, read, and come down. The last row counts as shown before the one below it
+    /// appears. The next page comes, and nothing is skipped.
+    @Test(arguments: [120, 500], [false, true])
+    func aReaderWhoComesDownInAnOldWindowReadsOn(count: Int, forMessage: Bool) async {
+        let world = await openInAnOldWindow(count, forMessage: forMessage)
+        let feed = world.feed
+        feed.noteVisible(seq: 99, on: world.screen)
+        await feed.newerRowAppeared(on: world.screen)
+        for seq in Int64(60)...70 { feed.noteVisible(seq: seq, on: world.screen) }
+        feed.noteHidden(seq: 99, on: world.screen)
+        await world.pass(seconds: 20)
+        feed.noteVisible(seq: 99, on: world.screen)
+        for seq in Int64(60)...70 { feed.noteHidden(seq: seq, on: world.screen) }
+        await feed.newerRowAppeared(on: world.screen)
+        await world.pass(seconds: 60)
+        #expect(world.seqs() == Array(50...min(count, 149)) && feed.hasNewer == (count > 149))
+    }
+
+    /// The same with another window at the last row all the time: [first], the reader was up before its visit began,
+    /// else they scrolled up after it. [rowFirst]: their last row counts before the one below it appears.
+    @Test(arguments: [false, true], [false, true])
+    func aReaderBesideAnotherWindowReadsOn(first: Bool, rowFirst: Bool) async {
+        let world = await RecoveryWorld(500)
+        let feed = await world.open()
+        #expect(await feed.jumpTo(seq: 75))
+        let other = MessageFeed.ReadingScreen(window: UUID())
+        feed.noteHidden(seq: 500, on: world.screen)
+        if first { for seq in Int64(60)...70 { feed.noteVisible(seq: seq, on: world.screen) } }
+        await world.server.fail("/messages", .unavailable, times: 1)
+        await feed.beginVisit(unread: nil, target: 20, on: other)
+        feed.noteVisible(seq: 99, on: other)
+        #expect(feed.failedTarget == 20 && feed.followsEnd(on: other))
+        if !first {
+            feed.noteVisible(seq: 99, on: world.screen)
+            feed.noteVisible(seq: 60, on: world.screen)
+            feed.noteHidden(seq: 99, on: world.screen)
+        }
+        #expect(!feed.followsEnd(on: world.screen))
+        if rowFirst { feed.noteVisible(seq: 99, on: world.screen) }
+        await feed.newerRowAppeared(on: world.screen)
+        await world.pass(seconds: 60)
+        #expect(world.seqs() == Array(50...149) && feed.hasNewer)
+    }
+
+    /// A thread over the feed takes the rows away, and nobody scrolled: back from it they still get to the end.
+    /// [rowsFirst]: the rows go before the screen.
+    @Test(arguments: [false, true]) func aThreadOverAnOldWindowDoesNotKeepTheFeedThere(rowsFirst: Bool) async {
+        let world = await openInAnOldWindow(500, forMessage: false)
+        let feed = world.feed
+        feed.noteVisible(seq: 99, on: world.screen)
+        feed.setReadingActive(false, on: world.screen)
+        if rowsFirst { feed.noteHidden(seq: 99, on: world.screen) }
+        feed.readingEnded(on: world.screen)
+        feed.endVisit(leaving: false, on: world.screen)
+        await world.pass(seconds: 5)
+        #expect(await feed.returnToVisit(unread: nil, on: world.screen))
+        feed.setReadingActive(true, on: world.screen)
+        feed.noteVisible(seq: 99, on: world.screen)
+        await feed.newerRowAppeared(on: world.screen)
+        #expect(await world.pass(upTo: 30) { world.seqs() == Array(451...500) && !feed.hasNewer })
+    }
+
+    /// In such a visit they went on by a page, or jumped close to the end. These rows are their choice: the row below
+    /// brings its page, also where the feed is on its way to the end.
+    @Test func aJumpInAnOldWindowIsTheReadersPlace() async {
+        let world = await openInAnOldWindow(200, forMessage: false)
+        let feed = world.feed
+        let window = await world.server.hold("aroundSeq")
+        let jump = Task { await feed.jumpTo(seq: 190) }
+        #expect(await eventually { await window.reached.raised == 1 })
+        await world.arrive(world.server.post())
+        await world.server.post(400)
+        await world.server.fail("afterSeq", .unavailable, times: 1)
+        await window.release.raise()
+        #expect(await jump.value)
+        #expect(await eventually { await feed.newerFailed })
+        feed.noteVisible(seq: 200, on: world.screen)
+        await feed.newerRowAppeared(on: world.screen)
+        await world.pass(seconds: 60)
+        #expect(world.seqs() == Array(165...250) && feed.hasNewer)
     }
 
     /// Another window is up in the rows that this visit could not leave: they keep them, and the feed goes on page by
@@ -2318,7 +2415,7 @@ struct ClosedChannelScreensTests {
         await world.store.connect()
         #expect(feed.hasNewer && world.seqs() == Array(101...200))
         feed.noteVisible(seq: 200, on: world.screen)
-        await feed.newerRowAppeared()
+        await feed.newerRowAppeared(on: world.screen)
         await world.pass(seconds: 20)
         #expect(world.seqs() == Array(101...250) && feed.hasNewer)
     }

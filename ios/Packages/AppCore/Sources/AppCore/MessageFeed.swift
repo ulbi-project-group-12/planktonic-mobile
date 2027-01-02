@@ -871,13 +871,15 @@ public final class MessageFeed: ComposerDraft {
 
     /// The row below the last message came on screen: it stands for the newer ones. Not a page for somebody who
     /// began the visit in a window that an earlier one left: the feed goes on to the end by itself, and after such a
-    /// page it would take them for a reader of the history.
-    public func newerRowAppeared() async {
-        if beganShort, isStuck { return }
+    /// page it would take them for a reader of the history. Whoever is up in the rows of [screen], or has been, gets it.
+    public func newerRowAppeared(on screen: ReadingScreen) async {
+        if beganShort, isStuck, followsEnd(on: screen) { return }
         await loadNewer()
     }
 
-    /// The visit began short of the live end, with rows nobody chose in it, and has not been there since.
+    /// The visit began short of the live end, with rows nobody chose in it, and has not been there since. Over once
+    /// somebody has scrolled in them: what follows is theirs to read then, and none of it is skipped. A page they asked
+    /// for and a jump leave nothing owed (`owesEnd`), so it counts for nothing after them.
     @ObservationIgnored private var beganShort = false
     /// The rows are the newest page, and what followed it did not come, or a visit began and the newest
     /// page did not. Not so in a window, a place in the history that the reader went to: there
@@ -1547,8 +1549,9 @@ public final class MessageFeed: ComposerDraft {
             if shown { noteVisible(seq: seq, on: screen) } else { noteHidden(seq: seq, on: screen) }
         } else if shown {
             visibleOutbox[screen, default: []].insert(message.id)
-            if message.id == outbox.last?.id, places[screen]?.held == nil { followEnd(on: screen) }
+            if message.id == outbox.last?.id, places[screen]?.held == nil { arriveAtEnd(on: screen) }
         } else if visibleOutbox[screen]?.remove(message.id) != nil, message.id == outbox.last?.id, !isClosed {
+            noteScrolled(on: screen)
             leaveEnd(on: screen)
         }
     }
@@ -1562,6 +1565,18 @@ public final class MessageFeed: ComposerDraft {
         }
         scrolledUp.remove(screen)
         if owesEnd, hasNewer { checkEnd() }
+    }
+
+    /// The newest row came on [screen]. Somebody who was up in the rows as the visit of another screen began has read
+    /// down to here.
+    private func arriveAtEnd(on screen: ReadingScreen) {
+        if scrolledUp.contains(screen) { beganShort = false }
+        followEnd(on: screen)
+    }
+
+    /// The newest row left [screen] by itself. Under a cover, a thread for example, the rows go and nobody scrolled.
+    private func noteScrolled(on screen: ReadingScreen) {
+        if readingScreens[screen] != false { beganShort = false }
     }
 
     /// The newest row left [screen]. Another one that still shows it goes on following.
@@ -1613,11 +1628,12 @@ public final class MessageFeed: ComposerDraft {
         screenRows[screen, default: []].insert(seq)
         if !visibleSeqs.contains(seq) { visibleSeqs.insert(seq) }
         endFailedJump(reaching: CollectionOfOne(seq))
-        if isNewestRow(seq), places[screen]?.held == nil { followEnd(on: screen) }
+        if isNewestRow(seq), places[screen]?.held == nil { arriveAtEnd(on: screen) }
         updateReading()
     }
 
     public func noteHidden(seq: Int64, on screen: ReadingScreen) {
+        if isNewestRow(seq), !isClosed, screenRows[screen]?.contains(seq) == true { noteScrolled(on: screen) }
         hide(seq, on: screen)
         updateReading()
     }

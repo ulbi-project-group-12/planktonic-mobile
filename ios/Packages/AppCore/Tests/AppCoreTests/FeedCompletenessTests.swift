@@ -163,7 +163,10 @@ private actor ChannelServer {
             await hold.reached.raise()
             // Counted in turns on the main actor, like `quiet()`: a limit in real time ran out before the test's own
             // steps when thousands of orders ran at once. It only keeps a broken test from hanging.
-            for _ in 0..<12_000 where await hold.release.raised == 0 { await quiet(rounds: 1) }
+            for _ in 0..<12_000 {
+                if await hold.release.raised > 0 { break }
+                await quiet(rounds: 1)
+            }
             if hold.fails { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
         }
         return answer
@@ -2881,6 +2884,9 @@ struct FeedCompletenessTests {
     private struct Person {
         /// Above the newest row: a jump or a page led there, or they scrolled up.
         private(set) var isUp = false
+        /// The channel closed while the page below was on its way. Open again, the feed has a button there, and it is
+        /// theirs to press: they never came to the end.
+        private(set) var facesButton = false
         private var arrivals = FeedArrivals()
 
         /// The rows may have changed: the screen follows for somebody at the end, and for an own message.
@@ -2893,19 +2899,41 @@ struct FeedCompletenessTests {
         }
 
         mutating func goDown(_ feed: MessageFeed) {
-            isUp = false
+            (isUp, facesButton) = (false, false)
             feed.followEnd()
         }
 
         /// The screen scrolls to the row of a jump, which can be the newest one.
         mutating func land(_ feed: MessageFeed) {
             draw(feed)
+            facesButton = false
             isUp = feed.jumpSeq.map { $0 < feed.messages.last?.seq ?? 0 } ?? false
             if !isUp { feed.followEnd() }
         }
 
         /// A page came below the row they were at.
-        mutating func paged() { isUp = true }
+        mutating func paged() { (isUp, facesButton) = (true, false) }
+
+        /// They scroll up as soon as they see the last row.
+        mutating func scrollUp(_ feed: MessageFeed) {
+            guard feed.outbox.isEmpty, !feed.isClosed, let last = feed.messages.last else { return }
+            feed.noteRow(last, shown: true)
+            feed.noteRow(last, shown: false)
+            isUp = true
+        }
+
+        /// They came down to the last row, and the one below it appears: it brings a page, or nothing follows. They are
+        /// not left to wait there for the newest messages, which would skip what is between (UL-1119).
+        private mutating func readOn(_ feed: MessageFeed) async {
+            // After a failure a button stands there, and a page under way is that page.
+            guard feed.hasNewer, !feed.newerFailed, !feed.loadingNewer else { return }
+            let last = feed.messages.last?.seq
+            await feed.newerRowAppeared()
+            let goesOn = feed.messages.last?.seq != last
+            #expect(goesOn || !feed.hasNewer || feed.newerFailed || feed.isClosed, "no page below \(last ?? 0)")
+            if goesOn { paged() }
+            facesButton = feed.isClosed && feed.newerFailed
+        }
 
         /// The last rows are on screen for some time, then the person scrolls up from them.
         mutating func look(_ feed: MessageFeed, during time: () async -> Void) async -> Set<Int> {
@@ -2913,8 +2941,10 @@ struct FeedCompletenessTests {
             let rows = feed.isClosed ? [] : feed.messages.suffix(5)
             // An unsent message stands below them.
             let seesEnd = feed.outbox.isEmpty && !rows.isEmpty
+            let comesDown = seesEnd && isUp
             if seesEnd { isUp = false }
             for row in rows { feed.noteRow(row, shown: true) }
+            if comesDown { await readOn(feed) }
             await time()
             draw(feed)
             // When the channel closes meanwhile, the rows go by themselves.
@@ -2929,9 +2959,9 @@ struct FeedCompletenessTests {
         func number(_ name: String) -> UInt64? { ProcessInfo.processInfo.environment[name].flatMap(UInt64.init) }
         let from = number("FEED_FROM") ?? 0
         if let count = number("FEED_SEEDS") { return Array(from..<from + count) }
-        // UL-1119: in the first four a person who is up misses more than a page at the end, in the last two a
-        // notification fails to open over the place of an earlier visit.
-        return Array(0..<15) + [95, 132] + [83, 142, 268, 293, 1008, 1899]
+        // UL-1119: in the first four a person who is up misses more than a page at the end, in the next one a
+        // notification fails to open over the place of an earlier visit, in the last two they scroll up there and come down.
+        return Array(0..<15) + [95, 132] + [83, 142, 268, 293, 1899, 24, 145]
     }()
 
     /// Random work with lost events, failing requests, drops and absences. Whatever happened, one
@@ -2941,6 +2971,8 @@ struct FeedCompletenessTests {
     /// counts what follows, nothing is asked meanwhile, and the feed goes on once they are at the last row.
     @Test(arguments: orders) func anyOrderEndsAtTheServersState(seed: UInt64) async {
         var random = SeededRandom(mixing: seed)
+        // Apart, so that the steps of an order stay what they were.
+        var extra = SeededRandom(mixing: seed &+ 1 << 40)
         let feed = await open(60, read: 55)
         feed.pendingChangesLimit = 2
         var shown: Set<Int> = []
@@ -2960,6 +2992,8 @@ struct FeedCompletenessTests {
                 // While the lists miss the channel, its events may stop.
                 if await server.listed || Bool.random(using: &random) { await store.handle(server.change(seq)) }
             case 20, 21:
+                // Neither the message for the first screen nor the newest page for the second: an old window stays.
+                if Int.random(in: 0..<3, using: &extra) == 0 { await server.fail("/messages", times: 2) }
                 await turnDuringAJump(feed, using: &random)
                 person = Person()
                 person.land(feed)
@@ -2968,6 +3002,7 @@ struct FeedCompletenessTests {
                     let last = feed.messages.last?.seq
                     await feed.newerRowAppeared()
                     if feed.messages.last?.seq != last { person.paged() }
+                    if !person.isUp, feed.hasNewer, Bool.random(using: &extra) { person.scrollUp(feed) }
                 }
             case 5: await directory.load(workspace: "team")
             case 6: await store.connect()
@@ -3005,7 +3040,7 @@ struct FeedCompletenessTests {
         await directory.load(workspace: "team")
         person.draw(feed)
         // Somebody at the end presses nothing.
-        if feed.hasNewer, person.isUp, await feed.jumpToLatest() { person.goDown(feed) }
+        if feed.hasNewer, person.isUp || person.facesButton && feed.newerFailed, await feed.jumpToLatest() { person.goDown(feed) }
         let newest = await server.newest
         // A live message past a hole is no part of them: it goes, and comes back with what is between.
         let rows = unbroken(feed)
