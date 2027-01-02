@@ -336,7 +336,7 @@ public final class NotificationCenterStore {
             switch answer {
             case .success: store.noteRead(id)
             // It is not there any more, and the list will say so.
-            case .failure(let error) where error.apiError?.code == "notification.not_found": store.wantList()
+            case .failure(let error) where error.apiError?.code == "notification.not_found": store.want()
             case .failure: store.failedMarks.insert(id)
             }
         }
@@ -392,7 +392,7 @@ public final class NotificationCenterStore {
             reading?.readUpTo = upTo
             readWhere { $0.createdAt <= upTo }
         }
-        wantList()
+        want()
     }
 
     private func readWhere(_ isRead: (NotificationRow) -> Bool) {
@@ -407,16 +407,13 @@ public final class NotificationCenterStore {
         if let loaded { failedMarks.subtract(loaded.filter { !$0.shown.isUnread }.map(\.shown.id)) }
     }
 
-    /// With nothing here, the next opening reads.
-    private func wantList() { if loaded != nil || reading != nil { want() } }
-
     // MARK: the events
 
     /// `notification:new`; nil when this app cannot read it.
     func heardNew(_ row: NotificationRow?) {
         guard isLive else { return }
         count.want()
-        guard let row else { return wantList() }
+        guard let row else { return want() }
         if reading != nil { heard.append(row) }
         insert(row)
         if takeLost() { want() }
@@ -440,7 +437,7 @@ public final class NotificationCenterStore {
     func heardUnknownRead() {
         guard isLive else { return }
         count.want()
-        wantList()
+        want()
     }
 
     /// Where the server lists it. Not what is here already, nor what comes with an older page.

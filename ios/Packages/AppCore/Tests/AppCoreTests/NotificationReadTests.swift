@@ -399,7 +399,7 @@ struct NotificationReadTests {
     }
 
     /// The answer was made before it.
-    @Test(arguments: [true, false]) func aNewRowOutlivesTheReadThatIsOut(isOlder: Bool) async {
+    @Test(arguments: [true, false]) func aNewRowOutlivesTheReadThatIsOut(isOlder: Bool) async throws {
         let world = await world(pageSize: 4)
         world.server.holds = { $0.hasPrefix(list) }
         if isOlder { world.center.showOlder() } else { world.center.refresh() }
@@ -412,7 +412,8 @@ struct NotificationReadTests {
         world.server.markRead(world.server.items["a"]!.last!.id)
         world.deliver()
         world.server.release()
-        #expect(await world.settle())
+        // One more read would be held, and the wait below has no end then.
+        try #require(await world.settle())
         #expect(world.rows.map(\.id) == world.server.items["a"]!.reversed().map(\.id).prefix(isOlder ? 9 : 5).map(\.self))
         #expect(!unread(world).contains(0) && world.rows[0].target != nil)
         // The next answer has it itself.
@@ -712,6 +713,28 @@ struct NotificationReadTests {
         #expect(unread(world).isEmpty)
     }
 
+    /// A new one came during that read too, before all were read: the answer lacks it.
+    @Test func aNewRowThatWasReadWithAllStaysRead() async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(list) }
+        world.center.refresh()
+        #expect(await until { world.server.isHeld(list) })
+        world.store([.review])
+        world.server.markAllRead()
+        world.deliver()
+        world.server.release()
+        #expect(await until { world.server.isHeld(list) })
+        #expect(world.rows.count == 11 && unread(world).isEmpty)
+    }
+
+    @Test func allReadElsewhereChangesTheNumber() async {
+        let world = await world()
+        world.server.markAllRead()
+        world.deliver()
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 0 && unread(world).isEmpty)
+    }
+
     @Test func allOfThemAlsoWhatIsFurtherDown() async {
         let world = await world(pageSize: 4)
         for row in world.rows { world.server.markRead(row.id) }
@@ -795,6 +818,20 @@ struct NotificationReadTests {
         #expect(asks(world) == before + 1)
     }
 
+    /// Nothing of the last sign-in waits on, whether the server asked for the pause before the sign-out or after it.
+    @Test(arguments: [true, false]) func noPauseOutlivesTheSignIn(isLate: Bool) async {
+        let world = await world()
+        let before = world.clock.waiting
+        world.server.instead[NotificationServer.read] = slow
+        world.server.holds = { isLate && $0.hasPrefix(NotificationServer.read) }
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { isLate ? world.server.isHolding : world.center.readFailed })
+        world.directory.reset()
+        if isLate { world.server.release() }
+        await quiet(rounds: 20)
+        #expect(world.clock.waiting <= before)
+    }
+
     @Test(arguments: [true, false]) func aRequestForTheNumberEndsWithTheSignIn(isRepeat: Bool) async {
         let world = await world()
         world.server.holds = { $0 == number }
@@ -812,6 +849,7 @@ struct NotificationReadTests {
         #expect(await until { world.server.ended == (isRepeat ? 0 : 1) })
         await world.pass(.seconds(900))
         #expect(asks(world) == before && old.unreadCount == nil)
+        let waiting = world.clock.waiting
         old.heardNew(nil)
         old.heardRead(NotificationPlaces.uuid(1))
         old.heardReadAll(upTo: .now)
@@ -821,5 +859,7 @@ struct NotificationReadTests {
         old.readAll()
         await world.pass(.seconds(900))
         #expect(asks(world) == before && old.rows == nil)
+        // Nor does it try to.
+        #expect(world.clock.waiting == waiting)
     }
 }

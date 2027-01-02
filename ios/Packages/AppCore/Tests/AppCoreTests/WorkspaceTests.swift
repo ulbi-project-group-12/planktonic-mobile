@@ -91,7 +91,7 @@ struct WorkspaceStoreTests {
     }
 
     /// It was asked for before the new workspace was, and its load is slow.
-    @Test func anOlderChoiceThatStillWaitsYieldsToTheNewWorkspace() async {
+    @Test func anOlderChoiceThatStillWaitsYieldsToTheNewWorkspace() async throws {
         let world = NotificationWorld()
         world.server.holds = { _ in true }
         let choice = Task { await world.workspaces.select("side") }
@@ -103,7 +103,7 @@ struct WorkspaceStoreTests {
         // Not through yet: only the press counts.
         world.server.holds = { _ in true }
         let creation = Task { await world.workspaces.create(name: "New", slug: "new") }
-        #expect(await until { world.server.held.count == 2 })
+        try #require(await until { world.server.held.count == 2 })
         world.server.release()
         await choice.value
         #expect(world.workspaces.currentSlug != "side")
